@@ -176,7 +176,7 @@ namespace TES3MP::Native
             if (binding.mDynamicActor && !actorInventory(ptr))
                 throw std::invalid_argument("Generated shared owner requires an actor inventory");
             if (!connected || (!actorInventory(ptr) && ptr.getType() != ESM::Container::sRecordId)
-                || (!ptr.getClass().getScript(ptr).empty()
+                || (!ptr.getClass().getScript(ptr).empty() && !passiveScriptedContainer(ptr.getClass().getScript(ptr))
                     && !(ptr.getType() == ESM::NPC::sRecordId && content.get<ESM::Script>().search(ptr.getClass().getScript(ptr)))
                     && !(binding.mDynamicActor && !stockActorSpawnDisease(ptr.getClass().getScript(ptr), content).empty()))
                 || (actorInventory(ptr) && !placement))
@@ -248,7 +248,7 @@ namespace TES3MP::Native
         const auto bindRangedLocals = [&](ContainerStore& inventory) {
             inventory.forEachStored([&](auto& ref, auto) {
                 const auto record = inventoryItemRecord(content, ref.mRef.getRefId());
-                if (!scriptedRangedItem(record)) return;
+                if (!scriptedRangedItem(record) && !passiveScriptedItem(record)) return;
                 if (!mScriptLocals || !declarations)
                     throw std::invalid_argument("Scripted ranged source requires declaration services");
                 mScriptLocals->declarations(content, record.mScript);
@@ -382,7 +382,7 @@ namespace TES3MP::Native
                         const auto record = inventoryItemRecord(mStore, slot->getCellRef().getRefId());
                         const bool supportedConstant = mConstantEffects && record.mConstant;
                         if (!record.mStrikeOnly && !record.mWhenUsed && !record.mProjectileCastOnce && !supportedConstant
-                            && !scriptedRangedItem(record)
+                            && !scriptedRangedItem(record) && !passiveScriptedItem(record)
                             && (!record.mScript.empty() || !record.mEnchant.empty()))
                             throw std::invalid_argument("Starting equipment needs unavailable script/enchantment services");
                     }

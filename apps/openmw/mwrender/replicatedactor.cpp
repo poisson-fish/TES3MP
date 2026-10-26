@@ -14,6 +14,7 @@
 #include <components/esm3/loadligh.hpp>
 #include <components/esm3/loadnpc.hpp>
 #include <components/esm3/loadrace.hpp>
+#include <components/esm3/loadscpt.hpp>
 #include <components/esm3/loadweap.hpp>
 #include <components/misc/resourcehelpers.hpp>
 #include <components/resource/resourcesystem.hpp>
@@ -26,6 +27,7 @@
 #include <components/vfs/manager.hpp>
 
 #include "../mwworld/cellstore.hpp"
+#include "../mwworld/class.hpp"
 #include "../mwworld/esmstore.hpp"
 #include "../mwworld/manualref.hpp"
 #include "../mwbase/environment.hpp"
@@ -808,6 +810,9 @@ namespace MWRender
                 throw BuildFailure(ReplicatedActorResult::InvalidPose);
             mPtr.getCellRef().setScale(scale);
             mPtr.getRefData().setPosition(position);
+            if (const auto script = mPtr.getClass().getScript(mPtr); !script.empty())
+                if (const auto* record = store.get<ESM::Script>().search(script))
+                    mPtr.getRefData().setLocals(*record);
             mCreateResult = mRendering.getObjects().insertReplicatedActor(mPtr, store, equipment);
             if (!replicatedActorResultAccepted(mCreateResult))
                 throw BuildFailure(mCreateResult);

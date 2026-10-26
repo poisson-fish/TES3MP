@@ -548,7 +548,7 @@ namespace TES3MP::Native
                         throw std::invalid_argument("Native starting item missing from winning loadout");
                     MWWorld::ManualRef reference(loadout.store(), item.record);
                     const auto ptr = reference.getPtr();
-                    if (!ptr.getClass().getScript(ptr).empty())
+                    if (!ptr.getClass().getScript(ptr).empty() && !MWWorld::passiveScriptedItem(ptr))
                         throw std::invalid_argument("Native starting item requires unavailable script services");
                     if (item.slot)
                     {
@@ -655,7 +655,8 @@ namespace TES3MP::Native
                         const auto* npc = loadout.store().get<ESM::NPC>().search(ref.mRef.mRefID);
                         if (!npc || npc->mScript.empty() || !loadout.store().get<ESM::Script>().search(npc->mScript))
                             return false;
-                        return !start.personalScripts.empty() || start.sharedScript == npc->mScript;
+                        return !start.personalScripts.empty() || start.sharedScript == npc->mScript
+                            || MWWorld::passiveScriptedNpc(npc->mScript);
                     };
                     if (start.binding.mCellActors)
                     {
@@ -726,7 +727,9 @@ namespace TES3MP::Native
                             throw std::invalid_argument("V56c requires one ordinary placed container");
                         for (const auto& container : placed)
                         {
-                            if (container.mScripted || !container.mRef.mTrap.empty() || !container.mRef.mKey.empty())
+                            const auto* cont = loadout.store().get<ESM::Container>().search(container.mRef.mRefID);
+                            if ((container.mScripted && !(cont && MWWorld::passiveScriptedContainer(cont->mScript)))
+                                || !container.mRef.mTrap.empty() || !container.mRef.mKey.empty())
                                 throw std::invalid_argument("Object magic requires an ordinary untrapped unkeyed container");
                             if (references.size() + start.binding.mContainers.size() >= MaxEquipmentContainers)
                                 throw std::invalid_argument("Object magic inventory owner budget exhausted");
@@ -752,8 +755,12 @@ namespace TES3MP::Native
                         const auto* npc = loadout.store().get<ESM::NPC>().search(ref.mRef.mRefID);
                         const bool admittedNpcScript = ref.mScripted && !ref.mLeveled && npc && !npc->mScript.empty()
                             && loadout.store().get<ESM::Script>().search(npc->mScript)
-                            && (!start.personalScripts.empty() || start.sharedScript == npc->mScript);
-                        if ((ref.mScripted && !admittedNpcScript) || !ref.mRef.mTrap.empty()
+                            && (!start.personalScripts.empty() || start.sharedScript == npc->mScript
+                                || MWWorld::passiveScriptedNpc(npc->mScript));
+                        const auto* cont = loadout.store().get<ESM::Container>().search(ref.mRef.mRefID);
+                        const bool admittedContScript = ref.mScripted && !ref.mLeveled && cont
+                            && MWWorld::passiveScriptedContainer(cont->mScript);
+                        if ((ref.mScripted && !admittedNpcScript && !admittedContScript) || !ref.mRef.mTrap.empty()
                             || (ref.mRef.mIsLocked && (!start.binding.mContainerMagic
                                 || !loadout.store().get<ESM::Container>().search(ref.mRef.mRefID))))
                             throw std::invalid_argument("Native placed inventory " + std::to_string(ref.mIdentity)

@@ -801,11 +801,15 @@ namespace MWGui
                 mPendingMultiplayerChoice = id;
                 mPendingMultiplayerChoiceActor = mPtr;
                 mRejectedMultiplayerChoice.reset();
+                updateHistory();
+                return;
             }
-            else
+            if (submitted == TES3MP::OpenMWAdapter::DialogueChoiceSubmissionResult::Rejected)
+            {
                 mRejectedMultiplayerChoice = id;
-            updateHistory();
-            return;
+                updateHistory();
+                return;
+            }
         }
         MWBase::Environment::get().getDialogueManager()->questionAnswered(id, mCallback.get());
         updateTopics();

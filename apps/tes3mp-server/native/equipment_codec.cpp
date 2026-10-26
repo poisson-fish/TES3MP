@@ -184,7 +184,7 @@ namespace TES3MP::Native
             result.mSelected = equipment.field(ESM::fourCC("SELE"), 8).identity();
             result.mCounter = equipment.field(ESM::fourCC("LGEN"), 8).identity();
             result.mCount = equipment.field(ESM::fourCC("SIZE"), 4).number();
-            if (version != EquipmentFormatVersion)
+            if (version == NpcEquipmentFormatVersion || (version == ScriptedEquipmentFormatVersion && equipment.next(ESM::fourCC("NPID"))))
             {
                 auto& stats = result.mNpcStats.emplace();
                 stats.mBase = reference(equipment.sub(ESM::fourCC("NPID")), bindings);
@@ -230,8 +230,9 @@ namespace TES3MP::Native
                 const auto record = inventoryItemRecord(bindings.mContent, baseId);
                 const auto* base = &record;
                 valid(base->mType == type
-                    && (base->mScript.empty() || (version == ScriptedEquipmentFormatVersion && !base->mEnchant.empty())));
-                const auto magnitude = version != EquipmentFormatVersion && id == result.mSlots[InventoryStore::Slot_Shirt]
+                    && (base->mScript.empty() || scriptedRangedItem(record) || passiveScriptedItem(record)
+                        || (version == ScriptedEquipmentFormatVersion && !base->mEnchant.empty())));
+                const auto magnitude = result.mNpcStats && id == result.mSlots[InventoryStore::Slot_Shirt]
                     ? (base->mWhenUsed ? 0.f : MWMechanics::constantFortifyLuckMagnitude(bindings.mContent, base->mEnchant)) : 0.f;
                 if (id == result.mSlots[InventoryStore::Slot_Shirt])
                     luckMagnitude = magnitude;

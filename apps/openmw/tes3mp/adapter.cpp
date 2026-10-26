@@ -587,12 +587,23 @@ namespace TES3MP::OpenMWAdapter
                             mInput.clearSessionState();
                             mMinimumActorBaselineRevision = snapshot->header().canonicalRevision();
                             mMinimumObjectBaselineRevision = snapshot->header().canonicalRevision();
-                            mMinimumInventoryRevision = snapshot->header().canonicalRevision();
+                            const auto& inv = mRuntime->session().stateMachine().confirmedPlayerInventoryBaseline();
+                            const auto& ground = mRuntime->session().stateMachine().confirmedGroundItemBaseline();
+                            const auto& equip = mRuntime->session().stateMachine().confirmedEquipmentSnapshot();
+                            const auto* self = selfEntry(*snapshot);
+                            const bool destinationInventoryReady = inv && ground && equip && self
+                                && ground->cell == self->transform().cell()
+                                && ground->header.canonicalRevision == inv->header.canonicalRevision
+                                && equip->canonicalRevision >= inv->header.canonicalRevision
+                                && mRuntime->session().stateMachine().inventoryReplicationComplete();
+                            mMinimumInventoryRevision = destinationInventoryReady
+                                ? inv->header.canonicalRevision
+                                : snapshot->header().canonicalRevision();
                             // A delayed spatial snapshot can be newer than the
                             // destination's one-shot inventory baseline. Request
                             // a coherent current image instead of waiting forever
                             // behind that snapshot's revision floor.
-                            if (inventoryNegotiated(*mRuntime) && !mAwaitingResync)
+                            if (inventoryNegotiated(*mRuntime) && !destinationInventoryReady && !mAwaitingResync)
                             {
                                 if (mRuntime->requestResync(ResyncReason::EntityRevisionMismatch)
                                     != ClientRuntimeResult::Accepted)
@@ -918,6 +929,28 @@ namespace TES3MP::OpenMWAdapter
                             closeTerminal(ConnectionStatus::ProtocolVersionMismatch);
                             return;
                         }
+                        if (!ownsPlayerMovement() && snapshot && !mAwaitingResync
+                            && mRuntime->session().stateMachine().interestBaselineComplete())
+                        {
+                            const auto* self = selfEntry(*snapshot);
+                            const auto& hello = mRuntime->session().stateMachine().negotiatedHello();
+                            if (self && self->transform().position() != interaction->interactionOrigin
+                                && hello && hello->selectedVersion().minor >= 3)
+                            {
+                                if (auto currentIntent = mInput.sampleCurrentIntent();
+                                    currentIntent && currentIntent->position())
+                                {
+                                    const LocomotionIntent queuedIntent = *currentIntent;
+                                    const auto queuedLocomotion = mRuntime->queueLocomotionIntent(std::move(*currentIntent));
+                                    if (queuedLocomotion.result == ClientRuntimeResult::Accepted && queuedLocomotion.sequence)
+                                    {
+                                        mMotion.clear();
+                                        mMotion.sample(queuedIntent, now);
+                                        (void)mMotion.markQueued(*queuedLocomotion.sequence, queuedIntent, now);
+                                    }
+                                }
+                            }
+                        }
                         const auto queued = mRuntime->queueInteractObject(interaction->objectId,
                             interaction->targetCell, interaction->interactionOrigin, interaction->expectedRevision,
                             interaction->kind, interaction->requestedKey, interaction->requestedTool,
@@ -937,8 +970,29 @@ namespace TES3MP::OpenMWAdapter
                     // set is incomplete; that transient gap is not transport loss.
                     if (auto transaction = mInput.captureInventoryTransaction())
                     {
-                        const auto queued
-                            = mRuntime->queueInventoryTransaction(transaction->kind, transaction->prototypeId,
+                        if (!ownsPlayerMovement() && snapshot && !mAwaitingResync
+                            && mRuntime->session().stateMachine().interestBaselineComplete())
+                        {
+                            const auto* self = selfEntry(*snapshot);
+                            const auto& hello = mRuntime->session().stateMachine().negotiatedHello();
+                            if (self && self->transform().position() != transaction->interactionOrigin
+                                && hello && hello->selectedVersion().minor >= 3)
+                            {
+                                if (auto currentIntent = mInput.sampleCurrentIntent();
+                                    currentIntent && currentIntent->position())
+                                {
+                                    const LocomotionIntent queuedIntent = *currentIntent;
+                                    const auto queuedLocomotion = mRuntime->queueLocomotionIntent(std::move(*currentIntent));
+                                    if (queuedLocomotion.result == ClientRuntimeResult::Accepted && queuedLocomotion.sequence)
+                                    {
+                                        mMotion.clear();
+                                        mMotion.sample(queuedIntent, now);
+                                        (void)mMotion.markQueued(*queuedLocomotion.sequence, queuedIntent, now);
+                                    }
+                                }
+                            }
+                        }
+                        const auto queued = mRuntime->queueInventoryTransaction(transaction->kind, transaction->prototypeId,
                                 transaction->stackId, transaction->count, transaction->expectedInventoryRevision,
                                 transaction->interactionOrigin, transaction->containerId, transaction->slot,
                                 transaction->expectedContainerRevision, transaction->expectedWorldItemRevision, transaction->placement);

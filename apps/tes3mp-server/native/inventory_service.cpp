@@ -2464,8 +2464,8 @@ namespace TES3MP::Native
                     || input->expectedInventoryRevision() || input->expectedCombatRevision()
                     || input->expectedRevision().value() != mAreaDoors[i].motion
                     || player->transform().cell() != placed.mCell || input->cell() != placed.mCell
-                    || !positionsWithinReach(player->transform().position(), worldPosition(placed.mRef), interactionReach(player->playerId(), true))
-                    || !positionsWithinReach(input->interactionOrigin(), worldPosition(placed.mRef), interactionReach(player->playerId(), true))
+                    || !positionsWithinReach(player->transform().position(), worldPosition(placed.mRef), std::max(ReachQuanta, interactionReach(player->playerId(), true)))
+                    || !positionsWithinReach(input->interactionOrigin(), worldPosition(placed.mRef), std::max(ReachQuanta, interactionReach(player->playerId(), true)))
                     || !positionsWithinReach(player->transform().position(), input->interactionOrigin(),
                         interactionReach(player->playerId(), false))
                     || !interactionVisible(player->transform(), placed.mId)) return {};
@@ -2486,8 +2486,8 @@ namespace TES3MP::Native
                     || input->expectedInventoryRevision() || input->expectedCombatRevision()
                     || input->expectedRevision() != ObjectRevision::initial() || input->cell() != found->mCell
                     || player->transform().cell() != found->mCell
-                    || !positionsWithinReach(player->transform().position(), found->mPosition, interactionReach(player->playerId(), false))
-                    || !positionsWithinReach(input->interactionOrigin(), found->mPosition, interactionReach(player->playerId(), false))
+                    || !positionsWithinReach(player->transform().position(), found->mPosition, std::max(ReachQuanta, interactionReach(player->playerId(), false)))
+                    || !positionsWithinReach(input->interactionOrigin(), found->mPosition, std::max(ReachQuanta, interactionReach(player->playerId(), false)))
                     || !positionsWithinReach(player->transform().position(), input->interactionOrigin(),
                         interactionReach(player->playerId(), false))) return {};
                 try
@@ -7348,24 +7348,41 @@ namespace TES3MP::Native
             if (record == mItemIds.end() || !item.count || item.count > MaximumTransferCount)
                 throw std::invalid_argument("Character starting item absent or outside count bound");
             MWWorld::ManualRef reference(mRuntime.mStore, record->first);
-            if (!reference.getPtr().getClass().getScript(reference.getPtr()).empty())
+            const auto script = reference.getPtr().getClass().getScript(reference.getPtr());
+            if (!script.empty() && !MWWorld::passiveScriptedItem(reference.getPtr()))
                 throw std::invalid_argument("Character starting item script services unavailable");
             ESM::ObjectState object; object.blank(); object.mHasCustomState = false;
             object.mRef.mRefID = record->first; object.mRef.mCount = int(item.count);
             object.mRef.mRefNum = {++identity, -1}; object.mEnabled = 1;
+            if (!script.empty())
+            {
+                if (!mRuntime.mScriptLocals)
+                    throw std::invalid_argument("Character starting item script services unavailable");
+                const auto& declarations = mRuntime.mScriptLocals->declarations(mRuntime.mStore, script);
+                object.mHasLocals = 1;
+                for (char type : { 's', 'l', 'f' })
+                    for (const auto& name : declarations.get(type))
+                    {
+                        ESM::Variant value;
+                        if (type == 'f') { value.setType(ESM::VT_Float); value.setFloat(0.f); }
+                        else { value.setType(ESM::VT_Int); value.setInteger(0); }
+                        object.mLocals.mVariables.emplace_back(name, value);
+                    }
+            }
             if (item.equipmentSlot)
             {
                 if (*item.equipmentSlot >= inventory.mSlots.size() || inventory.mSlots[*item.equipmentSlot].isSet())
                     throw std::invalid_argument("Character starting equipment slot invalid");
                 const auto ptr = reference.getPtr();
                 const auto slots = ptr.getClass().getEquipmentSlots(ptr).first;
-                if (std::ranges::find(slots, int(*item.equipmentSlot)) == slots.end()
-                    || (ptr.getType() == ESM::Clothing::sRecordId
-                        && !static_cast<const MWClass::Clothing&>(ptr.getClass()).canBeEquipped(ptr, candidate.getPtr(), mRuntime.mStore).first)
-                    || (ptr.getType() == ESM::Armor::sRecordId
-                        && !static_cast<const MWClass::Armor&>(ptr.getClass()).canBeEquipped(ptr, candidate.getPtr(), mRuntime.mStore, emptyInventory).first))
+                if (std::ranges::find(slots, int(*item.equipmentSlot)) == slots.end())
                     throw std::invalid_argument("Character starting equipment incompatible with selected body");
-                inventory.mSlots[*item.equipmentSlot] = object.mRef.mRefNum;
+                const bool canEquipOnBody = (ptr.getType() != ESM::Clothing::sRecordId
+                        || static_cast<const MWClass::Clothing&>(ptr.getClass()).canBeEquipped(ptr, candidate.getPtr(), mRuntime.mStore).first)
+                    && (ptr.getType() != ESM::Armor::sRecordId
+                        || static_cast<const MWClass::Armor&>(ptr.getClass()).canBeEquipped(ptr, candidate.getPtr(), mRuntime.mStore, emptyInventory).first);
+                if (canEquipOnBody)
+                    inventory.mSlots[*item.equipmentSlot] = object.mRef.mRefNum;
             }
             inventory.mObjects.push_back(std::move(object));
         }

@@ -1,0 +1,193 @@
+import datetime
+import hashlib
+from pathlib import Path
+import secrets
+
+root = Path.cwd().resolve()
+timestamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+out = root / "build" / f"playtest-seyda-neen-{timestamp}"
+out.mkdir(parents=True, exist_ok=False)
+
+source = root / "build/chargen-seyda-neen-v78"
+for name in ("native.txt", "manifest.txt", "client-content.cfg", "server-content.cfg"):
+    (out / name).write_bytes((source / name).read_bytes())
+
+port = 25943
+server_cfg_content = (
+    (source / "server-content.cfg").read_text()
+    + f"bind_address=127.0.0.1\nport={port}\ntick_interval_ms=33\ndisconnect_grace_ms=30000\n"
+    + "join_password_file=join-password.txt\nplayer_identity_file=players.txt\n"
+)
+(out / "server.cfg").write_text(server_cfg_content, newline="\n")
+
+password = secrets.token_hex(24)
+(out / "join-password.txt").write_text(password + "\n", newline="\n")
+
+manifest = (out / "manifest.txt").read_text().strip()
+records = (root / "build/chargen-startup-01/players.txt").read_text().splitlines()
+
+for index, role in enumerate(("Alice", "Bob")):
+    credential = secrets.token_bytes(32)
+    (out / f"{role}.credential").write_bytes(credential)
+    fields = records[index + 1].split()
+    assert fields[5:11] == ["0", "1", "1", "1", "-", "0"]
+    fields[2] = "3"
+    fields[3] = manifest
+    fields[4] = hashlib.sha256(credential).hexdigest()
+    records[index + 1] = " ".join(fields)
+
+    user = out / f"{role}-user"
+    user.mkdir()
+    user_cfg = (root / "build/chargen-seyda-neen-config/openmw.cfg").read_text() + "\n" + (source / "client-content.cfg").read_text()
+    (user / "openmw.cfg").write_text(user_cfg, newline="\n")
+
+    settings_cfg = (
+        "[Video]\n"
+        "resolution x = 1000\n"
+        "resolution y = 700\n"
+        "window mode = 2\n"
+        "window border = true\n"
+        "minimize on focus loss = false\n"
+        "framerate limit = 60\n"
+    )
+    (user / "settings.cfg").write_text(settings_cfg, newline="\n")
+
+(out / "players.txt").write_text("\n".join(records) + "\n", newline="\n")
+
+common = (
+    "StopScript CharGen\n"
+    "set CharGenState to -1\n"
+    "EnableInventoryMenu\n"
+    "EnableMagicMenu\n"
+    "EnableMapMenu\n"
+    "EnableStatsMenu\n"
+    "EnablePlayerControls\n"
+)
+(out / "resume.txt").write_text(common, newline="\n")
+(out / "Alice-startup.txt").write_text(
+    common + "player->Position -10739.62 -72034.89 232.0 0\nEnableStatReviewMenu\nEnableNameMenu\n",
+    newline="\n",
+)
+(out / "Bob-startup.txt").write_text(
+    common + "player->Position -10739.62 -72034.89 232.0 0\nEnableStatReviewMenu\nEnableNameMenu\n",
+    newline="\n",
+)
+
+launcher_script = rf'''param([ValidateSet('All','Server','Alice','Bob','Clients')][string]$Target = 'All')
+$ErrorActionPreference = 'Stop'
+$testRoot = $PSScriptRoot
+$repoRoot = Split-Path (Split-Path $testRoot -Parent) -Parent
+$productRoot = Join-Path $repoRoot 'build/vnext-product'
+$depsRoot = Join-Path $repoRoot 'deps/installed/x64-windows/bin'
+$env:PATH = "$productRoot;$depsRoot;$env:PATH"
+$env:OSG_LIBRARY_PATH = "$depsRoot\osgPlugins-3.6.5"
+$logRoot = Join-Path $repoRoot ('build/logs/' + (Split-Path $testRoot -Leaf))
+New-Item -ItemType Directory -Force -Path $logRoot | Out-Null
+$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$launched = @()
+
+if ($Target -in @('All','Server')) {{
+    $existing = Get-NetUDPEndpoint -LocalPort {port} -ErrorAction SilentlyContinue
+    if ($existing) {{
+        throw 'UDP port {port} is already occupied. Stop the existing test server before restarting.'
+    }}
+    Write-Host "Starting tes3mp_server on port {port}..."
+    $serverBatch = Join-Path $testRoot "run-server.cmd"
+    @(
+        "@echo off",
+        "set `"PATH=$productRoot;$depsRoot;%PATH%`"",
+        "set `"OSG_LIBRARY_PATH=$depsRoot\osgPlugins-3.6.5`"",
+        "cd /d `"$productRoot`"",
+        "`"$productRoot\tes3mp_server.exe`" `"$testRoot\server.cfg`" > `"$logRoot\server-$stamp.stdout.log`" 2> `"$logRoot\server-$stamp.stderr.log`""
+    ) | Set-Content -Path $serverBatch -Encoding Ascii
+    $res = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{{
+        CommandLine = "cmd.exe /c `"$serverBatch`""
+        CurrentDirectory = $productRoot
+    }}
+    if ($res.ReturnValue -ne 0) {{
+        throw "Failed to start tes3mp_server (WMI return code $($res.ReturnValue))"
+    }}
+
+    $deadline = (Get-Date).AddSeconds(90)
+    $ready = $null
+    do {{
+        Start-Sleep -Milliseconds 500
+        $ready = Get-NetUDPEndpoint -LocalPort {port} -ErrorAction SilentlyContinue
+    }} while (-not $ready -and (Get-Date) -lt $deadline)
+    if (-not $ready) {{
+        throw ('Test server has not opened port {port} within 90 seconds. Inspect server logs in: ' + $logRoot)
+    }}
+    $serverProc = Get-CimInstance Win32_Process -Filter "Name = 'tes3mp_server.exe'" | Where-Object {{ $_.CommandLine -like "*$testRoot*" }}
+    $actualServerPid = if ($serverProc) {{ $serverProc.ProcessId }} else {{ $res.ProcessId }}
+    Write-Host "Server is ready on port {port} (Server PID $actualServerPid)."
+    $launched += @{{ role='Server'; pid=$actualServerPid }}
+}}
+
+if ($Target -ne 'Server') {{
+    $roles = if ($Target -in @('All','Clients')) {{ @('Alice','Bob') }} else {{ @($Target) }}
+    foreach ($role in $roles) {{
+        $existing = Get-CimInstance Win32_Process -Filter "Name = 'openmw.exe'" | Where-Object {{ $_.CommandLine -like ('*' + $testRoot + '/' + $role + '.credential*') -or $_.CommandLine -like ('*' + $testRoot + '\' + $role + '.credential*') }}
+        if ($existing) {{
+            throw "$role is already running. Close that client before reconnecting."
+        }}
+        $userRoot = Join-Path $testRoot ($role + '-user')
+        $playerNumber = if ($role -eq 'Alice') {{ '1' }} else {{ '2' }}
+        $registration = Get-Content (Join-Path $testRoot 'players.txt') | Where-Object {{ $_ -match ('^' + $playerNumber + ' ') }} | Select-Object -First 1
+        $roleStartup = Join-Path $testRoot "$role-startup.txt"
+        $startupFile = if (($registration -split ' ')[5] -eq '1') {{
+            Join-Path $testRoot 'resume.txt'
+        }} elseif (Test-Path $roleStartup) {{
+            $roleStartup
+        }} else {{
+            Join-Path $testRoot 'startup.txt'
+        }}
+        $clientArgs = @(
+            "--tes3mp-enable=1",
+            "--tes3mp-host=127.0.0.1",
+            "--tes3mp-port={port}",
+            "--tes3mp-timeout-ms=15000",
+            "--tes3mp-password-file=`"$testRoot\join-password.txt`"",
+            "--tes3mp-player-credential-file=`"$testRoot\$role.credential`"",
+            "--config=`"$userRoot`"",
+            "--replace=config",
+            "--user-data=`"$userRoot`"",
+            "--resources=`"$productRoot\resources`"",
+            "--start=`"Seyda Neen`"",
+            "--skip-menu=1",
+            "--new-game=0",
+            "--no-grab=1",
+            "--script-console=1",
+            "--script-run=`"$startupFile`""
+        ) -join ' '
+        $clientBatch = Join-Path $testRoot "run-$role.cmd"
+        @(
+            "@echo off",
+            "set `"PATH=$productRoot;$depsRoot;%PATH%`"",
+            "set `"OSG_LIBRARY_PATH=$depsRoot\osgPlugins-3.6.5`"",
+            "cd /d `"$productRoot`"",
+            "`"$productRoot\openmw.exe`" $clientArgs > `"$logRoot\$role-$stamp.stdout.log`" 2> `"$logRoot\$role-$stamp.stderr.log`""
+        ) | Set-Content -Path $clientBatch -Encoding Ascii
+        Write-Host "Launching client $role..."
+        $res = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{{
+            CommandLine = "cmd.exe /c `"$clientBatch`""
+            CurrentDirectory = $productRoot
+        }}
+        if ($res.ReturnValue -ne 0) {{
+            throw "Failed to start $role client (WMI return code $($res.ReturnValue))"
+        }}
+        Start-Sleep -Seconds 2
+        $clientProc = Get-CimInstance Win32_Process -Filter "Name = 'openmw.exe'" | Where-Object {{ $_.CommandLine -like "*$role.credential*" }}
+        $actualPid = if ($clientProc) {{ $clientProc.ProcessId }} else {{ $res.ProcessId }}
+        $launched += @{{ role=$role; pid=$actualPid }}
+    }}
+}}
+
+$launched | ConvertTo-Json | Set-Content (Join-Path $testRoot "processes-$stamp.json")
+$launched | ForEach-Object {{ Write-Output ($_.role + ' PID ' + $_.pid) }}
+Write-Output ('Session directory: ' + $testRoot)
+Write-Output ('Logs directory: ' + $logRoot)
+'''
+
+(out / "launch.ps1").write_text(launcher_script, newline="\n")
+(root / "build/manual-chargen-current.txt").write_text(str(out), newline="\n")
+print(f"Prepared fresh Seyda Neen playtest environment at: {out}")

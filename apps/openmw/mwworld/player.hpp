@@ -112,6 +112,10 @@ namespace MWWorld
             mActivationInterceptor = std::move(interceptor);
         }
         void clearActivationInterceptor() { mActivationInterceptor = nullptr; }
+        bool interceptActivation(const MWWorld::Ptr& toActivate, const MWWorld::Ptr& actor) const
+        {
+            return mActivationInterceptor && mActivationInterceptor(toActivate, actor);
+        }
         void setMeleeHitInterceptor(MeleeHitInterceptor interceptor) { mMeleeHitInterceptor = std::move(interceptor); }
         bool hasMeleeHitInterceptor() const { return bool(mMeleeHitInterceptor); }
         void setRangedReleaseInterceptor(RangedReleaseInterceptor interceptor)

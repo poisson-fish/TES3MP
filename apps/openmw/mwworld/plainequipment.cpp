@@ -203,7 +203,7 @@ namespace MWWorld
                 const auto record = inventoryItemRecord(content, ref.mRefID);
                 const auto* base = &record;
                 validateEquipmentItemSlots(record, ref.mRefNum, ref.mCount, input.mSlots, input.mNpcStats.has_value());
-                if (!base->mScript.empty() && !input.mNpcStats && !scriptedRangedItem(record))
+                if (!base->mScript.empty() && !input.mNpcStats && !scriptedRangedItem(record) && !passiveScriptedItem(record))
                     throw std::invalid_argument("Inventory script services or equipment type unsupported");
                 const auto effect = input.mNpcStats && !base->mWhenUsed && ref.mRefNum == input.mSlots[InventoryStore::Slot_Shirt]
                     ? MWMechanics::constantFortifyLuckMagnitude(content, base->mEnchant) : 0.f;
@@ -213,8 +213,10 @@ namespace MWWorld
                     recordId(id);
                 textValue(ref.mGlobalVariable);
                 textValue(ref.mDestCell);
+                const bool validCharge = ref.mChargeInt >= -1
+                    || (record.mType == ESM::Light::sRecordId && std::isfinite(ref.mChargeFloat) && ref.mChargeFloat >= -1.f);
                 if (ref.mCount == std::numeric_limits<int>::min() || !std::isfinite(ref.mScale) || ref.mScale <= 0
-                    || ref.mChargeInt < -1 || !std::isfinite(ref.mChargeIntRemainder)
+                    || !validCharge || !std::isfinite(ref.mChargeIntRemainder)
                     || !std::isfinite(ref.mEnchantmentCharge) || ref.mEnchantmentCharge < -1)
                     throw std::invalid_argument("Invalid equipment CellRef numeric value");
                 total += std::abs(static_cast<int64_t>(ref.mCount));
@@ -228,7 +230,7 @@ namespace MWWorld
                     throw std::invalid_argument("Oversized equipment animation state");
                 for (const auto& animation : object.mAnimationState.mScriptedAnims)
                     textValue(animation.mGroup, true);
-                if (!base->mScript.empty() && !scriptedRangedItem(record)
+                if (!base->mScript.empty() && !scriptedRangedItem(record) && !passiveScriptedItem(record)
                     && (std::abs(static_cast<int64_t>(ref.mCount)) > 1 || base->mEnchant.empty()))
                     throw std::invalid_argument("Scripted equipment requires single constant shirts");
                 const auto& declarations = equipmentDeclarations(content, base->mScript, scripts);
@@ -594,7 +596,8 @@ namespace MWWorld
                 || !sameReference(base.getPtr(context.mWorldModel), resolution.mOwner)
                 || (inventory && !sameReference(resolution.mOwner, context.mActor))
                 || (container && !placedActor && (resolution.mOwner.getType() != ESM::Container::sRecordId
-                    || context.mNpcStats || !resolution.mOwner.getClass().getScript(resolution.mOwner).empty()
+                    || context.mNpcStats || (!resolution.mOwner.getClass().getScript(resolution.mOwner).empty()
+                        && !passiveScriptedContainer(resolution.mOwner.getClass().getScript(resolution.mOwner)))
                     || context.mStore.get<ESM::Container>().search(resolution.mOwner.getCellRef().getRefId())
                         != resolution.mOwner.get<ESM::Container>()->mBase
                     || resolution.mOwner.getRefData().getCustomData())))
@@ -628,7 +631,7 @@ namespace MWWorld
             registered(item, context.mWorldModel);
             const auto record = inventoryItemRecord(context.mStore, node.mRef.getRefId());
             if (record.mBase != node.mBase
-                || (!context.mNpcStats && !record.mScript.empty() && !scriptedRangedItem(record))
+                || (!context.mNpcStats && !record.mScript.empty() && !scriptedRangedItem(record) && !passiveScriptedItem(record))
                 || node.mData.getLuaScripts() || node.mData.getCustomData()
                 || node.mData.isDeletedByContentFile() || node.mRef.getCount(false) == std::numeric_limits<int>::min()
                 || context.mLocalScripts.prepareRemove(&node.mRef).hasRegistration())
@@ -643,7 +646,7 @@ namespace MWWorld
             {
                 equipmentDeclarations(context.mStore, script, context.mScriptLocals.get());
                 context.mScriptLocals->validate(node.mData.getLocals(), context.mStore, script);
-                if (!scriptedRangedItem(record)
+                if (!scriptedRangedItem(record) && !passiveScriptedItem(record)
                     && (std::abs(static_cast<int64_t>(node.mRef.getCount(false))) > 1 || record.mEnchant.empty()))
                     throw std::invalid_argument("Scripted equipment requires single constant shirts");
             }
@@ -766,15 +769,19 @@ namespace MWWorld
             auto item = mCandidate.begin();
             while (item != mCandidate.end() && item->getCellRef().getRefNum() != identity)
                 ++item;
-            if (slot < 0 || slot >= InventoryStore::Slots || item == mCandidate.end()
-                || (!equip && mSlots[slot] != identity))
+            if (slot < 0 || slot >= InventoryStore::Slots || item == mCandidate.end())
                 throw std::invalid_argument("Equipment item is stale, dormant or slot is invalid");
             const auto record = inventoryItemRecord(mContext.mStore, item->getCellRef().getRefId());
-            if (!record.mSlots.contains(slot)
+            const bool consumeQuestItem
+                = !equip && slot == InventoryStore::Slot_Helmet && nonDepletingContainerQuestItem(record);
+            if (!equip && !consumeQuestItem && mSlots[slot] != identity)
+                throw std::invalid_argument("Equipment item is stale, dormant or slot is invalid");
+            if ((!consumeQuestItem && !record.mSlots.contains(slot))
                 || (!record.mStrikeOnly && !record.mWhenUsed && !record.mProjectileCastOnce && !(record.mConstant && mContext.mExternalEquipmentEffects) && !record.mEnchant.empty()
                     && slot != InventoryStore::Slot_Shirt)
                 || (!record.mScript.empty()
                     && !((slot == InventoryStore::Slot_Shirt && mContext.mNpcStats)
+                        || passiveScriptedItem(record)
                         || (scriptedRangedItem(record)
                             && (slot == InventoryStore::Slot_CarriedRight
                                 || slot == InventoryStore::Slot_Ammunition)))))
@@ -844,6 +851,26 @@ namespace MWWorld
                     MWScript::finishItemUse(*item, true, scriptContext);
                     mCandidate.equip(slot, item, context);
                 }
+            }
+            else if (consumeQuestItem)
+            {
+                for (int equippedSlot = 0; equippedSlot < InventoryStore::Slots; ++equippedSlot)
+                    if (mSlots[equippedSlot] == identity)
+                        mCandidate.unequipSlot(equippedSlot, context);
+                const auto removal = ContainerStore::prepareRemoveCount(item->getCellRef(), 1);
+                item->getCellRef() = item->getCellRef().copyWithCount(removal.mRemainingCount);
+                mCandidate.flagAsModified();
+                effect(Kind::InventoryUpdated);
+                if (mContainerListener)
+                    effect(Kind::ItemRemoved, *item, removal.mRemoved);
+                effect(Kind::InventoryUpdated);
+                if (removal.mFullRemoval)
+                {
+                    if (mCandidate.mSelectedEnchantItem == item)
+                        mCandidate.mSelectedEnchantItem = mCandidate.end();
+                    effect(Kind::DeleteStackScript, *item);
+                }
+                effect(Kind::RegisterSplit);
             }
             else
                 mCandidate.unequipSlot(slot, context);
@@ -931,8 +958,20 @@ namespace MWWorld
                         return State::position(static_cast<const InventoryStore&>(source), slot) == expectedIdentity;
                     }))
             || (!item.getClass().getScript(item).empty()
-                && !scriptedRangedItem(inventoryItemRecord(contexts[0].mStore, item.getCellRef().getRefId()))))
+                && !scriptedRangedItem(inventoryItemRecord(contexts[0].mStore, item.getCellRef().getRefId()))
+                && !passiveScriptedItem(inventoryItemRecord(contexts[0].mStore, item.getCellRef().getRefId()))))
             throw std::invalid_argument("Transfer requires a current supported item and distinct owners");
+        const auto destinationHasItem = [&](const ESM::RefId& id) {
+            bool found = false;
+            destination.forEachStored(
+                [&](const auto& node, auto) { found = found || (node.mRef.getRefId() == id && node.mRef.getCount(false) != 0); });
+            return found;
+        };
+        if (!takeAll
+            && nonDepletingContainerQuestItem(inventoryItemRecord(contexts[0].mStore, item.getCellRef().getRefId()))
+            && (inventories[0].mOwner.getType() != ESM::Container::sRecordId || count != 1
+                || destinationHasItem(item.getCellRef().getRefId())))
+            throw std::invalid_argument("Quest container item requires a single-copy take to an unowning destination");
         const auto generated = world.getLastGeneratedRefNum();
         if (expectedRevision >= std::numeric_limits<size_t>::max() - 1
             || generated.mContentFile != -1 || generated.mIndex == std::numeric_limits<uint32_t>::max())
@@ -944,8 +983,14 @@ namespace MWWorld
             for (auto it = source.begin(); it != source.end(); ++it)
             {
                 if ((contexts[0].mPreserveIdentity && contexts[0].mPreserveIdentity(it->getCellRef().getRefNum()))
+                    || (nonDepletingContainerQuestItem(
+                            inventoryItemRecord(contexts[0].mStore, it->getCellRef().getRefId()))
+                        && (inventories[0].mOwner.getType() != ESM::Container::sRecordId
+                            || destinationHasItem(it->getCellRef().getRefId())))
                     || (!it->getClass().getScript(*it).empty()
                         && !scriptedRangedItem(inventoryItemRecord(contexts[0].mStore,
+                            it->getCellRef().getRefId()))
+                        && !passiveScriptedItem(inventoryItemRecord(contexts[0].mStore,
                             it->getCellRef().getRefId())))
                     || (!allowEquippedSource && dynamic_cast<const InventoryStore*>(&source)
                         && std::any_of(static_cast<const InventoryStore&>(source).mSlots.begin(),
@@ -991,7 +1036,12 @@ namespace MWWorld
             if (newIdentity && from.mRegistry.mEntries.contains(destinationId))
                 throw std::invalid_argument("Transfer generated identity collision");
             normalizeContainerAddReference(added->getCellRef());
-            const auto removal = ContainerStore::prepareRemoveCount(origin->getCellRef(), quantity);
+            const bool keepSourceCopy = inventories[0].mOwner.getType() == ESM::Container::sRecordId
+                && nonDepletingContainerQuestItem(
+                    inventoryItemRecord(contexts[0].mStore, origin->getCellRef().getRefId()));
+            const auto removal = keepSourceCopy
+                ? ContainerStore::ItemRemoval{ 0, 1, false }
+                : ContainerStore::prepareRemoveCount(origin->getCellRef(), quantity);
             origin->getCellRef() = origin->getCellRef().copyWithCount(removal.mRemainingCount);
             if (auto* inventory = dynamic_cast<InventoryStore*>(&from.candidate()); inventory && allowEquippedSource)
             {
@@ -1025,7 +1075,9 @@ namespace MWWorld
         for (auto origin = from.candidate().begin(); origin != from.candidate().end(); ++origin)
         {
             if (!takeAll && origin->getCellRef().getRefNum() != expectedIdentity) continue;
-            const int quantity = takeAll ? origin->getCellRef().getCount() : count;
+            const bool questItem = nonDepletingContainerQuestItem(
+                inventoryItemRecord(contexts[0].mStore, origin->getCellRef().getRefId()));
+            const int quantity = questItem ? 1 : (takeAll ? origin->getCellRef().getCount() : count);
             transfer(origin, quantity);
             if (!takeAll) break;
         }

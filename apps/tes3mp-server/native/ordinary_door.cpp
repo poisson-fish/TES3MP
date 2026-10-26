@@ -1,4 +1,5 @@
 #include <apps/openmw/mwmechanics/objectmagic.hpp>
+#include <apps/openmw/mwworld/inventoryitem.hpp>
 #include "ordinary_door.hpp"
 
 #include <apps/openmw/mwworld/doormotion.hpp>
@@ -37,7 +38,7 @@ namespace TES3MP::Native
         require(base.mId == placement.mRefID && !base.mId.empty()
                 && placement.mRefNum.isSet() && placement.mRefNum.hasContentFile(),
             "Native door requires a bound content placement");
-        require(base.mScript.empty() && !placement.mTeleport && !placement.mIsLocked
+        require((base.mScript.empty() || MWWorld::passiveScriptedDoor(base.mScript)) && !placement.mTeleport && !placement.mIsLocked
                 && placement.mLockLevel == 0 && placement.mKey.empty() && placement.mTrap.empty(),
             "Native door script, teleport, lock/key or trap services unavailable");
         require(placement.mCount == 1 && std::isfinite(placement.mScale)

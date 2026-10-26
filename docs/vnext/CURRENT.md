@@ -78,4 +78,6 @@ Native: `build/logs/m5-{activity-host,departure-host,activity-state}-final.log`,
 Rendered: `build/m5-quest-banks-{desktop,restart}-02/result.json`,
 `build/logs/m5-quest-banks-{fixture,desktop,restart}-02.log`.
 
-**Next:** M5 closeout complete; proceed to M5 operator sign-off and M6 ([PLAN.md](PLAN.md)).
+**Town gap:** NPCs render; authored AI unscheduled; scoped AiWander stops/completes (`build/npc-seyda-repro-03/result.json`).
+
+**Next:** complete town bootstrap/scripts/AI before M5 sign-off/M6 ([PLAN.md](PLAN.md)).

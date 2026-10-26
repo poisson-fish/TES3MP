@@ -3,6 +3,7 @@
 
 #include <apps/openmw/mwclass/classes.hpp>
 #include <apps/openmw/mwworld/cellstore.hpp>
+#include <apps/openmw/mwworld/inventoryitem.hpp>
 #include <apps/openmw/mwworld/placedrefid.hpp>
 #include <apps/openmw/mwworld/worldmodel.hpp>
 #include <apps/openmw/mwworld/intervention.hpp>
@@ -123,7 +124,8 @@ namespace TES3MP::Native
             ESM::DoorState state; ptr.getCellRef().writeState(state);
             // Unsupported activators remain visible but never gain authority.
             if (state.mRef.mIsLocked || state.mRef.mLockLevel != 0 || !state.mRef.mKey.empty() || !state.mRef.mTrap.empty()
-                || !ptr.get<ESM::Door>()->mBase->mScript.empty()) return true;
+                || (!ptr.get<ESM::Door>()->mBase->mScript.empty()
+                    && !MWWorld::passiveScriptedDoor(ptr.get<ESM::Door>()->mBase->mScript))) return true;
             OrdinaryDoor checked(*ptr.get<ESM::Door>()->mBase, state.mRef);
             const auto ref = state.mRef.mRefNum;
             const auto id = MWWorld::placedRefId(ref, mOptions.mContent);
@@ -156,7 +158,8 @@ namespace TES3MP::Native
             if (!ptr.getRefData().isEnabled() || ptr.getRefData().isDeletedByContentFile()) return true;
             const auto& ref = ptr.getCellRef();
             if (!ref.getTeleport() || ref.isLocked() || !ref.getTrap().empty()
-                || !ptr.get<ESM::Door>()->mBase->mScript.empty()) return true;
+                || (!ptr.get<ESM::Door>()->mBase->mScript.empty()
+                    && !MWWorld::passiveScriptedDoor(ptr.get<ESM::Door>()->mBase->mScript))) return true;
             ESM::DoorState state;
             ref.writeState(state);
             const auto& dest = state.mRef.mDoorDest;

@@ -43,6 +43,7 @@
 #include "../mwworld/class.hpp"
 #include "../mwworld/containerstore.hpp"
 #include "../mwworld/doormotion.hpp"
+#include "../mwworld/inventoryitem.hpp"
 #include "../mwworld/esmstore.hpp"
 #include "../mwworld/inventoryrecordid.hpp"
 #include "../mwworld/inventorystore.hpp"
@@ -760,6 +761,9 @@ namespace TES3MP::OpenMWAdapter
             if (presentation && presentation->activateReplicatedNpc(toActivate, player))
                 return true;
             auto capture = presentation ? presentation->inventoryPickup(toActivate) : std::nullopt;
+            if (!capture && presentation && !player.isEmpty()
+                && toActivate.getContainerStore() == &player.getClass().getContainerStore(player))
+                capture = presentation->inventoryConsumeQuestItem(toActivate);
             if (!capture)
                 return MWWorld::ContainerStore::isStorableType(toActivate.getType());
             if (!mImpl->pendingInventoryTransaction)
@@ -1979,7 +1983,12 @@ namespace TES3MP::OpenMWAdapter
                 return true;
             }
             if (target.getType() != ESM::NPC::sRecordId) return true;
-            auto action = target.getClass().activate(target, player);
+            const auto* coordinator = MWBase::Environment::get().getMultiplayerCoordinator();
+            const MWWorld::Ptr speaker
+                = (!coordinator || !coordinator->ownsPersonalDialogue()) && !remote->second.source.isEmpty()
+                ? remote->second.source
+                : target;
+            auto action = speaker.getClass().activate(speaker, player);
             if (dynamic_cast<MWWorld::ActionTalk*>(action.get())) action->execute(player);
             return true;
         }
@@ -3249,10 +3258,17 @@ namespace TES3MP::OpenMWAdapter
             ptr.getCellRef().setCount(static_cast<int>(stack.count));
             if (isNative)
             {
-                if (!ptr.getClass().getScript(ptr).empty()) return std::nullopt;
+                const auto record = MWWorld::inventoryItemRecord(
+                    *MWBase::Environment::get().getESMStore(), ptr.getCellRef().getRefId());
+                if (!ptr.getClass().getScript(ptr).empty()
+                    && !MWWorld::scriptedRangedItem(record) && !MWWorld::passiveScriptedItem(record))
+                    return std::nullopt;
                 const auto charge = std::bit_cast<float>(stack.enchantmentCharge);
                 const auto condition = std::bit_cast<int32_t>(stack.condition);
-                if (!std::isfinite(charge) || charge < -1 || condition < -1) return std::nullopt;
+                if (!std::isfinite(charge) || charge < -1
+                    || (condition < -1 && !(record.mType == ESM::Light::sRecordId
+                        && std::isfinite(std::bit_cast<float>(condition)) && std::bit_cast<float>(condition) >= -1.f)))
+                    return std::nullopt;
                 ptr.getCellRef().setCharge(condition);
                 ptr.getCellRef().setEnchantmentCharge(charge);
             }
@@ -3612,6 +3628,14 @@ namespace TES3MP::OpenMWAdapter
                         return true;
                     });
                     for (const auto& ptr : originals) world->deleteObject(ptr);
+                    std::vector<MWWorld::Ptr> chargenDisabled;
+                    cell->forEach([&](const MWWorld::Ptr& ptr) {
+                        if (ptr.getRefData().isEnabled()
+                            && ptr.getClass().getScript(ptr) == ESM::RefId::stringRefId("CharGenDisable"))
+                            chargenDisabled.push_back(ptr);
+                        return true;
+                    });
+                    for (const auto& ptr : chargenDisabled) world->disable(ptr);
                     for (const auto& member : area->items)
                     {
                         ESM::Position position{};
@@ -3712,8 +3736,16 @@ namespace TES3MP::OpenMWAdapter
             // proxies. Ask the model for its owner instead of requiring its leaf type.
             const bool sourcePlayer = source.usesContainer(player) && !stack->container && !stack->ground;
             const bool targetPlayer = target.usesContainer(player);
+            const bool questContainerItem = MWWorld::nonDepletingContainerQuestItem(
+                MWWorld::inventoryItemRecord(*MWBase::Environment::get().getESMStore(), item.getCellRef().getRefId()));
             if (stack->container && targetPlayer)
             {
+                if (questContainerItem)
+                {
+                    if (player.getClass().getContainerStore(player).count(item.getCellRef().getRefId()) > 0)
+                        return std::nullopt;
+                    result.count = 1;
+                }
                 result.kind = InventoryTransactionKind::TakeFromContainer;
                 result.containerId = stack->container;
                 result.expectedContainerRevision = stack->containerRevision;
@@ -3732,6 +3764,8 @@ namespace TES3MP::OpenMWAdapter
                     targetOwner = inventoryModel->actor();
                 if (!targetOwner.isEmpty())
                 {
+                    if (questContainerItem)
+                        return std::nullopt;
                     const auto id = containerId(targetOwner);
                     const auto revision = id ? observedContainerRevisions.find(*id) : observedContainerRevisions.end();
                     if (!id || revision == observedContainerRevisions.end())
@@ -3814,6 +3848,24 @@ namespace TES3MP::OpenMWAdapter
                 .expectedInventoryRevision = *observedPlayerInventoryRevision,
                 .interactionOrigin = playerOrigin(),
                 .expectedWorldItemRevision = stack->worldItemRevision };
+        }
+
+        std::optional<InventoryTransactionCapture> inventoryConsumeQuestItem(const MWWorld::Ptr& item) const
+        {
+            if (!observedPlayerInventoryRevision)
+                return std::nullopt;
+            const auto* stack = observedStack(item);
+            if (!stack || stack->container || stack->ground
+                || !MWWorld::nonDepletingContainerQuestItem(MWWorld::inventoryItemRecord(
+                    *MWBase::Environment::get().getESMStore(), item.getCellRef().getRefId())))
+                return std::nullopt;
+            return InventoryTransactionCapture{ .kind = InventoryTransactionKind::UnequipItem,
+                .prototypeId = stack->stack.prototypeId,
+                .stackId = stack->stack.stackId,
+                .count = 1,
+                .expectedInventoryRevision = *observedPlayerInventoryRevision,
+                .interactionOrigin = playerOrigin(),
+                .slot = EquipmentSlot::Helmet };
         }
 
         ProviderResult applyInteractiveObjects(
@@ -4277,8 +4329,9 @@ namespace TES3MP::OpenMWAdapter
     {
         if (!mImpl || !mImpl->combatSnapshot)
             return {};
-        const auto found = std::ranges::find_if(
-            mImpl->nativeRemotes, [&](const auto& v) { return v.second.actor && v.second.actor->ptr() == actor; });
+        const auto found = std::ranges::find_if(mImpl->nativeRemotes, [&](const auto& v) {
+            return v.second.actor && (v.second.actor->ptr() == actor || v.second.source == actor);
+        });
         if (found == mImpl->nativeRemotes.end())
             return {};
         for (const auto& body : mImpl->combatSnapshot->presentation())
@@ -4430,6 +4483,19 @@ namespace TES3MP::OpenMWAdapter
         try
         {
             return mImpl->inventoryPickup(item);
+        }
+        catch (...)
+        {
+            return std::nullopt;
+        }
+    }
+
+    std::optional<InventoryTransactionCapture> DesktopPresentation::inventoryConsumeQuestItem(
+        const MWWorld::Ptr& item) const noexcept
+    {
+        try
+        {
+            return mImpl->inventoryConsumeQuestItem(item);
         }
         catch (...)
         {

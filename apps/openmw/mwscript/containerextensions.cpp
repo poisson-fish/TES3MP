@@ -26,8 +26,10 @@
 #include "../mwworld/class.hpp"
 #include "../mwworld/containerstore.hpp"
 #include "../mwworld/esmstore.hpp"
+#include "../mwworld/inventoryitem.hpp"
 #include "../mwworld/inventorystore.hpp"
 #include "../mwworld/manualref.hpp"
+#include "../mwworld/player.hpp"
 
 #include "../mwmechanics/actorutil.hpp"
 #include "../mwmechanics/levelledlist.hpp"
@@ -302,14 +304,20 @@ namespace MWScript
                 MWWorld::ContainerStore& store = ptr.getClass().getContainerStore(ptr);
 
                 std::string_view itemName;
-                for (MWWorld::ConstContainerStoreIterator iter(store.cbegin()); iter != store.cend(); ++iter)
+                MWWorld::Ptr itemPtr;
+                for (MWWorld::ContainerStoreIterator iter(store.begin()); iter != store.end(); ++iter)
                 {
-                    if (iter->getCellRef().getRefId() == item)
+                    if (iter->getCellRef().getRefId() == item && iter->getCellRef().getCount() > 0)
                     {
                         itemName = iter->getClass().getName(*iter);
+                        itemPtr = *iter;
                         break;
                     }
                 }
+                if (ptr == MWMechanics::getPlayer() && count > 0 && !itemPtr.isEmpty()
+                    && MWWorld::nonDepletingContainerQuestItem(
+                        MWWorld::inventoryItemRecord(*MWBase::Environment::get().getESMStore(), item)))
+                    MWBase::Environment::get().getWorld()->getPlayer().interceptActivation(itemPtr, ptr);
 
                 int numRemoved = store.remove(item, count);
 

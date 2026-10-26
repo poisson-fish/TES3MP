@@ -672,7 +672,7 @@ void MWWorld::InventoryStore::applyAuthoritativeAppearance(std::span<const std::
         const auto item = items.emplace_back(content, record).getPtr();
         const auto allowed = item.getClass().getEquipmentSlots(item);
         if (std::ranges::find(allowed.first, slot) == allowed.first.end()
-            || !item.getClass().getScript(item).empty()
+            || (!item.getClass().getScript(item).empty() && !passiveScriptedItem(item))
             || (!item.getClass().getEnchantment(item).empty()
                 && !inventoryItemRecord(content, record).mWhenUsed
                 && !inventoryItemRecord(content, record).mConstant))
@@ -702,7 +702,7 @@ void MWWorld::InventoryStore::applyAuthoritativeEquipment(
     for (const auto& [slot, item] : equipment)
     {
         if (slot < 0 || slot >= Slots || !item.hasLiveReference() || item.getContainerStore() != this
-            || slots[slot] != end() || !item.getClass().getScript(item).empty()
+            || slots[slot] != end() || (!item.getClass().getScript(item).empty() && !passiveScriptedItem(item))
             || (!item.getClass().getEnchantment(item).empty()
                 && (!content || (!inventoryItemRecord(*content, item.getCellRef().getRefId()).mWhenUsed
                     && !inventoryItemRecord(*content, item.getCellRef().getRefId()).mConstant))))

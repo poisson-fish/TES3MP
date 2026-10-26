@@ -312,6 +312,10 @@ namespace MWDialogue
         {
             try
             {
+                if (!actor.isEmpty())
+                    if (const ESM::RefId scriptId = actor.getClass().getScript(actor); !scriptId.empty())
+                        if (const ESM::Script* scriptRecord = MWBase::Environment::get().getESMStore()->get<ESM::Script>().search(scriptId))
+                            actor.getRefData().setLocals(*scriptRecord);
                 MWScript::InterpreterContext interpreterContext(&actor.getRefData().getLocals(), actor);
                 Interpreter::Interpreter interpreter;
                 MWScript::installOpcodes(interpreter);

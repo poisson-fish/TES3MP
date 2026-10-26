@@ -28,6 +28,7 @@
 
 #include "class.hpp"
 #include "esmstore.hpp"
+#include "inventoryitem.hpp"
 #include "localscripts.hpp"
 #include "manualref.hpp"
 #include "player.hpp"
@@ -2364,7 +2365,7 @@ void MWWorld::ContainerStore::addInitialItem(
             throw std::invalid_argument("Initial inventory expansion budget exceeded");
         const auto& content = context ? context->mStore : *MWBase::Environment::get().getESMStore();
         ManualRef ref(content, id, count);
-        if (context && (!ref.getPtr().getClass().getScript(ref.getPtr()).empty()
+        if (context && ((!ref.getPtr().getClass().getScript(ref.getPtr()).empty() && !passiveScriptedItem(ref.getPtr()))
             || (ref.getPtr().getType() != ESM::ItemLevList::sRecordId && !isStorableType(ref.getPtr().getType()))))
             throw std::invalid_argument("Initial inventory script or item type needs unavailable server services");
         if (ref.getPtr().getClass().getScript(ref.getPtr()).empty())
@@ -2432,7 +2433,7 @@ MWWorld::ContainerStoreIterator MWWorld::ContainerStore::addAuthoritative(
     const ConstPtr& ptr, int count, WorldModel& world)
 {
     if (!mResolved || count <= 0 || ptr.getCellRef().getRefNum().isSet()
-        || !ptr.getClass().getScript(ptr).empty() || ptr.getRefData().getCustomData() || ptr.getRefData().getLuaScripts())
+        || (!ptr.getClass().getScript(ptr).empty() && !passiveScriptedItem(ptr)) || ptr.getRefData().getCustomData() || ptr.getRefData().getLuaScripts())
         throw std::invalid_argument("Remote inventory requires resolved storage and ordinary positive stacks");
     auto item = end();
     forEachStored([&](auto& node, auto it) {

@@ -9655,6 +9655,27 @@ namespace TES3MP::Native::Testing
                 std::vector(completed[0].startingInventory().begin(), completed[0].startingInventory().end()), completed[0].revision());
             require(unavailable && !native.prepareCharacterCompletion(authority, id<PlayerId>(1), *unavailable, id<ServerTick>(2))
                 && image(service) == fresh, "Missing selected appearance mesh completed or mutated a character");
+            if (const auto* beastRace = catalog->find(id<RaceRecordId>(*characterRecordId("argonian")));
+                beastRace && !beastRace->appearances.empty()
+                && source.store().get<ESM::Clothing>().search(ESM::RefId::stringRefId("common_shoes_01")))
+            {
+                const std::vector<StartingItem> beastStarters{starting,
+                    {id<ItemPrototypeId>(MWWorld::inventoryRecordId(ESM::RefId::stringRefId("common_shoes_01"))), 1,
+                        uint8_t(MWWorld::InventoryStore::Slot_Boots)}};
+                auto beastProfile = CharacterProfile::restore(completed[0].lifecycle(), completed[0].phase(),
+                    completed[0].name(), beastRace->appearances.front(), completed[0].characterClass(),
+                    completed[0].birthsign(), completed[0].derived(), beastStarters, completed[0].revision());
+                auto beastPrepared = beastProfile
+                    ? native.prepareCharacterCompletion(authority, id<PlayerId>(1), *beastProfile, id<ServerTick>(2))
+                    : nullptr;
+                auto beastPreview = beastPrepared
+                    ? service.projectInventory(authority, id<SessionId>(1), id<ServerTick>(2), id<CanonicalRevision>(2), beastPrepared.get())
+                    : std::nullopt;
+                require(beastPreview && beastPreview->playerInventory.front().stacks.size() == 2
+                    && beastPreview->playerInventory.front().equipment.size() == 1
+                    && beastPreview->playerInventory.front().equipment.front().slot == EquipmentSlot::Shirt,
+                    "Beast race starting footwear rejected completion or equipped restricted slot");
+            }
             auto abandoned = native.prepareCharacterCompletion(authority, id<PlayerId>(1), completed[0], id<ServerTick>(2));
             require(bool(abandoned), "Concrete native completion did not prepare");
             auto preview = service.projectInventory(authority, id<SessionId>(1), id<ServerTick>(2), id<CanonicalRevision>(2), abandoned.get());

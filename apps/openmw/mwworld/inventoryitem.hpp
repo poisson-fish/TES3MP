@@ -65,6 +65,59 @@ namespace MWWorld
         const auto type = static_cast<const ESM::Weapon*>(record.mBase)->mData.mType;
         return type >= ESM::Weapon::MarksmanBow && type <= ESM::Weapon::Bolt;
     }
+    inline bool passiveScriptedItem(const InventoryItemRecord& record)
+    {
+        return (record.mType == ESM::Clothing::sRecordId
+                && record.mScript == ESM::RefId::stringRefId("CharGen_ring_keley"))
+            || (record.mType == ESM::Book::sRecordId
+                && record.mScript == ESM::RefId::stringRefId("CharGenStatsSheet"))
+            || (record.mType == ESM::Weapon::sRecordId
+                && record.mScript == ESM::RefId::stringRefId("CharGenDagger"))
+            || (record.mType == ESM::Armor::sRecordId
+                && record.mScript == ESM::RefId::stringRefId("LegionUniform"));
+    }
+    inline bool passiveScriptedItem(const ConstPtr& ptr)
+    {
+        return (ptr.getType() == ESM::Clothing::sRecordId
+                && ptr.get<ESM::Clothing>()->mBase->mScript == ESM::RefId::stringRefId("CharGen_ring_keley"))
+            || (ptr.getType() == ESM::Book::sRecordId
+                && ptr.get<ESM::Book>()->mBase->mScript == ESM::RefId::stringRefId("CharGenStatsSheet"))
+            || (ptr.getType() == ESM::Weapon::sRecordId
+                && ptr.get<ESM::Weapon>()->mBase->mScript == ESM::RefId::stringRefId("CharGenDagger"))
+            || (ptr.getType() == ESM::Armor::sRecordId
+                && ptr.get<ESM::Armor>()->mBase->mScript == ESM::RefId::stringRefId("LegionUniform"));
+    }
+    inline bool nonDepletingContainerQuestItem(const InventoryItemRecord& record)
+    {
+        return record.mType == ESM::Clothing::sRecordId
+            && record.mScript == ESM::RefId::stringRefId("CharGen_ring_keley");
+    }
+    inline bool passiveScriptedContainer(ESM::RefId script)
+    {
+        return script == ESM::RefId::stringRefId("CharGenFatigueBarrel")
+            || script == ESM::RefId::stringRefId("treestumpScript");
+    }
+    inline bool passiveScriptedDoor(ESM::RefId script)
+    {
+        return script == ESM::RefId::stringRefId("CharGenDoorEnterCaptain")
+            || script == ESM::RefId::stringRefId("CharGenDoorExitCaptain")
+            || script == ESM::RefId::stringRefId("CharGenJournalMessage")
+            || script == ESM::RefId::stringRefId("CharGenDoorExit")
+            || script == ESM::RefId::stringRefId("CharGenCustomsDoor");
+    }
+    inline bool passiveScriptedNpc(ESM::RefId script)
+    {
+        return script == ESM::RefId::stringRefId("CharGenDialogueMessage")
+            || script == ESM::RefId::stringRefId("CharGenClassNPC")
+            || script == ESM::RefId::stringRefId("CharGenDoorGuardTalker")
+            || script == ESM::RefId::stringRefId("CharGenDockGuard")
+            || script == ESM::RefId::stringRefId("CharGenBoatGuard")
+            || script == ESM::RefId::stringRefId("CharGenRaceNPC")
+            || script == ESM::RefId::stringRefId("CharGenBoatNPC")
+            || script == ESM::RefId::stringRefId("CharGenWalkNPC")
+            || script == ESM::RefId::stringRefId("LocalState")
+            || script == ESM::RefId::stringRefId("voduniusScript");
+    }
 
     inline void validateEquipmentItemSlots(const InventoryItemRecord& record, ESM::RefNum identity, int64_t count,
         const std::array<ESM::RefNum, InventoryStore::Slots>& slots, bool npcStats)
@@ -78,6 +131,7 @@ namespace MWWorld
                         && slot != InventoryStore::Slot_Shirt)
                     || (!record.mScript.empty()
                         && !((slot == InventoryStore::Slot_Shirt && npcStats)
+                            || passiveScriptedItem(record)
                             || (scriptedRangedItem(record)
                                 && (slot == InventoryStore::Slot_CarriedRight
                                     || slot == InventoryStore::Slot_Ammunition)))))

@@ -8,6 +8,7 @@
 #include <apps/openmw/mwworld/manualref.hpp>
 #include <apps/openmw/mwworld/worldmodel.hpp>
 #include <apps/openmw/mwworld/inventoryrecordid.hpp>
+#include <apps/openmw/mwworld/inventoryitem.hpp>
 #include <apps/openmw/mwrender/scenequery.hpp>
 #include <apps/openmw/mwrender/objects.hpp>
 #include <apps/openmw/mwrender/vismask.hpp>
@@ -22,7 +23,10 @@
 #include <components/sceneutil/positionattitudetransform.hpp>
 #include <components/vfs/manager.hpp>
 #include <components/vfs/registerarchives.hpp>
+#include <algorithm>
 #include <cmath>
+#include <filesystem>
+#include <map>
 #include <set>
 #include <sstream>
 #include <osg/Geometry>
@@ -93,10 +97,51 @@ namespace TES3MP::Native
     }
     struct PlacementScene::Impl
     {
+        struct SharedPlacementAssets
+        {
+            bool mPersistentCache = false;
+            VFS::Manager mVfs;
+            Resource::ResourceSystem mResources;
+            std::set<std::string> mInventoryMeshes;
+            std::map<std::string, std::optional<std::array<uint64_t, 2>>> mMeshHashes;
+            explicit SharedPlacementAssets(Loadout& loadout)
+                : mPersistentCache(!loadout.options().mArchives.empty())
+                , mResources(&mVfs, 0, &loadout.encoder())
+            {
+                MWClass::registerClasses();
+                VFS::registerArchives(&mVfs, Files::Collections(loadout.options().mDataPaths),
+                    loadout.options().mArchives, true, &loadout.encoder());
+                mResources.getSceneManager()->setShaderGenerationEnabled(false);
+                mResources.getSceneManager()->setParticleSystemMask(MWRender::Mask_ParticleSystem);
+                NifOsg::Loader::setHiddenNodeMask(MWRender::Mask_UpdateVisitor);
+                NifOsg::Loader::setIntersectionDisabledNodeMask(MWRender::Mask_Effect);
+                for (const auto& [id, record] : MWWorld::inventoryRecords(loadout.store()))
+                {
+                    MWWorld::ManualRef item(loadout.store(), record);
+                    const auto mesh = item.getPtr().getClass().getCorrectedModel(item.getPtr());
+                    if (!mesh.empty()) mInventoryMeshes.emplace(mesh.value());
+                }
+            }
+        };
+        static std::shared_ptr<SharedPlacementAssets> acquireAssets(Loadout& loadout)
+        {
+            if (loadout.options().mArchives.empty())
+                return std::make_shared<SharedPlacementAssets>(loadout);
+            static std::pair<const MWWorld::ESMStore*, std::string> cachedKey{ nullptr, {} };
+            static std::shared_ptr<SharedPlacementAssets> cachedAssets;
+            const std::pair<const MWWorld::ESMStore*, std::string> key{ &loadout.store(), loadout.contentFingerprint() };
+            if (!cachedAssets || cachedKey != key)
+            {
+                cachedAssets = std::make_shared<SharedPlacementAssets>(loadout);
+                cachedKey = key;
+            }
+            return cachedAssets;
+        }
         Loadout& mLoadout;
         ESM::RefId mCell;
-        VFS::Manager mVfs;
-        Resource::ResourceSystem mResources;
+        std::shared_ptr<SharedPlacementAssets> mAssets;
+        VFS::Manager& mVfs;
+        Resource::ResourceSystem& mResources;
         MWWorld::WorldModel mWorld;
         osg::ref_ptr<osg::Group> mStatic = new osg::Group;
         std::string mFingerprint;
@@ -116,38 +161,30 @@ namespace TES3MP::Native
         }
 
         Impl(Loadout& loadout, ESM::RefId cell, std::span<const ESM::CellRef> worldDomain)
-            : mLoadout(loadout), mCell(cell), mResources(&mVfs, 0, &loadout.encoder()),
+            : mLoadout(loadout), mCell(cell), mAssets(acquireAssets(loadout)),
+              mVfs(mAssets->mVfs), mResources(mAssets->mResources),
               mWorld(loadout.store(), loadout.readers(), 1)
         {
             validateCell(cell);
-            MWClass::registerClasses();
-            VFS::registerArchives(&mVfs, Files::Collections(loadout.options().mDataPaths),
-                loadout.options().mArchives, true, &loadout.encoder());
-            mResources.getSceneManager()->setShaderGenerationEnabled(false);
-            mResources.getSceneManager()->setParticleSystemMask(MWRender::Mask_ParticleSystem);
             NifOsg::Loader::setHiddenNodeMask(MWRender::Mask_UpdateVisitor);
             NifOsg::Loader::setIntersectionDisabledNodeMask(MWRender::Mask_Effect);
             std::set<ESM::RefNum> suppressed;
             for (const auto& ref : worldDomain) suppressed.insert(ref.mRefNum);
-            std::set<std::string> meshes;
+            std::set<std::string> meshes = mAssets->mInventoryMeshes;
             // Bind potential dropped-item meshes as well as the supporting scene.
             // Textures remain presentation-only; these are the resolved model bytes.
             const auto remember = [&](const MWWorld::Ptr& ptr) {
                 const auto mesh = ptr.getClass().getCorrectedModel(ptr);
                 if (!mesh.empty()) meshes.emplace(mesh.value());
             };
-            for (const auto& [id, record] : MWWorld::inventoryRecords(loadout.store()))
-            {
-                MWWorld::ManualRef item(loadout.store(), record);
-                remember(item.getPtr());
-            }
             size_t count = 0;
             mWorld.getCell(cell).forEach([&](const MWWorld::Ptr& ptr) {
                 if (!ptr.getRefData().isEnabled() || ptr.getRefData().isDeletedByContentFile()
                     || ptr.getClass().isActor() || suppressed.contains(ptr.getCellRef().getRefNum())
-                    || Misc::ResourceHelpers::isHiddenMarker(ptr.getCellRef().getRefId())) return true;
+                    || Misc::ResourceHelpers::isHiddenMarker(ptr.getCellRef().getRefId())
+                    || ptr.getClass().getScript(ptr) == ESM::RefId::stringRefId("CharGenDisable")) return true;
                 if (++count > 8192) throw std::invalid_argument("Native placement scene exceeds reference budget");
-                if (!ptr.getClass().getScript(ptr).empty())
+                if (ptr.getClass().getScript(ptr) == ESM::RefId::stringRefId("actor_script"))
                     throw std::invalid_argument("Native placement scene requires unavailable script services in "
                         + cell.toDebugString() + " for " + ptr.getCellRef().getRefId().toDebugString()
                         + " (" + ptr.getClass().getScript(ptr).toDebugString() + ")");
@@ -161,11 +198,22 @@ namespace TES3MP::Native
             fingerprint << "stock-placement-scene-1\n";
             for (const auto& mesh : meshes)
             {
-                auto stream = mVfs.find(VFS::Path::toNormalized(mesh));
-                fingerprint << mesh.size() << ':' << mesh << ':';
-                if (stream)
+                auto cached = mAssets->mMeshHashes.find(mesh);
+                if (cached == mAssets->mMeshHashes.end()
+                    || (mAssets->mPersistentCache
+                        && std::ranges::any_of(loadout.options().mDataPaths, [&](const auto& dir) {
+                               return std::filesystem::exists(dir / mesh);
+                           })))
                 {
-                    const auto digest = Files::getHash(mesh, *stream);
+                    auto stream = mVfs.find(VFS::Path::toNormalized(mesh));
+                    std::optional<std::array<uint64_t, 2>> digest;
+                    if (stream) digest = Files::getHash(mesh, *stream);
+                    cached = mAssets->mMeshHashes.insert_or_assign(mesh, digest).first;
+                }
+                fingerprint << mesh.size() << ':' << mesh << ':';
+                if (cached->second)
+                {
+                    const auto& digest = *cached->second;
                     fingerprint << digest[0] << ':' << digest[1];
                 }
                 else fingerprint << "missing";

@@ -5,6 +5,7 @@
 #include <apps/openmw/mwworld/placedrefid.hpp>
 #include <apps/openmw/mwworld/containerstore.hpp>
 #include <apps/openmw/mwworld/class.hpp>
+#include <apps/openmw/mwworld/inventoryitem.hpp>
 #include <apps/openmw/mwworld/inventoryrecordid.hpp>
 #include <apps/openmw/mwmechanics/levelledlist.hpp>
 #include <components/esm3/objectstate.hpp>
@@ -59,6 +60,7 @@ namespace TES3MP::Native
             // Fixed lighting is scene content, not a pickup reference.
             if (ptr.getType() == ESM::Light::sRecordId
                 && !(ptr.get<ESM::Light>()->mBase->mData.mFlags & ESM::Light::Carry)) return true;
+            if (MWWorld::passiveScriptedItem(ptr)) return true;
             if (result.size() == limit || !ptr.getClass().getScript(ptr).empty())
                 throw std::invalid_argument("Native world item is scripted or exceeds the placement budget");
             ESM::ObjectState state;

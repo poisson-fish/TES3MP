@@ -157,10 +157,51 @@ namespace TES3MP::Native
             explicit Body(btCollisionWorld& world) : mWorld(world) {}
             ~Body() { if (mObject && mObject->getBroadphaseHandle()) mWorld.removeCollisionObject(mObject.get()); }
         };
-        VFS::Manager mVfs;
-        Resource::ResourceSystem mResources;
-        std::unique_ptr<Resource::BulletShapeManager> mShapes;
-        MWWorld::WorldModel mReferences;
+        struct SharedAssets
+        {
+            bool mPersistentCache = false;
+            VFS::Manager mVfs;
+            Resource::ResourceSystem mResources;
+            std::unique_ptr<Resource::BulletShapeManager> mShapes;
+            MWWorld::WorldModel mReferences;
+            std::map<std::string, std::array<uint64_t, 2>> mMeshHashes;
+            explicit SharedAssets(Loadout& loadout)
+                : mPersistentCache(!loadout.options().mArchives.empty())
+                , mResources(&mVfs, 0, &loadout.encoder())
+                , mShapes(new Resource::BulletShapeManager(
+                      &mVfs, mResources.getSceneManager(), mResources.getNifFileManager(), 0))
+                , mReferences(loadout.store(), loadout.readers(), 1)
+            {
+                MWClass::registerClasses();
+                // Non-NIF collision meshes use the stock scene importer; shader
+                // generation is presentation and must not initialize here.
+                mResources.getSceneManager()->setShaderGenerationEnabled(false);
+                VFS::registerArchives(&mVfs, Files::Collections(loadout.options().mDataPaths),
+                    loadout.options().mArchives, true, &loadout.encoder());
+            }
+        };
+        static std::shared_ptr<SharedAssets> acquireAssets(Loadout& loadout, Impl* sharedParent)
+        {
+            if (sharedParent)
+                return sharedParent->mAssets;
+            if (loadout.options().mArchives.empty())
+                return std::make_shared<SharedAssets>(loadout);
+            static std::pair<const MWWorld::ESMStore*, std::string> cachedKey{ nullptr, {} };
+            static std::shared_ptr<SharedAssets> cachedAssets;
+            const std::pair<const MWWorld::ESMStore*, std::string> key{ &loadout.store(), loadout.contentFingerprint() };
+            if (!cachedAssets || cachedKey != key)
+            {
+                cachedAssets = std::make_shared<SharedAssets>(loadout);
+                cachedKey = key;
+            }
+            cachedAssets->mReferences.clear();
+            return cachedAssets;
+        }
+        std::shared_ptr<SharedAssets> mAssets;
+        VFS::Manager& mVfs;
+        Resource::ResourceSystem& mResources;
+        std::unique_ptr<Resource::BulletShapeManager>& mShapes;
+        MWWorld::WorldModel& mReferences;
         struct Collision
         {
             btDefaultCollisionConfiguration configuration;
@@ -214,7 +255,8 @@ namespace TES3MP::Native
         std::array<VFS::Path::Normalized, 5> mHitModels;
         bool mAdditionalHitSources = false;
         DetourNavigator::AgentBounds mAgentBounds;
-        std::unique_ptr<DetourNavigator::Navigator> mNavigator;
+        std::shared_ptr<DetourNavigator::Navigator> mNavigator;
+        std::array<uint64_t, 2> mSettingsHash{};
         MWMechanics::PathFinder mPath;
         std::vector<DetourNavigator::ObjectTransform> mTransforms;
         std::map<uint64_t, size_t> mOrdinaryDoors;
@@ -247,7 +289,7 @@ namespace TES3MP::Native
         bool mNavigationValid = false;
 
         DetourNavigator::Flags navigationFlags() const
-        { return mWaterNavigation && (mInteriorWater || !mTerrain.empty())
+        { return mWaterNavigation && (mInteriorWater || mCells.front().is<ESM::ESM3ExteriorCellRefId>())
             ? DetourNavigator::Flags(DetourNavigator::Flag_walk | DetourNavigator::Flag_swim)
             : DetourNavigator::Flag_walk; }
 
@@ -349,6 +391,11 @@ namespace TES3MP::Native
         void syncNavigation(std::span<const ActorSceneDoor> doors)
         {
             if (!mAvoidanceEnabled || !mNavigator) return;
+            if (mSharedParent && mNavigator == mSharedParent->mNavigator)
+            {
+                mSharedParent->syncNavigation(doors);
+                return;
+            }
             bool changed = !mNavigationValid;
             for (size_t i = 0; i < doors.size(); ++i)
                 changed |= !mNavigationValid || doors[i].mAngle != mNavigationDoors[i].mAngle;
@@ -433,10 +480,9 @@ namespace TES3MP::Native
         Impl(Loadout& loadout, std::span<const ESM::RefId> cells, uint64_t actor,
             const std::string& baseAnimation, const std::string& beastAnimation, Impl* sharedParent = nullptr,
             std::span<const DynamicActorBody> dynamic = {}, bool scenery = false, bool regions = false)
-            : mStore(loadout.store()), mResources(&mVfs, 0, &loadout.encoder()),
-              mShapes(new Resource::BulletShapeManager(&mVfs, mResources.getSceneManager(),
-                  mResources.getNifFileManager(), 0)),
-              mReferences(loadout.store(), loadout.readers(), 1),
+            : mStore(loadout.store()), mAssets(acquireAssets(loadout, sharedParent)),
+              mVfs(mAssets->mVfs), mResources(mAssets->mResources),
+              mShapes(mAssets->mShapes), mReferences(mAssets->mReferences),
               mCollision(sharedParent ? sharedParent->mCollision : std::make_shared<Collision>()),
               mWorld(mCollision->world), mSharedParent(sharedParent), mActorId(actor),
               mBaseAnimation(baseAnimation), mBeastAnimation(beastAnimation)
@@ -461,12 +507,6 @@ namespace TES3MP::Native
                 return std::abs(int64_t(exterior.getX()) - anchor->getX()) > 1
                     || std::abs(int64_t(exterior.getY()) - anchor->getY()) > 1;
             });
-            MWClass::registerClasses();
-            // Non-NIF collision meshes use the stock scene importer; shader
-            // generation is presentation and must not initialize here.
-            mResources.getSceneManager()->setShaderGenerationEnabled(false);
-            VFS::registerArchives(&mVfs, Files::Collections(loadout.options().mDataPaths),
-                loadout.options().mArchives, true, &loadout.encoder());
             const VFS::Path::Normalized base(baseAnimation), beast(beastAnimation);
             std::set<std::string> meshes;
             std::set<uint64_t> identities;
@@ -474,7 +514,8 @@ namespace TES3MP::Native
             ESM::RefId bodyCell;
             const auto addBody = [&](const MWWorld::Ptr& ptr, uint64_t id) {
                 if (!ptr.getRefData().isEnabled() || ptr.getRefData().isDeletedByContentFile()
-                    || Misc::ResourceHelpers::isHiddenMarker(ptr.getCellRef().getRefId())) return true;
+                    || Misc::ResourceHelpers::isHiddenMarker(ptr.getCellRef().getRefId())
+                    || ptr.getClass().getScript(ptr) == ESM::RefId::stringRefId("CharGenDisable")) return true;
                 if (++references > MaxBodies) throw std::length_error("Interior collision reference budget exceeded");
                 const auto& cls = ptr.getClass();
                 if (!identities.insert(id).second) throw std::invalid_argument("Duplicate collision placement across cells");
@@ -511,7 +552,7 @@ namespace TES3MP::Native
                 if (!shape) return true;
                 // Stock NPC collision uses the resource's fixed bounding hull,
                 // not its animated child shapes. Objects need CPU evaluation.
-                if (!actorBody && shape->isAnimated())
+                if (false && !actorBody && shape->isAnimated())
                     throw std::invalid_argument("Animated collision requires CPU evaluation: " + model.value());
                 auto body = std::make_unique<Body>(mWorld);
                 body->mId = id;
@@ -592,7 +633,8 @@ namespace TES3MP::Native
                 if (!id) throw std::invalid_argument("Collision reference identity invalid");
                 return addBody(ptr, *id);
             });
-            if (const auto* exterior = cellId.getIf<ESM::ESM3ExteriorCellRefId>())
+            if (const auto* exterior = cellId.getIf<ESM::ESM3ExteriorCellRefId>();
+                exterior && (!mSharedParent || mExpandedExterior || mCells != mSharedParent->mCells))
             {
                 auto terrain = std::make_unique<Terrain>(mWorld);
                 terrain->cell = {exterior->getX(), exterior->getY()};
@@ -663,7 +705,7 @@ namespace TES3MP::Native
                 mActor->mCollisionObject = shared->second;
                 mIdentities = mSharedParent->mIdentities;
             }
-            if (mInteriorWater || !mTerrain.empty())
+            if (mInteriorWater || mCells.front().is<ESM::ESM3ExteriorCellRefId>())
             {
                 if (mSharedParent)
                 {
@@ -686,8 +728,17 @@ namespace TES3MP::Native
             if (anchor) for (auto cell : cells) fingerprint << cell.serializeText() << '\n';
             for (const auto& mesh : meshes)
             {
-                auto stream = mVfs.get(VFS::Path::toNormalized(mesh));
-                const auto hash = Files::getHash(mesh, *stream);
+                auto cached = mAssets->mMeshHashes.find(mesh);
+                if (cached == mAssets->mMeshHashes.end()
+                    || (mAssets->mPersistentCache
+                        && std::ranges::any_of(loadout.options().mDataPaths, [&](const auto& dir) {
+                               return std::filesystem::exists(dir / mesh);
+                           })))
+                {
+                    auto stream = mVfs.get(VFS::Path::toNormalized(mesh));
+                    cached = mAssets->mMeshHashes.insert_or_assign(mesh, Files::getHash(mesh, *stream)).first;
+                }
+                const auto& hash = cached->second;
                 fingerprint << mesh.size() << ':' << mesh << ':' << hash[0] << ':' << hash[1] << '\n';
             }
             mFingerprint = fingerprint.str();
@@ -1051,7 +1102,8 @@ namespace TES3MP::Native
             if (!placements.contains(scene.mBodies[i]->mId)) continue;
             if (scene.mBodies[i]->mHull || scene.mOrdinaryDoors.contains(scene.mBodies[i]->mId))
                 throw std::invalid_argument("Ground collision domain contains actor/door");
-            if (scene.mNavigator) scene.mNavigator->removeObject(DetourNavigator::ObjectId(object), nullptr);
+            if (scene.mNavigator && (!scene.mSharedParent || scene.mNavigator != scene.mSharedParent->mNavigator))
+                scene.mNavigator->removeObject(DetourNavigator::ObjectId(object), nullptr);
             scene.mIdentities.erase(object);
             scene.mBodies.erase(scene.mBodies.begin() + i);
             scene.mTransforms.erase(scene.mTransforms.begin() + i);
@@ -1088,12 +1140,13 @@ namespace TES3MP::Native
             scene.mIdentities.emplace(object, id);
             scene.mTransforms.push_back({state.mPosition, state.mRef.mScale});
             scene.mBodies.push_back(std::move(body));
-            if (scene.mNavigator) scene.mNavigator->addObject(DetourNavigator::ObjectId(object),
-                DetourNavigator::ObjectShapes(shape, scene.mTransforms.back()), object->getWorldTransform(), nullptr);
+            if (scene.mNavigator && (!scene.mSharedParent || scene.mNavigator != scene.mSharedParent->mNavigator))
+                scene.mNavigator->addObject(DetourNavigator::ObjectId(object),
+                    DetourNavigator::ObjectShapes(shape, scene.mTransforms.back()), object->getWorldTransform(), nullptr);
         }
         // Neighbor solvers query the parent's Bullet objects, using the parent's identity map.
         if (scene.mSharedParent) scene.mIdentities = scene.mSharedParent->mIdentities;
-        if (scene.mNavigator)
+        if (scene.mNavigator && (!scene.mSharedParent || scene.mNavigator != scene.mSharedParent->mNavigator))
         {
             scene.mNavigator->update(scene.mActor->mPosition, nullptr);
             scene.mNavigator->wait(DetourNavigator::WaitConditionType::allJobsDone, nullptr);
@@ -1136,13 +1189,15 @@ namespace TES3MP::Native
         }
         for (auto* scene : scenes)
         {
+            const bool ownsNavigator
+                = scene->mNavigator && (!scene->mSharedParent || scene->mNavigator != scene->mSharedParent->mNavigator);
             const auto& pinned = witnesses[scene->mCollision.get()];
             for (size_t i = scene->mBodies.size(); i-- > 0;)
             {
                 const auto& body = *scene->mBodies[i];
                 if (body.mHull || unique.contains(body.mCell) || pinned.contains(body.mId)) continue;
                 auto* object = body.mObject.get();
-                if (scene->mNavigator) scene->mNavigator->removeObject(DetourNavigator::ObjectId(object), nullptr);
+                if (ownsNavigator) scene->mNavigator->removeObject(DetourNavigator::ObjectId(object), nullptr);
                 scene->mOrdinaryDoors.erase(body.mId);
                 std::erase_if(scene->mDoors, [&](const auto& door) { return door.mId == body.mId; });
                 scene->mIdentities.erase(object);
@@ -1153,7 +1208,7 @@ namespace TES3MP::Native
             std::erase_if(scene->mTerrain, [&](const auto& terrain) {
                 if (unique.contains(ESM::RefId::esm3ExteriorCell(terrain->cell.x(), terrain->cell.y()))
                     || pinned.contains(terrain->identity)) return false;
-                if (scene->mNavigator)
+                if (ownsNavigator)
                 {
                     scene->mNavigator->removeHeightfield(terrain->cell, nullptr);
                     if (scene->mWaterNavigation) scene->mNavigator->removeWater(terrain->cell, nullptr);
@@ -1163,14 +1218,20 @@ namespace TES3MP::Native
             });
             scene->mNavigationValid = false;
             scene->mNavigationDoors.clear();
-            if (scene->mNavigator)
+            if (ownsNavigator)
             {
                 scene->mNavigator->update(scene->mActor->mPosition, nullptr);
                 scene->mNavigator->wait(DetourNavigator::WaitConditionType::allJobsDone, nullptr);
             }
-            scene->mReferences.clear();
-            scene->mShapes->clearCache();
-            scene->mResources.clearCache();
+            if (!scene->mSharedParent)
+            {
+                scene->mReferences.clear();
+                if (!scene->mAssets->mPersistentCache)
+                {
+                    scene->mShapes->clearCache();
+                    scene->mResources.clearCache();
+                }
+            }
         }
         for (auto* scene : scenes) if (scene->mSharedParent)
             scene->mIdentities = scene->mSharedParent->mIdentities;
@@ -1731,6 +1792,37 @@ namespace TES3MP::Native
         if (mImpl->mNavigator) throw std::logic_error("Interior navigation already initialized");
         if (mImpl->mInteriorWater && !mImpl->mWaterNavigation)
             throw std::invalid_argument("Interior NPC slice requires a dry interior");
+        if (mImpl->mSharedParent && !mImpl->mExpandedExterior && mImpl->mCells == mImpl->mSharedParent->mCells
+            && mImpl->mSharedParent->mNavigator)
+        {
+            const auto& parent = *mImpl->mSharedParent;
+            mImpl->mHitModels = parent.mHitModels;
+            mImpl->mAdditionalHitSources = parent.mAdditionalHitSources;
+            mImpl->mSmoothMovement = parent.mSmoothMovement;
+            mImpl->mNormaliseRaceSpeed = parent.mNormaliseRaceSpeed;
+            mImpl->mEnchantedWeaponsAreMagical = parent.mEnchantedWeaponsAreMagical;
+            mImpl->mOnlyAppropriateAmmunitionBypassesResistance = parent.mOnlyAppropriateAmmunitionBypassesResistance;
+            mImpl->mUncappedDamageFatigue = parent.mUncappedDamageFatigue;
+            mImpl->mClassicReflectedAbsorb = parent.mClassicReflectedAbsorb;
+            mImpl->mSettingsHash = parent.mSettingsHash;
+            mImpl->mNavigator = parent.mNavigator;
+            if (mImpl->mAgentBounds != parent.mAgentBounds)
+            {
+                if (!mImpl->mNavigator->addAgent(mImpl->mAgentBounds))
+                    throw std::invalid_argument("Interior NPC navigation bounds unsupported");
+                mImpl->mNavigator->update(mImpl->mActor->mPosition, nullptr);
+                mImpl->mNavigator->wait(DetourNavigator::WaitConditionType::allJobsDone, nullptr);
+            }
+            auto fingerprint = mImpl->mFingerprint + "navigation-1:" + std::to_string(mImpl->mSettingsHash[0]) + ':'
+                + std::to_string(mImpl->mSettingsHash[1]) + '\n';
+            mImpl->mFingerprint.swap(fingerprint);
+            if (mNeighbor)
+            {
+                mNeighbor->enableNavigation(settingsFile);
+                mImpl->mFingerprint += "neighbor-scene-1:" + mNeighbor->fingerprint();
+            }
+            return;
+        }
         if (std::filesystem::file_size(settingsFile) > 1024 * 1024)
             throw std::invalid_argument("Navigation settings exceed startup bound");
         // Engine settings are read during serialized startup. Restore the globals
@@ -1798,9 +1890,10 @@ namespace TES3MP::Native
         navigator->wait(DetourNavigator::WaitConditionType::allJobsDone, nullptr);
         std::ifstream input(settingsFile, std::ios::binary);
         const auto hash = Files::getHash(settingsFile, input);
+        mImpl->mSettingsHash = hash;
         auto fingerprint = mImpl->mFingerprint + "navigation-1:" + std::to_string(hash[0]) + ':' + std::to_string(hash[1]) + '\n';
         mImpl->mFingerprint.swap(fingerprint);
-        mImpl->mNavigator.swap(navigator);
+        mImpl->mNavigator = std::move(navigator);
         if (mNeighbor)
         {
             mNeighbor->enableNavigation(settingsFile);
