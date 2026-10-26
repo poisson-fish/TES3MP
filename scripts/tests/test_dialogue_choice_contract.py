@@ -41,10 +41,16 @@ class DialogueChoiceContractTests(unittest.TestCase):
         local_effect = handler.index("questionAnswered(id", early_return)
         self.assertLess(submit, early_return)
         self.assertLess(early_return, local_effect)
-        self.assertIn("waiting for server", source)
-        self.assertIn("rejected by server", source)
-        self.assertIn("resolved->committed() && sameActor", source)
-        self.assertIn("typesetter->write(questionStyle, choice.first)", source)
+        # Every non-pending result (including unavailable, unmapped and
+        # backpressured) stays in this branch and cannot reach stock results.
+        fallback = handler[early_return + len("return;"):local_effect]
+        self.assertTrue("mRejectedMultiplayerChoice = id;" in fallback,
+                        "Non-pending submissions must show rejection")
+        self.assertTrue(fallback.rstrip().endswith("return;\n        }\n        MWBase::Environment::get().getDialogueManager()->"),
+                        "Multiplayer choice submission must return before the stock fallback")
+        for required in ("waiting for server", "rejected by server", "resolved->committed() && sameActor",
+                         "typesetter->write(questionStyle, choice.first)"):
+            self.assertTrue(required in source, f"Missing dialogue presentation contract: {required}")
 
     def test_disconnect_retry_preserves_command_identity(self):
         adapter = (ROOT / "apps/openmw/tes3mp/adapter.cpp").read_text(encoding="utf-8")

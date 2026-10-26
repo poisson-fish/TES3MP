@@ -1131,7 +1131,7 @@ namespace TES3MP::Native
                             priorNet += prev.addition ? prev.count : -prev.count;
                         }
                     }
-                    require(!priorGrant || priorNet <= 0);
+                    require(r.sourceKind == 3 ? !priorGrant : (!priorGrant || priorNet <= 0));
                 }
                 if (r.sourceKind != 3) previousStep = r.step;
             }
@@ -1946,7 +1946,8 @@ namespace TES3MP::Native
         {
             require(mNpcBanks && story && character && sourceId && count > 0 && count <= MaximumItemTransferCount);
             validateInventoryItem(content, item);
-            require(MWWorld::inventoryItemRecord(content, item).mScript.empty());
+            const auto record = MWWorld::inventoryItemRecord(content, item);
+            require(record.mScript.empty() || MWWorld::requiresQuestItemAcquisition(record));
             (void)encode(before);
             const auto tIt = std::ranges::find_if(before, [&](const auto& s) {
                 return s.last.character == character && s.last.story == story;
@@ -1956,15 +1957,13 @@ namespace TES3MP::Native
             prepared.state = before;
             auto& inst = prepared.state[tIdx];
             require(inst.itemReceipts.size() < MaximumItemReceiptsPerStory);
-            int64_t priorNet = 0;
             bool priorGrant = false;
             for (const auto& prev : inst.itemReceipts)
                 if (prev.sourceKind == 3 && prev.sourceId == sourceId && prev.playerTarget && prev.item == item)
                 {
                     if (prev.addition) priorGrant = true;
-                    priorNet += prev.addition ? prev.count : -prev.count;
                 }
-            require(!priorGrant || priorNet <= 0);
+            require(!priorGrant);
             auto found = std::ranges::find(inst.playerItems, item, &ItemBalance::item);
             if (found == inst.playerItems.end())
             {

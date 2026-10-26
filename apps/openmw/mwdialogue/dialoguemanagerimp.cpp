@@ -174,9 +174,9 @@ namespace MWDialogue
     bool DialogueManager::startDialogue(const MWWorld::Ptr& actor, ResponseCallback* callback)
     {
         auto* multiplayer = MWBase::Environment::get().getMultiplayerCoordinator();
-        if (multiplayer && multiplayer->ownsPersonalDialogue())
+        if (multiplayer)
         {
-            if (!multiplayer->dialogueSpeaker(actor))
+            if (!multiplayer->ownsPersonalDialogue() || !multiplayer->dialogueSpeaker(actor))
                 return false;
             mActor = actor;
             mPersonalCallback = callback;
@@ -306,7 +306,7 @@ namespace MWDialogue
     void DialogueManager::executeScript(const std::string& script, const MWWorld::Ptr& actor)
     {
         const auto* multiplayer = MWBase::Environment::get().getMultiplayerCoordinator();
-        if (multiplayer && multiplayer->ownsPersonalDialogue())
+        if (multiplayer)
             return;
         if (const std::optional<Interpreter::Program> program = compile(script, actor))
         {
@@ -533,6 +533,8 @@ namespace MWDialogue
             }
             return;
         }
+        if (multiplayer)
+            return;
         if (!mIsInChoice)
         {
             const ESM::Dialogue* dialogue = searchDialogue(ESM::RefId::stringRefId(keyword));
@@ -551,7 +553,7 @@ namespace MWDialogue
     void DialogueManager::goodbyeSelected()
     {
         const auto* multiplayer = MWBase::Environment::get().getMultiplayerCoordinator();
-        if (multiplayer && multiplayer->ownsPersonalDialogue())
+        if (multiplayer)
         {
             mPersonalCallback = nullptr;
             return;
@@ -588,6 +590,8 @@ namespace MWDialogue
                 mPersonalCallback = callback;
             return;
         }
+        if (multiplayer)
+            return;
         mChoice = answer;
 
         const ESM::Dialogue* dialogue = searchDialogue(mLastTopic);
@@ -658,7 +662,7 @@ namespace MWDialogue
     void DialogueManager::persuade(int type, ResponseCallback* callback)
     {
         const auto* multiplayer = MWBase::Environment::get().getMultiplayerCoordinator();
-        if (multiplayer && multiplayer->ownsPersonalDialogue())
+        if (multiplayer)
             return;
         bool success;
         int temp, perm;
@@ -711,7 +715,7 @@ namespace MWDialogue
     void DialogueManager::applyBarterDispositionChange(int delta)
     {
         const auto* multiplayer = MWBase::Environment::get().getMultiplayerCoordinator();
-        if (multiplayer && multiplayer->ownsPersonalDialogue())
+        if (multiplayer)
             return;
         if (!mActor.isEmpty() && mActor.getClass().isNpc())
         {
@@ -726,7 +730,7 @@ namespace MWDialogue
     bool DialogueManager::checkServiceRefused(ResponseCallback* callback, ServiceType service)
     {
         const auto* multiplayer = MWBase::Environment::get().getMultiplayerCoordinator();
-        if (multiplayer && multiplayer->ownsPersonalDialogue())
+        if (multiplayer)
             return true;
         Filter filter(mActor, service, mTalkedTo);
 

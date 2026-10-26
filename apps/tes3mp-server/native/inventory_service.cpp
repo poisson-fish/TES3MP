@@ -1538,6 +1538,36 @@ namespace TES3MP::Native
                     throw std::invalid_argument("Personal state has an unbound character");
             mPersonalScriptImage = mBinding.mPersonalScripts->encode(*mPersonalScriptState);
         }
+        if (mBinding.mQuestItemSources.size() > PersonalScripts::MaximumItemReceiptsPerStory)
+            throw std::invalid_argument("Quest acquisition route budget exceeded");
+        for (size_t i = 0; i < mBinding.mQuestItemSources.size(); ++i)
+        {
+            const auto& route = mBinding.mQuestItemSources[i];
+            if (!mPersonalScriptState || !mBinding.mPersonalScripts->npcBanks() || route.count <= 0
+                || route.count > PersonalScripts::MaximumItemTransferCount
+                || std::ranges::any_of(std::span(mBinding.mQuestItemSources).first(i), [&](const auto& prior) {
+                       return prior.container == route.container && prior.item == route.item;
+                   }))
+                throw std::invalid_argument("Quest acquisition ownership invalid or ambiguous");
+            for (const auto player : mBinding.mPlayers)
+                if (std::ranges::none_of(*mPersonalScriptState, [&](const auto& story) {
+                        return story.last.character == player.value() && story.last.story == route.story;
+                    }))
+                    throw std::invalid_argument("Quest acquisition story unbound");
+            const auto found = std::ranges::find(mBinding.mContainers, route.container,
+                [](const auto& value) { return value.mId.value(); });
+            if (found == mBinding.mContainers.end() || !found->mPlacement
+                || mRuntime.ownerPtr(2 + size_t(found - mBinding.mContainers.begin())).getType() != ESM::Container::sRecordId)
+                throw std::invalid_argument("Quest acquisition requires an authored container placement");
+            const auto& authored = mRuntime.mStore.get<ESM::Container>().find(found->mBase)->mInventory.mList;
+            const auto entry = std::ranges::find(authored, route.item, &ESM::ContItem::mItem);
+            if (std::ranges::count(authored, route.item, &ESM::ContItem::mItem) != 1
+                || entry->mCount != route.count)
+                throw std::invalid_argument("Quest acquisition source item/count unavailable or ambiguous");
+            const auto record = MWWorld::inventoryItemRecord(mRuntime.mStore, route.item);
+            if (!record.mScript.empty() && !MWWorld::requiresQuestItemAcquisition(record))
+                throw std::invalid_argument("Quest acquisition item script unsupported");
+        }
         if (mBinding.mPersistentConditions && !mBinding.mPlayerCastLifecycle)
             throw std::invalid_argument("Persistent conditions require the current actor lifecycle");
         if (mBinding.mPlayerCastLifecycle)
@@ -2198,6 +2228,15 @@ namespace TES3MP::Native
         const auto index = actor(bound.player());
         const auto& input = bound.transaction();
         const auto sharedIndex = container(input.containerId);
+        if (input.kind != InventoryTransactionKind::PutIntoContainer
+            && std::ranges::any_of(mBinding.mQuestItemSources, [&](const auto& route) {
+                   const auto identity = nativeId(*input.stackId);
+                   const auto item = mWorld.getPtr({identity.mIndex, identity.mContentFile});
+                   return route.container == input.containerId->value()
+                       && (input.kind == InventoryTransactionKind::TakeAllFromContainer
+                           || (!item.isEmpty() && route.item == item.getCellRef().getRefId()));
+               }))
+            throw std::invalid_argument("Quest source requires a receipted acquisition transaction");
         auto command = mRuntime.containerCommand(index, input.kind == InventoryTransactionKind::PutIntoContainer,
             nativeId(*input.stackId), int32_t(input.count), sharedIndex);
         command.mTakeAll = input.kind == InventoryTransactionKind::TakeAllFromContainer;
@@ -2591,6 +2630,15 @@ namespace TES3MP::Native
         try
         {
             const auto& input = binding->transaction();
+            if (input.kind == InventoryTransactionKind::TakeFromContainer)
+            {
+                validate(players, *binding);
+                const auto item = mWorld.getPtr({nativeId(*input.stackId).mIndex, nativeId(*input.stackId).mContentFile});
+                if (std::ranges::any_of(mBinding.mQuestItemSources, [&](const auto& route) {
+                        return route.container == input.containerId->value() && route.item == item.getCellRef().getRefId();
+                    }))
+                    return prepareQuestItemPickup(players, *binding);
+            }
             if (hasStoryEncounters() && !(mBinding.mPersonalScripts && mBinding.mPersonalScripts->npcBanks())
                 && (input.kind == InventoryTransactionKind::DropItem
                     || input.kind == InventoryTransactionKind::PickupItem)) return {};
@@ -3221,16 +3269,27 @@ namespace TES3MP::Native
                 for (const auto& story : *personalState)
                 {
                     for (const auto& entry : story.playerItems)
-                        if (!MWWorld::inventoryItemRecord(mRuntime.mStore, entry.item).mScript.empty())
+                        if (const auto record = MWWorld::inventoryItemRecord(mRuntime.mStore, entry.item);
+                            !record.mScript.empty() && !MWWorld::requiresQuestItemAcquisition(record))
                             throw std::invalid_argument("Story player item record invalid");
                     for (const auto& entry : story.npcItems)
-                        if (!MWWorld::inventoryItemRecord(mRuntime.mStore, entry.item).mScript.empty())
+                        if (const auto record = MWWorld::inventoryItemRecord(mRuntime.mStore, entry.item);
+                            !record.mScript.empty() && !MWWorld::requiresQuestItemAcquisition(record))
                             throw std::invalid_argument("Story NPC item record invalid");
                     for (const auto& receipt : story.itemReceipts)
-                        if (!MWWorld::inventoryItemRecord(mRuntime.mStore, receipt.item).mScript.empty())
+                    {
+                        if (const auto record = MWWorld::inventoryItemRecord(mRuntime.mStore, receipt.item);
+                            !record.mScript.empty() && !MWWorld::requiresQuestItemAcquisition(record))
                             throw std::invalid_argument("Story provenance receipt item record invalid");
+                        if (receipt.sourceKind == 3 && std::ranges::none_of(mBinding.mQuestItemSources, [&](const auto& route) {
+                                return route.story == story.last.story && route.container == receipt.sourceId
+                                    && route.item == receipt.item && route.count == receipt.count;
+                            }))
+                            throw std::invalid_argument("Story acquisition receipt has no admitted source");
+                    }
                     for (const auto& receipt : story.rewardReceipts)
-                        if (!MWWorld::inventoryItemRecord(mRuntime.mStore, receipt.item).mScript.empty())
+                        if (const auto record = MWWorld::inventoryItemRecord(mRuntime.mStore, receipt.item);
+                            !record.mScript.empty() && !MWWorld::requiresQuestItemAcquisition(record))
                             throw std::invalid_argument("Story reward receipt item record invalid");
                 }
             if (personalState) for (size_t s = 0; s < personalState->size(); ++s) if ((*personalState)[s].sourceWait)
@@ -3973,6 +4032,17 @@ namespace TES3MP::Native
             EquipmentBytes retained(reinterpret_cast<const char*>(image.data()), reinterpret_cast<const char*>(image.data()+image.size()));
             recoverAreas(std::as_bytes(decoded.inventory), references, decoded.actor,
                 [&](const EquipmentSessionValues& session) {
+                for (const auto& route : mBinding.mQuestItemSources)
+                {
+                    const auto index = container(ContainerId::fromValue(route.container));
+                    const auto& objects = session.mContainers.at(index).mObjects;
+                    const auto source = std::ranges::find(objects, route.item,
+                        [](const auto& object) { return object.mRef.mRefID; });
+                    if (std::ranges::count(objects, route.item,
+                            [](const auto& object) { return object.mRef.mRefID; }) != 1
+                        || source->mRef.mCount != route.count)
+                        throw std::invalid_argument("Saved quest acquisition source depleted or ambiguous");
+                }
                 if (mBinding.mEquipmentFamily)
                 {
                     std::set<ESM::RefNum> owned;
@@ -5394,7 +5464,7 @@ namespace TES3MP::Native
             {
                 if (object.mRef.mCount <= 0) continue;
                 const auto record = MWWorld::inventoryItemRecord(store, object.mRef.mRefID);
-                if (!record.mScript.empty()) continue;
+                if (!record.mScript.empty() && !MWWorld::requiresQuestItemAcquisition(record)) continue;
                 auto found = std::ranges::find(result, object.mRef.mRefID, &PersonalScripts::ItemBalance::item);
                 if (found == result.end())
                 {
@@ -5456,13 +5526,14 @@ namespace TES3MP::Native
                 if (std::ranges::find(owners, owner) == owners.end()) owners.push_back(owner);
                 auto& saved = values.mActors[owner];
                 const auto info = MWWorld::inventoryItemRecord(store, transfer.receipt.item);
-                if (!info.mScript.empty() || transfer.receipt.count <= 0
+                if ((!info.mScript.empty() && !(MWWorld::requiresQuestItemAcquisition(info)
+                        && (!transfer.receipt.addition || transfer.acquiredItem))) || transfer.receipt.count <= 0
                     || transfer.receipt.count > PersonalScripts::MaximumItemTransferCount)
                     throw std::invalid_argument("Personal item transfer record or count invalid");
                 if (transfer.receipt.addition)
                 {
                     auto existing = saved.mObjects.end();
-                    if (info.mSlots.mFirst < 0 || info.mSlots.mStack)
+                    if (!transfer.acquiredItem && (info.mSlots.mFirst < 0 || info.mSlots.mStack))
                         existing = std::ranges::find_if(saved.mObjects, [&](const auto& obj) {
                             return obj.mRef.mRefID == transfer.receipt.item && obj.mRef.mCount > 0
                                 && obj.mRef.mChargeInt == -1 && obj.mRef.mEnchantmentCharge == -1.f
@@ -5483,6 +5554,13 @@ namespace TES3MP::Native
                             throw std::invalid_argument("Personal item addition exceeds inventory capacity");
                         ESM::ObjectState object;
                         object.blank();
+                        if (transfer.acquiredItem)
+                        {
+                            if (transfer.receipt.sourceKind != 3 || transfer.acquiredItem->mRef.mRefID != transfer.receipt.item
+                                || transfer.acquiredItem->mRef.mCount != transfer.receipt.count)
+                                throw std::invalid_argument("Quest acquisition state differs from receipt");
+                            object = *transfer.acquiredItem;
+                        }
                         object.mRef.mRefID = transfer.receipt.item;
                         object.mRef.mRefNum = {++counter.mIndex, -1};
                         object.mRef.mCount = transfer.receipt.count;
@@ -6361,58 +6439,45 @@ namespace TES3MP::Native
         return false;
     }
 
-    bool InventoryService::applyQuestItemPickup(uint64_t story, PlayerId player, uint64_t sourceId,
-        const ESM::RefId& item, int count, const NativeInventoryCommit& persist)
+    std::unique_ptr<PreparedNativeInventory> InventoryService::prepareQuestItemPickup(
+        const CanonicalServerState& players, const ServerApp::InventoryCommandBinding& bound)
     {
+        validate(players, bound);
         if (!mBinding.mPersonalScripts || !mBinding.mPersonalScripts->npcBanks() || !mPersonalScriptState
-            || !mBinding.mNavigatingActor || mRuntime.mFailedClosed || inventoryImage().empty())
-            return false;
-        const auto prepared = mBinding.mPersonalScripts->prepareQuestItemAcquisition(
-            *mPersonalScriptState, story, player.value(), sourceId, item, count, mRuntime.mStore);
+            || !mBinding.mPlayerPhysics || mRuntime.mFailedClosed || inventoryImage().empty())
+            return {};
+        const auto& input = bound.transaction();
+        if (input.kind != InventoryTransactionKind::TakeFromContainer || !input.containerId || !input.stackId)
+            return {};
+        const auto source = container(input.containerId) + 2;
+        const auto identity = nativeId(*input.stackId);
+        const auto item = mWorld.getPtr({identity.mIndex, identity.mContentFile});
+        if (item.isEmpty() || item.getContainerStore() != &mRuntime.storage(source))
+            throw std::invalid_argument("Quest acquisition stack does not belong to source");
+        const auto route = std::ranges::find_if(mBinding.mQuestItemSources, [&](const auto& value) {
+            return value.container == input.containerId->value() && value.item == item.getCellRef().getRefId();
+        });
+        if (route == mBinding.mQuestItemSources.end() || input.count != uint32_t(route->count)
+            || item.getCellRef().getCount() != route->count || physicalScope(bound.player()) != 1
+            || !mBinding.mCharacters[actor(bound.player())] || !mCombat
+            || mCombat->actors[actor(bound.player())][8][2] <= 0)
+            throw std::invalid_argument("Quest acquisition source/count or character right invalid");
+        auto prepared = mBinding.mPersonalScripts->prepareQuestItemAcquisition(*mPersonalScriptState,
+            route->story, bound.player().value(), route->container, route->item, route->count, mRuntime.mStore);
         if (prepared.result.outcome != SharedWorldScript::Outcome::Committed || !prepared.result.executed
-            || prepared.itemTransfers.empty())
-            return false;
-        try
-        {
-            EquipmentSessionValues values;
-            std::ignore = stagedWeaponCore({}, nullptr, {}, nullptr, {}, &values, nullptr);
-            const auto modified = stagePersonalItemTransfers(
-                values, mRuntime.mStore, mBinding.mPlayers, prepared.itemTransfers, mRuntime.mScriptLocals);
-            if (modified.empty()) return false;
-            if (values.mRevision <= mWorld.getPtrRegistryRevision())
-                values.mRevision = mWorld.getPtrRegistryRevision() + 1;
-            EquipmentBytes wornCore;
-            mRuntime.encodeSession(values, wornCore);
-            auto loot = mRuntime.prepareProjectileLoot(values, modified);
-            auto wornInventory = replaceAreaCore(mImage, wornCore);
-            const auto retainedActor = readActorCampaign(mActorImage).actor;
-            auto sealed = sealActor(wornInventory, retainedActor, mActorTick, mActorVelocity, mMelee, mMeleeTarget,
-                mMeleeContacted, mCombat, mLife, mNeighborLives, mProjectiles, mTimedEffects, mNpcCast, nullptr,
-                nullptr, {}, std::span(prepared.image));
-            const auto outcome = persist(std::as_bytes(std::span(sealed)));
-            if (outcome == CanonicalDurabilityResult::Failed)
-            {
-                mRuntime.mFailedClosed = true;
-                return false;
-            }
-            if (outcome != CanonicalDurabilityResult::Committed)
-                return false;
-            mRuntime.installProjectileLoot(*loot);
-            mCoreImage.swap(wornCore);
-            mImage.swap(wornInventory);
-            *mPersonalScriptState = prepared.state;
-            mPersonalScriptImage = prepared.image;
-            mActorImage.swap(sealed);
-            return true;
-        }
-        catch (const std::exception&)
-        {
-            return false;
-        }
-        catch (...)
-        {
-            return false;
-        }
+            || prepared.itemTransfers.size() != 1)
+            return {};
+        const auto values = mRuntime.installedValues(source);
+        const auto object = std::ranges::find(values.mObjects, item.getCellRef().getRefNum(),
+            [](const auto& value) { return value.mRef.mRefNum; });
+        if (object == values.mObjects.end())
+            throw std::invalid_argument("Quest acquisition source state unavailable");
+        prepared.itemTransfers.front().acquiredItem = *object;
+        auto transaction = std::make_unique<DialogueTransaction>(*this);
+        transaction->state = std::move(prepared.state);
+        transaction->itemTransfers = std::move(prepared.itemTransfers);
+        // The normal actor/player tick owns the only durable grant and receipt.
+        return transaction;
     }
 
     SharedWorldScript::Result InventoryService::stagePersonalScript(PreparedNativeInventory& candidate,
@@ -6600,6 +6665,8 @@ namespace TES3MP::Native
         std::unique_ptr<DialogueTransaction> dialogue;
         if (auto* value = dynamic_cast<DialogueTransaction*>(command.get()))
         {
+            if (&value->service != this || value->before != mActorImage || inventoryImage().empty())
+                return {};
             command.release();
             dialogue.reset(value);
         }
@@ -7189,7 +7256,8 @@ namespace TES3MP::Native
                                 if (native->loot->replaces(i))
                                     (i < 2 ? values.mActors[i] : values.mContainers[i - 2]) = native->loot->values(i);
                         const auto modified
-                            = stagePersonalItemTransfers(values, mRuntime.mStore, mBinding.mPlayers, scripts.itemTransfers);
+                            = stagePersonalItemTransfers(values, mRuntime.mStore, mBinding.mPlayers, scripts.itemTransfers,
+                                mRuntime.mScriptLocals);
                         if (!modified.empty())
                         {
                             if (values.mRevision <= mWorld.getPtrRegistryRevision())

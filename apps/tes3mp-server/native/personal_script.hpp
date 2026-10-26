@@ -4,6 +4,7 @@
 #include "world_script.hpp"
 #include <apps/openmw/mwscript/dialoguestate.hpp>
 #include <apps/openmw/mwscript/executioncontext.hpp>
+#include <components/esm3/objectstate.hpp>
 #include <memory>
 #include <tes3mp/personal_dialogue.hpp>
 
@@ -200,7 +201,7 @@ namespace TES3MP::Native
             {
                 uint64_t character = 0, story = 0;
                 ItemReceipt receipt;
-                bool operator==(const StagedItemTransfer&) const = default;
+                std::optional<ESM::ObjectState> acquiredItem; // Detached, validated source state; not persisted as a second writer.
             };
             State state;
             std::vector<char> image;

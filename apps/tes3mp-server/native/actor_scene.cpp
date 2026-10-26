@@ -552,7 +552,7 @@ namespace TES3MP::Native
                 if (!shape) return true;
                 // Stock NPC collision uses the resource's fixed bounding hull,
                 // not its animated child shapes. Objects need CPU evaluation.
-                if (false && !actorBody && shape->isAnimated())
+                if (!actorBody && shape->isAnimated())
                     throw std::invalid_argument("Animated collision requires CPU evaluation: " + model.value());
                 auto body = std::make_unique<Body>(mWorld);
                 body->mId = id;

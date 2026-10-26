@@ -184,7 +184,7 @@ namespace TES3MP::Native
                     || Misc::ResourceHelpers::isHiddenMarker(ptr.getCellRef().getRefId())
                     || ptr.getClass().getScript(ptr) == ESM::RefId::stringRefId("CharGenDisable")) return true;
                 if (++count > 8192) throw std::invalid_argument("Native placement scene exceeds reference budget");
-                if (ptr.getClass().getScript(ptr) == ESM::RefId::stringRefId("actor_script"))
+                if (!ptr.getClass().getScript(ptr).empty())
                     throw std::invalid_argument("Native placement scene requires unavailable script services in "
                         + cell.toDebugString() + " for " + ptr.getCellRef().getRefId().toDebugString()
                         + " (" + ptr.getClass().getScript(ptr).toDebugString() + ")");

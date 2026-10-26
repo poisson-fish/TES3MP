@@ -3,6 +3,7 @@
 #include "environment_tests.hpp"
 #include "door_tests.hpp"
 #include "equipment_tests.hpp"
+#include "placement_tests.hpp"
 #include "inventory_service_tests.hpp"
 #include "magic_runtime.hpp"
 #include "transfer_rehearsal.hpp"
@@ -6550,6 +6551,12 @@ int main(int argc, char** argv)
 {
     try
     {
+        if (argc == 4 && std::string_view(argv[1]) == "scene-admission")
+        {
+            TES3MP::Native::Testing::checkSceneAdmission(std::filesystem::absolute(argv[2]), std::filesystem::absolute(argv[3]));
+            std::cout << "PASS scene-admission\n";
+            return 0;
+        }
         if (argc == 3 && std::string_view(argv[1]) == "character-appearances")
         {
             using namespace TES3MP;
@@ -6956,6 +6963,7 @@ int main(int argc, char** argv)
                             || std::string_view(argv[1]) == "story-opportunities"
                             || std::string_view(argv[1]) == "story-health"
                             || std::string_view(argv[1]) == "story-npc-banks"
+                            || std::string_view(argv[1]) == "quest-acquisition"
                             || std::string_view(argv[1]) == "story-parties"
                             || std::string_view(argv[1]) == "dialogue-journal")))
                 || (std::string_view(argv[1]) == "mixed-passives" || std::string_view(argv[1]) == "harmful-passives"

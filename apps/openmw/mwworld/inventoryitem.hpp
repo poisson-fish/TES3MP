@@ -87,7 +87,7 @@ namespace MWWorld
             || (ptr.getType() == ESM::Armor::sRecordId
                 && ptr.get<ESM::Armor>()->mBase->mScript == ESM::RefId::stringRefId("LegionUniform"));
     }
-    inline bool nonDepletingContainerQuestItem(const InventoryItemRecord& record)
+    inline bool requiresQuestItemAcquisition(const InventoryItemRecord& record)
     {
         return record.mType == ESM::Clothing::sRecordId
             && record.mScript == ESM::RefId::stringRefId("CharGen_ring_keley");

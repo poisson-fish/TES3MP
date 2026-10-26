@@ -299,6 +299,68 @@ namespace MWWorld::Testing
             std::cout << "protected shirt transfer: 3/-5 -> 1/-7; live actors unchanged\n";
         }
 
+        static void checkQuestTransferGuards()
+        {
+            EquipmentContentFixture content;
+            ESM::Script script; script.blank(); script.mId = ESM::RefId::stringRefId("CharGen_ring_keley");
+            script.mScriptText = "begin CharGen_ring_keley\nshort OnPCEquip\nshort PCSkipEquip\nend";
+            content.mContentStore.insertStatic(script);
+            ESM::Clothing ring; ring.blank(); ring.mId = ESM::RefId::stringRefId("quest_transfer_ring");
+            ring.mData.mType = ESM::Clothing::Ring; ring.mScript = script.mId;
+            content.mContentStore.insertStatic(ring);
+            auto container = *content.mContentStore.get<ESM::Container>().find(
+                ESM::RefId::stringRefId("equipment_container"));
+            container.mId = ESM::RefId::stringRefId("quest_transfer_container");
+            container.mInventory.mList = {{1, ring.mId}, {2, ESM::RefId::stringRefId("equipment_shirt")}};
+            content.mContentStore.insertStatic(container);
+            MWScript::CompilerContext compiler(MWScript::CompilerContext::Type_Full);
+            MWScript::ScriptManager declarations(content.mContentStore, compiler, 1);
+            auto locals = std::make_shared<const EquipmentScriptLocals>(content.mContentStore, script.mId, declarations);
+            const auto actor = ESM::RefId::stringRefId("equipment_actor");
+            const auto shirt = ESM::RefId::stringRefId("equipment_shirt");
+            EquipmentRuntime runtime(content.mContentStore, content.mWorldService, content.mScriptService,
+                "quest-transfer-guards", {1, 2, 3}, {{{actor, shirt, 1}, {actor, shirt, 1}}},
+                locals, &declarations, {}, true, container.mId);
+            const auto& storage = runtime.storage(2);
+            const auto source = std::find_if(storage.begin(), storage.end(),
+                [&](const auto& item) { return item.getCellRef().getRefId() == ring.mId; });
+            require(source != storage.end(), "Quest transfer fixture has no source ring");
+            const auto identity = EquipmentRuntime::ownedId(source->getCellRef().getRefNum());
+            const std::array before{runtime.installedValues(0), runtime.installedValues(1), runtime.installedValues(2)};
+            const auto registry = content.mWorldService.snapshotPtrRegistry();
+            for (size_t player : {0u, 1u})
+                for (bool takeAll : {false, true})
+                {
+                    auto command = runtime.containerCommand(player, false, identity, 1);
+                    command.mTakeAll = takeAll;
+                    bool rejected = false;
+                    try { (void)runtime.prepare({command.mInitiator}, command); }
+                    catch (const std::invalid_argument&) { rejected = true; }
+                    require(rejected && content.mWorldService.snapshotPtrRegistry() == registry
+                        && EquipmentRuntime::sameValues(before[0], runtime.installedValues(0))
+                        && EquipmentRuntime::sameValues(before[1], runtime.installedValues(1))
+                        && EquipmentRuntime::sameValues(before[2], runtime.installedValues(2)),
+                        "Unreceipted quest take/Take All mutated owners or renewed an acquisition right");
+                }
+            ManualRef incoming(content.mContentStore, ring.mId);
+            auto carried = *runtime.mInventories[0].addNewStack(incoming.getPtr(), 1);
+            carried.getRefData().setLocals(script, declarations);
+            content.mWorldService.registerPtr(carried);
+            const auto beforeUnequip = runtime.installedValues(0);
+            const auto carriedRegistry = content.mWorldService.snapshotPtrRegistry();
+            EquipmentCommand consume{EquipmentRuntime::ownedId(runtime.ownerPtr(0).getCellRef().getRefNum()),
+                EquipmentRuntime::ownedId(carried.getCellRef().getRefNum()),
+                content.mWorldService.getPtrRegistryRevision(), EquipmentRequestedState::Unequipped,
+                InventoryStore::Slot_Helmet};
+            bool rejected = false;
+            try { (void)runtime.prepare(EquipmentCaller{consume.mActor}, consume); }
+            catch (const std::invalid_argument&) { rejected = true; }
+            require(rejected && EquipmentRuntime::sameValues(beforeUnequip, runtime.installedValues(0))
+                && content.mWorldService.snapshotPtrRegistry() == carriedRegistry,
+                "Wrong-slot unequip consumed a quest ring outside an authoritative script transaction");
+            std::cout << "quest transfer: individual take, mixed Take All and wrong-slot consumption reject without mutation\n";
+        }
+
         static void checkConnected(const std::filesystem::path& scratch, bool shared = false)
         {
             EquipmentScratch directory(scratch);
@@ -6868,6 +6930,11 @@ namespace MWWorld::Testing
 
     void checkPlainEquipment(std::string_view filter, const std::filesystem::path& scratch)
     {
+        if (filter == "inventory-equipment-quest-guards")
+        {
+            PlainEquipmentFixture::checkQuestTransferGuards();
+            return;
+        }
         if (filter == "inventory-equipment-door-session")
         {
             PlainEquipmentFixture::checkDoorSession(scratch);

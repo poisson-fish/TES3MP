@@ -286,6 +286,8 @@ namespace TES3MP::Native
             ESM::RefId sharedScript;
             std::vector<ESM::RefId> sharedGlobals;
             std::vector<Startup::PersonalRecord> personalScripts;
+            std::vector<InventoryServiceBinding::QuestItemSource> acquisitions;
+            bool haveAcquisitions = false;
             while (in >> std::ws, in && !in.eof())
             {
                 std::string field; in >> field;
@@ -326,6 +328,25 @@ namespace TES3MP::Native
                         if (!owned.insert(global).second)
                             throw std::invalid_argument("Shared script global ownership repeated");
                         sharedGlobals.push_back(global);
+                    }
+                }
+                else if (field == "acquisitions" && descriptorVersion >= 95 && !haveAcquisitions)
+                {
+                    haveAcquisitions = true;
+                    size_t count = 0; in >> count;
+                    if (!in || !count || count > PersonalScripts::MaximumItemReceiptsPerStory)
+                        throw std::invalid_argument("Quest acquisition route budget exceeded");
+                    for (size_t i = 0; i < count; ++i)
+                    {
+                        InventoryServiceBinding::QuestItemSource route;
+                        key("story"); in >> route.story;
+                        key("container"); in >> route.container;
+                        key("item"); route.item = record();
+                        key("count"); in >> route.count;
+                        if (!in || !route.story || !route.container || route.count <= 0
+                            || route.count > PersonalScripts::MaximumItemTransferCount)
+                            throw std::invalid_argument("Quest acquisition route invalid");
+                        acquisitions.push_back(std::move(route));
                     }
                 }
                 else if (field == "personal_scripts" && descriptorVersion >= 81 && personalScripts.empty())
@@ -397,6 +418,7 @@ namespace TES3MP::Native
             InventoryServiceBinding binding{{*first, *second}, itemId,
                 {{{actorA, shirt, countA, false, baseInventory}, {actorB, shirt, countB, false, baseInventory}}}, {}, {}};
             binding.mStreamExteriors = streaming;
+            binding.mQuestItemSources = std::move(acquisitions);
             binding.mRetainTraveler = traveler;
             binding.mTravelerNeighborhood = neighborhood && cells->front().asExterior() != nullptr;
             binding.mCharacterCreation = descriptorVersion >= 78;
@@ -498,6 +520,8 @@ namespace TES3MP::Native
                     semantic << "personal-member:" << script << ':' << running << '\n';
                 for (const auto& global : entry.globals) semantic << "personal-global:" << global << '\n';
             }
+            for (const auto& route : binding.mQuestItemSources)
+                semantic << "acquisition:" << route.story << ':' << route.container << ':' << route.item << ':' << route.count << '\n';
             return {semantic.str(), std::move(options), std::move(binding), cell, plugin, uint32_t(index), cells->front(),
                 version == "native-inventory-6" || version == "native-inventory-7" || version == "native-inventory-8" || door,
                 version == "native-inventory-7" || version == "native-inventory-8" || door,

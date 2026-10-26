@@ -5593,11 +5593,13 @@ namespace TES3MP::Native::Testing
         bool lifecycle, bool spell, bool projectile, bool timed, bool area, bool playerTarget, bool collection,
         bool strike, bool knockout, bool defense, bool shield, bool effectLifecycle, bool constantEffects, bool generalConstants, bool durableCasters, bool actorCasts, bool automaticCasts, bool weaponCompetition, bool fullSelection, bool castLifecycle, std::string_view encounterProfile, bool participantHits, bool weaponExecution, bool knockoutAnimation, bool zeroBase, bool interruptedCasts, bool deathHistory, bool statDrains, bool expandedEffects, bool reconnectCombat, bool playerCastLifecycle, bool castingInterference, std::string_view effectFamily, bool wetMovement, bool deepMovement)
     {
+        uint32_t acquisitionBarrelIndex = 0;
         const bool dialogueDisposition = effectFamily == "dialogue-disposition";
         const bool dialogueJournal = effectFamily == "dialogue-journal";
         const bool storyEnable = effectFamily == "story-enable";
         const bool storyParties = effectFamily == "story-parties";
-        const bool npcBanks = storyParties || effectFamily == "story-npc-banks";
+        const bool questAcquisition = effectFamily == "quest-acquisition";
+        const bool npcBanks = storyParties || questAcquisition || effectFamily == "story-npc-banks";
         const bool healthReads = npcBanks || effectFamily == "story-health";
         const bool fairOpportunities = healthReads || effectFamily == "story-opportunities";
         const bool lifeEvents = fairOpportunities || effectFamily == "story-life-events";
@@ -6441,6 +6443,12 @@ namespace TES3MP::Native::Testing
                     }
                     if (npcBanks)
                     {
+                        auto barrel = *base.store().get<ESM::Container>().begin();
+                        barrel.mId = ESM::RefId::stringRefId("acquisition_x73");
+                        barrel.mScript = {};
+                        barrel.mInventory.mList = {{1, ESM::RefId::stringRefId("ring_keley")},
+                            {1, ESM::RefId::stringRefId("common_shirt_01")}};
+                        out.startRecord(ESM::Container::sRecordId, 0); barrel.save(out); out.endRecord(ESM::Container::sRecordId);
                         for (const auto& [scriptId, scriptText] : std::vector<std::pair<const char*, const char*>>{
                             {"fargoth_helper", "begin fargoth_helper\nlong calls\nset calls to calls + 1\nend fargoth_helper\n"},
                             {"fargothScript", "begin fargothScript\nshort ring\nlong calls\nset calls to calls + 1\n"
@@ -6470,7 +6478,7 @@ namespace TES3MP::Native::Testing
                         }
                         for (const auto& [dialId, isJournal, actorId, resultScript] : std::vector<std::tuple<const char*, bool, const char*, const char*>>{
                             {"MS_FargothRing", true, "", ""},
-                            {"fargoth_ring_topic", false, "fargoth", "Journal MS_FargothRing 100\nModDisposition 50\nplayer->AddItem \"common_shirt_01\" 1\n"},
+                            {"fargoth_ring_topic", false, "fargoth", "Journal MS_FargothRing 100\nModDisposition 50\nplayer->RemoveItem \"ring_keley\" 1\nplayer->AddItem \"common_shirt_01\" 1\n"},
                             {"MS_Nuccius", true, "", ""},
                             {"nuccius_topic", false, "vodunius nuccius", "Journal MS_Nuccius 100\nplayer->AddItem \"common_shirt_01\" 1\n"},
                             {"TR_M1_GS_MQ_4", true, "", ""},
@@ -8038,6 +8046,10 @@ namespace TES3MP::Native::Testing
                 }
                 if (npcBanks)
                 {
+                    ESM::CellRef barrel; barrel.blank(); barrel.mRefNum = {++index, 0};
+                    acquisitionBarrelIndex = index;
+                    barrel.mRefID = ESM::RefId::stringRefId("acquisition_x73");
+                    barrel.mPos = {{0, -220, 1}, {0, 0, 0}}; barrel.save(out);
                     for (const auto& [npcId, x, y] : std::vector<std::tuple<const char*, float, float>>{
                         {"fargoth", 60.f, -32.f}, {"vodunius nuccius", -60.f, -100.f}})
                     {
@@ -9643,6 +9655,262 @@ namespace TES3MP::Native::Testing
             auto world = CanonicalWorldState::initial(worldTime, GlobalVariableCatalog::create({}).value(),
                 QuestJournalCatalog::create(testContentManifestId(), {}, {}).value(),
                 FactionDialogueCatalog::create(testContentManifestId(), {}, {}).value()).value();
+            const auto checkAcquisition = [&] {
+                const auto number = [](const auto& runtime, std::string_view name) {
+                    for (const auto& [key, value] : runtime.runtime.script.mLocals.mVariables)
+                        if (key == name) return value.getFloat();
+                    throw std::runtime_error("Acquisition bank local missing");
+                };
+                auto established = records;
+                for (size_t i = 0; i < 2; ++i) {
+                    established[i].characterProfile = completed[i]; established[i].savedPlayer = authority.players()[i];
+                }
+                auto establishedRegistry = std::get<std::unique_ptr<PlayerIdentityRegistry>>(
+                    PlayerIdentityRegistry::create(*crypto, storage, established));
+                const auto multiDescriptor = scratch / "native-multi-quest.txt";
+                {
+                    std::ofstream out(multiDescriptor, std::ios::binary);
+                    out << "native-inventory-95\nmanifest ";
+                    const auto manifestId = testContentManifestId();
+                    for (auto byte : manifestId.bytes())
+                        out << std::hex << std::setw(2) << std::setfill('0') << std::to_integer<unsigned>(byte);
+                    out << std::dec << "\nconfig \"openmw\"\nplayers 1 2\nactors \"npc_door_actor\" \"npc_door_actor\"\nloot 1 0\n"
+                        << "interior \"NPC Empty Interior Test\"\ndoors auto\ncell interior:9\n"
+                        << "areas 2\ninterior \"NPCDoorRecallMulti\"\ncell interior:8\n"
+                        << "actors auto " << std::quoted(actorSettings.string()) << "\nrespawn 20\n"
+                        << "starting_items 2\n\"common_shirt_01\" 1 8\n\"iron longsword\" 1 16\n"
+                        << "shared_script \"ambient_pulse_83\" globals 1 \"ambient_counter_83\"\n"
+                        << "personal_scripts 3 "
+                        << "story 951 scripts 2 script \"fargothScript\" running 1 script \"fargoth_helper\" running 1 globals 1 \"ambient_counter_83\" "
+                           "dialogues 2 \"MS_FargothRing\" \"fargoth_ring_topic\" "
+                        << "story 952 scripts 1 script \"nucciusScript\" running 1 globals 1 \"ambient_counter_83\" "
+                           "dialogues 2 \"MS_Nuccius\" \"nuccius_topic\" "
+                        << "story 953 scripts 2 script \"TR_m1_T_EldaleSc\" running 1 script \"TR_m0_TelvanniHortDeathSc\" running 0 "
+                           "globals 1 \"ambient_counter_83\" dialogues 2 \"TR_M1_GS_MQ_4\" \"puzzling riddles\"\n";
+                    out << "acquisitions 1 story 951 container " << ((uint64_t{1} << 63) | (uint64_t{1} << 32) | acquisitionBarrelIndex)
+                        << " item \"ring_keley\" count 1\n";
+                }
+                const auto multiManifest = ContentManifest::create(testContentManifestId(),
+                    std::vector{CellSpaceDeclaration{id<CellSpaceId>(7), CellSpaceKind::Interior},
+                        CellSpaceDeclaration{id<CellSpaceId>(8), CellSpaceKind::Interior},
+                        CellSpaceDeclaration{id<CellSpaceId>(9), CellSpaceKind::Interior}},
+                    std::vector{CellId::interior(id<CellSpaceId>(7)), CellId::interior(id<CellSpaceId>(8)), CellId::interior(id<CellSpaceId>(9))},
+                    id<AppearanceId>(1), testMovementProfile()).value();
+                InventoryHost multiHost(multiDescriptor, multiManifest, *registry, *crypto, {});
+                auto& multiService = dynamic_cast<InventoryService&>(multiHost.service());
+                const auto& defs = multiService.characterBinding().mPersonalScripts->definitions();
+                require(defs.size() == 6
+                    && defs[0].encounter && defs[0].encounter->record == ESM::RefId::stringRefId("fargoth")
+                    && defs[0].encounter->cell == ESM::RefId::stringRefId("NPC Empty Interior Test")
+                    && defs[0].members.size() == 1
+                    && defs[0].script->initial().runtime.script.mId == ESM::RefId::stringRefId("fargothScript")
+                    && defs[0].members[0].script->initial().runtime.script.mId == ESM::RefId::stringRefId("fargoth_helper")
+                    && defs[2].encounter && defs[2].encounter->record == ESM::RefId::stringRefId("vodunius nuccius")
+                    && defs[2].encounter->cell == ESM::RefId::stringRefId("NPC Empty Interior Test")
+                    && defs[4].encounter && defs[4].encounter->record == ESM::RefId::stringRefId("TR_m1_T_Eldale")
+                    && defs[4].encounter->cell == ESM::RefId::stringRefId("NPCDoorRecallMulti")
+                    && defs[0].encounter->reference != defs[2].encounter->reference
+                    && defs[2].encounter->reference != defs[4].encounter->reference,
+                    "Multi-cell scripted-NPC stories did not bind per-story EncounterBinding targets or npc->mScript");
+                std::vector<CanonicalPlayerEntityState> multiPlayers(authority.players().begin(), authority.players().end());
+                for (size_t i = 0; i < multiPlayers.size(); ++i)
+                    multiPlayers[i] = CanonicalPlayerEntityState(multiPlayers[i].playerId(), multiPlayers[i].entityId(),
+                        multiPlayers[i].appearanceId(),
+                        Transform(CellId::interior(id<CellSpaceId>(9)), Position3(int64_t((i ? -60 : 60) * 1024), -80 * 1024, 1024),
+                            multiPlayers[i].transform().orientation()),
+                        LinearVelocity3(0, 0, 0), id<EntityRevision>(1), id<AuthorityEpoch>(1), id<ServerTick>(1));
+                auto multiAuthority = std::get<CanonicalServerState>(
+                    createCanonicalServerState(multiPlayers, authority.activeSessions()));
+                multiService.synchronizeCells(multiAuthority);
+                for (size_t i = 0; i < 2; ++i)
+                {
+                    auto complete = multiService.prepareCharacterCompletion(
+                        multiAuthority, id<PlayerId>(i + 1), completed[i], id<ServerTick>(1));
+                    require(complete && complete->commit([](auto) { return CanonicalDurabilityResult::Committed; })
+                        == CanonicalDurabilityResult::Committed,
+                        "Multi-cell scripted-NPC character completion failed");
+                    multiService.synchronizeCells(multiAuthority);
+                }
+                auto scheduledStep = multiService.prepareNativePlayerTick(
+                    multiAuthority, id<ServerTick>(2), 1.f / 30, {}, &world, {}, {});
+                require(scheduledStep
+                    && scheduledStep->commit([](auto) { return CanonicalDurabilityResult::Committed; })
+                        == CanonicalDurabilityResult::Committed,
+                    "Multi-cell scripted-NPC scheduled player tick failed");
+                const auto multiSavedBefore = image(multiService);
+                const auto multiStories = multiService.characterBinding().mPersonalScripts->restore(
+                    readActorCampaign({reinterpret_cast<const char*>(multiSavedBefore.data()), multiSavedBefore.size()}).personalScripts);
+                require(multiStories.size() == 6
+                    && number(multiStories[0].members[0], "calls") == 1.f
+                    && number(multiStories[2].runtime, "calls") == 1.f
+                    && number(multiStories[4].runtime, "calls") == 1.f,
+                    "Multi-cell scripted-NPC scheduled banks did not advance per-story NPC scripts");
+                const auto keleyRing = ESM::RefId::stringRefId("ring_keley");
+                const auto source = multiService.characterBinding().mQuestItemSources.front().container;
+                const auto view = [&](InventoryService& owner, uint64_t who) {
+                    return owner.projectInventory(multiAuthority, id<SessionId>(who), id<ServerTick>(3),
+                        id<CanonicalRevision>(3)).value();
+                };
+                const auto sourceView = [&](InventoryService& owner, uint64_t who) {
+                    const auto projected = view(owner, who);
+                    const auto found = std::ranges::find(projected.containers, id<ContainerId>(source),
+                        &ReliableContainerInventoryBaseline::container);
+                    require(found != projected.containers.end(), "Acquisition container was not visible");
+                    return *found;
+                };
+                const auto command = [&](InventoryService& owner, uint64_t who) {
+                    const auto projected = view(owner, who);
+                    const auto barrel = sourceView(owner, who);
+                    const auto found = std::ranges::find(barrel.stacks,
+                        id<ItemPrototypeId>(MWWorld::inventoryRecordId(keleyRing)), &CanonicalItemStack::prototypeId);
+                    require(found != barrel.stacks.end(), "Acquisition source ring missing");
+                    return ClientInventoryTransactionCommand{id<SessionId>(who),
+                        multiAuthority.findActiveSession(id<SessionId>(who))->sessionGeneration(),
+                        CommandSequence::initial(), id<CommandId>(3), id<CanonicalRevision>(3),
+                        InventoryTransactionKind::TakeFromContainer, barrel.container, found->prototypeId,
+                        found->stackId, 1, {}, projected.playerInventory.front().revision, barrel.revision, {},
+                        multiAuthority.findPlayer(id<PlayerId>(who))->transform().position()};
+                };
+                const auto intent = [&](InventoryService& owner, const ClientInventoryTransactionCommand& request) {
+                    return owner.prepareInventory(multiAuthority, bind(multiAuthority, request).proposal());
+                };
+                const auto pickup = [&](InventoryService& owner, uint64_t who, uint64_t tick) {
+                    auto pending = intent(owner, command(owner, who));
+                    require(bool(pending), "Authenticated quest acquisition intent rejected");
+                    return owner.prepareNativePlayerTick(multiAuthority, id<ServerTick>(tick), 1.f / 30,
+                        std::move(pending), &world, {}, {});
+                };
+                const auto held = [&](InventoryService& owner, uint64_t who) {
+                    int count = 0;
+                    const auto projected = view(owner, who);
+                    for (const auto& stack : projected.playerInventory.front().stacks)
+                        if (stack.prototypeId == id<ItemPrototypeId>(MWWorld::inventoryRecordId(keleyRing)))
+                            count += stack.count;
+                    return count;
+                };
+                const auto originalBarrel = sourceView(multiService, 1).stacks;
+                const auto beforePickup = image(multiService);
+                auto request = command(multiService, 1);
+                for (unsigned bad = 0; bad < 6; ++bad)
+                {
+                    auto invalid = request;
+                    if (bad == 0) invalid.expectedContainerRevision = id<ContainerRevision>(999);
+                    if (bad == 1) invalid.count = 2;
+                    if (bad == 2) invalid.prototypeId = id<ItemPrototypeId>(999);
+                    if (bad == 3) invalid.containerId = id<ContainerId>(123);
+                    if (bad == 4) invalid.interactionOrigin = Position3(10000000, 10000000, 10000000);
+                    if (bad == 5) invalid.kind = InventoryTransactionKind::TakeAllFromContainer;
+                    require(!intent(multiService, invalid) && image(multiService) == beforePickup,
+                        "Malformed, stale, distant or Take All acquisition bypassed validation");
+                }
+                auto rejected = pickup(multiService, 1, 3);
+                require(rejected && rejected->commit([](auto) { return CanonicalDurabilityResult::Rejected; })
+                    == CanonicalDurabilityResult::Rejected && image(multiService) == beforePickup
+                    && held(multiService, 1) == 0 && !multiService.hasLockedQuestProvenance(id<PlayerId>(1), keleyRing)
+                    && sourceView(multiService, 1).stacks == originalBarrel,
+                    "Failed acquisition write leaked inventory, receipt or source mutation");
+                auto uncertain = pickup(multiService, 1, 3);
+                require(uncertain && uncertain->commit([](auto) { return CanonicalDurabilityResult::Failed; })
+                    == CanonicalDurabilityResult::Failed && image(multiService).empty(),
+                    "Uncertain acquisition did not close authority");
+                InventoryHost pickupRestart(multiDescriptor, multiManifest, *establishedRegistry, *crypto, beforePickup);
+                auto& pickupOwner = dynamic_cast<InventoryService&>(pickupRestart.service());
+                require(held(pickupOwner, 1) == 0 && !pickupOwner.hasLockedQuestProvenance(id<PlayerId>(1), keleyRing),
+                    "Failed-write recovery retained an uncommitted grant or receipt");
+                auto aliceIntent = intent(pickupOwner, command(pickupOwner, 1));
+                auto bobIntent = intent(pickupOwner, command(pickupOwner, 2));
+                require(aliceIntent && bobIntent, "Concurrent acquisition intents were not admitted from the same snapshot");
+                auto alicePickup = pickupOwner.prepareNativePlayerTick(multiAuthority, id<ServerTick>(3), 1.f / 30,
+                    std::move(aliceIntent), &world, {}, {});
+                std::vector<std::byte> pickupCandidate;
+                require(alicePickup && alicePickup->commit([&](auto bytes) {
+                        pickupCandidate.assign(bytes.begin(), bytes.end());
+                        return CanonicalDurabilityResult::Committed;
+                    }) == CanonicalDurabilityResult::Committed,
+                    "Acquisition transaction did not commit");
+                require(image(pickupOwner) == pickupCandidate,
+                    "Acquisition did not install the durable inventory image");
+                require(held(pickupOwner, 1) == 1 && held(pickupOwner, 2) == 0,
+                    "Acquisition did not grant exactly one ring to the authenticated character");
+                require(sourceView(pickupOwner, 1).stacks == originalBarrel,
+                    "Acquisition depleted or changed the authored source");
+                auto foreignStack = command(pickupOwner, 2);
+                const auto aliceInventory = view(pickupOwner, 1).playerInventory.front();
+                const auto aliceRing = std::ranges::find(aliceInventory.stacks,
+                    id<ItemPrototypeId>(MWWorld::inventoryRecordId(keleyRing)), &CanonicalItemStack::prototypeId);
+                require(aliceRing != aliceInventory.stacks.end(), "A's acquired ring identity missing");
+                foreignStack.stackId = aliceRing->stackId;
+                require(!intent(pickupOwner, foreignStack) && held(pickupOwner, 2) == 0,
+                    "B used another owner's ring as a container acquisition source");
+                auto staleBob = pickupOwner.prepareNativePlayerTick(multiAuthority, id<ServerTick>(4), 1.f / 30,
+                    std::move(bobIntent), &world, {}, {});
+                require(!staleBob && !intent(pickupOwner, command(pickupOwner, 1)),
+                    "Simultaneous stale pickup or same-character replay duplicated a grant");
+                // Stock contextual RemoveItem spends A's acquired ring; its durable right survives.
+                const auto surrender = [&](InventoryService& owner, uint64_t who, uint64_t tick) {
+                    const auto menu = owner.projectPersonalDialogue(multiAuthority, id<SessionId>(who),
+                        id<ServerTick>(tick), id<CanonicalRevision>(tick));
+                    const auto status = std::ranges::find_if(menu, [](const auto& value) { return value.story == 951; });
+                    require(status != menu.end(), "Acquisition story menu unavailable");
+                    DialogueIntent request;
+                    request.story = 951; request.speaker = defs[0].encounter->reference; request.life = 1;
+                    request.revision = status->revision;
+                    request.topic = "fargoth_ring_topic";
+                    std::unique_ptr<PreparedNativeInventory> pending;
+                    const auto* session = multiAuthority.findActiveSession(id<SessionId>(who));
+                    const auto* player = multiAuthority.findPlayer(session->playerId());
+                    ServerCommandProposal surrenderProposal(session->sessionId(), session->sessionGeneration(),
+                        id<CommandSequence>(100 + tick), id<CommandId>(100 + tick), id<CanonicalRevision>(tick),
+                        EntityPrecondition(session->entityId(), player->entityRevision(), player->authorityEpoch()),
+                        DialogueIntentCommandProposal{ClientDialogueIntent{session->sessionId(), session->sessionGeneration(),
+                            id<CommandSequence>(100 + tick), id<CommandId>(100 + tick), id<CanonicalRevision>(tick), request}});
+                    require(owner.appendDialogueIntent(multiAuthority, surrenderProposal, pending, &world),
+                        "Acquired ring surrender was not admitted");
+                    return owner.prepareNativePlayerTick(multiAuthority, id<ServerTick>(tick), 1.f / 30,
+                        std::move(pending), &world, {}, {});
+                };
+                auto surrenderA = surrender(pickupOwner, 1, 5);
+                const auto beforeSurrender = image(pickupOwner);
+                require(surrenderA && surrenderA->commit([](auto) { return CanonicalDurabilityResult::Rejected; })
+                        == CanonicalDurabilityResult::Rejected && image(pickupOwner) == beforeSurrender
+                    && held(pickupOwner, 1) == 1,
+                    "Failed surrender leaked consumption or progression");
+                require(surrenderA->commit([](auto) { return CanonicalDurabilityResult::Committed; })
+                        == CanonicalDurabilityResult::Committed && held(pickupOwner, 1) == 0
+                    && held(pickupOwner, 2) == 0 && !intent(pickupOwner, command(pickupOwner, 1)),
+                    "Surrender renewed A's spent right or consumed B's ring");
+                const auto spentSaved = image(pickupOwner);
+                InventoryHost spentRestart(multiDescriptor, multiManifest, *establishedRegistry, *crypto, spentSaved);
+                auto& spentOwner = dynamic_cast<InventoryService&>(spentRestart.service());
+                require(held(spentOwner, 1) == 0 && held(spentOwner, 2) == 0
+                    && !intent(spentOwner, command(spentOwner, 1)),
+                    "Restart renewed A's spent acquisition right");
+                auto bobRetry = pickup(spentOwner, 2, 6);
+                require(bobRetry && bobRetry->commit([](auto) { return CanonicalDurabilityResult::Committed; })
+                        == CanonicalDurabilityResult::Committed
+                    && held(spentOwner, 1) == 0 && held(spentOwner, 2) == 1
+                    && spentOwner.hasLockedQuestProvenance(id<PlayerId>(1), keleyRing)
+                    && spentOwner.hasLockedQuestProvenance(id<PlayerId>(2), keleyRing)
+                    && !intent(spentOwner, command(spentOwner, 2))
+                    && sourceView(spentOwner, 2).stacks == originalBarrel,
+                    "B could not independently acquire after A's surrender and restart");
+                auto finishB = surrender(spentOwner, 2, 7);
+                require(finishB && finishB->commit([](auto) { return CanonicalDurabilityResult::Committed; })
+                        == CanonicalDurabilityResult::Committed
+                    && held(spentOwner, 1) == 0 && held(spentOwner, 2) == 0
+                    && sourceView(spentOwner, 2).stacks == originalBarrel,
+                    "B could not finish independently after A's surrender and restart");
+                std::cout << "quest acquisition: authenticated authored source, bounded identity/reach/revisions, atomic grant+receipt, rejected/uncertain writes, concurrent stale retry, A surrender/spent restart, B independent completion\n";
+                const auto multiSaved = image(spentOwner);
+                InventoryHost multiRestart(multiDescriptor, multiManifest, *establishedRegistry, *crypto, multiSaved);
+                require(image(multiRestart.service()) == multiSaved,
+                    "Multi-cell scripted-NPC campaign failed exact recovery");
+            };
+            if (questAcquisition)
+            {
+                checkAcquisition();
+                return;
+            }
             auto initialized = native.prepareNativeTick(authority, id<ServerTick>(1), 1.f/30, {}, &world);
             require(initialized && initialized->commit([](auto) { return CanonicalDurabilityResult::Committed; }) == CanonicalDurabilityResult::Committed,
                 "Fresh character campaign could not initialize a frozen tick");
@@ -10495,124 +10763,7 @@ namespace TES3MP::Native::Testing
                                 && number(state(bobOwner)[1].runtime, "items") == number(alice(bobOwner).runtime, "items")
                                 && number(alice(bobOwner).runtime, "posx") == arrived.relocation->position[0])),
                             "B could not finish independently or A's destination/bank reset");
-                        if (npcBanks)
-                        {
-                            const auto multiDescriptor = scratch / "native-multi-quest.txt";
-                            {
-                                std::ofstream out(multiDescriptor, std::ios::binary);
-                                out << "native-inventory-95\nmanifest ";
-                                const auto manifestId = testContentManifestId();
-                                for (auto byte : manifestId.bytes())
-                                    out << std::hex << std::setw(2) << std::setfill('0') << std::to_integer<unsigned>(byte);
-                                out << std::dec << "\nconfig \"openmw\"\nplayers 1 2\nactors \"npc_door_actor\" \"npc_door_actor\"\nloot 1 0\n"
-                                    << "interior \"NPC Empty Interior Test\"\ndoors auto\ncell interior:9\n"
-                                    << "areas 2\ninterior \"NPCDoorRecallMulti\"\ncell interior:8\n"
-                                    << "actors auto " << std::quoted(actorSettings.string()) << "\nrespawn 20\n"
-                                    << "starting_items 2\n\"common_shirt_01\" 1 8\n\"iron longsword\" 1 16\n"
-                                    << "shared_script \"ambient_pulse_83\" globals 1 \"ambient_counter_83\"\n"
-                                    << "personal_scripts 3 "
-                                    << "story 951 scripts 1 script \"fargoth_helper\" running 1 globals 1 \"ambient_counter_83\" "
-                                       "dialogues 2 \"MS_FargothRing\" \"fargoth_ring_topic\" "
-                                    << "story 952 scripts 1 script \"nucciusScript\" running 1 globals 1 \"ambient_counter_83\" "
-                                       "dialogues 2 \"MS_Nuccius\" \"nuccius_topic\" "
-                                    << "story 953 scripts 2 script \"TR_m1_T_EldaleSc\" running 1 script \"TR_m0_TelvanniHortDeathSc\" running 0 "
-                                       "globals 1 \"ambient_counter_83\" dialogues 2 \"TR_M1_GS_MQ_4\" \"puzzling riddles\"\n";
-                            }
-                            const auto multiManifest = ContentManifest::create(testContentManifestId(),
-                                std::vector{CellSpaceDeclaration{id<CellSpaceId>(7), CellSpaceKind::Interior},
-                                    CellSpaceDeclaration{id<CellSpaceId>(8), CellSpaceKind::Interior},
-                                    CellSpaceDeclaration{id<CellSpaceId>(9), CellSpaceKind::Interior}},
-                                std::vector{CellId::interior(id<CellSpaceId>(7)), CellId::interior(id<CellSpaceId>(8)), CellId::interior(id<CellSpaceId>(9))},
-                                id<AppearanceId>(1), testMovementProfile()).value();
-                            InventoryHost multiHost(multiDescriptor, multiManifest, *registry, *crypto, {});
-                            auto& multiService = dynamic_cast<InventoryService&>(multiHost.service());
-                            const auto& defs = multiService.characterBinding().mPersonalScripts->definitions();
-                            require(defs.size() == 6
-                                && defs[0].encounter && defs[0].encounter->record == ESM::RefId::stringRefId("fargoth")
-                                && defs[0].encounter->cell == ESM::RefId::stringRefId("NPC Empty Interior Test")
-                                && defs[0].members.size() == 1
-                                && defs[0].members[0].script->initial().runtime.script.mId == ESM::RefId::stringRefId("fargothScript")
-                                && defs[2].encounter && defs[2].encounter->record == ESM::RefId::stringRefId("vodunius nuccius")
-                                && defs[2].encounter->cell == ESM::RefId::stringRefId("NPC Empty Interior Test")
-                                && defs[4].encounter && defs[4].encounter->record == ESM::RefId::stringRefId("TR_m1_T_Eldale")
-                                && defs[4].encounter->cell == ESM::RefId::stringRefId("NPCDoorRecallMulti")
-                                && defs[0].encounter->reference != defs[2].encounter->reference
-                                && defs[2].encounter->reference != defs[4].encounter->reference,
-                                "Multi-cell scripted-NPC stories did not bind per-story EncounterBinding targets or npc->mScript");
-                            std::vector<CanonicalPlayerEntityState> multiPlayers(authority.players().begin(), authority.players().end());
-                            for (size_t i = 0; i < multiPlayers.size(); ++i)
-                                multiPlayers[i] = CanonicalPlayerEntityState(multiPlayers[i].playerId(), multiPlayers[i].entityId(),
-                                    multiPlayers[i].appearanceId(),
-                                    Transform(CellId::interior(id<CellSpaceId>(9)), Position3(int64_t((i ? -60 : 60) * 1024), -80 * 1024, 1024),
-                                        multiPlayers[i].transform().orientation()),
-                                    LinearVelocity3(0, 0, 0), id<EntityRevision>(1), id<AuthorityEpoch>(1), id<ServerTick>(1));
-                            auto multiAuthority = std::get<CanonicalServerState>(
-                                createCanonicalServerState(multiPlayers, authority.activeSessions()));
-                            multiService.synchronizeCells(multiAuthority);
-                            for (size_t i = 0; i < 2; ++i)
-                            {
-                                auto complete = multiService.prepareCharacterCompletion(
-                                    multiAuthority, id<PlayerId>(i + 1), completed[i], id<ServerTick>(1));
-                                require(complete && complete->commit([](auto) { return CanonicalDurabilityResult::Committed; })
-                                    == CanonicalDurabilityResult::Committed,
-                                    "Multi-cell scripted-NPC character completion failed");
-                                multiService.synchronizeCells(multiAuthority);
-                            }
-                            auto scheduledStep = multiService.prepareNativePlayerTick(
-                                multiAuthority, id<ServerTick>(2), 1.f / 30, {}, &world, {}, {});
-                            require(scheduledStep
-                                && scheduledStep->commit([](auto) { return CanonicalDurabilityResult::Committed; })
-                                    == CanonicalDurabilityResult::Committed,
-                                "Multi-cell scripted-NPC scheduled player tick failed");
-                            const auto multiSavedBefore = image(multiService);
-                            const auto multiStories = multiService.characterBinding().mPersonalScripts->restore(
-                                readActorCampaign({reinterpret_cast<const char*>(multiSavedBefore.data()), multiSavedBefore.size()}).personalScripts);
-                            require(multiStories.size() == 6
-                                && number(multiStories[0].members[0], "calls") == 1.f
-                                && number(multiStories[2].runtime, "calls") == 1.f
-                                && number(multiStories[4].runtime, "calls") == 1.f,
-                                "Multi-cell scripted-NPC scheduled banks did not advance per-story NPC scripts");
-                            const auto keleyRing = ESM::RefId::stringRefId("common_ring_01");
-                            const auto shirtId = ESM::RefId::stringRefId("common_shirt_01");
-                            require(!multiService.hasLockedQuestProvenance(id<PlayerId>(1), keleyRing)
-                                && !multiService.hasLockedQuestProvenance(id<PlayerId>(2), keleyRing),
-                                "Unacquired quest item falsely reported locked provenance");
-                            std::vector<std::byte> pickupCandidate;
-                            const auto beforePickup = image(multiService);
-                            require(!multiService.applyQuestItemPickup(951, id<PlayerId>(1), 7001, keleyRing, 1,
-                                        [&](auto bytes) {
-                                            pickupCandidate.assign(bytes.begin(), bytes.end());
-                                            return CanonicalDurabilityResult::Rejected;
-                                        })
-                                && image(multiService) == beforePickup
-                                && !multiService.hasLockedQuestProvenance(id<PlayerId>(1), keleyRing),
-                                "Rejected quest item pickup mutated state or provenance");
-                            require(multiService.applyQuestItemPickup(951, id<PlayerId>(1), 7001, keleyRing, 1,
-                                        [&](auto bytes) {
-                                            pickupCandidate.assign(bytes.begin(), bytes.end());
-                                            return CanonicalDurabilityResult::Committed;
-                                        })
-                                && image(multiService) == pickupCandidate
-                                && multiService.hasLockedQuestProvenance(id<PlayerId>(1), keleyRing)
-                                && !multiService.hasLockedQuestProvenance(id<PlayerId>(1), shirtId)
-                                && !multiService.hasLockedQuestProvenance(id<PlayerId>(2), keleyRing),
-                                "Player 1 quest item pickup did not mint provenance lock and inventory item");
-                            require(!multiService.applyQuestItemPickup(951, id<PlayerId>(1), 7001, keleyRing, 1,
-                                        [](auto) { return CanonicalDurabilityResult::Committed; }),
-                                "Duplicate quest item pickup from the same world/container source was permitted for Player 1");
-                            require(multiService.applyQuestItemPickup(951, id<PlayerId>(2), 7001, keleyRing, 1,
-                                        [&](auto bytes) {
-                                            pickupCandidate.assign(bytes.begin(), bytes.end());
-                                            return CanonicalDurabilityResult::Committed;
-                                        })
-                                && image(multiService) == pickupCandidate
-                                && multiService.hasLockedQuestProvenance(id<PlayerId>(2), keleyRing),
-                                "Non-depleting world/container quest item was not available for Player 2");
-                            const auto multiSaved = image(multiService);
-                            InventoryHost multiRestart(multiDescriptor, multiManifest, *establishedRegistry, *crypto, multiSaved);
-                            require(image(multiRestart.service()) == multiSaved,
-                                "Multi-cell scripted-NPC campaign failed exact recovery");
-                        }
+                        if (npcBanks) checkAcquisition();
                         std::cout << (npcBanks ? "story npc banks host: stock AiEscort player + private bank/member continuation, GetSecondsPassed, GetPos/GetAngle, GetHealth/GetHealthGetRatio, provenance GetItemCount/AddItem/RemoveItem; "
                             : (std::string("story activity host: stock ") + (escortActivity ? "AiEscort player" : "AiTravel") + "; "))
                             << "A reaches destination, B retains and completes original opportunity; rejected/uncertain start/step writes; "

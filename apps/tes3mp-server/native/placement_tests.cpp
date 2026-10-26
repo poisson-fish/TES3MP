@@ -7,10 +7,131 @@
 #include <cmath>
 #include <stdexcept>
 #include "placement_tests.hpp"
+#include "actor_scene.hpp"
+#include "loadout.hpp"
+#include "placement_scene.hpp"
+#include <components/esm3/esmwriter.hpp>
+#include <components/esm3/loadacti.hpp>
+#include <components/esm3/loadcell.hpp>
+#include <components/esm3/loadclas.hpp>
+#include <components/esm3/loadcrea.hpp>
+#include <components/esm3/loadrace.hpp>
+#include <components/esm3/loadscpt.hpp>
+#include <components/esm3/loadstat.hpp>
+#include <components/files/collections.hpp>
+#include <components/resource/bulletshapemanager.hpp>
+#include <components/resource/bulletshape.hpp>
+#include <components/resource/resourcesystem.hpp>
+#include <components/vfs/manager.hpp>
+#include <components/vfs/registerarchives.hpp>
+#include <fstream>
+#include <iostream>
 #include <osgDB/WriteFile>
 
 namespace TES3MP::Native::Testing
 {
+    void checkSceneAdmission(const std::filesystem::path& scratch, const std::filesystem::path& config)
+    {
+        const auto require = [](bool value, const char* message) {
+            if (!value) throw std::runtime_error(message);
+        };
+        require(std::filesystem::create_directory(scratch), "Scene admission scratch already exists");
+        writePlacementFixtureModels(scratch);
+        const auto directory = config.string();
+        const char* args[]{"scene-admission", "--config", directory.c_str()};
+        Loadout base(readLoadoutOptions(3, args));
+        VFS::Manager vfs;
+        VFS::registerArchives(&vfs, Files::Collections(base.options().mDataPaths),
+            base.options().mArchives, true, &base.encoder());
+        Resource::ResourceSystem resources(&vfs, 0, &base.encoder());
+        Resource::BulletShapeManager shapes(&vfs, resources.getSceneManager(), resources.getNifFileManager(), 0);
+        std::string model;
+        size_t examined = 0;
+        for (const auto& record : base.store().get<ESM::Static>())
+        {
+            if (++examined > 256) break;
+            const VFS::Path::Normalized path("meshes/" + record.mModel);
+            if (!path.value().ends_with(".nif")) continue;
+            const auto shape = shapes.getShape(path);
+            if (!shape || !shape->mCollisionShape || shape->isAnimated()) continue;
+            model = path.value();
+            break;
+        }
+        require(!model.empty(), "No bounded stock collision mesh for admission fixture");
+        // Identical NIF bytes; the stock xmodel naming convention marks the
+        // second resource's collision children animated without changing geometry.
+        for (const auto* name : {"collision.nif", "xcollision.nif"})
+        {
+            const auto input = vfs.get(VFS::Path::toNormalized(model));
+            std::ofstream output(scratch / "meshes" / name, std::ios::binary);
+            output << input->rdbuf();
+            require(bool(output), "Scene admission mesh copy failed");
+        }
+        const auto id = [](const char* name) { return ESM::RefId::stringRefId(name); };
+        {
+            std::ofstream stream(scratch / "Admission.esm", std::ios::binary);
+            ESM::ESMWriter out; out.setVersion(); out.setFormatVersion(ESM::DefaultFormatVersion); out.setType(1);
+            out.save(stream);
+            const auto write = [&](const auto& record) {
+                const auto type = record.sRecordId;
+                out.startRecord(type, 0); record.save(out); out.endRecord(type);
+            };
+            ESM::Class klass; klass.blank(); klass.mId = id("admission_class"); write(klass);
+            ESM::Race race; race.blank(); race.mId = id("admission_race"); write(race);
+            ESM::Static geometry; geometry.blank(); geometry.mId = id("fixed_geometry");
+            geometry.mModel = "collision.nif"; write(geometry);
+            geometry.mId = id("animated_geometry"); geometry.mModel = "xcollision.nif"; write(geometry);
+            ESM::Creature actor; actor.blank(); actor.mId = id("fixed_actor");
+            actor.mModel = "placement-obstruction.osgt"; actor.mData.mHealth = 100; write(actor);
+            ESM::Script script; script.blank(); script.mId = id("gate_controller_m47");
+            script.mScriptText = "begin gate_controller_m47\nDisable\nend"; write(script);
+            ESM::Activator scripted; scripted.blank(); scripted.mId = id("scripted_geometry");
+            scripted.mModel = "collision.nif"; scripted.mScript = script.mId; write(scripted);
+            uint32_t reference = 0;
+            for (const auto* name : {"Fixed scene", "Animated scene", "Scripted scene"})
+            {
+                ESM::Cell cell; cell.blank(); cell.mName = name; cell.mData.mFlags = ESM::Cell::Interior; cell.updateId();
+                out.startRecord(ESM::Cell::sRecordId, 0); cell.save(out);
+                const bool isScripted = cell.mName == "Scripted scene";
+                if (!isScripted)
+                {
+                    ESM::CellRef ref; ref.blank(); ref.mRefNum = {++reference, 0};
+                    ref.mRefID = id("fixed_actor");
+                    ref.save(out);
+                }
+                ESM::CellRef ref; ref.blank(); ref.mRefNum = {++reference, 0};
+                ref.mRefID = isScripted ? scripted.mId
+                    : cell.mName == "Animated scene" ? id("animated_geometry") : id("fixed_geometry");
+                ref.mPos.pos[0] = 512; ref.save(out);
+                out.endRecord(ESM::Cell::sRecordId);
+            }
+            out.close();
+        }
+        LoadoutOptions options; options.mDataPaths = {scratch}; options.mContent = {"Admission.esm"};
+        options.mEncoding = "win1252";
+        Loadout loadout(std::move(options));
+        PlacementScene placement(loadout, id("Fixed scene"), {});
+        const auto fingerprint = placement.fingerprint();
+        bool rejected = false;
+        try { PlacementScene invalid(loadout, id("Scripted scene"), {}); }
+        catch (const std::invalid_argument& error)
+        { rejected = std::string_view(error.what()).find("unavailable script services") != std::string_view::npos; }
+        require(rejected && placement.fingerprint() == fingerprint, "Arbitrary placement script bypassed scene admission");
+        const auto collision = [&](const char* name) {
+            return std::make_unique<InteriorActorScene>(loadout, name, loadout.placedActors(name).at(0).mIdentity,
+                "meshes/collision.nif", "meshes/collision.nif");
+        };
+        auto fixed = collision("Fixed scene");
+        const auto prior = fixed->fingerprint();
+        rejected = false;
+        try { (void)collision("Animated scene"); }
+        catch (const std::invalid_argument& error)
+        { rejected = std::string_view(error.what()).find("Animated collision requires CPU evaluation") != std::string_view::npos; }
+        require(rejected && fixed->fingerprint() == prior,
+            "Animated object collision bypassed admission or changed the existing scene");
+        std::cout << "scene admission: arbitrary placement scripts and animated objects reject; fixed scenery and actor hulls remain admitted\n";
+    }
+
     void writeDoorFixtureModel(const std::filesystem::path& scratch)
     {
         osg::ref_ptr<osg::ShapeDrawable> door = new osg::ShapeDrawable(new osg::Box({60, 0, 70}, 120, 4, 140));

@@ -41,6 +41,12 @@ namespace TES3MP::Native
     };
     struct InventoryServiceBinding
     {
+        struct QuestItemSource
+        {
+            uint64_t story = 0, container = 0;
+            ESM::RefId item;
+            int count = 0;
+        };
         std::array<PlayerId, 2> mPlayers;
         std::optional<ItemPrototypeId> mShirt; // Legacy seed/projection override only.
         std::array<EquipmentActorBinding, 2> mActors;
@@ -195,6 +201,8 @@ namespace TES3MP::Native
         bool mPlayerPhysics = false;
         std::shared_ptr<const SharedWorldScript> mSharedScript;
         std::shared_ptr<const PersonalScripts> mPersonalScripts;
+        // Explicit content-bound acquisition routes; never supplied by a client.
+        std::vector<QuestItemSource> mQuestItemSources;
         std::vector<StartingItem> mStartingInventory; // Explicit campaign policy, granted once at completion.
         std::array<std::optional<CharacterProfile>, 2> mCharacters;
         std::array<std::string, 2> mCharacterResources;
@@ -243,6 +251,8 @@ namespace TES3MP::Native
             std::span<const uint64_t> removed = {}) const;
         class PlayerPhysicsTransaction;
         class DialogueTransaction;
+        std::unique_ptr<PreparedNativeInventory> prepareQuestItemPickup(
+            const CanonicalServerState&, const ServerApp::InventoryCommandBinding&);
         const PreparedNativeInventory* unwrapPlayerPhysics(const PreparedNativeInventory*) const;
         const PersonalScripts::State* personalState(const PreparedNativeInventory* = nullptr) const;
         class Transaction;
@@ -517,8 +527,6 @@ namespace TES3MP::Native
         bool applyPartyResume(uint64_t story, PlayerId player, bool asHelper, const NativeInventoryCommit& persist);
         bool applyPartyController(uint64_t story, PlayerId newController, const NativeInventoryCommit& persist);
         bool hasLockedQuestProvenance(PlayerId player, const ESM::RefId& item) const;
-        bool applyQuestItemPickup(uint64_t story, PlayerId player, uint64_t sourceId, const ESM::RefId& item,
-            int count, const NativeInventoryCommit& persist);
         bool hasStoryEncounters() const override { return mBinding.mPersonalScripts && mBinding.mPersonalScripts->encounters(); }
         bool hasStoryRelocations() const override { return mBinding.mPersonalScripts && mBinding.mPersonalScripts->relocations(); }
         std::optional<PlayerPhysicsBaseline> projectPlayerPhysics(const CanonicalServerState&, PlayerId,

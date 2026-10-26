@@ -804,12 +804,9 @@ namespace MWGui
                 updateHistory();
                 return;
             }
-            if (submitted == TES3MP::OpenMWAdapter::DialogueChoiceSubmissionResult::Rejected)
-            {
-                mRejectedMultiplayerChoice = id;
-                updateHistory();
-                return;
-            }
+            mRejectedMultiplayerChoice = id;
+            updateHistory();
+            return;
         }
         MWBase::Environment::get().getDialogueManager()->questionAnswered(id, mCallback.get());
         updateTopics();

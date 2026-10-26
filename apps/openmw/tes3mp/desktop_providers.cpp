@@ -761,9 +761,6 @@ namespace TES3MP::OpenMWAdapter
             if (presentation && presentation->activateReplicatedNpc(toActivate, player))
                 return true;
             auto capture = presentation ? presentation->inventoryPickup(toActivate) : std::nullopt;
-            if (!capture && presentation && !player.isEmpty()
-                && toActivate.getContainerStore() == &player.getClass().getContainerStore(player))
-                capture = presentation->inventoryConsumeQuestItem(toActivate);
             if (!capture)
                 return MWWorld::ContainerStore::isStorableType(toActivate.getType());
             if (!mImpl->pendingInventoryTransaction)
@@ -3736,21 +3733,16 @@ namespace TES3MP::OpenMWAdapter
             // proxies. Ask the model for its owner instead of requiring its leaf type.
             const bool sourcePlayer = source.usesContainer(player) && !stack->container && !stack->ground;
             const bool targetPlayer = target.usesContainer(player);
-            const bool questContainerItem = MWWorld::nonDepletingContainerQuestItem(
-                MWWorld::inventoryItemRecord(*MWBase::Environment::get().getESMStore(), item.getCellRef().getRefId()));
             if (stack->container && targetPlayer)
             {
-                if (questContainerItem)
-                {
-                    if (player.getClass().getContainerStore(player).count(item.getCellRef().getRefId()) > 0)
-                        return std::nullopt;
-                    result.count = 1;
-                }
                 result.kind = InventoryTransactionKind::TakeFromContainer;
                 result.containerId = stack->container;
                 result.expectedContainerRevision = stack->containerRevision;
                 return result;
             }
+            if (MWWorld::requiresQuestItemAcquisition(
+                    MWWorld::inventoryItemRecord(*MWBase::Environment::get().getESMStore(), item.getCellRef().getRefId())))
+                return std::nullopt;
             if (sourcePlayer)
             {
                 // Corpse windows use InventoryItemModel for NPCs and armed
@@ -3764,8 +3756,6 @@ namespace TES3MP::OpenMWAdapter
                     targetOwner = inventoryModel->actor();
                 if (!targetOwner.isEmpty())
                 {
-                    if (questContainerItem)
-                        return std::nullopt;
                     const auto id = containerId(targetOwner);
                     const auto revision = id ? observedContainerRevisions.find(*id) : observedContainerRevisions.end();
                     if (!id || revision == observedContainerRevisions.end())
@@ -3848,24 +3838,6 @@ namespace TES3MP::OpenMWAdapter
                 .expectedInventoryRevision = *observedPlayerInventoryRevision,
                 .interactionOrigin = playerOrigin(),
                 .expectedWorldItemRevision = stack->worldItemRevision };
-        }
-
-        std::optional<InventoryTransactionCapture> inventoryConsumeQuestItem(const MWWorld::Ptr& item) const
-        {
-            if (!observedPlayerInventoryRevision)
-                return std::nullopt;
-            const auto* stack = observedStack(item);
-            if (!stack || stack->container || stack->ground
-                || !MWWorld::nonDepletingContainerQuestItem(MWWorld::inventoryItemRecord(
-                    *MWBase::Environment::get().getESMStore(), item.getCellRef().getRefId())))
-                return std::nullopt;
-            return InventoryTransactionCapture{ .kind = InventoryTransactionKind::UnequipItem,
-                .prototypeId = stack->stack.prototypeId,
-                .stackId = stack->stack.stackId,
-                .count = 1,
-                .expectedInventoryRevision = *observedPlayerInventoryRevision,
-                .interactionOrigin = playerOrigin(),
-                .slot = EquipmentSlot::Helmet };
         }
 
         ProviderResult applyInteractiveObjects(
@@ -4483,19 +4455,6 @@ namespace TES3MP::OpenMWAdapter
         try
         {
             return mImpl->inventoryPickup(item);
-        }
-        catch (...)
-        {
-            return std::nullopt;
-        }
-    }
-
-    std::optional<InventoryTransactionCapture> DesktopPresentation::inventoryConsumeQuestItem(
-        const MWWorld::Ptr& item) const noexcept
-    {
-        try
-        {
-            return mImpl->inventoryConsumeQuestItem(item);
         }
         catch (...)
         {

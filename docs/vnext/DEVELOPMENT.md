@@ -13,16 +13,16 @@ Evidence: ignored `build/`; never track assets/credentials/saves/local paths.
 Keep `components/tes3mp` independently buildable; exclude engine/rendering/OpenXR/OS/public
 transport types. Preserve owned interfaces/dependency checks.
 
-`apps/tes3mp-server` owns OpenMW commands/IDs/results/snapshots/persistence and explicit
-CMake dependencies. Broad probes cannot prove production headless boundaries.
+`apps/tes3mp-server` owns OpenMW commands/IDs/snapshots/persistence/dependencies.
+Production headless targets prove runtime boundaries.
 
 Separate engine context/presentation; share single-player logic. Null UI/listeners
 must preserve gameplay. Plain items cannot prove scripts/constants.
 
-After replacement/failure proof, remove obsolete code/build/schema/config/hooks/assertions;
-redirect tests. Never share migration writers or polish retired gameplay.
+After replacement/failure proof, retire obsolete code/build/schema/hooks; redirect tests.
+Preserve one migration writer.
 
-Update touched proof/JSON; repair provenance/compare patches only for specific checks.
+Update touched proof/JSON; repair provenance for specific checks.
 
 ## Building and CMake presets
 
@@ -125,6 +125,10 @@ steps private NPC banks against private pose/journal/activation/items and detach
 spawn stats after activity substeps, commits item receipts atomically,
 suspends terminal Disable banks until safe-return Enable, and enforces reservations.
 Filters: `npc-banks`, `story-npc-banks`, `script-banks`, `quest-audit`, `quest-content`, `tr-quest-content`.
+V95+ optional `acquisitions N story S container R item "ID" count C ...` (1-64 routes)
+binds authored container stacks to stories. Authenticated single-stack take copies source state;
+grant/receipt persist with the player tick. Source remains; surrender never renews rights.
+Loose pickup/mixed Take All reject. Filter: `quest-acquisition`.
 V96 (`native-inventory-96`): persistent opt-in party/helper enrollment, controller delegation,
 dissent/physical split, per-character costs/rewards with durable `RewardReceipt`s,
 offline suspension/leader-loss handoff, leave/kick/rejoin and wire v4 `DialogueEncounterStatus`.

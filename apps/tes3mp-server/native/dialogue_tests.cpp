@@ -984,10 +984,11 @@ namespace
         struct Coordinator final : TES3MP::OpenMWAdapter::EngineCoordinator
         {
             MWWorld::Ptr actor;
+            bool personal = true;
             std::vector<ReliablePersonalDialogue> views;
             std::vector<DialogueIntent> submitted;
             void frame(float) noexcept override {}
-            bool ownsPersonalDialogue() const noexcept override { return true; }
+            bool ownsPersonalDialogue() const noexcept override { return personal; }
             std::span<const ReliablePersonalDialogue> personalDialogue() const noexcept override { return views; }
             std::optional<std::pair<uint64_t, uint64_t>> dialogueSpeaker(
                 const MWWorld::Ptr& value) const noexcept override
@@ -1092,6 +1093,17 @@ namespace
         manager.questionAnswered(9, &resumed);
         require(coordinator.submitted.back().story == 32 && coordinator.submitted.back().topic == "followup_p82",
             "Recovered second-story choice used first story");
+        coordinator.personal = false;
+        const auto responseCount = resumed.responses.size();
+        const auto intentCount = coordinator.submitted.size();
+        manager.questionAnswered(9, &resumed);
+        manager.keywordSelected("passage_k61", &resumed);
+        manager.persuade(0, &resumed);
+        manager.applyBarterDispositionChange(20);
+        require(!manager.startDialogue(fixture.actor.getPtr(), &resumed)
+            && manager.checkServiceRefused(&resumed) && manager.isInChoice()
+            && coordinator.submitted.size() == intentCount && resumed.responses.size() == responseCount,
+            "Missing/lost personal dialogue capability entered local dialogue or mutated pending choices");
         manager.goodbyeSelected();
         manager.clear();
         std::cout
@@ -2397,6 +2409,31 @@ namespace
                 "Room", fixture.content, resolver, 16, nullptr, {}, &speakerItemStats, JournalDate, inv);
         };
         const std::array<PersonalScripts::ItemBalance, 1> noRing{{{id("gold_001"), 50}}};
+        const auto acquired = itemPolicy.prepareQuestItemAcquisition(
+            itemState, 31, 11, 7001, id("ring_keley"), 1, fixture.content);
+        require(acquired.result.executed && acquired.itemTransfers.size() == 1
+            && itemPolicy.encode(itemPolicy.restore(acquired.image)) == acquired.image
+            && itemState[0].itemReceipts.empty(),
+            "Quest pickup did not stage a durable source right without changing its input");
+        require(itemPolicy.prepareQuestItemAcquisition(itemPolicy.restore(acquired.image),
+                    31, 11, 7001, id("ring_keley"), 1, fixture.content).result.outcome
+                == SharedWorldScript::Outcome::Rejected,
+            "Recovered quest pickup renewed a held source right");
+        const auto surrendered = runItemIntent(itemPolicy.restore(acquired.image), 11, 200);
+        require(surrendered.result.executed && surrendered.state[0].playerItems.empty()
+            && surrendered.state[0].itemReceipts.front() == acquired.state[0].itemReceipts.front(),
+            "Stock RemoveItem did not retain the spent acquisition right");
+        const auto reacquired = itemPolicy.prepareQuestItemAcquisition(itemPolicy.restore(surrendered.image),
+            31, 11, 7001, id("ring_keley"), 1, fixture.content);
+        require(reacquired.result.outcome == SharedWorldScript::Outcome::Rejected
+            && reacquired.state.empty() && reacquired.image.empty() && reacquired.itemTransfers.empty(),
+            "Surrender and recovery renewed a spent quest pickup right");
+        const auto bobAcquired = itemPolicy.prepareQuestItemAcquisition(itemPolicy.restore(surrendered.image),
+            31, 22, 7001, id("ring_keley"), 1, fixture.content);
+        require(bobAcquired.result.executed
+            && bobAcquired.state[0].itemReceipts == surrendered.state[0].itemReceipts
+            && bobAcquired.state[1].playerItems == std::vector<PersonalScripts::ItemBalance>{{id("ring_keley"), 1}},
+            "Spending A's quest source right consumed B's opportunity");
         const auto missingRing = runItemIntent(itemState, 11, 201, std::span<const PersonalScripts::ItemBalance>(noRing));
         require(missingRing.result.outcome == SharedWorldScript::Outcome::Rejected && missingRing.state.empty()
             && missingRing.itemTransfers.empty(),

@@ -196,7 +196,6 @@ namespace TES3MP::OpenMWAdapter
             std::size_t count, MWGui::ItemModel& target) const noexcept;
         std::optional<InventoryTransactionCapture> inventoryUse(const MWWorld::Ptr& item) const noexcept;
         std::optional<InventoryTransactionCapture> inventoryPickup(const MWWorld::Ptr& item) const noexcept;
-        std::optional<InventoryTransactionCapture> inventoryConsumeQuestItem(const MWWorld::Ptr& item) const noexcept;
         bool observesInventoryItem(const MWWorld::Ptr& item) const noexcept;
         void clear() noexcept override;
         // Read-only presentation evidence: positions of the actual rendered
