@@ -23,9 +23,13 @@ parser.add_argument('--relocate-source', action='store_true', help='Fresh V89 in
 parser.add_argument('--life-events', action='store_true', help='Fresh V92 scheduled source health/OnDeath banks and wait UI')
 parser.add_argument('--fair-opportunities', action='store_true', help='Fresh V93 next-life reservation and recovery proof')
 parser.add_argument('--quest-banks', action='store_true', help='Fresh V96 Seyda Neen and Tamriel Rebuilt quest banks')
+parser.add_argument('--quest-acquisition', action='store_true', help='Fresh V95 stock Fargoth ring acquisition; scene fixture only')
 for name in ('base-content', 'stock-config', 'profiles', 'content', 'runtime', 'binary', 'settings'):
     parser.add_argument('--' + name, type=lambda p: Path(p).resolve(), required=True)
 args = parser.parse_args()
+if args.quest_acquisition and any((args.quest_banks, args.life_events, args.fair_opportunities,
+        args.encounter, args.return_path, args.enable_source, args.relocate_source, args.substitutions, args.disposition)):
+    parser.error('Quest acquisition uses its own bounded stock-content scene')
 args.life_events |= args.fair_opportunities or args.quest_banks
 if args.life_events and (args.return_path or args.enable_source or args.relocate_source):
     raise ValueError('Life-event proof requires the shared single-source scope')
@@ -100,7 +104,25 @@ shared = 'dialogue_clock_91'
 text_prefix = '%PCName (%PCRace, %PCClass), %name greets you in %cell. ' if args.substitutions else ''
 blob += script(shared, f'begin {shared}\nend {shared}\n')
 stories = []
-for number, direction in (((91, 'north'),) if args.life_events else ((91, 'north'), (92, 'south'))):
+if args.quest_acquisition:
+    # Generate only a scene and a source stack. Winning Fargoth/LocalState,
+    # ring_keley, "ring" INFO results and MS_FargothRing stay in Morrowind.esm.
+    # Do not copy, parse or replace those gameplay records in Python.
+    blob = bytearray(record(b'TES3', sub(b'HEDR', struct.pack('<fI32s256sI', 1.3, 0, b'', b'', 4))))
+    blob += record(b'STAT', string(b'NAME', 'acquisition_floor') + string(b'MODL', 'placement-floor.osgt'))
+    blob += record(b'CONT', string(b'NAME', 'acquisition_x73') + string(b'MODL', 'o\\Contain_Barrel_01.NIF')
+        + string(b'FNAM', 'Acquisition source') + sub(b'CNDT', struct.pack('<f', 100))
+        + sub(b'FLAG', struct.pack('<i', 8)) + sub(b'NPCO', struct.pack('<i32s', 1, b'ring_keley')))
+    cell = string(b'NAME', 'NPC Door Contact Test') + sub(b'DATA', struct.pack('<III', 1, 0, 0))
+    cell += sub(b'AMBI', struct.pack('<IIIf', 0x909090, 0, 0, .1))
+    for index, name, position in ((1, 'fargoth', (0, 60, 0)),
+            (2, 'acquisition_floor', (0, 0, 0)), (3, 'acquisition_x73', (0, -160, 0))):
+        cell += sub(b'FRMR', struct.pack('<I', index)) + string(b'NAME', name)
+        cell += sub(b'DATA', struct.pack('<6f', *position, 0, 0, 0))
+    blob += record(b'CELL', cell)
+    blob += script(shared, f'begin {shared}\nend {shared}\n')
+    stories = ['story 91 scripts 1 script "LocalState" running 1 globals 0 dialogues 2 "ring" "MS_FargothRing"']
+for number, direction in (() if args.quest_acquisition else ((91, 'north'),) if args.life_events else ((91, 'north'), (92, 'south'))):
     bank, topic, quest = f'ledger_{number}', f'{direction}_passage_{number}', f'{direction}_journey_{number}'
     if args.quest_banks:
         credit = f'credit_{number}'
@@ -235,14 +257,20 @@ config.mkdir()
     + f'\ndata="{content.as_posix()}"\ncontent=NpcDoors.esp\n')
 binary = args.binary
 subprocess.run([str(binary / 'tes3mp_native_bootstrap.exe'), str(config), str(runtime), 'NPC Door Contact Test',
-    *(['npc_door_actor'] * 2 if args.encounter else ['npc_hit_female', 'npc_hit_beast']), '1', '60:-100:1', str(args.settings),
+    *(['player'] * 2 if args.quest_acquisition else ['npc_door_actor'] * 2 if args.encounter else ['npc_hit_female', 'npc_hit_beast']), '1', '60:-100:1', str(args.settings),
     'player-physics', 'shared_script', shared, 'globals', '0'], check=True, cwd=binary)
 native = (runtime / 'native.txt').read_text().replace('native-inventory-80',
-    'native-inventory-96' if args.quest_banks else 'native-inventory-93' if args.fair_opportunities else 'native-inventory-92' if args.life_events else 'native-inventory-90' if args.relocate_source and args.return_path else 'native-inventory-89' if args.relocate_source else 'native-inventory-88' if args.enable_source else 'native-inventory-87' if args.return_path else 'native-inventory-86' if args.encounter else 'native-inventory-85')
+    'native-inventory-95' if args.quest_acquisition else 'native-inventory-96' if args.quest_banks else 'native-inventory-93' if args.fair_opportunities else 'native-inventory-92' if args.life_events else 'native-inventory-90' if args.relocate_source and args.return_path else 'native-inventory-89' if args.relocate_source else 'native-inventory-88' if args.enable_source else 'native-inventory-87' if args.return_path else 'native-inventory-86' if args.encounter else 'native-inventory-85')
 if args.life_events:
     native = native.replace('respawn 27000', 'respawn 900')
     native += 'starting_items 1\n"iron longsword" 1 16\n'
 native += f'personal_scripts {len(stories)} ' + ' '.join(stories) + '\n'
+if args.quest_acquisition:
+    # NpcDoors.esp follows the configured stock plugins; placement 3 is authored above.
+    plugin_slot = sum(line.strip().startswith('content=') and not line.strip().lower().endswith('.omwscripts')
+                      for line in args.stock_config.read_text().splitlines())
+    source = (1 << 63) | (plugin_slot << 32) | 3
+    native += f'acquisitions 1 story 91 container {source} item "ring_keley" count 1\n'
 prior = (runtime / 'manifest.txt').read_text().strip()
 manifest = hashlib.sha256((prior + native).encode()).hexdigest()
 for name in ('native.txt', 'server-content.cfg', 'client-content.cfg'):
@@ -266,5 +294,5 @@ for i, role in enumerate(('Alice', 'Bob')):
     (user / 'openmw.cfg').write_text((config / 'openmw.cfg').read_text()+'\n'+(runtime / 'client-content.cfg').read_text())
 (runtime / 'players.txt').write_text('\n'.join(rows)+'\n', newline='\n')
 shutil.copyfile(args.profiles, runtime / 'profiles.json')
-print('Prepared fresh ' + ('V96 quest banks' if args.quest_banks else 'V93 reserved life' if args.fair_opportunities else 'V92 life events' if args.life_events else 'V90 relocation return' if args.relocate_source and args.return_path else 'V89 relocation encounter' if args.relocate_source else 'V88 Enable encounter' if args.enable_source else 'V87 return encounter' if args.return_path else 'V86 Disable encounter' if args.encounter else 'V85 dialogue fixture')
-      + ': ' + ('Seyda Neen and TR Duel of Riddles quests' if args.quest_banks else 'stock health/OnDeath and durable waits' if args.life_events else 'disposition >=55/<55' if args.disposition else 'Strength >=40/<40; Destruction >=20/<20'))
+print('Prepared fresh ' + ('V95 quest acquisition' if args.quest_acquisition else 'V96 quest banks' if args.quest_banks else 'V93 reserved life' if args.fair_opportunities else 'V92 life events' if args.life_events else 'V90 relocation return' if args.relocate_source and args.return_path else 'V89 relocation encounter' if args.relocate_source else 'V88 Enable encounter' if args.enable_source else 'V87 return encounter' if args.return_path else 'V86 Disable encounter' if args.encounter else 'V85 dialogue fixture')
+      + ': ' + ('unchanged Fargoth, LocalState, ring_keley, ring dialogue and journal' if args.quest_acquisition else 'Seyda Neen and TR Duel of Riddles quests' if args.quest_banks else 'stock health/OnDeath and durable waits' if args.life_events else 'disposition >=55/<55' if args.disposition else 'Strength >=40/<40; Destruction >=20/<20'))

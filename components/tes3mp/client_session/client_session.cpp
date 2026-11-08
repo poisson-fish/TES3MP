@@ -244,8 +244,18 @@ namespace TES3MP
                 return LatestWinsSnapshotReceiveResult::StaleTick;
             if (incomingTick == currentTick)
             {
-                return snapshot == *mConfirmedSnapshot ? LatestWinsSnapshotReceiveResult::IdenticalDuplicate
-                                                       : LatestWinsSnapshotReceiveResult::ContradictorySameTick;
+                // A resync may resample the same committed view at another
+                // server tick. Only sampling time may differ at this revision.
+                const bool same = snapshot.header() == mConfirmedSnapshot->header()
+                    && snapshot.playerPhysics() == mConfirmedSnapshot->playerPhysics()
+                    && std::ranges::equal(snapshot.view().entries(), mConfirmedSnapshot->view().entries(),
+                        [](const auto& incoming, const auto& current) {
+                            return SpatialEntitySnapshot(current.serverTick(), incoming.playerId(), incoming.entityId(),
+                                incoming.appearanceId(), incoming.entityRevision(), incoming.authorityEpoch(),
+                                incoming.transform(), incoming.linearVelocity(), incoming.locomotionMode()) == current;
+                        });
+                return same ? LatestWinsSnapshotReceiveResult::IdenticalDuplicate
+                            : LatestWinsSnapshotReceiveResult::ContradictorySameTick;
             }
 
             const auto& currentAcknowledgement = mConfirmedSnapshot->header().acknowledgedCommandSequence();
@@ -356,9 +366,13 @@ namespace TES3MP
             return ActorReplicationReceiveResult::GenerationMismatch;
         if (mConfirmedActorSnapshot)
         {
-            if (snapshot.serverTick() < mConfirmedActorSnapshot->serverTick())
+            if (snapshot.serverTick() < mConfirmedActorSnapshot->serverTick()
+                || snapshot.canonicalRevision() < mConfirmedActorSnapshot->canonicalRevision())
                 return ActorReplicationReceiveResult::StaleTick;
-            if (snapshot.serverTick() == mConfirmedActorSnapshot->serverTick())
+            // Join/resume baselines and the following simulation commit can
+            // share a tick while advancing the canonical revision.
+            if (snapshot.serverTick() == mConfirmedActorSnapshot->serverTick()
+                && snapshot.canonicalRevision() == mConfirmedActorSnapshot->canonicalRevision())
                 return snapshot == *mConfirmedActorSnapshot ? ActorReplicationReceiveResult::IdenticalDuplicate
                                                             : ActorReplicationReceiveResult::ContradictorySameTick;
         }

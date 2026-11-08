@@ -161,7 +161,7 @@ namespace
     }
 
     TES3MP::LatestWinsCombatSnapshot combatSnapshot(
-        TES3MP::SessionGeneration generation, std::uint64_t tick, std::uint64_t revision)
+        TES3MP::SessionGeneration generation, std::uint64_t tick, std::uint64_t revision, float fatigue = 80.f)
     {
         const std::array actors{ TES3MP::ActorCombatSnapshot{
             value<TES3MP::ActorId>(1), TES3MP::CombatRevision::initial(), 25.f, 40.f, 30.f, 50.f, false } };
@@ -170,7 +170,7 @@ namespace
             skills[index] = { static_cast<TES3MP::ReplicatedCombatSkill>(index), 20.f + index, 0.25f };
         auto created = TES3MP::LatestWinsCombatSnapshot::create(value<TES3MP::SessionId>(1), generation,
             value<TES3MP::ServerTick>(tick), value<TES3MP::CanonicalRevision>(revision), value<TES3MP::PlayerId>(1),
-            TES3MP::CombatRevision::initial(), 100.f, 120.f, 80.f, 100.f, 60.f, 75.f, false, actors, skills);
+            TES3MP::CombatRevision::initial(), 100.f, 120.f, fatigue, 100.f, 60.f, 75.f, false, actors, skills);
         return std::get<TES3MP::LatestWinsCombatSnapshot>(std::move(created));
     }
 
@@ -789,7 +789,7 @@ namespace
 
 void teleportPresentation(bool pickupBarrier = false, bool doorProgress = false, bool delayedSnapshot = false,
     bool bodyProgress = false, bool respawnProgress = false, bool staleInventory = false, int ambientProgress = 0,
-    int personalProgress = 0)
+    int personalProgress = 0, bool snapshotPublications = false)
 {
     using namespace TES3MP;
     using namespace TES3MP::OpenMWAdapter;
@@ -810,7 +810,7 @@ void teleportPresentation(bool pickupBarrier = false, bool doorProgress = false,
     if (personalProgress && personalProgress != 4)
         capabilities.push_back(personalDialogueCapability());
     if (bodyProgress) capabilities.push_back(playerAppearanceCapability());
-    if (respawnProgress)
+    if (respawnProgress || snapshotPublications)
         for (const auto cap : {combatReplicationCapability(), playerLifeReplicationCapability(), playerRespawnCapability()})
             capabilities.push_back(cap);
     auto offer = std::get<CapabilityOffer>(CapabilityOffer::create(
@@ -823,8 +823,8 @@ void teleportPresentation(bool pickupBarrier = false, bool doorProgress = false,
     coordinator->frame(.01f);
     wire->enqueue(MessageClass::SessionControl, MessageKind::ServerHello,
         encodeServerHello(
-            serverHello(false, false, false, true, respawnProgress, 2, false, false, false, false, false, bodyProgress,
-                respawnProgress, ambientProgress && ambientProgress != 4, personalProgress && personalProgress != 4)),
+            serverHello(false, false, false, true, respawnProgress || snapshotPublications, 2, false, false, false, false, false, bodyProgress,
+                respawnProgress || snapshotPublications, ambientProgress && ambientProgress != 4, personalProgress && personalProgress != 4)),
         TransportChannel::ReliableOrdered);
     coordinator->frame(.01f);
     wire->enqueue(MessageClass::SessionControl, MessageKind::AuthenticationAccepted,
@@ -1053,6 +1053,44 @@ void teleportPresentation(bool pickupBarrier = false, bool doorProgress = false,
             && session.stateMachine().confirmedContainerInventoryBaselines()[0] == container
             && *session.stateMachine().confirmedGroundItemBaseline() == ground);
         std::cout << "PASS inventory-stale-baselines: stale/resampled images retain the destination; changed same-revision contents reject atomically\n";
+        return;
+    }
+    if (snapshotPublications)
+    {
+        auto& session = runtimeObserver->session();
+        const auto committed = *session.stateMachine().confirmedSnapshot();
+        const auto resample = [&](bool changePosition) {
+            std::vector<SpatialEntitySnapshot> entries;
+            for (const auto& entry : committed.view().entries())
+                entries.emplace_back(value<ServerTick>(9), entry.playerId(), entry.entityId(), entry.appearanceId(),
+                    entry.entityRevision(), entry.authorityEpoch(),
+                    changePosition ? Transform(entry.transform().cell(), Position3(0, 0, 0), entry.transform().orientation())
+                                   : entry.transform(),
+                    entry.linearVelocity(), entry.locomotionMode());
+            return LatestWinsSnapshot(committed.header(), std::get<SpatialWorldView>(SpatialWorldView::create(entries)),
+                committed.playerPhysics());
+        };
+        require(session.receiveLatestWinsSnapshot(resample(false)) == LatestWinsSnapshotReceiveResult::IdenticalDuplicate);
+        require(session.receiveLatestWinsSnapshot(resample(true)) == LatestWinsSnapshotReceiveResult::ContradictorySameTick);
+        require(*session.stateMachine().confirmedSnapshot() == committed);
+        const auto send = [&](uint64_t tick, uint64_t revision, float fatigue = 80.f) {
+            wire->enqueue(MessageClass::LatestWinsSnapshot, MessageKind::LatestWinsCombatSnapshot,
+                encodeLatestWinsCombatSnapshot(combatSnapshot(generation, tick, revision, fatigue)), TransportChannel::LatestWins);
+            coordinator->frame(.01f);
+        };
+        send(2, 2);
+        send(2, 3, 70.f); // Join/resume and the next commit can share a tick.
+        require(runtimeObserver->confirmedCombatSnapshot() == combatSnapshot(generation, 2, 3, 70.f));
+        send(2, 3, 70.f);
+        send(2, 2);
+        require(runtimeObserver->confirmedCombatSnapshot() == combatSnapshot(generation, 2, 3, 70.f));
+        send(3, 3, 60.f); // A simulation tick can retain the canonical revision.
+        send(2, 4);
+        require(runtimeObserver->confirmedCombatSnapshot() == combatSnapshot(generation, 3, 3, 60.f));
+        const auto clears = presentation.clears;
+        send(3, 3, 50.f); // The same publication still cannot contradict itself.
+        require(presentation.clears > clears);
+        std::cout << "PASS snapshot-publications: movement resamples; same-tick newer revisions; advancing ticks; stale/contradictory contents reject\n";
         return;
     }
     if (respawnProgress)
@@ -1485,6 +1523,11 @@ int main(int argc, char** argv)
 {
     using namespace TES3MP;
     using namespace TES3MP::OpenMWAdapter;
+    if (argc == 2 && std::string_view(argv[1]) == "snapshot-publications")
+    {
+        teleportPresentation(false, false, false, false, false, false, 0, 0, true);
+        return 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "personal-dialogue")
     {
         using namespace TES3MP;

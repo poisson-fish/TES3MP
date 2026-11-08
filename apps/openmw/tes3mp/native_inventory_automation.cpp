@@ -603,7 +603,7 @@ namespace TES3MP::OpenMWAdapter
                 if (!std::isfinite(value) || std::abs(value) > 1048576)
                     throw std::runtime_error("Traversal probe coordinates invalid");
         }
-        else if (action == "activate" || action == "put" || action == "drop" || action == "equip" || action == "cast" || action == "castactor"
+        else if (action == "activate" || action == "put" || action == "take" || action == "drop" || action == "equip" || action == "cast" || action == "castactor"
             || action == "castdoor" || action == "castcontainer" || action == "castat" || action == "castpredict"
             || action == "dialogue" || action == "dialoguestart" || action == "dialoguetopic" || action == "facenpc"
             || action == "activatenpc")
@@ -1032,17 +1032,20 @@ namespace TES3MP::OpenMWAdapter
             auto* button = containerWindow()->getWidget("TakeButton");
             button->eventMouseButtonClick(button);
         }
-        else if (action == "put")
+        else if (action == "put" || action == "take")
         {
             if (!wm->containsMode(MWGui::GM_Container))
-                throw std::runtime_error("Traversal put requires loot window and record");
+                throw std::runtime_error("Traversal transfer requires loot window and record");
+            const bool put = action == "put";
+            const auto& stacks = put ? mNativePlayerStacks : mNativeContainerStacks;
             const auto id = MWWorld::inventoryRecordId(ESM::RefId::stringRefId(record));
-            const auto stack = std::ranges::find_if(mNativePlayerStacks, [&](const auto& s) { return s.prototypeId.value() == id; });
-            if (stack == mNativePlayerStacks.end()) throw std::runtime_error("Traversal put item missing");
-            MWGui::ItemView* view = nullptr;
-            wm->getInventoryWindow()->getWidget(view, "ItemView");
-            clickItem(*view, *stack);
-            containerWindow()->getItemView()->eventBackgroundClicked();
+            const auto stack = std::ranges::find_if(stacks, [&](const auto& s) { return s.prototypeId.value() == id; });
+            if (stack == stacks.end()) throw std::runtime_error("Traversal transfer item missing");
+            MWGui::ItemView* playerView = nullptr;
+            wm->getInventoryWindow()->getWidget(playerView, "ItemView");
+            auto* containerView = containerWindow()->getItemView();
+            clickItem(put ? *playerView : *containerView, *stack);
+            (put ? containerView : playerView)->eventBackgroundClicked();
         }
         else if (action == "journal")
         {

@@ -219,7 +219,7 @@ namespace TES3MP
                 if (applied != LatestWinsSnapshotReceiveResult::Applied
                     && applied != LatestWinsSnapshotReceiveResult::IdenticalDuplicate
                     && applied != LatestWinsSnapshotReceiveResult::StaleTick)
-                    return reject();
+                    return reject(unsigned(applied));
                 result.snapshotApplied = result.snapshotApplied || applied == LatestWinsSnapshotReceiveResult::Applied;
                 if (mPendingCharacterProfile)
                 {
@@ -302,7 +302,7 @@ namespace TES3MP
                 if (applied != ActorReplicationReceiveResult::Applied
                     && applied != ActorReplicationReceiveResult::IdenticalDuplicate
                     && applied != ActorReplicationReceiveResult::StaleTick)
-                    return reject();
+                    return reject(unsigned(applied));
                 result.actorSnapshotApplied
                     = result.actorSnapshotApplied || applied == ActorReplicationReceiveResult::Applied;
                 result.actorBaselineCompleted = result.actorBaselineCompleted
@@ -512,9 +512,11 @@ namespace TES3MP
                     || combat->targetSessionId() != *sessionId
                     || combat->targetSessionGeneration() != mSession->stateMachine().generation())
                     return reject();
-                if (mCombatSnapshot && combat->serverTick() < mCombatSnapshot->serverTick())
+                if (mCombatSnapshot && (combat->serverTick() < mCombatSnapshot->serverTick()
+                    || combat->canonicalRevision() < mCombatSnapshot->canonicalRevision()))
                     continue;
                 if (mCombatSnapshot && combat->serverTick() == mCombatSnapshot->serverTick()
+                    && combat->canonicalRevision() == mCombatSnapshot->canonicalRevision()
                     && *combat != *mCombatSnapshot)
                     return reject();
                 result.combatSnapshotApplied = !mCombatSnapshot || *combat != *mCombatSnapshot;

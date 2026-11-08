@@ -77,17 +77,20 @@ V97 basic stock greetings/topics use scoped snapshots and frozen script globals;
 A/B activation/replies/reconnect/restart: `build/town-dialogue-{desktop-11,restart-01}/town-dialogue.json`;
 native rollback/recovery: `build/logs/town-dialogue-state.log`. Starter clothes grant once.
 
-**Acquisition:** authenticated single-stack container take validates an explicit content-bound
-source/story and character right. Source-state copy, inventory grant and receipt commit
-with the player tick; source remains for B. Rejected/uncertain writes, concurrent stale retry,
-foreign-stack denial, surrender/spent restart and B's later independent completion:
-`build/logs/m5-acquisition-host-08.log`. Desktop capture path builds; rendered stock pickup remains unproven.
+**Acquisition:** authenticated content-bound single-stack take atomically commits copied stock state,
+grant/receipt with the player tick; source retained. Native failure/stale/foreign-stack/spent recovery:
+`build/logs/m5-acquisition-host-10.log`. Rendered stock container/unchanged Fargoth (`LocalState`,
+`ring_keley`, `ring`, `MS_FargothRing`) surrender, A spent reconnect/restart and B independent completion:
+`build/m5-acquisition-{desktop-09,restart-02}/result.json` (semantic GUI input, direct, scene fixture).
+Snapshot resampling/publication fixes:
+`build/logs/m5-acquisition-{actor-replication-02,snapshot-publications-02}.log`.
+Loose pickup/mixed Take All remain closed.
 
 **Review safety:** no local dialogue fallback. Unadmitted ring take/mixed Take All,
 helmet-consumption shortcuts, arbitrary placement scripts and animated object collision reject.
 Checks: `build/logs/m5-acquisition-guards.log`,
 `build/logs/m5-review-{dialogue-fallback,dialogue-client,quest-rights,quest-transfer,scene-admission}.log`.
 
-**Next:** remaining town script admission and rendered stock acquisition before M5 sign-off/M6 ([PLAN.md](PLAN.md)).
+**Next:** remaining town-script admission before M5 sign-off/M6 ([PLAN.md](PLAN.md)).
 Helper-first dialogue-bank routing and the broader host filter's beast-profile derivation check remain unresolved;
 the focused `quest-acquisition` filter passes.

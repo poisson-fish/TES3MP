@@ -28,6 +28,9 @@ def read_json(path, limit):
 
 
 def capture(args):
+    if args.quest_acquisition:
+        if not (args.runtime / "native.txt").read_text().startswith("native-inventory-95\n"):
+            raise ValueError("Quest acquisition proof requires a fresh V95 campaign")
     if args.quest_banks:
         if not (args.runtime / "native.txt").read_text().startswith("native-inventory-96\n"):
             raise ValueError("Quest-banks proof requires a fresh V96 campaign")
@@ -62,7 +65,8 @@ def capture(args):
     result["life_events"] = args.life_events
     result["fair_opportunities"] = args.fair_opportunities
     result["quest_banks"] = args.quest_banks
-    if args.encounter and not args.quest_banks:
+    result["quest_acquisition"] = args.quest_acquisition
+    if args.quest_acquisition or (args.encounter and not args.quest_banks):
         result["impairment"] = "direct"
     save = args.runtime / (settings["player_identity_file"] + ".world-v2")
     previous = read_json(args.recover_from, 65536) if args.recover_from else None
@@ -186,7 +190,10 @@ def capture(args):
                     if confirmed["result"] != 0:
                         raise RuntimeError("Character choice rejected")
             wait(lambda: all((s := latest(r, "native_player_sample")) and s.get("physics") for r in paths), "both rendered players", 90)
-            if args.quest_banks:
+            if args.quest_acquisition:
+                from native_quest_acquisition_capture import verify_acquisition
+                verify_acquisition(result, previous, evidence, command, wait, view, screenshot, latest)
+            elif args.quest_banks:
                 relay.schedule = NavigationImpairment()
                 from native_story_quest_capture import verify_quests
                 verify_quests(result, previous, evidence, command, wait, view, screenshot, latest)
@@ -323,12 +330,16 @@ if __name__ == "__main__":
     parser.add_argument("--life-events", action="store_true")
     parser.add_argument("--fair-opportunities", action="store_true")
     parser.add_argument("--quest-banks", action="store_true")
+    parser.add_argument("--quest-acquisition", action="store_true")
     parser.add_argument("--substitutions", action="store_true")
     parser.add_argument("--disposition", action="store_true")
     parser.add_argument("--speaker-name", default="", help="Expected winning speaker display name")
     parser.add_argument("--no-screenshots", action="store_true",
                         help="Validate semantic evidence without native-window capture; this remains synthetic")
     args = parser.parse_args()
+    if args.quest_acquisition and any((args.quest_banks, args.life_events, args.fair_opportunities,
+            args.encounter, args.return_path, args.enable_source, args.relocate_source, args.substitutions, args.disposition)):
+        parser.error("Quest acquisition uses its own bounded stock-content scene")
     args.life_events |= args.fair_opportunities or args.quest_banks
     if args.relocate_source and args.enable_source:
         parser.error("Relocation with source Enable is not admitted")

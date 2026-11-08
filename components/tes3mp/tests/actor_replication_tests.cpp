@@ -102,6 +102,18 @@ namespace
             std::get<ActorWorldView>(ActorWorldView::create(entries)));
         auto resync = std::get<ReliableActorInterestBaseline>(ReliableActorInterestBaseline::create(
             session, SessionGeneration::initial(), id<ServerTick>(6), id<CanonicalRevision>(3), members));
+        const std::array changedEntries{ entry(2, 5) };
+        auto changedView = std::get<ActorWorldView>(ActorWorldView::create(changedEntries));
+        const auto followingCommit = LatestWinsActorSnapshot(session, SessionGeneration::initial(), id<ServerTick>(5),
+            id<CanonicalRevision>(4), changedView);
+        const auto olderPublication = LatestWinsActorSnapshot(session, SessionGeneration::initial(), id<ServerTick>(5),
+            id<CanonicalRevision>(3), std::get<ActorWorldView>(ActorWorldView::create(entries)));
+        const auto contradiction = LatestWinsActorSnapshot(session, SessionGeneration::initial(), id<ServerTick>(5),
+            id<CanonicalRevision>(4), std::get<ActorWorldView>(ActorWorldView::create(entries)));
+        const auto regressingTick = LatestWinsActorSnapshot(session, SessionGeneration::initial(), id<ServerTick>(4),
+            id<CanonicalRevision>(5), changedView);
+        const auto followingTick = LatestWinsActorSnapshot(session, SessionGeneration::initial(), id<ServerTick>(6),
+            id<CanonicalRevision>(4), std::get<ActorWorldView>(ActorWorldView::create(std::array{entry(2, 6)})));
         return !client->actorInterestBaselineComplete()
             && client->receiveReliableActorInterestBaseline(std::move(baseline))
                 == ActorReplicationReceiveResult::Applied
@@ -112,7 +124,14 @@ namespace
                 == ActorReplicationReceiveResult::StaleTick
             && client->actorInterestBaselineComplete()
             && client->receiveReliableActorInterestBaseline(std::move(resync))
-                == ActorReplicationReceiveResult::IdenticalDuplicate;
+                == ActorReplicationReceiveResult::IdenticalDuplicate
+            && client->receiveLatestWinsActorSnapshot(followingCommit) == ActorReplicationReceiveResult::Applied
+            && client->receiveLatestWinsActorSnapshot(followingCommit) == ActorReplicationReceiveResult::IdenticalDuplicate
+            && client->receiveLatestWinsActorSnapshot(olderPublication) == ActorReplicationReceiveResult::StaleTick
+            && client->receiveLatestWinsActorSnapshot(contradiction) == ActorReplicationReceiveResult::ContradictorySameTick
+            && client->receiveLatestWinsActorSnapshot(regressingTick) == ActorReplicationReceiveResult::StaleTick
+            && *client->confirmedActorSnapshot() == followingCommit
+            && client->receiveLatestWinsActorSnapshot(followingTick) == ActorReplicationReceiveResult::Applied;
     }
 }
 

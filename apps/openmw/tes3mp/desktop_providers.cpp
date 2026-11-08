@@ -2414,9 +2414,11 @@ namespace TES3MP::OpenMWAdapter
         ProviderResult applyCombat(
             const LatestWinsCombatSnapshot& snapshot, std::span<const ReliableCombatEventBatch> events)
         {
-            if (combatSnapshot && snapshot.serverTick() < combatSnapshot->serverTick())
+            if (combatSnapshot && (snapshot.serverTick() < combatSnapshot->serverTick()
+                || snapshot.canonicalRevision() < combatSnapshot->canonicalRevision()))
                 return ProviderResult::Accepted;
-            if (combatSnapshot && snapshot.serverTick() == combatSnapshot->serverTick() && snapshot != *combatSnapshot)
+            if (combatSnapshot && snapshot.serverTick() == combatSnapshot->serverTick()
+                && snapshot.canonicalRevision() == combatSnapshot->canonicalRevision() && snapshot != *combatSnapshot)
             {
                 Log(Debug::Error) << "TES3MP combat presentation: conflicting snapshot at the same tick";
                 return ProviderResult::PresentationFailed;
