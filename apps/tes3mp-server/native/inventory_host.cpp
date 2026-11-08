@@ -101,7 +101,7 @@ namespace TES3MP::Native
             };
             std::string version; in >> version;
             unsigned descriptorVersion = 0;
-            for (unsigned candidate = 3; candidate <= 97; ++candidate)
+            for (unsigned candidate = 3; candidate <= 98; ++candidate)
                 if (version == "native-inventory-" + std::to_string(candidate)) descriptorVersion = candidate;
             if (version == "native-inventory-56c") descriptorVersion = 56;
             if (!descriptorVersion) throw std::invalid_argument("Native inventory descriptor version incompatible");
@@ -416,9 +416,11 @@ namespace TES3MP::Native
                 else throw std::invalid_argument("Native optional descriptor field invalid or repeated");
             }
             if (!in || !(in >> std::ws).eof() || (!baseInventory && !itemId)
-                || (descriptorVersion >= 80 && descriptorVersion != 97 && sharedScript.empty())
-                || (descriptorVersion >= 81 && descriptorVersion != 97 && personalScripts.empty())
-                || (descriptorVersion == 97 && (!authoredAi || !sharedScript.empty() || !personalScripts.empty()))
+                || (descriptorVersion >= 80 && descriptorVersion < 97 && sharedScript.empty())
+                || (descriptorVersion >= 81 && descriptorVersion < 97 && personalScripts.empty())
+                || (descriptorVersion >= 97 && (!authoredAi || !sharedScript.empty()))
+                || (descriptorVersion == 97 && !personalScripts.empty())
+                || (descriptorVersion == 98 && personalScripts.empty())
                 || lootLevel < 1 || lootLevel > 1000 || lootSeed > UINT32_MAX
                 || (!wholeInterior && plugin.empty()) || plugin.size() > 256 || index > UINT32_MAX
                 || !cells || cells->size() != 1 || !manifest.contains(cells->front())
@@ -701,8 +703,12 @@ namespace TES3MP::Native
                             if ((ref.mScripted && !admittedScriptedNpc(ref)) || ref.mLeveled)
                                 throw std::invalid_argument("Cell actor requires unsupported script/leveled services: cell="
                                     + cell.toDebugString() + " actor=" + ref.mRef.mRefID.toDebugString());
-                            if (start.binding.mAuthoredAi && ref.mScripted && start.personalScripts.empty()
-                                && start.sharedScript.empty())
+                            if (start.binding.mAuthoredAi && ref.mScripted
+                                && std::ranges::none_of(start.personalScripts, [&](const auto& entry) {
+                                    const auto script = loadout.store().get<ESM::NPC>().find(ref.mRef.mRefID)->mScript;
+                                    return entry.script == script || std::ranges::any_of(entry.bank,
+                                        [&](const auto& member) { return member.first == script; });
+                                }) && start.sharedScript.empty())
                                 Log(Debug::Warning) << "Native NPC script unavailable; actor simulation retained: cell="
                                     << cell << " actor=" << ref.mRef.mRefID;
                         }
@@ -1260,15 +1266,13 @@ namespace TES3MP::Native
                 throw std::runtime_error("Native content binding digest unavailable");
             for (size_t i = 0; i < digest.bytes.size(); ++i)
                 start.binding.mContent[i] = std::to_integer<unsigned char>(digest.bytes[i]);
+            std::vector<PersonalScripts::Definition> definitions;
             if (!start.personalScripts.empty())
             {
-                uint64_t campaign = 0;
-                for (size_t i = 0; i < 8; ++i) campaign |= uint64_t(start.binding.mContent[i]) << (8 * i);
                 std::vector<const InventoryContainerBinding*> npcContainers;
                 for (const auto& container : start.binding.mContainers)
                     if (loadout.store().get<ESM::NPC>().search(container.mBase))
                         npcContainers.push_back(&container);
-                std::vector<PersonalScripts::Definition> definitions;
                 for (size_t storyIdx = 0; storyIdx < start.personalScripts.size(); ++storyIdx)
                 {
                     const auto& entry = start.personalScripts[storyIdx];
@@ -1325,7 +1329,8 @@ namespace TES3MP::Native
                         records.push_back(*record);
                     }
                     const bool parties = start.text.starts_with("native-inventory-96\n");
-                    const bool npcBanks = start.text.starts_with("native-inventory-95\n") || parties;
+                    const bool npcBanks = start.text.starts_with("native-inventory-95\n")
+                        || start.text.starts_with("native-inventory-98\n") || parties;
                     const bool lifeEvents = start.text.starts_with("native-inventory-92\n")
                         || start.text.starts_with("native-inventory-93\n") || npcBanks;
                     const bool sourceWaits = start.text.starts_with("native-inventory-91\n") || lifeEvents;
@@ -1363,31 +1368,9 @@ namespace TES3MP::Native
                     for (auto player : start.binding.mPlayers)
                     { definition.character = player.value(); definitions.push_back(definition); }
                 }
-                const bool parties = start.text.starts_with("native-inventory-96\n");
-                const bool npcBanks = start.text.starts_with("native-inventory-95\n") || parties;
-                start.binding.mPersonalScripts
-                    = std::make_shared<const PersonalScripts>(campaign, std::move(definitions), crypto,
-                        start.personalScheduling, start.personalBanks,
-                        (start.text.starts_with("native-inventory-85\n") || start.text.starts_with("native-inventory-86\n")
-                            || start.text.starts_with("native-inventory-87\n") || start.text.starts_with("native-inventory-88\n")
-                            || start.text.starts_with("native-inventory-89\n") || start.text.starts_with("native-inventory-90\n")
-                            || start.text.starts_with("native-inventory-91\n") || start.text.starts_with("native-inventory-92\n")
-                            || start.text.starts_with("native-inventory-93\n") || start.text.starts_with("native-inventory-94\n")
-                            || npcBanks),
-                        (start.text.starts_with("native-inventory-87\n") || start.text.starts_with("native-inventory-88\n")
-                            || start.text.starts_with("native-inventory-90\n") || npcBanks),
-                        start.text.starts_with("native-inventory-88\n") || npcBanks,
-                        (start.text.starts_with("native-inventory-89\n") || start.text.starts_with("native-inventory-90\n")
-                            || start.text.starts_with("native-inventory-94\n") || npcBanks),
-                        start.text.starts_with("native-inventory-91\n") || start.text.starts_with("native-inventory-92\n")
-                            || start.text.starts_with("native-inventory-93\n") || npcBanks,
-                        start.text.starts_with("native-inventory-92\n") || start.text.starts_with("native-inventory-93\n") || npcBanks,
-                        start.text.starts_with("native-inventory-93\n") || npcBanks,
-                        start.text.starts_with("native-inventory-94\n") || npcBanks,
-                        npcBanks,
-                        parties);
+
             }
-            if (start.text.starts_with("native-inventory-97\n"))
+            if (start.text.starts_with("native-inventory-97\n") || start.text.starts_with("native-inventory-98\n"))
             {
                 // A stopped empty engine bank owns ordinary conversations. NPC
                 // scripts, items and physical results require their separate
@@ -1432,14 +1415,39 @@ namespace TES3MP::Native
                         throw std::invalid_argument("Town dialogue content catalogue exceeds record bounds");
                     definition.dialogues.push_back(std::move(admitted));
                 }
-                std::vector<PersonalScripts::Definition> definitions;
                 for (auto player : start.binding.mPlayers)
                 { definition.character = player.value(); definitions.push_back(definition); }
+            }
+            if (!definitions.empty())
+            {
                 uint64_t campaign = 0;
                 for (size_t i = 0; i < 8; ++i) campaign |= uint64_t(start.binding.mContent[i]) << (8 * i);
-                start.binding.mPersonalScripts = std::make_shared<const PersonalScripts>(campaign,
-                    std::move(definitions), crypto, true, true, true);
+                const bool parties = start.text.starts_with("native-inventory-96\n");
+                const bool npcBanks = start.text.starts_with("native-inventory-95\n")
+                    || start.text.starts_with("native-inventory-98\n") || parties;
+                start.binding.mPersonalScripts
+                    = std::make_shared<const PersonalScripts>(campaign, std::move(definitions), crypto,
+                        start.personalScheduling, start.personalBanks,
+                        (start.text.starts_with("native-inventory-85\n") || start.text.starts_with("native-inventory-86\n")
+                            || start.text.starts_with("native-inventory-87\n") || start.text.starts_with("native-inventory-88\n")
+                            || start.text.starts_with("native-inventory-89\n") || start.text.starts_with("native-inventory-90\n")
+                            || start.text.starts_with("native-inventory-91\n") || start.text.starts_with("native-inventory-92\n")
+                            || start.text.starts_with("native-inventory-93\n") || start.text.starts_with("native-inventory-94\n")
+                            || start.text.starts_with("native-inventory-97\n") || npcBanks),
+                        (start.text.starts_with("native-inventory-87\n") || start.text.starts_with("native-inventory-88\n")
+                            || start.text.starts_with("native-inventory-90\n") || npcBanks),
+                        start.text.starts_with("native-inventory-88\n") || npcBanks,
+                        (start.text.starts_with("native-inventory-89\n") || start.text.starts_with("native-inventory-90\n")
+                            || start.text.starts_with("native-inventory-94\n") || npcBanks),
+                        start.text.starts_with("native-inventory-91\n") || start.text.starts_with("native-inventory-92\n")
+                            || start.text.starts_with("native-inventory-93\n") || npcBanks,
+                        start.text.starts_with("native-inventory-92\n") || start.text.starts_with("native-inventory-93\n") || npcBanks,
+                        start.text.starts_with("native-inventory-93\n") || npcBanks,
+                        start.text.starts_with("native-inventory-94\n") || npcBanks,
+                        npcBanks,
+                        parties);
             }
+
             if (start.binding.mSummons)
             {
                 start.binding.mStaticContainers = start.binding.mContainers.size();

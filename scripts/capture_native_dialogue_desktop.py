@@ -1,7 +1,7 @@
 """Two rendered clients: private dialogue/encounters and silent recovery.
 
-Uses the normal dialogue window's topic/choice handlers. Requires the bounded
-north/south fixture and a fresh campaign for the first run; never edits saves.
+Uses the normal dialogue window's topic/choice handlers with a bounded scene or
+an explicitly admitted town story. Requires a fresh first campaign; never edits saves.
 This is synthetic semantic input, not physical desktop-click acceptance.
 """
 import argparse
@@ -29,8 +29,9 @@ def read_json(path, limit):
 
 def capture(args):
     if args.quest_acquisition:
-        if not (args.runtime / "native.txt").read_text().startswith("native-inventory-95\n"):
-            raise ValueError("Quest acquisition proof requires a fresh V95 campaign")
+        version = 98 if args.town_acquisition else 95
+        if not (args.runtime / "native.txt").read_text().startswith(f"native-inventory-{version}\n"):
+            raise ValueError(f"Quest acquisition proof requires a fresh V{version} campaign")
     if args.quest_banks:
         if not (args.runtime / "native.txt").read_text().startswith("native-inventory-96\n"):
             raise ValueError("Quest-banks proof requires a fresh V96 campaign")
@@ -164,7 +165,7 @@ def capture(args):
             for role in paths:
                 user = args.runtime / (role + "-user")
                 launch(role, [str(args.binary / "openmw.exe"), "--tes3mp-enable=1", "--tes3mp-host=127.0.0.1",
-                    f"--tes3mp-port={relay.listen_port}", "--tes3mp-timeout-ms=15000",
+                    f"--tes3mp-port={relay.listen_port}", f"--tes3mp-timeout-ms={60000 if args.town_acquisition else 15000}",
                     f"--tes3mp-password-file={args.runtime / 'join-password.txt'}",
                     f"--tes3mp-player-credential-file={args.runtime / (role + '.credential')}",
                     f"--config={user}", "--replace=config", f"--user-data={user}",
@@ -192,7 +193,14 @@ def capture(args):
             wait(lambda: all((s := latest(r, "native_player_sample")) and s.get("physics") for r in paths), "both rendered players", 90)
             if args.quest_acquisition:
                 from native_quest_acquisition_capture import verify_acquisition
-                verify_acquisition(result, previous, evidence, command, wait, view, screenshot, latest)
+                town = None
+                if args.town_acquisition:
+                    from native_town_ring_capture import TownRing
+                    town = TownRing(args.runtime, result, evidence, command, wait, screenshot, latest)
+                    town.prepare()
+                verify_acquisition(result, previous, evidence, command, wait, view, screenshot, latest, town)
+                if town:
+                    town.verify_routines()
             elif args.quest_banks:
                 relay.schedule = NavigationImpairment()
                 from native_story_quest_capture import verify_quests
@@ -331,12 +339,14 @@ if __name__ == "__main__":
     parser.add_argument("--fair-opportunities", action="store_true")
     parser.add_argument("--quest-banks", action="store_true")
     parser.add_argument("--quest-acquisition", action="store_true")
+    parser.add_argument("--town-acquisition", action="store_true", help="Exercise the admitted ring in a fresh V98 connected Seyda Neen town")
     parser.add_argument("--substitutions", action="store_true")
     parser.add_argument("--disposition", action="store_true")
     parser.add_argument("--speaker-name", default="", help="Expected winning speaker display name")
     parser.add_argument("--no-screenshots", action="store_true",
                         help="Validate semantic evidence without native-window capture; this remains synthetic")
     args = parser.parse_args()
+    args.quest_acquisition |= args.town_acquisition
     if args.quest_acquisition and any((args.quest_banks, args.life_events, args.fair_opportunities,
             args.encounter, args.return_path, args.enable_source, args.relocate_source, args.substitutions, args.disposition)):
         parser.error("Quest acquisition uses its own bounded stock-content scene")

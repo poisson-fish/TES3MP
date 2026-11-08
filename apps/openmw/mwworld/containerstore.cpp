@@ -2365,9 +2365,19 @@ void MWWorld::ContainerStore::addInitialItem(
             throw std::invalid_argument("Initial inventory expansion budget exceeded");
         const auto& content = context ? context->mStore : *MWBase::Environment::get().getESMStore();
         ManualRef ref(content, id, count);
-        if (context && ((!ref.getPtr().getClass().getScript(ref.getPtr()).empty() && !passiveScriptedItem(ref.getPtr()))
-            || (ref.getPtr().getType() != ESM::ItemLevList::sRecordId && !isStorableType(ref.getPtr().getType()))))
-            throw std::invalid_argument("Initial inventory script or item type needs unavailable server services");
+        // Stock inventories can contain non-item metadata (the town guards
+        // reference BODY records). Stock addInitialItemImp rejects these and
+        // this function logs/skips them. Preserve that omission with detached
+        // services too, before attempting to register anything as an item.
+        if (context && ref.getPtr().getType() != ESM::ItemLevList::sRecordId && !isStorableType(ref.getPtr().getType()))
+        {
+            Log(Debug::Warning) << "Warning: MWWorld::ContainerStore::addInitialItem: non-storable record " << id;
+            return;
+        }
+        if (context && !ref.getPtr().getClass().getScript(ref.getPtr()).empty() && !passiveScriptedItem(ref.getPtr()))
+            throw std::invalid_argument("Initial inventory needs unavailable services: item="
+                + id.toDebugString().substr(0, 128) + " script="
+                + ref.getPtr().getClass().getScript(ref.getPtr()).toDebugString().substr(0, 128));
         if (ref.getPtr().getClass().getScript(ref.getPtr()).empty())
         {
             addInitialItemImp(ref.getPtr(), owner, count, prng, topLevel, context);

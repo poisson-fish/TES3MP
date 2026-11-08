@@ -838,6 +838,7 @@ namespace TES3MP::OpenMWAdapter
             if (mRole == DesktopAutomationRole::NativeTraversal)
             {
                 mTraversalGround = groundItems;
+                mTraversalContainers.assign(containers.begin(), containers.end());
                 mNativeContainerCount.reset();
                 mNativeContainerId.reset();
                 mNativeContainerStacks.clear();
@@ -852,13 +853,16 @@ namespace TES3MP::OpenMWAdapter
             };
             mNativePlayerCount = count(player.stacks);
             mNativePlayerStacks = player.stacks;
-            if (containers.size() == 1)
+            const auto selectedContainer = mTraversalContainerSelection
+                ? std::ranges::find(containers, *mTraversalContainerSelection, &ReliableContainerInventoryBaseline::container)
+                : containers.size() == 1 ? containers.begin() : containers.end();
+            if (selectedContainer != containers.end())
             {
-                mNativeContainerCount = count(containers.front().stacks);
-                mNativeContainerStacks = containers.front().stacks;
-                mNativeContainerId = containers.front().container;
-                mNativeContainerLock = containers.front().lockLevel;
-                mNativeContainerContact = containers.front().contactRevision;
+                mNativeContainerCount = count(selectedContainer->stacks);
+                mNativeContainerStacks = selectedContainer->stacks;
+                mNativeContainerId = selectedContainer->container;
+                mNativeContainerLock = selectedContainer->lockLevel;
+                mNativeContainerContact = selectedContainer->contactRevision;
             }
             mNativeRevision = player.revision.value();
             // Resume baselines can be presented before the final readiness lane

@@ -5890,7 +5890,7 @@ namespace TES3MP::Native
         }
         std::optional<int> clothingModifier;
         std::vector<ESM::Global> readOnlyGlobals;
-        if (mBinding.mPersonalScripts->stockDialogue())
+        if (mBinding.mPersonalScripts->stockDialogue(request.story))
         {
             if (mBinding.mSharedScript || !world->globals().empty())
                 return reject("town global writer unavailable");

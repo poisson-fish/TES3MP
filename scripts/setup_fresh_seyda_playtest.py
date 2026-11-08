@@ -5,6 +5,7 @@ import subprocess
 import hashlib
 from pathlib import Path
 import secrets
+import shlex
 
 root = Path.cwd().resolve()
 timestamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -15,6 +16,7 @@ parser.add_argument("--profiles", type=Path, default=root / "build/chargen-start
 parser.add_argument("--port", type=int, default=25943)
 parser.add_argument("--no-select", action="store_true", help="Prepare a separate campaign without changing the current launcher selection")
 parser.add_argument("--starting-clothes", action="store_true", help="Grant and equip a basic stock shirt and pants once at character completion")
+parser.add_argument("--fargoth-ring", action="store_true", help="Explicitly admit stock LocalState, ring dialogue and its authored container route in a fresh V98 town")
 parser.add_argument("--connection-timeout-ms", type=int, default=60000, help="Allow cold connected-cell resource loading (1,000..120,000 ms)")
 parser.add_argument("--spawn", default="-11450:-71000:300", help="Stock town street, outside the tutorial courtyard (X:Y:Z)")
 parser.add_argument("--radius", choices=("single", "0", "1", "2", "3", "4", "5", "6", "7"), default="0",
@@ -35,13 +37,39 @@ with (out / "bootstrap.log").open("wb") as log:
         str(root / "files/settings-default.cfg"), "town"], env=environment, stdout=log, stderr=subprocess.STDOUT, check=True)
 for name in ("native.txt", "manifest.txt", "client-content.cfg", "server-content.cfg"):
     (out / name).write_bytes((source / name).read_bytes())
+if args.fargoth_ring:
+    # OpenMW resolves the winning authored placement/stack. Python only packages
+    # this explicit route; it never interprets scripts or infers acquisition rights.
+    inspected = subprocess.run([str(binary / "tes3mp_native_bootstrap.exe"), "--inspect-containers",
+        str(args.config.resolve()), "exterior:-2:-9"], env=environment, capture_output=True, text=True, check=True)
+    (out / "containers.log").write_text(inspected.stdout)
+    sources = []
+    for line in inspected.stdout.splitlines():
+        if not line.startswith("container="):
+            continue
+        fields = [field.split("=", 1) for field in shlex.split(line)]
+        items = [(fields[i][1], fields[i + 1][1]) for i in range(len(fields) - 1) if fields[i][0] == "item"]
+        if ("ring_keley", "1") in items:
+            sources.append(dict(fields[:3]))
+    if len(sources) != 1:
+        raise ValueError("Expected exactly one authored Seyda Neen ring container")
+    native = (out / "native.txt").read_text().replace("native-inventory-97\n", "native-inventory-98\n", 1)
+    native += ('personal_scripts 1 story 91 scripts 1 script "LocalState" running 1 globals 0 '
+        'dialogues 2 "ring" "MS_FargothRing"\n'
+        f'acquisitions 1 story 91 container {sources[0]["container"]} item "ring_keley" count 1\n')
+    prior = (out / "manifest.txt").read_text().strip()
+    manifest = hashlib.sha256((prior + native).encode()).hexdigest()
+    for name in ("native.txt", "server-content.cfg", "client-content.cfg"):
+        text = native if name == "native.txt" else (out / name).read_text()
+        (out / name).write_text(text.replace(prior, manifest), newline="\n")
+    (out / "manifest.txt").write_text(manifest + "\n", newline="\n")
 if args.starting_clothes:
     with (out / "native.txt").open("a", newline="\n") as descriptor:
         descriptor.write('starting_items 2 "common_shirt_01" 1 8 "common_pants_01" 1 9\n')
 
 port = args.port
 server_cfg_content = (
-    (source / "server-content.cfg").read_text()
+    (out / "server-content.cfg").read_text()
     + f"bind_address=127.0.0.1\nport={port}\ntick_interval_ms=33\ndisconnect_grace_ms=30000\n"
     + "join_password_file=join-password.txt\nplayer_identity_file=players.txt\n"
 )
@@ -65,7 +93,7 @@ for index, role in enumerate(("Alice", "Bob")):
 
     user = out / f"{role}-user"
     user.mkdir()
-    user_cfg = (args.config / "openmw.cfg").read_text() + "\n" + (source / "client-content.cfg").read_text()
+    user_cfg = (args.config / "openmw.cfg").read_text() + "\n" + (out / "client-content.cfg").read_text()
     (user / "openmw.cfg").write_text(user_cfg, newline="\n")
 
     settings_cfg = (

@@ -145,6 +145,8 @@ namespace TES3MP::OpenMWAdapter
         std::uint64_t mTraversalPredictedSequence = 0;
         std::uint64_t mTraversalReconnectDelay = 0;
         std::optional<ReliableGroundItemBaseline> mTraversalGround;
+        std::vector<ReliableContainerInventoryBaseline> mTraversalContainers;
+        std::optional<ContainerId> mTraversalContainerSelection;
         std::optional<PlayerId> mTraversalPeer;
         std::vector<NativeDoorSnapshot> mPresentedNativeDoors;
         std::optional<std::uint32_t> mNativePlayerCount;

@@ -11,6 +11,7 @@
 #include <components/esm3/loadrace.hpp>
 #include <components/esm3/loadbody.hpp>
 #include <components/esm3/loadbsgn.hpp>
+#include <components/esm3/loadcont.hpp>
 #include <tes3mp/server_authentication.hpp>
 #include <charconv>
 #include <cmath>
@@ -62,9 +63,10 @@ int main(int argc, char** argv)
 try
 {
     const bool inspectActors = argc >= 2 && std::string_view(argv[1]) == "--inspect-actors";
+    const bool inspectContainers = argc >= 2 && std::string_view(argv[1]) == "--inspect-containers";
     const bool inspectCharacter = argc >= 2 && std::string_view(argv[1]) == "--inspect-character";
     const bool inspectDialogueGlobals = argc >= 2 && std::string_view(argv[1]) == "--inspect-dialogue-globals";
-    if (inspectActors || inspectCharacter || inspectDialogueGlobals)
+    if (inspectActors || inspectContainers || inspectCharacter || inspectDialogueGlobals)
     {
         if (argc != 4 || std::string_view(argv[3]).empty() || std::string_view(argv[3]).size() > 128)
             throw std::invalid_argument("Inspection requires CONFIG and a bounded cell/race selector");
@@ -111,6 +113,23 @@ try
             return 0;
         }
         const auto cell = startCell(argv[3]);
+        if (inspectContainers)
+        {
+            const auto containers = loadout.placedContainers(cell);
+            if (containers.size() > 128) throw std::invalid_argument("Container inspection budget exceeded");
+            for (const auto& container : containers)
+            {
+                const auto* record = loadout.store().get<ESM::Container>().find(container.mRef.mRefID);
+                if (record->mInventory.mList.size() > 256)
+                    throw std::invalid_argument("Container inventory inspection budget exceeded");
+                std::cout << "container=" << container.mIdentity << " record=" << std::quoted(record->mId.toString())
+                    << " position=" << container.mRef.mPos.pos[0] << ':' << container.mRef.mPos.pos[1] << ':' << container.mRef.mPos.pos[2];
+                for (const auto& item : record->mInventory.mList)
+                    std::cout << " item=" << std::quoted(item.mItem.toString()) << " count=" << item.mCount;
+                std::cout << '\n';
+            }
+            return 0;
+        }
         const auto actors = loadout.placedActors(cell);
         if (actors.size() > 128) throw std::invalid_argument("Actor inspection budget exceeded");
         for (const auto& actor : actors)
@@ -218,6 +237,7 @@ try
             "tes3mp_native_bootstrap --list-cells OPENMW_CONFIG_DIR NAME_FILTER (at most 64 results)\n"
             "tes3mp_native_bootstrap --inspect-area OPENMW_CONFIG_DIR START [RADIUS] (all connected areas)\n"
             "tes3mp_native_bootstrap --inspect-actors OPENMW_CONFIG_DIR CELL (placements and supported exits)\n"
+            "tes3mp_native_bootstrap --inspect-containers OPENMW_CONFIG_DIR CELL (authored stacks and placements)\n"
             "tes3mp_native_bootstrap --inspect-character OPENMW_CONFIG_DIR RACE (playable head/hair records)\n"
             "START is an interior name or exterior:X:Y; exterior radius defaults to 1 (maximum 7).\n"
             "Use RADIUS=single for a one-cell connection/presentation check with travel disabled.\n"

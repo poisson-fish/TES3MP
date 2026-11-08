@@ -370,7 +370,10 @@ namespace TES3MP::OpenMWAdapter
         size_t originals = 0;
         cell->forEach([&](const MWWorld::Ptr& ptr) {
             if (!ptr.getRefData().getBaseNode() || !ptr.getRefData().isEnabled()
-                || ptr.getCellRef().getCount() <= 0 || !ptr.getClass().isItem(ptr))
+                || ptr.getCellRef().getCount() <= 0 || !ptr.getClass().isItem(ptr)
+                // Loadout::placedItems excludes these authored tutorial props;
+                // they have no canonical ground-item publication to compare.
+                || (ptr.getCellRef().getRefNum().hasContentFile() && MWWorld::passiveScriptedItem(ptr)))
                 return true;
             add(visible, ptr);
             const auto placed = MWWorld::placedRefId(ptr.getCellRef().getRefNum(), world->getContentFiles());
@@ -577,6 +580,12 @@ namespace TES3MP::OpenMWAdapter
                 || std::abs(pitch) > 1.5f || std::abs(yaw) > 6.3f)
                 throw std::runtime_error("Traversal setup pose invalid");
         }
+        else if (action == "facepoint")
+        {
+            if (!(file >> x >> y >> z) || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)
+                || std::abs(x) > 1048576 || std::abs(y) > 1048576 || std::abs(z) > 1048576)
+                throw std::runtime_error("Traversal camera target invalid");
+        }
         else if (action == "swing" || action == "swingat")
         {
             if (!(file >> direction >> strength) || direction > 2 || !std::isfinite(strength)
@@ -612,6 +621,11 @@ namespace TES3MP::OpenMWAdapter
                 throw std::runtime_error("Traversal record argument invalid");
             if ((action == "castat" || action == "castpredict") && (!(file >> targetKind >> targetId) || targetKind < 1 || targetKind > 2 || !targetId))
                 throw std::runtime_error("Traversal spell target invalid");
+        }
+        else if (action == "selectcontainer")
+        {
+            if (!(file >> targetId) || !ContainerId::fromValue(targetId))
+                throw std::runtime_error("Traversal container selection invalid");
         }
         else if (action == "dialoguechoice")
         {
@@ -700,6 +714,16 @@ namespace TES3MP::OpenMWAdapter
             world->toggleVanityMode(false);
             world->moveObject(world->getPlayerPtr(), osg::Vec3f(x,y,z));
             world->rotateObject(world->getPlayerPtr(), osg::Vec3f(pitch,0,yaw));
+        }
+        else if (action == "facepoint")
+        {
+            world->toggleVanityMode(false);
+            const auto player = world->getPlayerPtr();
+            auto pose = player.getRefData().getPosition();
+            const auto eye = world->getRenderingManager()->getCamera()->getPosition();
+            pose.rot[0] = std::atan2(float(eye.z()) - z, std::hypot(x - float(eye.x()), y - float(eye.y())));
+            pose.rot[2] = std::atan2(x - pose.pos[0], y - pose.pos[1]);
+            world->rotateObject(player, pose.asRotationVec3());
         }
         else if (action == "use")
         {
@@ -1005,6 +1029,21 @@ namespace TES3MP::OpenMWAdapter
             if (action == "cast" && (wm->isGuiMode() || !world->getPlayer().interceptMagicCast(
                     true, ESM::RefId::stringRefId(record), {}, target)))
                 return;
+        }
+        else if (action == "selectcontainer")
+        {
+            const auto id = *ContainerId::fromValue(targetId);
+            const auto found = std::ranges::find(mTraversalContainers, id, &ReliableContainerInventoryBaseline::container);
+            if (found == mTraversalContainers.end())
+                throw std::runtime_error("Traversal selected container absent from committed baseline");
+            mTraversalContainerSelection = id;
+            mNativeContainerId = id;
+            mNativeContainerStacks = found->stacks;
+            mNativeContainerCount = 0;
+            for (const auto& stack : found->stacks) *mNativeContainerCount += stack.count;
+            mNativeContainerLock = found->lockLevel;
+            mNativeContainerContact = found->contactRevision;
+            writeNativeInventory("traversal_inventory");
         }
         else if (action == "open")
         {

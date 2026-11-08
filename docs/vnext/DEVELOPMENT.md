@@ -82,6 +82,9 @@ NPC scripts and unsupported services retain their admission rules. `--starting-c
 grants/equips a basic shirt/pants once; otherwise stock nudity greetings may offer no topics.
 `--no-select` prepares without changing the current launcher. Filter: native dialogue `town`;
 capture: `scripts/capture_native_town_dialogue_desktop.py`.
+`--fargoth-ring` explicitly admits unchanged `LocalState`, `ring`/`MS_FargothRing` and the
+authored barrel route in fresh V98; other NPC scripts stay closed. Filter: `town-story`;
+capture: `scripts/capture_native_dialogue_desktop.py --town-acquisition`.
 Unadmitted NPC/container interactions stay closed, without blocking physics. Filter: actor-region tests `routines`; capture:
 `scripts/capture_native_town_desktop.py` (instrumented client, product server).
 V80: append `shared_script RECORD globals COUNT GLOBAL...` (0–16 globals); validate

@@ -42,17 +42,10 @@ credit rejects. Summons remain closed (`build/logs/m5-{life-event-{state,host-03
 Staged health reads/wait UI: `build/logs/m5-{health-{state-final,host-03},wait-adapter}.log`,
 `build/m5-wait-v{92,93}-restart-credit-01/result.json`.
 
-**V94–96, Lua (#5) & Content (#6):** stock escort/travel; A/B arrive independently.
-V95 (`native-inventory-95`): NPC scripts, multi-cell `EncounterBinding`, [bounded quest APIs](DEVELOPMENT.md#narrow-verification),
-and durable provenance/drop/transfer locks.
-V96 (`native-inventory-96`) adds parties/helpers, delegated choices, dissent/splits,
-individual costs/rewards (`RewardReceipt`s), shared XP/death credit, offline/leader-loss
-handoff, leave/kick/rejoin and wire v4 `DialogueEncounterStatus`.
-M5 #5: scoped `MWLua`/`LuaUtil`, rollback/retry, lifetimes and `LUAM`/storage recovery.
-M5 #6 exercises unchanged Seyda Neen (`MS_FargothRing`, `MS_Nuccius`/`voduniusScript`,
-`MS_Lookout`/`treestumpScript`, `MV_DeadTaxman`/`processusScript`), *Boots of Blinding Speed* (`EB_Unrequited`/`pemenieScript`), and TR *Duel of Riddles*
-(`TR_M1_GS_MQ_4`, `TR_m1_T_EldaleSc`, `TR_m0_TelvanniHortDeathSc`) across A/B with
-concurrent dialogue, failed-write rollback, waiting/reserved restart and attributed `OnDeath`.
+**V94–96 (#5–7):** independent stock escort/travel, multi-cell NPC banks, provenance locks,
+party/helper choices, individual receipts and recovery. Scoped Lua rolls back/persists
+state/storage/lifetimes. Unchanged content: Seyda Neen ring/Nuccius/lookout/taxman,
+Pemenie and TR Duel of Riddles.
 Native: `build/logs/m5-{activity-host,departure-host,activity-state}-final.log`,
 `build/logs/m5-npc-bank-{state,script}.log`, `build/logs/m5-{npc-state,dialogue-stock,quest-audit,multi-cell-build}.log`,
 `build/logs/m5-dialogue-{activities,npc-banks,parties,stock}.log`, `build/logs/m5-parties-{adapter,dialogue,all-dialogue}.log`,
@@ -62,28 +55,30 @@ Native: `build/logs/m5-{activity-host,departure-host,activity-state}-final.log`,
 Rendered: `build/m5-quest-banks-{desktop,restart}-02/result.json`,
 `build/logs/m5-quest-banks-{fixture,desktop,restart}-02.log`.
 
-**Town/interiors:** fresh `town` (V97, AI policy 4) defaults to exterior plus connected interiors.
-Nine areas start (`build/logs/connected-town-startup-03.log`); unadmitted interactions stay closed. Routines:
-`build/logs/town-ai-state-11.log`, `build/town-ai-{desktop-08,restart-04}/result.json`.
-Scoped wander arguments/pathgrid/clocks/RNG/private frames, replacement, A/B rollback/recovery:
+**Town/interiors:** fresh `town` (V97, AI policy 4): nine connected exterior/interior areas
+(`build/logs/connected-town-startup-03.log`); unadmitted interactions closed.
+Routines: `build/logs/town-ai-state-11.log`, `build/town-ai-{desktop-08,restart-04}/result.json`.
+Scoped wander/pathgrid/clocks/RNG/private frames, replacement and A/B rollback/recovery:
 `build/logs/m5-scripted-wander-{state-02,host-10}.log`; content: `build/logs/m5-wander-quest-content.log`.
-Rendered: `build/connected-interiors-{desktop-03,restart-05}/connected-interiors.json`
-(activation, split/regroup, baselines/reconnect/restart). Cold joins allow 60s.
-V95/96 personal images require fresh campaigns; old images reject.
-Movement now preserves 30 Hz control phase across render rounding and polls native intake every ≤5ms.
-Checks: `build/logs/town-player-cadence.log`, `build/town-player-after-01/movement.json`.
+Rendered activation/split/regroup/baselines/reconnect/restart:
+`build/connected-interiors-{desktop-03,restart-05}/connected-interiors.json`.
+Cold joins allow 60s; V95/96 personal images require fresh campaigns.
+30 Hz control phase survives render rounding; native intake polls every ≤5ms:
+`build/logs/town-player-cadence.log`, `build/town-player-after-01/movement.json`.
 Bulk checksums/two retained saves: `build/logs/town-jitter-{native-persistence,crc}.log`.
-V97 basic stock greetings/topics use scoped snapshots and frozen script globals; quest writes reject.
-A/B activation/replies/reconnect/restart: `build/town-dialogue-{desktop-11,restart-01}/town-dialogue.json`;
-native rollback/recovery: `build/logs/town-dialogue-state.log`. Starter clothes grant once.
+V97 stock greetings/topics, scoped snapshots/frozen globals, closed quest writes:
+`build/town-dialogue-{desktop-11,restart-01}/town-dialogue.json`;
+rollback/recovery: `build/logs/town-dialogue-state.log`. Starter clothes grant once.
 
-**Acquisition:** authenticated content-bound single-stack take atomically commits copied stock state,
-grant/receipt with the player tick; source retained. Native failure/stale/foreign-stack/spent recovery:
-`build/logs/m5-acquisition-host-10.log`. Rendered stock container/unchanged Fargoth (`LocalState`,
-`ring_keley`, `ring`, `MS_FargothRing`) surrender, A spent reconnect/restart and B independent completion:
-`build/m5-acquisition-{desktop-09,restart-02}/result.json` (semantic GUI input, direct, scene fixture).
-Snapshot resampling/publication fixes:
-`build/logs/m5-acquisition-{actor-replication-02,snapshot-publications-02}.log`.
+**Acquisition / V98 town:** `--fargoth-ring` explicitly admits unchanged `LocalState`, `ring_keley`,
+`ring`/`MS_FargothRing` and the authored barrel route through existing story/acquisition/stock UI
+transactions. Other NPC scripts stay closed. Single-stack copies retain the full source;
+spent rights never renew. Native: `build/logs/m5-town-ring-{state-05,acquisition-host-02,client-routing-02,guards}.log`.
+Rendered direct semantic UI, fresh nine-area town:
+`build/m5-town-ring-{desktop-14,restart-03}/result.json` (A acquisition/surrender, spent
+reconnect/restart, independent B completion, office transfers and coherent routines).
+Detached inventories preserve stock non-item omission; unsupported scripts reject.
+Prior fixture: `build/m5-acquisition-{desktop-09,restart-02}/result.json`.
 Loose pickup/mixed Take All remain closed.
 
 **Review safety:** no local dialogue fallback. Unadmitted ring take/mixed Take All,
@@ -91,6 +86,6 @@ helmet-consumption shortcuts, arbitrary placement scripts and animated object co
 Checks: `build/logs/m5-acquisition-guards.log`,
 `build/logs/m5-review-{dialogue-fallback,dialogue-client,quest-rights,quest-transfer,scene-admission}.log`.
 
-**Next:** remaining town-script admission before M5 sign-off/M6 ([PLAN.md](PLAN.md)).
-Helper-first dialogue-bank routing and the broader host filter's beast-profile derivation check remain unresolved;
-the focused `quest-acquisition` filter passes.
+**Next:** town admission of unchanged `voduniusScript`/`MS_Nuccius` through existing story paths;
+M5 remains active. Helper-first explicit-bank dialogue routing and the broader host filter's
+beast-profile derivation failure remain unresolved (broader filter not rerun); focused `quest-acquisition` passes.

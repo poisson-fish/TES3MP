@@ -230,6 +230,7 @@ namespace TES3MP::Native
         bool dialogues() const { return mDialogues; }
         bool intents() const { return mIntents; }
         bool stockDialogue() const { return mStockDialogue; }
+        bool stockDialogue(uint64_t story) const { return story == StockDialogueStory && mStockDialogue; }
         bool encounters() const { return mEncounters; }
         bool returns() const { return mReturns; }
         bool enables() const { return mEnables; }

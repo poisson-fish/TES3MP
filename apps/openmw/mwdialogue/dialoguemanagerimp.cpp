@@ -189,12 +189,19 @@ namespace MWDialogue
             const auto views = multiplayer->personalDialogue();
             if (views.empty())
                 return false;
-            mPersonalStory = views.front().story;
+            auto selected = views.begin();
+            const auto script = actor.getClass().getScript(actor);
+            if (script.empty())
+            {
+                const auto stock = std::ranges::find(views, TES3MP::StockDialogueStory, &TES3MP::ReliablePersonalDialogue::story);
+                if (stock != views.end()) selected = stock;
+            }
+            mPersonalStory = selected->story;
             MWBase::Environment::get().getJournal()->selectPersonalJournal(mPersonalStory);
             if (mPersonalStory == TES3MP::StockDialogueStory)
                 return multiplayer->submitPersonalDialogue(mPersonalStory, *multiplayer->dialogueSpeaker(actor),
                     TES3MP::StockDialogueGreeting, -1);
-            presentPersonalDialogue(views.front());
+            presentPersonalDialogue(*selected);
             return true;
         }
         updateGlobals();

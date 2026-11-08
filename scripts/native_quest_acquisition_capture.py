@@ -6,7 +6,7 @@ inventory commands or save edits are injected by this driver.
 from native_combat_families_capture import record_id
 
 
-def verify_acquisition(result, previous, evidence, command, wait, view, screenshot, latest):
+def verify_acquisition(result, previous, evidence, command, wait, view, screenshot, latest, town=None):
     roles = ("Alice", "Bob")
     ring = record_id("ring_keley")
     wait(lambda: all(view(r, 91) and latest(r, "traversal_inventory") for r in roles),
@@ -25,8 +25,10 @@ def verify_acquisition(result, previous, evidence, command, wait, view, screensh
                      if q["topic"].lower() == "ms_fargothring"), 0)
 
     source = previous["source"] if previous else inventory("Alice")["container"]
-    if len(source) != 1 or source[0]["item"] != ring or source[0]["count"] != 1:
+    rings = [s for s in source if s["item"] == ring]
+    if len(rings) != 1 or rings[0]["count"] != 1:
         raise RuntimeError("Acquisition proof requires one authored stock ring")
+    source_ring = rings[0]
     result["source"] = source
     result["content"] = ["Morrowind.esm: fargoth, LocalState, ring_keley, ring, MS_FargothRing"]
 
@@ -42,6 +44,8 @@ def verify_acquisition(result, previous, evidence, command, wait, view, screensh
         screenshot(role, label)
 
     def take(role, allowed, label):
+        if town:
+            town.approach_source(role)
         command(role, "open")
         observe(role, label + "-before")
         start = len(evidence.rows(role, "native_take_intent_captured"))
@@ -56,8 +60,8 @@ def verify_acquisition(result, previous, evidence, command, wait, view, screensh
              and held(role) == int(allowed), role + " settled acquisition balance")
         if allowed:
             acquired = [s for s in inventory(role)["player"] if s["item"] == ring]
-            if len(acquired) != 1 or acquired[0]["stack"] == source[0]["stack"] or any(
-                    acquired[0][k] != source[0][k] for k in ("item", "count", "condition", "charge", "soul")):
+            if len(acquired) != 1 or acquired[0]["stack"] == source_ring["stack"] or any(
+                    acquired[0][k] != source_ring[k] for k in ("item", "count", "condition", "charge", "soul")):
                 raise RuntimeError("Acquisition did not copy stock item state into an independent identity")
         elif inventory(role)["player"] != old["player"]:
             raise RuntimeError("Spent-right retry changed inventory")
@@ -69,8 +73,10 @@ def verify_acquisition(result, previous, evidence, command, wait, view, screensh
             settled_tick=latest(role, "native_player_sample")["tick"]))
 
     def surrender(role):
+        if town:
+            town.approach_fargoth(role)
         command(role, 'dialoguestart "fargoth"')
-        command(role, 'dialoguetopic "ring"')
+        command(role, 'dialoguetopic "ring (story 91)"' if town else 'dialoguetopic "ring"')
         wait(lambda: len(view(role, 91)["choices"]) == 2, role + " stock Fargoth yes/no choice")
         screenshot(role, "stock-ring-choice")
         command(role, "dialoguechoice 2")
@@ -86,7 +92,8 @@ def verify_acquisition(result, previous, evidence, command, wait, view, screensh
 
     def silent(rows, old):
         return all(not row["response"] and not row["messages"] and all(row[k] == old[k]
-                   for k in ("revision", "quests", "choices", "command", "topic")) for row in rows)
+                   for k in ("revision", "quests", "choices", "command", "topic"))
+                   for row in rows if row["story"] == 91)
 
     def reconnect(role):
         old = view(role, 91)
@@ -119,10 +126,12 @@ def verify_acquisition(result, previous, evidence, command, wait, view, screensh
         if held("Alice") or stage("Alice") != 100:
             raise RuntimeError("B acquisition altered A's completed outcome")
         surrender("Bob")
+        if town:
+            town.clear_source("Alice")
         take("Bob", False, "bob-spent")
         reconnect("Bob")
     else:
-        if any(held(r) or stage(r) or inventory(r)["player"] for r in roles):
+        if any(held(r) or stage(r) or (not town and inventory(r)["player"]) for r in roles):
             raise RuntimeError("Fresh acquisition proof must start without items/progression")
         take("Alice", True, "acquired")
         if held("Bob") or stage("Bob"):

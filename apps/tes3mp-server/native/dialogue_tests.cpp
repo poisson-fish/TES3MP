@@ -18,6 +18,7 @@
 #include <apps/openmw/mwscript/statsextensions.hpp>
 #include <apps/openmw/mwworld/esmstore.hpp>
 #include <apps/openmw/mwworld/class.hpp>
+#include <apps/openmw/mwworld/containerstore.hpp>
 #include <apps/openmw/mwworld/worldmodel.hpp>
 #include <apps/openmw/mwworld/cell.hpp>
 #include <apps/openmw/mwworld/manualref.hpp>
@@ -34,6 +35,7 @@
 #include <components/esm3/loadcell.hpp>
 #include <components/esm3/loadbook.hpp>
 #include <components/esm3/loadclot.hpp>
+#include <components/esm3/loadbody.hpp>
 #include <components/esm3/loadmisc.hpp>
 #include <components/esm3/loadgmst.hpp>
 #include <components/esm3/loadregn.hpp>
@@ -291,6 +293,78 @@ namespace
                 "Town conversation changed quest state or a frozen global");
         }
         std::cout << "town dialogue: stock greetings, keyword discovery, independent characters, selected-result rollback and recovery\n";
+    }
+    void townStory(CredentialCrypto& crypto)
+    {
+        Fixture fixture(crypto, {}, true);
+        {
+            ESM::BodyPart body; body.blank(); body.mId = id("body_metadata_z83"); fixture.content.insertStatic(body);
+            ESM::Miscellaneous item; item.blank(); item.mId = id("plain_item_z84"); fixture.content.insertStatic(item);
+            ESM::ReadersCache readers;
+            MWWorld::WorldModel world(fixture.content, readers, 1);
+            MWWorld::ContainerStore inventory;
+            Misc::Rng::Generator rng{0};
+            ESM::InventoryList authored; authored.mList = {{1, body.mId}, {1, item.mId}};
+            inventory.fill(authored, {}, rng, {fixture.content, world, 1});
+            require(inventory.count(body.mId) == 0 && inventory.count(item.mId) == 1,
+                "Detached authored inventory failed stock non-item omission");
+            item.mId = id("scripted_item_z85"); item.mScript = id("unadmitted_z86"); fixture.content.insertStatic(item);
+            authored.mList = {{1, item.mId}};
+            rejects([&] { MWWorld::ContainerStore rejected; rejected.fill(authored, {}, rng, {fixture.content, world, 1}); },
+                "Non-item omission admitted an unsupported item script");
+        }
+        ESM::Script script; script.blank(); script.mId = id("local_u81");
+        script.mScriptText = "begin local_u81\nshort state\nend\n";
+        const std::array scripts{script};
+        auto source = std::make_shared<SharedWorldScript>(script, std::vector<ESM::Global>{},
+            "mixed-town", crypto, scripts, id("speaker_r29"), true);
+        auto empty = script; empty.mId = id("catalogue_u82"); empty.mScriptText = "begin catalogue_u82\nend\n";
+        const std::array emptyScripts{empty};
+        auto catalogue = std::make_shared<SharedWorldScript>(empty, std::vector<ESM::Global>{},
+            "mixed-town", crypto, emptyScripts);
+        auto dialogues = records();
+        dialogues[1].mInfo.resize(1);
+        dialogues[1].mInfo.front().mSelects.clear();
+        dialogues[1].mInfo.front().mResultScript = "Journal journey_t37 20\nset state to 1";
+        ESM::Dialogue greeting; greeting.blank(); greeting.mId = id("greeting 1"); greeting.mType = ESM::Dialogue::Greeting;
+        ESM::DialInfo hello; hello.blank(); hello.mId = id("welcome_u83"); hello.mResponse = "Welcome.";
+        greeting.mInfo.push_back(hello);
+        std::vector<PersonalScripts::Definition> definitions;
+        for (uint64_t character : {11, 22})
+            definitions.push_back({character, 31, source, {}, true, dialogues,
+                PersonalScripts::EncounterBinding{41, id("speaker_r29"), id("room_e87")}});
+        for (uint64_t character : {11, 22})
+        {
+            PersonalScripts::Definition stock{character, StockDialogueStory, catalogue};
+            stock.running = false; stock.stockDialogue = true; stock.dialogues = {greeting};
+            definitions.push_back(stock);
+        }
+        PersonalScripts policy(7, definitions, crypto, true, true, true, true, true, true, true, true, true, true, true);
+        auto state = policy.initial();
+        Resolver resolver; resolver.actor = fixture.actor.getPtr(); resolver.player = fixture.actor.getPtr();
+        MWMechanics::NpcStats stats(fixture.content);
+        auto execution = state[2].last; ++execution.invocation; execution.causalEvent = 1;
+        execution.sourceReference = 41; execution.sourceLife = 3; resolver.expected = execution;
+        auto helloResult = policy.prepareIntent(state, 11, 1, {StockDialogueStory, 41, 3, 0,
+            std::string(StockDialogueGreeting), -1}, "", fixture.content, resolver, 16, &stats, {}, &stats, JournalDate);
+        require(helloResult.result.executed && helloResult.response == "Welcome.", helloResult.result.diagnostic.c_str());
+        require(helloResult.state[0].dialogue.quests.empty(), "Town greeting changed explicit story");
+        state = policy.restore(helloResult.image);
+        execution = state[0].last; ++execution.invocation; execution.causalEvent = 1;
+        execution.sourceReference = 41; execution.sourceLife = 3; resolver.expected = execution;
+        auto quest = policy.prepareIntent(state, 11, 2, {31, 41, 3, 0, "passage_k61", -1}, "",
+            fixture.content, resolver, 16, &stats, {}, &stats, JournalDate);
+        require(quest.result.executed && quest.state[0].dialogue.quests.front().mState == 20,
+            quest.result.diagnostic.c_str());
+        require(quest.state[1].dialogue.quests.empty() && quest.state[2].dialogue.quests.empty()
+            && policy.encode(policy.restore(quest.image)) == quest.image,
+            "Explicit story crossed characters/catalogue or failed recovery");
+        const auto before = policy.encode(state);
+        const auto rejected = policy.prepareIntent(state, 11, 2, {StockDialogueStory, 41, 3, 1, "passage_k61", -1},
+            "", fixture.content, resolver);
+        require(rejected.result.outcome == SharedWorldScript::Outcome::Rejected && rejected.state.empty()
+            && policy.encode(state) == before, "Catalogue admitted explicit story writes");
+        std::cout << "town story: explicit source bank and closed catalogue coexist, isolated progression and recovery\n";
     }
     void isolation(CredentialCrypto& crypto)
     {
@@ -1223,7 +1297,7 @@ namespace
         auto stock = coordinator.views.front();
         stock.story = StockDialogueStory; stock.revision = stock.speaker = stock.life = stock.command = 0;
         stock.topic.clear(); stock.response.clear(); stock.choices.clear(); stock.topics.clear();
-        coordinator.views = {stock};
+        coordinator.views = {coordinator.views.front(), stock};
         const auto beforeGreeting = resumed.responses.size();
         require(manager.startDialogue(fixture.actor.getPtr(), &resumed)
             && coordinator.submitted.back().story == StockDialogueStory
@@ -3301,6 +3375,7 @@ int main(int argc, char** argv)
             disposition(*crypto);
         else if (filter == "npc-state") disposition(*crypto, true);
         else if (filter == "town") town(*crypto);
+        else if (filter == "town-story") townStory(*crypto);
         else if (filter == "encounter") encounter(*crypto);
         else if (filter == "enable") encounter(*crypto, true);
         else if (filter == "activities") activities(*crypto);

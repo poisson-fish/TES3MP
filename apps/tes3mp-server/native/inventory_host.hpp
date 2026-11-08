@@ -8,6 +8,10 @@
 
 namespace TES3MP::Native
 {
+    // V98 combines explicit NPC story/acquisition banks with V97 town dialogue,
+    // authored routines and connected cells in one personal-state owner. The
+    // catalogue stays stopped and cannot borrow a story's item/quest services.
+    // Only explicitly configured scripts run. Fresh campaigns; no dummy clock.
     // V97 town dialogue binds a stock actor-filtered catalogue and compiles only
     // the selected unchanged result against existing scoped services. Greetings,
     // discovered topics, relationships and receipts share player durability.
