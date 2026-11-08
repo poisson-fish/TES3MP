@@ -394,14 +394,15 @@ namespace TES3MP::Native
     {
         size_t offset = 0;
         const auto magic = getAreaWord(bytes, offset);
-        if (magic == PersonalScriptCampaignMagic)
+        if (magic == PersonalScriptCampaignMagic || magic == PersonalDialogueCampaignMagic)
         {
             if (genericTargets || dynamicDomain || playerLives)
                 throw std::invalid_argument("Nested personal script envelope");
             const auto [scripts, inner] = readPersonalScriptCampaign(bytes);
             size_t at = 0;
-            if (getAreaWord(inner, at) != WorldScriptCampaignMagic)
-                throw std::invalid_argument("Personal scripts require shared script campaign");
+            if (getAreaWord(inner, at) != (magic == PersonalDialogueCampaignMagic
+                    ? PlayerPhysicsCampaignMagic : WorldScriptCampaignMagic))
+                throw std::invalid_argument("Personal scripts require their bound physics/shared campaign");
             auto result = readActorCampaign(inner);
             if (!result.personalScripts.empty()) throw std::invalid_argument("Duplicate personal script envelope");
             result.personalScripts = scripts;

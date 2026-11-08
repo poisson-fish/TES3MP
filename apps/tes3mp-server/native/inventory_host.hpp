@@ -8,6 +8,12 @@
 
 namespace TES3MP::Native
 {
+    // V97 town dialogue binds a stock actor-filtered catalogue and compiles only
+    // the selected unchanged result against existing scoped services. Greetings,
+    // discovered topics, relationships and receipts share player durability.
+    // A distinct personal-on-physics envelope needs no dummy shared script.
+    // NPC scripts, item/scene changes and unavailable filters retain admission.
+    // This fresh-campaign policy never upgrades V79/V96 saves implicitly.
     // V96 (`native-inventory-96`) adds opt-in party enrollment, live encounter
     // scope sharing, delegated controller choices, dissenting choice splits,
     // helper roles, per-character costs/rewards, durable reward receipts,

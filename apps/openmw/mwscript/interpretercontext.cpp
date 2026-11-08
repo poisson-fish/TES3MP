@@ -292,13 +292,13 @@ namespace MWScript
 
     void InterpreterContext::aiPackage(const MWWorld::Ptr& reference, int packageType,
         const std::array<float, 3>& destination, bool repeat, const ESM::RefId& targetActor, float duration,
-        std::string_view cellName) const
+        std::string_view cellName, std::span<const unsigned char> idle) const
     {
         if (!mExecution || !mReferenceState || reference.isEmpty() || !reference.hasLiveReference()
             || cellName.size() > ExecutionContext::MaximumReferenceNameBytes
-            || cellName.find('\0') != std::string_view::npos)
+            || cellName.find('\0') != std::string_view::npos || idle.size() > 8)
             throw std::invalid_argument("AI package lacks staged activity scope");
-        mReferenceState->aiPackage(*mExecution, reference, packageType, destination, repeat, targetActor, duration, cellName);
+        mReferenceState->aiPackage(*mExecution, reference, packageType, destination, repeat, targetActor, duration, cellName, idle);
     }
 
     bool InterpreterContext::aiPackageDone(const MWWorld::Ptr& reference) const

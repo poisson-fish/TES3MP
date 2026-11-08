@@ -3,6 +3,7 @@
 
 #include "executioncontext.hpp"
 #include <array>
+#include <span>
 
 namespace MWScript
 {
@@ -20,7 +21,7 @@ namespace MWScript
         { throw std::invalid_argument("AI package lacks staged activity admission"); }
         virtual void aiPackage(const ExecutionContext& context, const MWWorld::Ptr& ptr, int packageType,
             const std::array<float, 3>& destination, bool repeat, const ESM::RefId& targetActor, float duration,
-            std::string_view cellName = {})
+            std::string_view cellName = {}, std::span<const unsigned char> idle = {})
         {
             if ((packageType == 1 || packageType == 2) && cellName.empty())
             {

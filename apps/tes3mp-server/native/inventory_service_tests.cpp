@@ -5599,7 +5599,8 @@ namespace TES3MP::Native::Testing
         const bool storyEnable = effectFamily == "story-enable";
         const bool storyParties = effectFamily == "story-parties";
         const bool questAcquisition = effectFamily == "quest-acquisition";
-        const bool npcBanks = storyParties || questAcquisition || effectFamily == "story-npc-banks";
+        const bool storyWander = effectFamily == "story-wander";
+        const bool npcBanks = storyWander || storyParties || questAcquisition || effectFamily == "story-npc-banks";
         const bool healthReads = npcBanks || effectFamily == "story-health";
         const bool fairOpportunities = healthReads || effectFamily == "story-opportunities";
         const bool lifeEvents = fairOpportunities || effectFamily == "story-life-events";
@@ -6386,7 +6387,7 @@ namespace TES3MP::Native::Testing
                                                                      "AddItem \"common_shirt_01\" 3\n"
                                                                      "RemoveItem \"common_shirt_01\" 1\n"
                                                                    : "")
-                                                + "AiEscort player 0 320 -32 1\n"
+                                                + (storyWander ? "AiWander 300 0 0 0 0 0 0 0 0 0 0 0 1\n" : "AiEscort player 0 320 -32 1\n")
                                             : "AiTravel 320 -32 1\n")
                                     : storyRelocation
                                     ? "PositionCell 200 -32 1 5400 \"NPC Door Contact Test\"\nset ambient_counter_83 to npc_door_actor->GetPos x\n"
@@ -7993,10 +7994,12 @@ namespace TES3MP::Native::Testing
                 placed.mPos = {{-200, -400, 1}, {0, 0, 0}}; placed.save(out);
             }
             out.endRecord(ESM::Cell::sRecordId);
-            if (aiDisposition)
+            if (aiDisposition || storyWander)
             {
                 ESM::Pathgrid grid; grid.blank(); grid.mCell = cell.mId;
                 grid.mPoints = {{60, -32, 1}, {60, 200, 1}, {60, 300, 1}};
+                // Keep the scoped wander nodes on the fixture's open floor.
+                if (storyWander) grid.mPoints = {{60, -32, 1}, {260, -32, 1}, {160, -180, 1}};
                 grid.mPoints[0].mConnectionNum = 2;
                 grid.mPoints[1].mConnectionNum = 1;
                 grid.mPoints[2].mConnectionNum = 1;
@@ -9924,7 +9927,7 @@ namespace TES3MP::Native::Testing
             require(unavailable && !native.prepareCharacterCompletion(authority, id<PlayerId>(1), *unavailable, id<ServerTick>(2))
                 && image(service) == fresh, "Missing selected appearance mesh completed or mutated a character");
             if (const auto* beastRace = catalog->find(id<RaceRecordId>(*characterRecordId("argonian")));
-                beastRace && !beastRace->appearances.empty()
+                !storyWander && beastRace && !beastRace->appearances.empty()
                 && source.store().get<ESM::Clothing>().search(ESM::RefId::stringRefId("common_shoes_01")))
             {
                 const std::vector<StartingItem> beastStarters{starting,
@@ -10627,7 +10630,7 @@ namespace TES3MP::Native::Testing
                         auto run = std::make_unique<InventoryHost>(descriptor, manifest, *establishedRegistry, *crypto, saved);
                         require(image(run->service()) == saved, "Mid-route restart reset the activity");
                         const auto alice = [&](const auto& owner) { return state(owner)[0]; };
-                        require(alice(run->service()).activity && alice(run->service()).activity->escort == escortActivity
+                        require(alice(run->service()).activity && alice(run->service()).activity->escort == (escortActivity && !storyWander)
                             && !alice(run->service()).activity->completed && !state(run->service())[1].activity,
                             "Package type, unfinished progress or B's starting opportunity changed");
                         auto& resumed = dynamic_cast<InventoryService&>(run->service()); resumed.synchronizeCells(authority);
@@ -10681,6 +10684,52 @@ namespace TES3MP::Native::Testing
                         require(image(run->service()) == proposed, "Uncertain activity restart did not install exact durable progress");
                         uint64_t tick = 8;
                         auto& current = dynamic_cast<InventoryService&>(run->service()); current.synchronizeCells(authority);
+                        if (storyWander)
+                        {
+                            const auto publicPose = current.characterBinding().mNavigatingActor->snapshot().mPosition;
+                            const auto start = alice(current).relocation->position;
+                            float excursion = 0;
+                            for (int n = 0; n < 360; ++n)
+                            {
+                                auto move = current.prepareNativePlayerTick(authority, id<ServerTick>(++tick), 1.f/30, {}, &world, {}, {});
+                                require(move && move->commit([](auto) { return CanonicalDurabilityResult::Committed; }) == CanonicalDurabilityResult::Committed,
+                                    "Private scripted wander failed to advance");
+                                const auto a = alice(current);
+                                excursion = std::max(excursion, std::hypot(a.relocation->position[0] - start[0], a.relocation->position[1] - start[1]));
+                                require(!a.activity->completed && a.activity->wander && a.activity->wander->mDistance == 300
+                                    && a.activity->wander->mShouldRepeat == 1 && !state(current)[1].activity
+                                    && a.dialogue.quests.front().mState == 10,
+                                    "Scripted wander completed immediately, lost parameters, advanced B or awarded quest credit");
+                            }
+                            std::cout << "private-wander excursion=" << excursion << " public-position-preserved="
+                                << (current.characterBinding().mNavigatingActor->snapshot().mPosition == publicPose)
+                                << " speed=" << alice(current).activity->walkSpeed << " steps=" << alice(current).activity->steps
+                                << " start=" << start[0] << ',' << start[1] << ',' << start[2] << '\n';
+                            require(excursion > 16 && current.characterBinding().mNavigatingActor->snapshot().mPosition == publicPose,
+                                "Private wander stayed stationary or mutated the public source");
+                            const auto checkpoint = image(current);
+                            InventoryHost recovered(descriptor, manifest, *establishedRegistry, *crypto, checkpoint);
+                            auto& resumedWander = dynamic_cast<InventoryService&>(recovered.service()); resumedWander.synchronizeCells(authority);
+                            for (int n = 0; n < 30; ++n)
+                            {
+                                ++tick;
+                                auto a = current.prepareNativePlayerTick(authority, id<ServerTick>(tick), 1.f/30, {}, &world, {}, {});
+                                auto b = resumedWander.prepareNativePlayerTick(authority, id<ServerTick>(tick), 1.f/30, {}, &world, {}, {});
+                                require(a && b, "Wander recovery could not prepare");
+                                std::vector<std::byte> expected;
+                                require(a->commit([&](auto bytes) { expected.assign(bytes.begin(), bytes.end()); return CanonicalDurabilityResult::Committed; }) == CanonicalDurabilityResult::Committed
+                                    && b->commit([&](auto bytes) { require(std::ranges::equal(bytes, expected), "Restart changed private wander RNG/path/clock"); return CanonicalDurabilityResult::Committed; }) == CanonicalDurabilityResult::Committed,
+                                    "Wander recovery commit failed");
+                            }
+                            auto bob = prepare(current, ++tick, 2, 101, request);
+                            require(bob && bob->commit([](auto) { return CanonicalDurabilityResult::Committed; }) == CanonicalDurabilityResult::Committed
+                                && state(current)[1].activity && state(current)[1].activity->wander
+                                && state(current)[1].activity->steps <= 1 && !state(current)[1].activity->completed,
+                                "B could not independently start the retained scripted wander");
+                            std::cout << "scripted wander host: excursion=" << excursion
+                                << " private frames, independent A/B, exact RNG/path restart, offline pause, rejected/uncertain writes; no arrival credit/public mutation\n";
+                            return;
+                        }
                         while (!alice(current).activity->completed && tick < 180)
                         {
                             auto move = current.prepareNativePlayerTick(authority, id<ServerTick>(++tick), 1.f/30, {}, &world, {}, {});

@@ -179,7 +179,9 @@ namespace MWMechanics
      *    k = @.x in world coordinates
      */
     void PathFinder::buildPathByPathgridImpl(const osg::Vec3f& startPoint, const osg::Vec3f& endPoint,
-        const PathgridGraph& pathgridGraph, std::back_insert_iterator<std::deque<osg::Vec3f>> out)
+        const PathgridGraph& pathgridGraph, const Misc::CoordinateConverter& converter,
+        const std::function<bool(const osg::Vec3f&, const osg::Vec3f&)>& clearRay,
+        std::back_insert_iterator<std::deque<osg::Vec3f>> out)
     {
         const auto pathgrid = pathgridGraph.getPathgrid();
 
@@ -190,7 +192,6 @@ namespace MWMechanics
             return;
 
         // NOTE: getClosestPoint expects local coordinates
-        const Misc::CoordinateConverter converter = Misc::makeCoordinateConverter(*mCell->getCell());
 
         // NOTE: It is possible that getClosestPoint returns a pathgrind point index
         //       that is unreachable in some situations. e.g. actor is standing
@@ -245,12 +246,10 @@ namespace MWMechanics
                     converter.toWorld(temp);
                     // Add Z offset since path node can overlap with other objects.
                     // Also ignore doors in raytesting.
-                    const int mask = MWPhysics::CollisionType_World;
                     const osg::Vec3f zOffset(0.f, 0.f, 16.f);
                     const osg::Vec3f from = startPoint + zOffset;
                     const osg::Vec3f to = Misc::Convert::makeOsgVec3f(temp) + zOffset;
-                    bool isPathClear
-                        = !MWBase::Environment::get().getWorld()->getRayCasting()->castRay(from, to, mask).mHit;
+                    bool isPathClear = clearRay && clearRay(from, to);
                     if (isPathClear)
                         path.pop_front();
                 }
@@ -392,35 +391,53 @@ namespace MWMechanics
         const DetourNavigator::Flags flags, const DetourNavigator::AreaCosts& areaCosts, float endTolerance,
         PathType pathType, std::span<const osg::Vec3f> checkpoints)
     {
-        mPath.clear();
+        const auto& world = *MWBase::Environment::get().getWorld();
+        const auto converter = Misc::makeCoordinateConverter(*actor.getCell()->getCell());
+        PathfindingContext context{*world.getNavigator(), converter,
+            !actor.getClass().isPureWaterCreature(actor) && !actor.getClass().isPureFlyingCreature(actor),
+            [&](const auto& from, const auto& to) {
+                return !world.getRayCasting()->castRay(from, to, MWPhysics::CollisionType_World).mHit;
+            },
+            [&](auto status, auto usedFlags) {
+                Log(Debug::Debug) << "Build path by navigator error: \"" << DetourNavigator::getMessage(status)
+                    << "\" for \"" << actor.getClass().getName(actor) << "\" (" << actor.getBase()
+                    << ") from " << startPoint << " to " << endPoint << " with flags ("
+                    << DetourNavigator::WriteFlags{usedFlags} << ")";
+            }};
+        buildPath(startPoint, endPoint, pathgridGraph, agentBounds, flags, areaCosts, endTolerance, pathType, context, checkpoints);
         mCell = actor.getCell();
+    }
 
-        DetourNavigator::Status status = DetourNavigator::Status::NavMeshNotFound;
-
-        if (!actor.getClass().isPureWaterCreature(actor) && !actor.getClass().isPureFlyingCreature(actor))
+    void PathFinder::buildPath(const osg::Vec3f& startPoint, const osg::Vec3f& endPoint,
+        const PathgridGraph& pathgridGraph, const DetourNavigator::AgentBounds& agentBounds,
+        DetourNavigator::Flags flags, const DetourNavigator::AreaCosts& areaCosts, float endTolerance,
+        PathType pathType, const PathfindingContext& context, std::span<const osg::Vec3f> checkpoints)
+    {
+        mPath.clear(); mCell = nullptr;
+        const auto byNavigator = [&](DetourNavigator::Flags selectedFlags) {
+            auto status = DetourNavigator::findPath(context.navigator, agentBounds, startPoint, endPoint,
+                selectedFlags, areaCosts, endTolerance, checkpoints, std::back_inserter(mPath));
+            if (pathType == PathType::Partial && status == DetourNavigator::Status::PartialPath)
+                status = DetourNavigator::Status::Success;
+            if (status != DetourNavigator::Status::Success && context.reportFailure)
+                context.reportFailure(status, selectedFlags);
+            return status;
+        };
+        auto status = DetourNavigator::Status::NavMeshNotFound;
+        if (context.useNavigator)
         {
-            status = buildPathByNavigatorImpl(actor, startPoint, endPoint, agentBounds, flags, areaCosts, endTolerance,
-                pathType, checkpoints, std::back_inserter(mPath));
-            if (status != DetourNavigator::Status::Success)
-                mPath.clear();
+            status = byNavigator(flags);
+            if (status != DetourNavigator::Status::Success) mPath.clear();
         }
-
         if (status != DetourNavigator::Status::NavMeshNotFound && mPath.empty()
             && (flags & DetourNavigator::Flag_usePathgrid) == 0)
         {
-            status = buildPathByNavigatorImpl(actor, startPoint, endPoint, agentBounds,
-                flags | DetourNavigator::Flag_usePathgrid, areaCosts, endTolerance, pathType, checkpoints,
-                std::back_inserter(mPath));
-            if (status != DetourNavigator::Status::Success)
-                mPath.clear();
+            status = byNavigator(flags | DetourNavigator::Flag_usePathgrid);
+            if (status != DetourNavigator::Status::Success) mPath.clear();
         }
-
         if (mPath.empty())
-            buildPathByPathgridImpl(startPoint, endPoint, pathgridGraph, std::back_inserter(mPath));
-
-        if (status == DetourNavigator::Status::NavMeshNotFound && mPath.empty())
-            mPath.push_back(endPoint);
-
+            buildPathByPathgridImpl(startPoint, endPoint, pathgridGraph, context.converter, context.clearRay, std::back_inserter(mPath));
+        if (status == DetourNavigator::Status::NavMeshNotFound && mPath.empty()) mPath.push_back(endPoint);
         mConstructed = !mPath.empty();
     }
 

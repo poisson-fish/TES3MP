@@ -1,18 +1,45 @@
+import argparse
 import datetime
+import os
+import subprocess
 import hashlib
 from pathlib import Path
 import secrets
 
 root = Path.cwd().resolve()
 timestamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-out = root / "build" / f"playtest-seyda-neen-{timestamp}"
+parser = argparse.ArgumentParser(description="Create a fresh authoritative Seyda Neen town campaign.")
+parser.add_argument("--output", type=Path)
+parser.add_argument("--config", type=Path, default=root / "build/chargen-seyda-neen-config")
+parser.add_argument("--profiles", type=Path, default=root / "build/chargen-startup-01/players.txt")
+parser.add_argument("--port", type=int, default=25943)
+parser.add_argument("--no-select", action="store_true", help="Prepare a separate campaign without changing the current launcher selection")
+parser.add_argument("--starting-clothes", action="store_true", help="Grant and equip a basic stock shirt and pants once at character completion")
+parser.add_argument("--connection-timeout-ms", type=int, default=60000, help="Allow cold connected-cell resource loading (1,000..120,000 ms)")
+parser.add_argument("--spawn", default="-11450:-71000:300", help="Stock town street, outside the tutorial courtyard (X:Y:Z)")
+parser.add_argument("--radius", choices=("single", "0", "1", "2", "3", "4", "5", "6", "7"), default="0",
+    help="Default binds the town exterior and connected interiors; NPC script interactions require explicit story admission.")
+args = parser.parse_args()
+if not 1 <= args.port <= 65535: parser.error("port outside 1..65535")
+if not 1000 <= args.connection_timeout_ms <= 120000: parser.error("connection timeout outside 1,000..120,000 ms")
+out = args.output.resolve() if args.output else root / "build" / f"playtest-seyda-neen-{timestamp}"
 out.mkdir(parents=True, exist_ok=False)
 
-source = root / "build/chargen-seyda-neen-v78"
+source = out / "bootstrap"
+binary = root / "build/vnext-product"
+environment = os.environ.copy()
+environment["PATH"] = os.pathsep.join((str(binary), str(root / "deps/installed/x64-windows/bin"), environment.get("PATH", "")))
+with (out / "bootstrap.log").open("wb") as log:
+    subprocess.run([str(binary / "tes3mp_native_bootstrap.exe"), str(args.config.resolve()), str(source),
+        "exterior:-2:-9", "player", "player", args.radius, args.spawn,
+        str(root / "files/settings-default.cfg"), "town"], env=environment, stdout=log, stderr=subprocess.STDOUT, check=True)
 for name in ("native.txt", "manifest.txt", "client-content.cfg", "server-content.cfg"):
     (out / name).write_bytes((source / name).read_bytes())
+if args.starting_clothes:
+    with (out / "native.txt").open("a", newline="\n") as descriptor:
+        descriptor.write('starting_items 2 "common_shirt_01" 1 8 "common_pants_01" 1 9\n')
 
-port = 25943
+port = args.port
 server_cfg_content = (
     (source / "server-content.cfg").read_text()
     + f"bind_address=127.0.0.1\nport={port}\ntick_interval_ms=33\ndisconnect_grace_ms=30000\n"
@@ -24,21 +51,21 @@ password = secrets.token_hex(24)
 (out / "join-password.txt").write_text(password + "\n", newline="\n")
 
 manifest = (out / "manifest.txt").read_text().strip()
-records = (root / "build/chargen-startup-01/players.txt").read_text().splitlines()
+records = args.profiles.read_text().splitlines()
 
 for index, role in enumerate(("Alice", "Bob")):
     credential = secrets.token_bytes(32)
     (out / f"{role}.credential").write_bytes(credential)
     fields = records[index + 1].split()
     assert fields[5:11] == ["0", "1", "1", "1", "-", "0"]
-    fields[2] = "3"
+    fields[2] = next(line.split("=", 1)[1] for line in server_cfg_content.splitlines() if line.startswith("default_appearance_id="))
     fields[3] = manifest
     fields[4] = hashlib.sha256(credential).hexdigest()
     records[index + 1] = " ".join(fields)
 
     user = out / f"{role}-user"
     user.mkdir()
-    user_cfg = (root / "build/chargen-seyda-neen-config/openmw.cfg").read_text() + "\n" + (source / "client-content.cfg").read_text()
+    user_cfg = (args.config / "openmw.cfg").read_text() + "\n" + (source / "client-content.cfg").read_text()
     (user / "openmw.cfg").write_text(user_cfg, newline="\n")
 
     settings_cfg = (
@@ -65,11 +92,11 @@ common = (
 )
 (out / "resume.txt").write_text(common, newline="\n")
 (out / "Alice-startup.txt").write_text(
-    common + "player->Position -10739.62 -72034.89 232.0 0\nEnableStatReviewMenu\nEnableNameMenu\n",
+    common + "EnableStatReviewMenu\nEnableNameMenu\n",
     newline="\n",
 )
 (out / "Bob-startup.txt").write_text(
-    common + "player->Position -10739.62 -72034.89 232.0 0\nEnableStatReviewMenu\nEnableNameMenu\n",
+    common + "EnableStatReviewMenu\nEnableNameMenu\n",
     newline="\n",
 )
 
@@ -145,7 +172,7 @@ if ($Target -ne 'Server') {{
             "--tes3mp-enable=1",
             "--tes3mp-host=127.0.0.1",
             "--tes3mp-port={port}",
-            "--tes3mp-timeout-ms=15000",
+            "--tes3mp-timeout-ms={args.connection_timeout_ms}",
             "--tes3mp-password-file=`"$testRoot\join-password.txt`"",
             "--tes3mp-player-credential-file=`"$testRoot\$role.credential`"",
             "--config=`"$userRoot`"",
@@ -189,5 +216,6 @@ Write-Output ('Logs directory: ' + $logRoot)
 '''
 
 (out / "launch.ps1").write_text(launcher_script, newline="\n")
-(root / "build/manual-chargen-current.txt").write_text(str(out), newline="\n")
+if not args.no_select:
+    (root / "build/manual-chargen-current.txt").write_text(str(out), newline="\n")
 print(f"Prepared fresh Seyda Neen playtest environment at: {out}")

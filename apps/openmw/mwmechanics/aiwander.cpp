@@ -1,4 +1,5 @@
 #include "aiwander.hpp"
+#include "wanderpolicy.hpp"
 
 #include <algorithm>
 
@@ -50,9 +51,6 @@ namespace MWMechanics
         // to prevent overcrowding
         constexpr unsigned destinationTolerance = 64;
 
-        // distance must be long enough that NPC will need to move to get there.
-        constexpr unsigned minimumWanderDistance = destinationTolerance * 2;
-
         constexpr std::size_t maxIdleSize = 8;
 
         inline int getCountBeforeReset(const MWWorld::ConstPtr& actor)
@@ -64,11 +62,7 @@ namespace MWMechanics
 
         osg::Vec3f getRandomPointAround(const osg::Vec3f& position, const float distance)
         {
-            auto& prng = MWBase::Environment::get().getWorld()->getPrng();
-            const float randomDirection = Misc::Rng::rollClosedProbability(prng) * 2.f * osg::PIf;
-            osg::Matrixf rotation;
-            rotation.makeRotate(randomDirection, osg::Vec3f(0.f, 0.f, 1.f));
-            return position + osg::Vec3f(distance, 0.f, 0.f) * rotation;
+            return randomWanderPoint(position, distance, MWBase::Environment::get().getWorld()->getPrng());
         }
 
         bool isDestinationHidden(const MWWorld::ConstPtr& actor, const osg::Vec3f& destination)
@@ -227,8 +221,8 @@ namespace MWMechanics
         // get or create temporary storage
         AiWanderStorage& storage = state.get<AiWanderStorage>();
 
-        mRemainingDuration
-            -= ((duration * MWBase::Environment::get().getWorld()->getTimeManager()->getGameTimeScale()) / 3600);
+        mRemainingDuration = remainingWanderDuration(mRemainingDuration, duration,
+            MWBase::Environment::get().getWorld()->getTimeManager()->getGameTimeScale());
 
         cStats.setDrawState(DrawState::Nothing);
         cStats.setMovementFlag(CreatureStats::Flag_Run, false);
@@ -305,7 +299,7 @@ namespace MWMechanics
         if (canActorMoveByZAxis(actor) && mDistance > 0)
         {
             // Typically want to idle for a short time before the next wander
-            if (Misc::Rng::rollDice(100, prng) >= 92 && storage.mState != AiWanderStorage::Wander_Walking)
+            if (tryManualWander(true, prng) && storage.mState != AiWanderStorage::Wander_Walking)
             {
                 wanderNearStart(actor, storage, mDistance);
             }
@@ -317,7 +311,7 @@ namespace MWMechanics
         else if (storage.mAllowedPositions.empty() && mDistance > 0 && !storage.mIsWanderingManually)
         {
             // Typically want to idle for a short time before the next wander
-            if (Misc::Rng::rollDice(100, prng) >= 96)
+            if (tryManualWander(false, prng))
             {
                 wanderNearStart(actor, storage, mDistance);
             }
@@ -395,33 +389,10 @@ namespace MWMechanics
         do
         {
 
-            // Determine a random location within radius of original position
-            const float wanderRadius = (0.2f + Misc::Rng::rollClosedProbability(prng) * 0.8f) * wanderDistance;
-            if (!isWaterCreature && !isFlyingCreature)
-            {
-                // findRandomPointAroundCircle uses wanderDistance as limit for random and not as exact distance
-                const auto getRandom
-                    = []() { return Misc::Rng::rollProbability(MWBase::Environment::get().getWorld()->getPrng()); };
-                auto destination = DetourNavigator::findRandomPointAroundCircle(
-                    *navigator, agentBounds, mInitialActorPosition, wanderRadius, navigatorFlags, getRandom);
-                if (destination.has_value())
-                {
-                    osg::Vec3f direction = *destination - mInitialActorPosition;
-                    if (direction.length() > wanderDistance)
-                    {
-                        direction.normalize();
-                        const osg::Vec3f adjustedDestination = mInitialActorPosition + direction * wanderRadius;
-                        destination = DetourNavigator::raycast(
-                            *navigator, agentBounds, currentPosition, adjustedDestination, navigatorFlags);
-                        if (destination.has_value() && (*destination - mInitialActorPosition).length() > wanderDistance)
-                            continue;
-                    }
-                }
-                mDestination = destination.has_value() ? *destination
-                                                       : getRandomPointAround(mInitialActorPosition, wanderRadius);
-            }
-            else
-                mDestination = getRandomPointAround(mInitialActorPosition, wanderRadius);
+            const auto destination = randomWanderDestination(*navigator, agentBounds, navigatorFlags,
+                mInitialActorPosition, currentPosition, wanderDistance, isWaterCreature || isFlyingCreature, prng);
+            if (!destination) continue;
+            mDestination = *destination;
 
             // Check if land creature will walk onto water or if water creature will swim onto land
             if (!isWaterCreature && destinationIsAtWater(actor, mDestination))
@@ -746,22 +717,7 @@ namespace MWMechanics
         MWBase::World* world = MWBase::Environment::get().getWorld();
         static const float fIdleChanceMultiplier
             = world->getStore().get<ESM::GameSetting>().find("fIdleChanceMultiplier")->mValue.getFloat();
-        if (Misc::Rng::rollClosedProbability(world->getPrng()) > fIdleChanceMultiplier)
-            return 0;
-
-        unsigned short newIdle = 0;
-        float maxRoll = 0.f;
-        for (size_t i = 0; i < mIdle.size(); i++)
-        {
-            float roll = Misc::Rng::rollClosedProbability(world->getPrng()) * 100.f;
-            if (roll <= mIdle[i] && roll > maxRoll)
-            {
-                newIdle = static_cast<unsigned short>(GroupIndex_MinIdle + i);
-                maxRoll = roll;
-            }
-        }
-
-        return newIdle;
+        return randomWanderIdle(mIdle, fIdleChanceMultiplier, world->getPrng());
     }
 
     void AiWander::fastForward(const MWWorld::Ptr& actor, AiState& state)
@@ -882,33 +838,8 @@ namespace MWMechanics
         // ... pathgrids don't usually include water, so swimmers ignore them
         if (mDistance && storage.mCanWanderAlongPathGrid && !actor.getClass().isPureWaterCreature(actor))
         {
-            // get NPC's position in local (i.e. cell) coordinates
-            const Misc::CoordinateConverter converter = Misc::makeCoordinateConverter(*cellStore->getCell());
-            const osg::Vec3f npcPos = converter.toLocalVec3(mInitialActorPosition);
-
-            // Find closest pathgrid point
-            const std::size_t closestPointIndex = Misc::getClosestPoint(*pathgrid, npcPos);
-
-            // mAllowedPositions for this actor with pathgrid point indexes based on mDistance
-            // and if the point is connected to the closest current point
-            // NOTE: mPoints is in local coordinates
-            size_t pointIndex = 0;
-            for (size_t counter = 0; counter < pathgrid->mPoints.size(); counter++)
-            {
-                const osg::Vec3f nodePos = Misc::Convert::makeOsgVec3f(pathgrid->mPoints[counter]);
-                if ((npcPos - nodePos).length2() <= mDistance * mDistance
-                    && getPathGridGraph(pathgrid).isPointConnected(closestPointIndex, counter))
-                {
-                    storage.mAllowedPositions.push_back(
-                        Misc::Convert::makeOsgVec3f(converter.toWorldPoint(pathgrid->mPoints[counter])));
-                    pointIndex = counter;
-                }
-            }
-            if (storage.mAllowedPositions.size() == 1)
-            {
-                storage.mAllowedPositions.push_back(mInitialActorPosition);
-                addNonPathGridAllowedPoints(pathgrid, pointIndex, storage, converter);
-            }
+            storage.mAllowedPositions = wanderAllowedPositions(*pathgrid, getPathGridGraph(pathgrid),
+                Misc::makeCoordinateConverter(*cellStore->getCell()), mInitialActorPosition, mDistance);
             if (!storage.mAllowedPositions.empty())
             {
                 setCurrentPositionToClosestAllowedPosition(storage);
@@ -916,39 +847,6 @@ namespace MWMechanics
         }
 
         storage.mPopulateAvailablePositions = false;
-    }
-
-    // When only one path grid point in wander distance,
-    // additional points for NPC to wander to are:
-    // 1. NPC's initial location
-    // 2. Partway along the path between the point and its connected points.
-    void AiWander::addNonPathGridAllowedPoints(const ESM::Pathgrid* pathGrid, size_t pointIndex,
-        AiWanderStorage& storage, const Misc::CoordinateConverter& converter)
-    {
-        for (const auto& edge : pathGrid->mEdges)
-        {
-            if (edge.mV0 == pointIndex)
-            {
-                addPositionBetweenPathgridPoints(converter.toWorldPoint(pathGrid->mPoints[edge.mV0]),
-                    converter.toWorldPoint(pathGrid->mPoints[edge.mV1]), storage);
-            }
-        }
-    }
-
-    void AiWander::addPositionBetweenPathgridPoints(
-        const ESM::Pathgrid::Point& start, const ESM::Pathgrid::Point& end, AiWanderStorage& storage)
-    {
-        osg::Vec3f vectorStart = Misc::Convert::makeOsgVec3f(start);
-        osg::Vec3f delta = Misc::Convert::makeOsgVec3f(end) - vectorStart;
-        float length = delta.length();
-        delta.normalize();
-
-        unsigned distance = std::max(mDistance / 2, minimumWanderDistance);
-
-        // must not travel longer than distance between waypoints or NPC goes past waypoint
-        distance = std::min(distance, static_cast<unsigned>(length));
-        delta *= static_cast<float>(distance);
-        storage.mAllowedPositions.push_back(vectorStart + delta);
     }
 
     void AiWander::setCurrentPositionToClosestAllowedPosition(AiWanderStorage& storage)

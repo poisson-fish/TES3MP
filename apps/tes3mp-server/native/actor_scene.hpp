@@ -12,6 +12,7 @@
 #include <functional>
 #include <components/esm/refid.hpp>
 #include <components/esm3/objectstate.hpp>
+#include <components/esm3/aipackage.hpp>
 #include "melee_animation.hpp"
 #include "cast_animation.hpp"
 #include "hit_animation.hpp"
@@ -58,6 +59,10 @@ namespace TES3MP::Native
     struct ActorMovement
     {
         bool enabled = false;
+        bool authoredAi = false; // Execute this placement's stock routine when higher priority AI yields.
+        float timeScale = 30;
+        std::optional<ESM::AIWander> wander;
+        bool resetRoutine = false;
         float walkSpeed = 0;
         float swimSpeed = 0;
         float flySpeed = 0;
@@ -71,6 +76,7 @@ namespace TES3MP::Native
         float airControl = 1;
         std::optional<uint8_t> jumpFlags; // Trusted script result; absence retains committed flags.
         float xyScale = 1;
+        std::optional<std::array<float, 2>> evasion; // Stock ObstacleCheck, candidate-only local axes.
     };
     struct DynamicActorBody
     {
@@ -98,7 +104,8 @@ namespace TES3MP::Native
     // NPC and its bounded neighbors step against one collision world. The native host composes
     // prepared frames with its existing inventory owner and durable transaction.
     // Shared door avoidance can interrupt the retained destination. No complete
-    // AI packages, scripts or presentation services are constructed here.
+    // script or presentation services are constructed here. Opt-in authored
+    // wander/travel uses the shared OpenMW policy and transaction-owned frames.
     class InteriorActorScene
     {
     public:
@@ -121,6 +128,7 @@ namespace TES3MP::Native
             std::span<const DynamicActorBody> dynamic = {}, bool scenery = false, bool regions = false);
         std::pair<std::vector<std::shared_ptr<const SceneUtil::TextKeyMap>>, std::string>
             bindAnimationSources(ESM::RefId actor, const ESM::NPC* playerBody = nullptr);
+        void bindRoutineAnimations();
         std::unique_ptr<Prepared> prepareNavigationFrom(const Prepared*, const ActorMovement&,
             std::span<const ActorSceneDoor>, std::optional<std::array<float, 3>>);
     public:
@@ -241,6 +249,7 @@ namespace TES3MP::Native
         // into the scene identity. No World/player services are constructed.
         void enableNavigation(const std::string& settingsFile);
         void enableMovementEffects();
+        void enableAuthoredAi();
         std::vector<std::array<float, 3>> pathTo(const std::array<float, 3>& destination) const;
         // Stock AiCombat candidates: connected pathgrid points other than the
         // closest point. An empty result selects the one-second blind run.
@@ -266,6 +275,8 @@ namespace TES3MP::Native
             std::span<const char> neighborImage(size_t index) const;
             bool pathUnavailable() const;
             bool pathCompleted() const;
+            bool routineCompleted() const;
+            const std::optional<ESM::AIWander>& scriptedWander() const;
             std::optional<std::array<float, 3>> destination() const;
         };
         // Two stock 60 Hz steps, isolated until a durable 30 Hz tick installs.
@@ -299,9 +310,9 @@ namespace TES3MP::Native
         std::vector<char> neighborImage(size_t index) const;
         void restore(std::span<const char> bytes);
         std::unique_ptr<Prepared> prepareRestore(std::span<const char> bytes, std::span<const ActorSceneDoor> doors = {},
-            std::span<const uint64_t> removed = {});
+            std::span<const uint64_t> removed = {}, bool scoped = false);
         std::unique_ptr<Prepared> prepareSelectedRestore(std::span<const char> bytes,
-            std::span<const ActorSceneDoor> doors = {}, std::span<const uint64_t> removed = {});
+            std::span<const ActorSceneDoor> doors = {}, std::span<const uint64_t> removed = {}, bool scoped = false);
         std::unique_ptr<Prepared> prepareNeighborRestore(std::span<const char> bytes,
             std::span<const ActorSceneDoor> doors = {});
         std::unique_ptr<Prepared> prepareNeighborRestore(size_t index, std::span<const char> bytes,

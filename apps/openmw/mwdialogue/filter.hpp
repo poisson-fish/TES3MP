@@ -4,6 +4,7 @@
 #include <utility>
 #include <vector>
 #include <string_view>
+#include <optional>
 
 #include "../mwworld/ptr.hpp"
 
@@ -14,6 +15,8 @@ namespace ESM
     class RefId;
 }
 namespace MWScript { class InterpreterContext; class DialogueState; }
+namespace MWWorld { class InventoryStore; }
+namespace MWMechanics { class NpcStats; }
 
 namespace MWDialogue
 {
@@ -30,6 +33,8 @@ namespace MWDialogue
             int disposition;
             std::string_view cellName;
             ESM::RefId localScript; // Explicit story bank for a source-free dialogue owner.
+            std::optional<int> clothingModifier;
+            const MWMechanics::NpcStats* speakerStats = nullptr;
         };
     private:
         MWWorld::Ptr mActor;
@@ -71,6 +76,8 @@ namespace MWDialogue
 
         Filter(const MWWorld::Ptr& actor, int choice, bool talkedToPlayer);
         Filter(const MWWorld::Ptr& actor, int choice, bool talkedToPlayer, const Scoped&);
+        static bool matchesActor(const MWWorld::Ptr& actor, const ESM::DialInfo& info);
+        static int clothingModifier(const MWWorld::InventoryStore&);
 
         std::vector<Response> list(const ESM::Dialogue& dialogue, bool fallbackToInfoRefusal, bool searchAll,
             bool invertDisposition = false) const;

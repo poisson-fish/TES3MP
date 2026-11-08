@@ -1091,7 +1091,8 @@ namespace TES3MP::ServerApp
             mFailure = "server script delivery failed";
             return false;
         }
-        const auto pumpedCommands = mWiring->intake.pump();
+        const auto pumpedCommands = mWiring->intake.pump(mWiring->nativeInventory
+            ? TickPumpMode::SingleTick : TickPumpMode::CatchUpBatch);
         if (!pumpedCommands)
         {
             mFailure = "command intake failed";

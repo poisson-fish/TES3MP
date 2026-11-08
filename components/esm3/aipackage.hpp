@@ -29,6 +29,7 @@ namespace ESM
         unsigned char mTimeOfDay;
         unsigned char mIdle[8];
         unsigned char mShouldRepeat;
+        bool operator==(const AIWander&) const = default;
     };
 
     struct AITravel

@@ -271,7 +271,7 @@ namespace MWScript
                 if (context.getExecutionContext())
                 {
                     context.aiPackage(ptr, 0, {static_cast<float>(range), static_cast<float>(duration), static_cast<float>(time)},
-                        repeat, {}, static_cast<float>(duration));
+                        repeat, {}, static_cast<float>(duration), {}, idleList);
                     return;
                 }
 

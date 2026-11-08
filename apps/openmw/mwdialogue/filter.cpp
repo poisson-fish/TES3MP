@@ -176,14 +176,14 @@ bool MWDialogue::Filter::testActor(const ESM::DialInfo& info) const
 
 bool MWDialogue::Filter::testPlayer(const ESM::DialInfo& info) const
 {
-    if (mScoped)
+    if (mScoped && !mScoped->dialogue.catalogue())
     {
         if (!info.mPcFaction.empty() || info.mData.mPCrank != -1)
             throw std::invalid_argument("Dialogue player factions are not staged");
         return info.mCell.empty() || Misc::StringUtils::ciStartsWith(mScoped->cellName, info.mCell.getRefIdString());
     }
-    const MWWorld::Ptr player = MWMechanics::getPlayer();
-    MWMechanics::NpcStats& stats = player.getClass().getNpcStats(player);
+    const MWWorld::Ptr player = mScoped ? MWWorld::Ptr{} : MWMechanics::getPlayer();
+    const MWMechanics::NpcStats& stats = mScoped ? mScoped->script.getPlayerStats() : player.getClass().getNpcStats(player);
 
     // check player faction and rank
     if (!info.mPcFaction.empty())
@@ -292,7 +292,24 @@ bool MWDialogue::Filter::testFunctionLocal(const MWDialogue::SelectWrapper& sele
 
 bool MWDialogue::Filter::testSelectStruct(const SelectWrapper& select) const
 {
-    if (mScoped && !isStagedPlayerStat(select.getFunction()))
+    const auto cataloguePlayerStat = [&] {
+        if (!mScoped || !mScoped->dialogue.catalogue()) return false;
+        switch (select.getFunction())
+        {
+            case ESM::DialogueCondition::Function_PcLevel:
+            case ESM::DialogueCondition::Function_PcGender:
+            case ESM::DialogueCondition::Function_PcCrimeLevel:
+            case ESM::DialogueCondition::Function_PcClothingModifier:
+            case ESM::DialogueCondition::Function_PcReputation:
+            case ESM::DialogueCondition::Function_PcCommonDisease:
+            case ESM::DialogueCondition::Function_PcBlightDisease:
+            case ESM::DialogueCondition::Function_PcCorprus:
+            case ESM::DialogueCondition::Function_PcVampire:
+            case ESM::DialogueCondition::Function_Reputation: return true;
+            default: return false;
+        }
+    };
+    if (mScoped && !isStagedPlayerStat(select.getFunction()) && !cataloguePlayerStat())
     {
         // Reject unknown services before any singleton read. Ordering and all
         // accepted comparisons below remain the stock filter implementation.
@@ -309,7 +326,8 @@ bool MWDialogue::Filter::testSelectStruct(const SelectWrapper& select) const
             case ESM::DialogueCondition::Function_NotFaction:
             case ESM::DialogueCondition::Function_NotClass:
             case ESM::DialogueCondition::Function_NotRace: break;
-            default: throw std::invalid_argument("Dialogue filter lacks scoped service");
+            default: throw std::invalid_argument("Dialogue filter lacks scoped service: function="
+                + std::to_string(static_cast<int>(select.getFunction())));
         }
     }
     if (select.getFunction() == ESM::DialogueCondition::Function_Choice && mChoice == -1)
@@ -353,7 +371,8 @@ bool MWDialogue::Filter::testSelectStructNumeric(const SelectWrapper& select) co
             {
                 auto& script = mScoped->script;
                 const auto kind = script.getGlobalType(select.getName());
-                if (kind == ' ') throw std::invalid_argument("Dialogue global lacks story ownership");
+                if (kind == ' ') throw std::invalid_argument("Dialogue global lacks story ownership: "
+                    + std::string(select.getName()).substr(0, 128));
                 const auto value = kind == 'f' ? script.getGlobalFloat(select.getName())
                     : static_cast<float>(kind == 's' ? script.getGlobalShort(select.getName()) : script.getGlobalLong(select.getName()));
                 return select.selectCompare(value);
@@ -504,32 +523,25 @@ int MWDialogue::Filter::getSelectStructInteger(const SelectWrapper& select) cons
 
         case ESM::DialogueCondition::Function_PcLevel:
 
-            return player.getClass().getCreatureStats(player).getLevel();
+            return mScoped ? mScoped->script.getPlayerStats().getLevel() : player.getClass().getCreatureStats(player).getLevel();
 
         case ESM::DialogueCondition::Function_PcGender:
 
-            return player.get<ESM::NPC>()->mBase->isMale() ? 0 : 1;
+            return (mScoped ? mScoped->script.resolveReferenceName("player") : player).get<ESM::NPC>()->mBase->isMale() ? 0 : 1;
 
         case ESM::DialogueCondition::Function_PcClothingModifier:
         {
-            const MWWorld::InventoryStore& store = player.getClass().getInventoryStore(player);
-
-            int value = 0;
-
-            for (int i = 0; i <= 15; ++i) // everything except things held in hands and ammunition
+            if (mScoped)
             {
-                MWWorld::ConstContainerStoreIterator slot = store.getSlot(i);
-
-                if (slot != store.end())
-                    value += slot->getClass().getValue(*slot);
+                if (!mScoped->clothingModifier) throw std::invalid_argument("Dialogue clothing value is not staged");
+                return *mScoped->clothingModifier;
             }
-
-            return value;
+            return clothingModifier(player.getClass().getInventoryStore(player));
         }
 
         case ESM::DialogueCondition::Function_PcCrimeLevel:
 
-            return player.getClass().getNpcStats(player).getBounty();
+            return mScoped ? mScoped->script.getPlayerStats().getBounty() : player.getClass().getNpcStats(player).getBounty();
 
         case ESM::DialogueCondition::Function_RankRequirement:
         {
@@ -559,7 +571,7 @@ int MWDialogue::Filter::getSelectStructInteger(const SelectWrapper& select) cons
 
         case ESM::DialogueCondition::Function_PcReputation:
 
-            return player.getClass().getNpcStats(player).getReputation();
+            return mScoped ? mScoped->script.getPlayerStats().getReputation() : player.getClass().getNpcStats(player).getReputation();
 
         case ESM::DialogueCondition::Function_Weather:
 
@@ -568,6 +580,11 @@ int MWDialogue::Filter::getSelectStructInteger(const SelectWrapper& select) cons
         case ESM::DialogueCondition::Function_Reputation:
             if (!mActor.getClass().isNpc())
                 return 0;
+            if (mScoped)
+            {
+                if (!mScoped->speakerStats) throw std::invalid_argument("Dialogue speaker stats are not staged");
+                return mScoped->speakerStats->getReputation();
+            }
             return mActor.getClass().getNpcStats(mActor).getReputation();
 
         case ESM::DialogueCondition::Function_FactionRankDifference:
@@ -584,7 +601,7 @@ int MWDialogue::Filter::getSelectStructInteger(const SelectWrapper& select) cons
 
         case ESM::DialogueCondition::Function_PcWerewolfKills:
 
-            return player.getClass().getNpcStats(player).getWerewolfKills();
+            return mScoped ? mScoped->script.getPlayerStats().getWerewolfKills() : player.getClass().getNpcStats(player).getWerewolfKills();
 
         case ESM::DialogueCondition::Function_FacReactionLowest:
         case ESM::DialogueCondition::Function_FacReactionHighest:
@@ -677,16 +694,15 @@ bool MWDialogue::Filter::getSelectStructBoolean(const SelectWrapper& select) con
 
         case ESM::DialogueCondition::Function_PcCommonDisease:
 
-            return player.getClass().getCreatureStats(player).hasCommonDisease();
+            return mScoped ? mScoped->script.getPlayerStats().hasCommonDisease() : player.getClass().getCreatureStats(player).hasCommonDisease();
 
         case ESM::DialogueCondition::Function_PcBlightDisease:
 
-            return player.getClass().getCreatureStats(player).hasBlightDisease();
+            return mScoped ? mScoped->script.getPlayerStats().hasBlightDisease() : player.getClass().getCreatureStats(player).hasBlightDisease();
 
         case ESM::DialogueCondition::Function_PcCorprus:
 
-            return player.getClass()
-                       .getCreatureStats(player)
+            return (mScoped ? mScoped->script.getPlayerStats() : player.getClass().getCreatureStats(player))
                        .getMagicEffects()
                        .getOrDefault(ESM::MagicEffect::Corprus)
                        .getMagnitude()
@@ -704,8 +720,7 @@ bool MWDialogue::Filter::getSelectStructBoolean(const SelectWrapper& select) con
 
         case ESM::DialogueCondition::Function_PcVampire:
 
-            return player.getClass()
-                       .getCreatureStats(player)
+            return (mScoped ? mScoped->script.getPlayerStats() : player.getClass().getCreatureStats(player))
                        .getMagicEffects()
                        .getOrDefault(ESM::MagicEffect::Vampirism)
                        .getMagnitude()
@@ -808,13 +823,32 @@ bool MWDialogue::Filter::couldPotentiallyMatch(const ESM::DialInfo& info) const
     return testActor(info) && matchesStaticFilters(info, mActor);
 }
 
+bool MWDialogue::Filter::matchesActor(const MWWorld::Ptr& actor, const ESM::DialInfo& info)
+{
+    return Filter(actor, -1, false).testActor(info);
+}
+
+int MWDialogue::Filter::clothingModifier(const MWWorld::InventoryStore& store)
+{
+    int value = 0;
+    for (int i = 0; i <= 15; ++i) // everything except things held in hands and ammunition
+    {
+        const auto slot = store.getSlot(i);
+        if (slot != store.end()) value += slot->getClass().getValue(*slot);
+    }
+    return value;
+}
+
 std::vector<MWDialogue::Filter::Response> MWDialogue::Filter::list(
     const ESM::Dialogue& dialogue, bool fallbackToInfoRefusal, bool searchAll, bool invertDisposition) const
 {
     if (mScoped)
     {
-        if (&dialogue != &mScoped->dialogue.record(dialogue.mId, ESM::Dialogue::Topic)
-            || dialogue.mInfo.size() > MWScript::DialogueState::MaximumInfos)
+        const bool greeting = mScoped->dialogue.catalogue() && dialogue.mType == ESM::Dialogue::Greeting;
+        if (&dialogue != &mScoped->dialogue.record(dialogue.mId,
+                greeting ? ESM::Dialogue::Greeting : ESM::Dialogue::Topic)
+            || dialogue.mInfo.size() > (mScoped->dialogue.catalogue()
+                ? MWScript::DialogueState::MaximumCatalogueInfos : MWScript::DialogueState::MaximumInfos))
             throw std::invalid_argument("Dialogue filter record lacks bounded story ownership");
         for (const auto& info : dialogue.mInfo)
             if (info.mSelects.size() > 16) throw std::invalid_argument("Dialogue select budget exceeded");

@@ -7,6 +7,7 @@
 #include <apps/openmw/mwmechanics/objectmagic.hpp>
 #include <numbers>
 #include "inventory_service.hpp"
+#include <apps/openmw/mwdialogue/filter.hpp>
 #include "character_construction.hpp"
 #include "actor_inventory.hpp"
 #include "actor_campaign.hpp"
@@ -1531,7 +1532,8 @@ namespace TES3MP::Native
         if (mBinding.mPersonalScripts)
         {
             static_assert(PersonalScripts::MaximumImageBytes == MaximumPersonalScriptImageBytes);
-            if (!mBinding.mSharedScript) throw std::invalid_argument("Personal state requires shared script authority");
+            if (!mBinding.mSharedScript && !mBinding.mPersonalScripts->stockDialogue())
+                throw std::invalid_argument("Personal state requires shared script authority");
             mPersonalScriptState = mBinding.mPersonalScripts->initial();
             for (const auto& entry : *mPersonalScriptState)
                 if (std::ranges::none_of(mBinding.mPlayers, [&](PlayerId player) { return player.value() == entry.last.character; }))
@@ -3377,9 +3379,10 @@ namespace TES3MP::Native
                     if (story.activity->tick > decoded.tick || story.activity->actorImage.empty())
                         throw std::invalid_argument("Activity clock/frame differs from durable gameplay");
                     const auto activityFrame = mBinding.mNavigatingActor->forActor(story.last.sourceReference)
-                        .prepareSelectedRestore(story.activity->actorImage, actorDoorFrames());
+                        .prepareSelectedRestore(story.activity->actorImage, actorDoorFrames(), {}, true);
                     if (activityFrame->snapshot().mPosition != story.relocation->position
                         || activityFrame->snapshot().mYaw != story.relocation->yaw
+                        || (story.activity->steps && activityFrame->scriptedWander() != story.activity->wander)
                         || (story.activity->steps
                             && (story.activity->effectivePackageType() == 1 || story.activity->effectivePackageType() == 2)
                             && activityFrame->destination() != story.activity->destination))
@@ -5783,6 +5786,9 @@ namespace TES3MP::Native
         resolver.expected.sourceLife = request.life;
         auto stats = loadCombatStats(mRuntime.mStore, mCombat->actors[self], mTimedEffects, self,
             mBinding.mCharacterCreation);
+        const auto& playerBody = *resolver.player.get<ESM::NPC>()->mBase;
+        stats.setLevel(playerBody.mNpdt.mLevel);
+        stats.setReputation(playerBody.mNpdt.mReputation);
         stats.setBounty(mCombat->players[self].bounty);
         stats.setDrawState(static_cast<MWMechanics::DrawState>(mCombat->players[self].drawState));
         for (const auto& condition : mCombat->conditions)
@@ -5806,6 +5812,7 @@ namespace TES3MP::Native
         if (const auto* custom = std::get_if<CustomClassDefinition>(&*mBinding.mCharacters[self]->characterClass()))
             customClassName = custom->name;
         auto speakerStats = loadCombatStats(mRuntime.mStore, mCombat->actors[npc], mTimedEffects, npc);
+        speakerStats.setReputation(ptr.get<ESM::NPC>()->mBase->mNpdt.mReputation);
         // PersonalScripts restores the story-owned base into this detached
         // snapshot. Public combat/Charm and NPC crime reactions keep their writer.
         speakerStats.setBaseDisposition(ptr.get<ESM::NPC>()->mBase->mNpdt.mDisposition);
@@ -5881,10 +5888,60 @@ namespace TES3MP::Native
                 return reject(error.what());
             }
         }
+        std::optional<int> clothingModifier;
+        std::vector<ESM::Global> readOnlyGlobals;
+        if (mBinding.mPersonalScripts->stockDialogue())
+        {
+            if (mBinding.mSharedScript || !world->globals().empty())
+                return reject("town global writer unavailable");
+            const auto* inventory = mRuntime.inventoryStorage(self);
+            if (!inventory) return reject("character equipment unavailable");
+            clothingModifier = MWDialogue::Filter::clothingModifier(*inventory);
+            const auto& definitions = mBinding.mPersonalScripts->definitions();
+            const auto definition = std::ranges::find_if(definitions, [&](const auto& value) {
+                return value.character == session->playerId().value() && value.story == request.story;
+            });
+            if (definition == definitions.end()) return reject("town definition unavailable");
+            for (const auto& record : definition->dialogues)
+            {
+                if (request.topic == StockDialogueGreeting ? record.mType != ESM::Dialogue::Greeting
+                    : record.mId != ESM::RefId::stringRefId(request.topic)) continue;
+                for (const auto& info : record.mInfo)
+                {
+                    if (!MWDialogue::Filter::matchesActor(resolver.ptr, info)) continue;
+                    for (const auto& select : info.mSelects)
+                    {
+                        if (select.mFunction != ESM::DialogueCondition::Function_Global) continue;
+                        const auto id = ESM::RefId::stringRefId(select.mVariable);
+                        if (std::ranges::find(readOnlyGlobals, id, &ESM::Global::mId) != readOnlyGlobals.end()) continue;
+                        const auto* global = mRuntime.mStore.get<ESM::Global>().search(id);
+                        if (!global) return reject("town global absent from content");
+                        if (readOnlyGlobals.size() == 128) return reject("town global read budget");
+                        auto value = *global;
+                        // No script/global writer is admitted in this policy.
+                        // Keep winning defaults frozen; calendar aliases read
+                        // the canonical clock, never a parallel script clock.
+                        const auto& time = world->time();
+                        if (id == "gamehour") value.mValue.setFloat(float(time.hour()));
+                        else if (id == "timescale") value.mValue.setFloat(float(time.timeScale()));
+                        else if (id == "day") value.mValue.setInteger(time.day);
+                        else if (id == "month") value.mValue.setInteger(time.month);
+                        else if (id == "year") value.mValue.setInteger(time.year);
+                        else if (id == "dayspassed") value.mValue.setInteger(*time.daysPassed);
+                        else if (id == "pchascrimegold" || id == "pchasgolddiscount" || id == "crimegolddiscount"
+                            || id == "crimegoldturnin" || id == "pchasturnin")
+                            return reject("town crime dialogue globals unavailable");
+                        if (value.mValue.getType() == ESM::VT_Float && !std::isfinite(value.mValue.getFloat()))
+                            return reject("town global is nonfinite");
+                        readOnlyGlobals.push_back(std::move(value));
+                    }
+                }
+            }
+        }
         auto prepared = mBinding.mPersonalScripts->prepareIntent(prior->state, session->playerId().value(),
             proposal.commandId().value(), request, cell.getCellName(mRuntime.mStore), mRuntime.mStore, resolver,
             PersonalScripts::MaximumInvocationsPerTransaction - prior->invocations, &stats, customClassName, &speakerStats,
-            journalStamp, stagedPlayerInventory, partyParticipants);
+            journalStamp, stagedPlayerInventory, partyParticipants, clothingModifier, readOnlyGlobals);
         if (prepared.result.outcome != SharedWorldScript::Outcome::Committed)
             return reject(prepared.result.diagnostic.c_str());
         if (prepared.result.executed && !prepared.itemTransfers.empty())
@@ -6112,7 +6169,10 @@ namespace TES3MP::Native
                 }
                 EquipmentBytes sealed;
                 const auto compose = [&](std::span<const std::byte> inventory) {
-                    const auto retained = readActorCampaign(before).actor;
+                    // A prepared frame or replacement scene already owns the
+                    // actor image; only the fallback needs the retained decode.
+                    const auto retained = !actor && !memberScene
+                        ? readActorCampaign(before).actor : std::span<const char>{};
                     const std::span<const char> candidate(reinterpret_cast<const char*>(inventory.data()), inventory.size());
                     if (!wornCore.empty()) wornInventory = service.replaceAreaCore(candidate, wornCore);
                     else if (respawn) wornInventory = service.replaceAreaCore(candidate, respawn->image());
@@ -6978,7 +7038,7 @@ namespace TES3MP::Native
             for (size_t s = 0; s < stories.size(); ++s)
             {
                 auto& story = stories[s];
-                if (!story.activity || story.activity->completed || story.activity->tick >= tick.value()) continue;
+                if (!story.activity || story.encounterReturned || story.activity->completed || story.activity->tick >= tick.value()) continue;
                 if (mBinding.mPersonalScripts->parties() && story.party.partyId)
                 {
                     if (story.party.suspended || story.party.helper || !story.party.controller) continue;
@@ -7015,7 +7075,7 @@ namespace TES3MP::Native
                 bool moving = false;
                 if (pkgType == 0)
                 {
-                    moving = false;
+                    moving = true;
                     navTarget = pose.position;
                 }
                 else if (pkgType == 1)
@@ -7039,7 +7099,10 @@ namespace TES3MP::Native
                 std::unique_ptr<InteriorActorScene::Prepared> step;
                 room.withPlayerHulls(activityHulls, [&] { room.withHiddenActors(hidden, [&] {
                     step = actorRoom.prepareScopedNavigation(activity.actorImage,
-                        ActorMovement{.enabled = true, .walkSpeed = moving ? activity.walkSpeed : 0.f}, navTarget);
+                        ActorMovement{.enabled = true,
+                            .timeScale = world ? float(world->time().timeScaleUnits) / WorldTimeScaleUnitsPerOne : 30.f,
+                            .wander = activity.wander, .resetRoutine = activity.steps == 0,
+                            .walkSpeed = moving ? activity.walkSpeed : 0.f}, navTarget);
                 }); });
                 const auto frame = step->snapshot();
                 const osg::Vec3f destination(activity.destination[0], activity.destination[1], activity.destination[2]);
@@ -7059,7 +7122,7 @@ namespace TES3MP::Native
                 }
                 // Use stock package completion and escort distance hysteresis. No journal/reward effect follows arrival.
                 if (pkgType == 0)
-                    activity.completed = true;
+                    activity.completed = step->routineCompleted();
                 else if (pkgType == 2)
                 {
                     activity.completed = inTargetCell && moving && (step->pathCompleted() || (osg::Vec3f(frame.mPosition[0], frame.mPosition[1], frame.mPosition[2]) - destination).length2() <= maxExtent * maxExtent);
@@ -7879,6 +7942,12 @@ namespace TES3MP::Native
             movement.waterWalking = magnitude(ESM::MagicEffect::WaterWalking) > 0.f;
             movement.waterBreathing = magnitude(ESM::MagicEffect::WaterBreathing) > 0.f;
             movement.unconscious = combat->knockedDown[2];
+        }
+        if (mBinding.mAuthoredAi)
+        {
+            movement.authoredAi = !selectedFollowing && !blindFleeEnemy && !mMeleeTarget
+                && (!combat || (!combat->fleeTarget && !combat->knockedDown[2]));
+            if (world) movement.timeScale = float(world->time().timeScaleUnits) / WorldTimeScaleUnitsPerOne;
         }
         auto step = active ? (mBinding.mMovementEffects
             ? blindFleeEnemy ? mBinding.mNavigatingActor->prepareBlindRun(movement, doors, *blindFleeEnemy)
@@ -12612,8 +12681,12 @@ namespace TES3MP::Native
                     movingNeighbor = true;
                 }
                 auto& adjacentMovement = movements[i];
-                const bool traveling = (destinations[i] || fleeEnemies[i])
+                const bool routine = mBinding.mAuthoredAi && !neighborFollowing[i]
+                    && !neighborTargets[i] && !destinations[i] && !fleeEnemies[i];
+                const bool traveling = (destinations[i] || fleeEnemies[i] || routine)
                     && (!mBinding.mNeighborCombat || !neighborLives[i].respawnTick);
+                adjacentMovement.authoredAi = routine;
+                if (world) adjacentMovement.timeScale = float(world->time().timeScaleUnits) / WorldTimeScaleUnitsPerOne;
                 adjacentMovement.walkSpeed = traveling ? mBinding.mNavigationSpeed : 0.f;
                 if (mBinding.mMovementEffects && mBinding.mNeighborCombat)
                 {

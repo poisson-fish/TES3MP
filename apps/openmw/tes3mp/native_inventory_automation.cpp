@@ -25,6 +25,8 @@
 #include "../mwmechanics/combat.hpp"
 #include "../mwmechanics/spellcasting.hpp"
 #include "../mwrender/animation.hpp"
+#include "../mwrender/camera.hpp"
+#include "../mwrender/renderingmanager.hpp"
 #include "../mwrender/postprocessor.hpp"
 #include "../mwphysics/raycasting.hpp"
 #include "../mwworld/esmstore.hpp"
@@ -603,7 +605,8 @@ namespace TES3MP::OpenMWAdapter
         }
         else if (action == "activate" || action == "put" || action == "drop" || action == "equip" || action == "cast" || action == "castactor"
             || action == "castdoor" || action == "castcontainer" || action == "castat" || action == "castpredict"
-            || action == "dialogue" || action == "dialoguestart" || action == "dialoguetopic")
+            || action == "dialogue" || action == "dialoguestart" || action == "dialoguetopic" || action == "facenpc"
+            || action == "activatenpc")
         {
             if (!(file >> std::quoted(record)) || record.size() > 64)
                 throw std::runtime_error("Traversal record argument invalid");
@@ -686,6 +689,10 @@ namespace TES3MP::OpenMWAdapter
             return;
         }
         if (!mTraversalGround || !mNativePlayerCount || !mSnapshots) return;
+        // Spatial installation can precede the destination's reliable ground
+        // baseline. Retry this control sequence once both refer to one cell;
+        // comparing the new rendered room with the old baseline is invalid.
+        if (mSelfCell && mTraversalGround->cell != *mSelfCell) return;
         auto world = MWBase::Environment::get().getWorld();
         auto wm = MWBase::Environment::get().getWindowManager();
         if (action == "pose")
@@ -834,7 +841,7 @@ namespace TES3MP::OpenMWAdapter
                 throw std::runtime_error("Traversal activation focus differs from requested record");
             world->getPlayer().activate();
         }
-        else if (action == "dialoguestart" || action == "dialogue")
+        else if (action == "dialoguestart" || action == "dialogue" || action == "facenpc" || action == "activatenpc")
         {
             std::vector<MWWorld::Ptr> targets;
             mPresentation.appendMeleeTargets(targets);
@@ -846,6 +853,27 @@ namespace TES3MP::OpenMWAdapter
                     speaker = ptr;
                 }
             if (speaker.isEmpty()) throw std::runtime_error("Traversal dialogue speaker missing");
+            if (action == "facenpc" || action == "activatenpc")
+            {
+                world->toggleVanityMode(false);
+                const auto& target = speaker.getRefData().getPosition();
+                const auto player = world->getPlayerPtr();
+                auto pose = player.getRefData().getPosition();
+                const auto eye = world->getRenderingManager()->getCamera()->getPosition();
+                pose.rot[0] = std::atan2(float(eye.z()) - target.pos[2] - 64.f,
+                    std::hypot(target.pos[0] - float(eye.x()), target.pos[1] - float(eye.y())));
+                pose.rot[2] = std::atan2(target.pos[0] - pose.pos[0], target.pos[1] - pose.pos[1]);
+                world->rotateObject(player, pose.asRotationVec3());
+                if (action == "activatenpc")
+                {
+                    if (wm->isGuiMode()) throw std::runtime_error("Traversal NPC activation requires game focus");
+                    if (world->getFocusObject() != speaker) return;
+                    world->getPlayer().activate();
+                }
+                mTraversalSequence = sequence;
+                writeNativeTraversal(action);
+                return;
+            }
             if (action == "dialoguestart")
             {
                 if (wm->isGuiMode()) throw std::runtime_error("Traversal dialogue start requires game focus");

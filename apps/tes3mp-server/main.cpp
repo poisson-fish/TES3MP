@@ -840,6 +840,13 @@ int main(int argc, char** argv)
     std::cout << "server started\n" << std::flush;
     while (stopRequested == 0)
     {
+        // Native simulation emits one tick per pump so controls can be polled
+        // between catch-up ticks. Polling only every 33 ms leaves no room to
+        // recover timer overshoot and slows authoritative player physics.
+        const auto pollMilliseconds = nativeInventory
+            ? std::min(config.tickIntervalMilliseconds, uint64_t{5}) : config.tickIntervalMilliseconds;
+        const auto wakeDeadline = std::chrono::steady_clock::now()
+            + std::chrono::milliseconds(pollMilliseconds);
         if (!application.pump(intake.nextTick()))
         {
             std::cerr << application.failure() << '\n';
@@ -854,7 +861,9 @@ int main(int argc, char** argv)
                       << ",\"final_reliable_messages\":0,\"final_reliable_bytes\":0,"
                          "\"final_latest_messages\":0,\"final_latest_bytes\":0}"
                       << std::endl;
-        std::this_thread::sleep_for(std::chrono::milliseconds(config.tickIntervalMilliseconds));
+        // Tick work consumes the polling interval. Adding a full interval after
+        // simulation and durability forces healthy ticks into catch-up bursts.
+        std::this_thread::sleep_until(wakeDeadline);
     }
     if (!application.stop())
     {

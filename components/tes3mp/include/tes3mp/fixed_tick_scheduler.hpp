@@ -13,6 +13,12 @@ namespace TES3MP
     inline constexpr std::uint32_t ServerTicksPerSecond = 30;
     inline constexpr std::size_t MaximumCatchUpTicks = 4;
 
+    enum class TickPumpMode
+    {
+        CatchUpBatch,
+        SingleTick, // Return to transport polling/publication between due ticks.
+    };
+
     enum class TickEpoch
     {
         Zero,
@@ -90,7 +96,7 @@ namespace TES3MP
         FixedTickScheduler(const MonotonicClock& clock, MonotonicInstant epoch, ServerTick nextTick,
             TickEpoch tickEpoch = TickEpoch::Zero) noexcept;
 
-        SchedulerPumpResult pump() noexcept;
+        SchedulerPumpResult pump(TickPumpMode mode = TickPumpMode::CatchUpBatch) noexcept;
         ServerTick nextTick() const noexcept { return mNextTick; }
 
     private:

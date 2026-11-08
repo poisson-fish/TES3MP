@@ -4,6 +4,8 @@
 #include <apps/openmw/mwclass/classes.hpp>
 #include <apps/openmw/mwworld/worldmodel.hpp>
 #include <apps/openmw/mwworld/cellstore.hpp>
+#include <apps/openmw/mwworld/manualref.hpp>
+#include <apps/openmw/mwdialogue/filter.hpp>
 #include <apps/openmw/mwworld/class.hpp>
 #include <components/esm3/loadnpc.hpp>
 #include <components/esm3/loadrace.hpp>
@@ -61,12 +63,32 @@ try
 {
     const bool inspectActors = argc >= 2 && std::string_view(argv[1]) == "--inspect-actors";
     const bool inspectCharacter = argc >= 2 && std::string_view(argv[1]) == "--inspect-character";
-    if (inspectActors || inspectCharacter)
+    const bool inspectDialogueGlobals = argc >= 2 && std::string_view(argv[1]) == "--inspect-dialogue-globals";
+    if (inspectActors || inspectCharacter || inspectDialogueGlobals)
     {
         if (argc != 4 || std::string_view(argv[3]).empty() || std::string_view(argv[3]).size() > 128)
             throw std::invalid_argument("Inspection requires CONFIG and a bounded cell/race selector");
         const char* arguments[]{"tes3mp_native_bootstrap", "--config", argv[2]};
         TES3MP::Native::Loadout loadout(TES3MP::Native::readLoadoutOptions(3, arguments));
+        if (inspectDialogueGlobals)
+        {
+            MWClass::registerClasses();
+            MWWorld::ManualRef actor(loadout.store(), TES3MP::Native::interiorCell(argv[3]));
+            std::set<std::string> globals;
+            for (const auto& dialogue : loadout.store().get<ESM::Dialogue>())
+                if (dialogue.mType == ESM::Dialogue::Greeting)
+                    for (const auto& info : dialogue.mInfo)
+                        if (MWDialogue::Filter::matchesActor(actor.getPtr(), info))
+                            for (const auto& select : info.mSelects)
+                                if (select.mFunction == ESM::DialogueCondition::Function_Global)
+                                {
+                                    if (globals.size() >= 128 || select.mVariable.size() > 128)
+                                        throw std::invalid_argument("Greeting global inspection exceeds bounds");
+                                    globals.insert(select.mVariable);
+                                }
+            for (const auto& name : globals) std::cout << "global=" << std::quoted(name) << '\n';
+            return 0;
+        }
         if (inspectCharacter)
         {
             const auto* race = loadout.store().get<ESM::Race>().find(TES3MP::Native::interiorCell(argv[3]));
@@ -99,12 +121,19 @@ try
                 << " position=" << actor.mRef.mPos.pos[0] << ':' << actor.mRef.mPos.pos[1] << ':' << actor.mRef.mPos.pos[2];
             if (npc) std::cout << " name=" << std::quoted(npc->mName) << " script=" << std::quoted(npc->mScript.toString())
                 << " ai_packages=" << npc->mAiPackage.mList.size();
+            if (npc) for (const auto& package : npc->mAiPackage.mList)
+            {
+                if (package.mType == ESM::AI_Wander) std::cout << " wander_distance=" << package.mWander.mDistance;
+                if (package.mType == ESM::AI_Travel) std::cout << " travel=1";
+            }
             std::cout << '\n';
         }
         for (const auto& door : loadout.teleportDoors(cell, std::span<const ESM::RefId>{}))
             std::cout << "door=" << door.mIdentity << " record=" << std::quoted(door.mRef.mRefID.toString())
                 << " destination=" << std::quoted(door.mDestination.toString())
-                << " position=" << door.mRef.mPos.pos[0] << ':' << door.mRef.mPos.pos[1] << ':' << door.mRef.mPos.pos[2] << '\n';
+                << " position=" << door.mRef.mPos.pos[0] << ':' << door.mRef.mPos.pos[1] << ':' << door.mRef.mPos.pos[2]
+                << " arrival=" << door.mRef.mDoorDest.pos[0] << ':' << door.mRef.mDoorDest.pos[1] << ':' << door.mRef.mDoorDest.pos[2]
+                << " arrival_yaw=" << door.mRef.mDoorDest.rot[2] << '\n';
         return 0;
     }
     const bool inspectArea = argc >= 2 && std::string_view(argv[1]) == "--inspect-area";
@@ -185,7 +214,7 @@ try
     }
     if (argc < 6 || argc > 30)
     {
-        std::cout << "tes3mp_native_bootstrap OPENMW_CONFIG_DIR NEW_OUTPUT_DIR START NPC_A NPC_B [RADIUS] [SPAWN_X:SPAWN_Y:SPAWN_Z] [NAV_SETTINGS] [player-physics|chargen] [shared_script RECORD globals COUNT GLOBAL...]\n"
+        std::cout << "tes3mp_native_bootstrap OPENMW_CONFIG_DIR NEW_OUTPUT_DIR START NPC_A NPC_B [RADIUS] [SPAWN_X:SPAWN_Y:SPAWN_Z] [NAV_SETTINGS] [player-physics|town|chargen] [shared_script RECORD globals COUNT GLOBAL...]\n"
             "tes3mp_native_bootstrap --list-cells OPENMW_CONFIG_DIR NAME_FILTER (at most 64 results)\n"
             "tes3mp_native_bootstrap --inspect-area OPENMW_CONFIG_DIR START [RADIUS] (all connected areas)\n"
             "tes3mp_native_bootstrap --inspect-actors OPENMW_CONFIG_DIR CELL (placements and supported exits)\n"
@@ -198,6 +227,7 @@ try
             "NAV_SETTINGS enables native-inventory-77 shared NPC simulation: at most 37 placed actors,\n"
             "up to 256 cells in bounded exterior areas/connected interiors; scripted/leveled actors require later services.\n"
             "The final player-physics option enables V79 authoritative player movement and character creation.\n"
+            "town adds durable stock authored routines and V97 scoped stock greetings/topics; NPC scripts remain separately admitted.\n"
             "chargen retains V78 migration compatibility. Fresh inventories are empty unless starters are configured.\n"
             "shared_script requires player-physics and emits fresh V80; 0..16 explicit globals, no calendar ownership.\n"
             "Set the two registered player IDs in native.txt; their registrations must bind manifest.txt.\n"
@@ -217,7 +247,8 @@ try
     TES3MP::Native::Loadout loadout(TES3MP::Native::readLoadoutOptions(3, arguments));
     const auto actorA = TES3MP::Native::interiorCell(argv[4]), actorB = TES3MP::Native::interiorCell(argv[5]);
     loadout.store().get<ESM::NPC>().find(actorA); loadout.store().get<ESM::NPC>().find(actorB);
-    const auto cells = singleCell ? std::vector{start} : loadout.playerAreas(start, unsigned(radius), 256, true);
+    const bool authoredAi = argc >= 10 && std::string_view(argv[9]) == "town";
+    const auto cells = singleCell ? std::vector{start} : loadout.playerAreas(start, unsigned(radius), 256, !authoredAi);
     std::optional<ESM::Position> spawnPosition;
     if (argc >= 8)
     {
@@ -231,7 +262,7 @@ try
     }
     spawnPosition = loadout.playerSpawn(start, cells, spawnPosition);
     std::ostringstream material;
-    const bool playerPhysics = argc >= 10 && std::string_view(argv[9]) == "player-physics";
+    const bool playerPhysics = authoredAi || (argc >= 10 && std::string_view(argv[9]) == "player-physics");
     const bool characterCreation = playerPhysics || (argc >= 10 && std::string_view(argv[9]) == "chargen");
     if (argc >= 10 && !characterCreation) throw std::invalid_argument("Expected player-physics or chargen bootstrap option");
     ESM::RefId sharedScript;
@@ -252,13 +283,15 @@ try
         for (int i = 0; i < count; ++i) sharedGlobals.push_back(record(argv[14 + i]));
     }
     const bool cellActors = argc >= 9;
-    const auto version = !sharedScript.empty() ? "native-inventory-80" : playerPhysics ? "native-inventory-79" : characterCreation ? "native-inventory-78"
+    const auto version = !sharedScript.empty() ? "native-inventory-80" : authoredAi ? "native-inventory-97"
+        : playerPhysics ? "native-inventory-79" : characterCreation ? "native-inventory-78"
         : cellActors ? "native-inventory-77" : "native-inventory-15";
     const auto navigationSettings = cellActors ? std::filesystem::absolute(std::filesystem::u8path(argv[8]))
         : std::filesystem::path{};
     if (cellActors && !std::filesystem::is_regular_file(navigationSettings))
         throw std::invalid_argument("NPC simulation requires existing NAV_SETTINGS");
     material << version << '\n' << loadout.contentFingerprint() << '\n' << actorA << '\n' << actorB << '\n';
+    if (authoredAi) material << "authored-ai-4\n";
     if (cellActors) material << navigationSettings.string() << '\n';
     for (const auto& cell : cells) material << selector(cell) << '\n';
     auto crypto = TES3MP::makeProductionCredentialCrypto();
@@ -307,6 +340,7 @@ try
         if (!i) native << "areas " << cells.size() << '\n';
     }
     if (cellActors) native << "actors auto " << std::quoted(navigationSettings.string()) << "\nrespawn 27000\n";
+    if (authoredAi) native << "authored_ai 1\n";
     if (!sharedScript.empty())
     {
         native << "shared_script " << std::quoted(std::string(sharedScript.getRefIdString())) << " globals " << sharedGlobals.size();

@@ -6963,6 +6963,7 @@ int main(int argc, char** argv)
                             || std::string_view(argv[1]) == "story-opportunities"
                             || std::string_view(argv[1]) == "story-health"
                             || std::string_view(argv[1]) == "story-npc-banks"
+                            || std::string_view(argv[1]) == "story-wander"
                             || std::string_view(argv[1]) == "quest-acquisition"
                             || std::string_view(argv[1]) == "story-parties"
                             || std::string_view(argv[1]) == "dialogue-journal")))

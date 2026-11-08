@@ -476,7 +476,7 @@ namespace TES3MP
         ServerCommandIntakeCoordinator& operator=(ServerCommandIntakeCoordinator&&) = delete;
 
         CommandSubmissionResult submit(ServerCommandProposal proposal);
-        ServerCommandPumpResult pump();
+        ServerCommandPumpResult pump(TickPumpMode mode = TickPumpMode::CatchUpBatch);
 
         std::size_t pendingCount() const noexcept { return mPending.size(); }
         ServerTick nextTick() const noexcept { return mScheduler.nextTick(); }

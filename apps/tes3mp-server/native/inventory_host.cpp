@@ -11,6 +11,7 @@
 #include <apps/openmw/mwworld/inventoryrecordid.hpp>
 #include <apps/openmw/mwworld/manualref.hpp>
 #include <apps/openmw/mwworld/class.hpp>
+#include <apps/openmw/mwdialogue/filter.hpp>
 #include <apps/openmw/mwclass/classes.hpp>
 #include <algorithm>
 #include <fstream>
@@ -21,6 +22,7 @@
 #include <numeric>
 #include <stdexcept>
 #include <set>
+#include <components/debug/debuglog.hpp>
 
 namespace TES3MP::Native
 {
@@ -99,7 +101,7 @@ namespace TES3MP::Native
             };
             std::string version; in >> version;
             unsigned descriptorVersion = 0;
-            for (unsigned candidate = 3; candidate <= 96; ++candidate)
+            for (unsigned candidate = 3; candidate <= 97; ++candidate)
                 if (version == "native-inventory-" + std::to_string(candidate)) descriptorVersion = candidate;
             if (version == "native-inventory-56c") descriptorVersion = 56;
             if (!descriptorVersion) throw std::invalid_argument("Native inventory descriptor version incompatible");
@@ -287,7 +289,7 @@ namespace TES3MP::Native
             std::vector<ESM::RefId> sharedGlobals;
             std::vector<Startup::PersonalRecord> personalScripts;
             std::vector<InventoryServiceBinding::QuestItemSource> acquisitions;
-            bool haveAcquisitions = false;
+            bool haveAcquisitions = false, authoredAi = false;
             while (in >> std::ws, in && !in.eof())
             {
                 std::string field; in >> field;
@@ -315,6 +317,12 @@ namespace TES3MP::Native
                             throw std::invalid_argument("Native starting item quantity, record or slot invalid");
                         startingItems.push_back({name, uint32_t(quantity), slot < 0 ? std::nullopt : std::optional{uint8_t(slot)}});
                     }
+                }
+                else if (field == "authored_ai" && descriptorVersion >= 77 && !authoredAi)
+                {
+                    int enabled = 0; in >> enabled;
+                    if (!in || enabled != 1) throw std::invalid_argument("Authored AI requires explicit enabled policy");
+                    authoredAi = true;
                 }
                 else if (field == "shared_script" && descriptorVersion >= 80 && sharedScript.empty())
                 {
@@ -408,8 +416,9 @@ namespace TES3MP::Native
                 else throw std::invalid_argument("Native optional descriptor field invalid or repeated");
             }
             if (!in || !(in >> std::ws).eof() || (!baseInventory && !itemId)
-                || (descriptorVersion >= 80 && sharedScript.empty())
-                || (descriptorVersion >= 81 && personalScripts.empty())
+                || (descriptorVersion >= 80 && descriptorVersion != 97 && sharedScript.empty())
+                || (descriptorVersion >= 81 && descriptorVersion != 97 && personalScripts.empty())
+                || (descriptorVersion == 97 && (!authoredAi || !sharedScript.empty() || !personalScripts.empty()))
                 || lootLevel < 1 || lootLevel > 1000 || lootSeed > UINT32_MAX
                 || (!wholeInterior && plugin.empty()) || plugin.size() > 256 || index > UINT32_MAX
                 || !cells || cells->size() != 1 || !manifest.contains(cells->front())
@@ -425,6 +434,7 @@ namespace TES3MP::Native
             binding.mPlayerPhysics = descriptorVersion >= 79;
             if (binding.mCharacterCreation)
                 for (auto& actor : binding.mActors) actor.mEmptyInventory = true;
+            binding.mAuthoredAi = authoredAi;
             binding.mCellActors = descriptorVersion >= 77;
             if (binding.mCellActors) binding.mRetainTraveler = binding.mTravelerNeighborhood = false;
             binding.mMeleeContact = version == "native-inventory-22" || version == "native-inventory-23" || version == "native-inventory-24" || version == "native-inventory-25" || version == "native-inventory-26" || version == "native-inventory-27";
@@ -498,6 +508,7 @@ namespace TES3MP::Native
             semantic << version << '\n' << identity << registration << '\n'
                 << actorA << ':' << countA << '\n' << actorB << ':' << countB << '\n'
                 << shirt << ':' << (itemId ? itemId->value() : 0) << '\n' << cellText << '\n' << lootLevel << ':' << lootSeed << '\n';
+            if (authoredAi) semantic << "authored-ai-4\n";
             if (streaming) semantic << cell.serializeText() << ":" << areaCount << '\n';
             if (twoCells) semantic << secondCellText << '\n';
             if (navigation) semantic << std::setprecision(9) << navigation->record << ':' << navigation->speed << ':'
@@ -641,6 +652,7 @@ namespace TES3MP::Native
                 throw std::invalid_argument("Native cell mappings resolve to the same cell");
             std::vector<std::vector<ESM::CellRef>> domains(names.size());
             std::vector<std::string> fingerprints(names.size());
+            std::vector<bool> placementAvailable(names.size(), true);
             std::vector<size_t> actorCounts(names.size());
             std::ostringstream placement;
             for (size_t cellIndex = 0; cellIndex < names.size(); ++cellIndex)
@@ -679,14 +691,21 @@ namespace TES3MP::Native
                         const auto* npc = loadout.store().get<ESM::NPC>().search(ref.mRef.mRefID);
                         if (!npc || npc->mScript.empty() || !loadout.store().get<ESM::Script>().search(npc->mScript))
                             return false;
-                        return !start.personalScripts.empty() || start.sharedScript == npc->mScript
+                        return start.binding.mAuthoredAi || !start.personalScripts.empty() || start.sharedScript == npc->mScript
                             || MWWorld::passiveScriptedNpc(npc->mScript);
                     };
                     if (start.binding.mCellActors)
                     {
                         for (const auto& ref : references)
+                        {
                             if ((ref.mScripted && !admittedScriptedNpc(ref)) || ref.mLeveled)
-                                throw std::invalid_argument("Cell actor requires unsupported script/leveled services");
+                                throw std::invalid_argument("Cell actor requires unsupported script/leveled services: cell="
+                                    + cell.toDebugString() + " actor=" + ref.mRef.mRefID.toDebugString());
+                            if (start.binding.mAuthoredAi && ref.mScripted && start.personalScripts.empty()
+                                && start.sharedScript.empty())
+                                Log(Debug::Warning) << "Native NPC script unavailable; actor simulation retained: cell="
+                                    << cell << " actor=" << ref.mRef.mRefID;
+                        }
                         if (references.size() + std::accumulate(actorCounts.begin(), actorCounts.end(), size_t{}) > 37)
                             throw std::invalid_argument("Cell actor campaign capacity exceeded");
                     }
@@ -754,7 +773,16 @@ namespace TES3MP::Native
                             const auto* cont = loadout.store().get<ESM::Container>().search(container.mRef.mRefID);
                             if ((container.mScripted && !(cont && MWWorld::passiveScriptedContainer(cont->mScript)))
                                 || !container.mRef.mTrap.empty() || !container.mRef.mKey.empty())
-                                throw std::invalid_argument("Object magic requires an ordinary untrapped unkeyed container");
+                            {
+                                if (!start.binding.mAuthoredAi)
+                                    throw std::invalid_argument("Object magic requires an ordinary untrapped unkeyed container");
+                                // Keep its authored geometry, but never publish an
+                                // inventory owner whose activation cannot be staged.
+                                placement << "\nunavailable-container:" << container.mIdentity;
+                                Log(Debug::Warning) << "Native container interaction unavailable: cell=" << cell
+                                    << " container=" << container.mRef.mRefID;
+                                continue;
+                            }
                             if (references.size() + start.binding.mContainers.size() >= MaxEquipmentContainers)
                                 throw std::invalid_argument("Object magic inventory owner budget exhausted");
                             references.push_back(container);
@@ -843,12 +871,23 @@ namespace TES3MP::Native
                 if (start.stockPlacement && (!start.navigation || start.binding.mCellActors))
                 {
                     for (const auto& [id, ref] : world->mPlacements) domains[cellIndex].push_back(ref);
-                    scenes[cellIndex] = std::make_unique<PlacementScene>(loadout, cell, domains[cellIndex]);
-                    fingerprints[cellIndex] = scenes[cellIndex]->fingerprint();
+                    try
+                    {
+                        scenes[cellIndex] = std::make_unique<PlacementScene>(loadout, cell, domains[cellIndex]);
+                        fingerprints[cellIndex] = scenes[cellIndex]->fingerprint();
+                    }
+                    catch (const PlacementSceneUnavailable& error)
+                    {
+                        if (!start.binding.mAuthoredAi) throw;
+                        placementAvailable[cellIndex] = false;
+                        fingerprints[cellIndex] = std::string("placement-unavailable-1:") + error.what() + '\n';
+                        Log(Debug::Warning) << "Native item placement unavailable: " << error.what();
+                    }
                     placement << fingerprints[cellIndex];
                     if (start.binding.mStreamExteriors) scenes[cellIndex].reset();
-                    world->mPlacement = [&scenes, cellIndex](const auto& actor, const auto& item,
+                    world->mPlacement = [&scenes, cellIndex, available = placementAvailable[cellIndex]](const auto& actor, const auto& item,
                         const auto& view, auto world) {
+                        if (!available) throw PlacementSceneUnavailable("Native item placement requires unavailable cell script services");
                         if (!scenes[cellIndex]) throw std::invalid_argument("Native cell is not active");
                         return scenes[cellIndex]->resolve(actor, item, view, world);
                     };
@@ -910,10 +949,10 @@ namespace TES3MP::Native
                 for (const auto& domain : domains) itemCount += domain.size();
                 if (itemCount > (start.binding.mStreamExteriors ? PlainEquipmentValues::MaxWorldItems : 64))
                     throw std::invalid_argument("Native area world placement budget exceeded");
-                start.binding.mAreaActivity = [&loadout, &scenes, names, domains, fingerprints](const auto& active) {
+                start.binding.mAreaActivity = [&loadout, &scenes, names, domains, fingerprints, placementAvailable](const auto& active) {
                     std::vector<std::unique_ptr<PlacementScene>> staged(names.size());
                     for (size_t i = 0; i < names.size(); ++i)
-                        if (active[i] && !scenes[i])
+                        if (active[i] && !scenes[i] && placementAvailable[i])
                         {
                             staged[i] = std::make_unique<PlacementScene>(loadout, names[i], domains[i]);
                             if (staged[i]->fingerprint() != fingerprints[i])
@@ -990,7 +1029,7 @@ namespace TES3MP::Native
                 }
                 const auto actorCells = start.binding.mTravelerNeighborhood ? names : std::vector{start.cell};
                 const auto createScene = [&loadout, actorCells, neighborhood = start.binding.mTravelerNeighborhood,
-                    movementEffects = start.binding.mMovementEffects,
+                    movementEffects = start.binding.mMovementEffects, authoredAi = start.binding.mAuthoredAi,
                     id = owner.mId.value(), neighborIds, processing, names, navigation = *start.navigation, doors](std::span<const DynamicActorBody> dynamic = {}) {
                     auto actors = neighborIds;
                     for (const auto& body : dynamic) actors.push_back(body.actor);
@@ -1011,7 +1050,8 @@ namespace TES3MP::Native
                     if (navigation.doors) scene->bindDoors(doors, navigation.avoidance);
                     if (movementEffects) scene->enableMovementEffects();
                     scene->enableNavigation(navigation.settings);
-                    scene->travelTo(navigation.destination, neighborhood);
+                    if (authoredAi) scene->enableAuthoredAi();
+                    if (!authoredAi) scene->travelTo(navigation.destination, neighborhood);
                     return scene;
                 };
                 auto scene = createScene();
@@ -1021,7 +1061,7 @@ namespace TES3MP::Native
                 for (const auto* domain : start.binding.worldDomains())
                     if (start.binding.mCellActors || start.binding.mTravelerNeighborhood || domain->mCell == start.wireCell)
                         start.binding.mCollisionCells.push_back(domain->mCell);
-                start.binding.mTravelDestination = start.navigation->destination;
+                if (!start.binding.mAuthoredAi) start.binding.mTravelDestination = start.navigation->destination;
                 start.binding.mEnchantedWeaponsAreMagical = scene->enchantedWeaponsAreMagical();
                 start.binding.mOnlyAppropriateAmmunitionBypassesResistance
                     = scene->onlyAppropriateAmmunitionBypassesResistance();
@@ -1346,6 +1386,59 @@ namespace TES3MP::Native
                         start.text.starts_with("native-inventory-94\n") || npcBanks,
                         npcBanks,
                         parties);
+            }
+            if (start.text.starts_with("native-inventory-97\n"))
+            {
+                // A stopped empty engine bank owns ordinary conversations. NPC
+                // scripts, items and physical results require their separate
+                // proven story policies; catalogue loading cannot admit them.
+                ESM::Script bank;
+                bank.blank(); bank.mId = ESM::RefId::stringRefId("tes3mp_town_dialogue");
+                if (loadout.store().get<ESM::Script>().search(bank.mId))
+                    throw std::invalid_argument("Town dialogue bank conflicts with content");
+                bank.mScriptText = "begin tes3mp_town_dialogue\nend\n";
+                const std::array bankRecords{bank};
+                auto script = std::make_shared<const SharedWorldScript>(bank, std::vector<ESM::Global>{},
+                    loadout.contentFingerprint(), crypto, bankRecords);
+                PersonalScripts::Definition definition{0, StockDialogueStory, script};
+                definition.running = false;
+                definition.stockDialogue = true;
+                std::vector<std::unique_ptr<MWWorld::ManualRef>> speakers;
+                for (const auto& owner : start.binding.mContainers)
+                    if (loadout.store().get<ESM::NPC>().search(owner.mBase))
+                        speakers.push_back(std::make_unique<MWWorld::ManualRef>(loadout.store(), owner.mBase));
+                size_t infos = 0, bytes = 0;
+                for (const auto& record : loadout.store().get<ESM::Dialogue>())
+                {
+                    if (record.mType != ESM::Dialogue::Topic && record.mType != ESM::Dialogue::Greeting
+                        && record.mType != ESM::Dialogue::Journal) continue;
+                    ESM::Dialogue admitted; admitted.blank();
+                    admitted.mId = record.mId; admitted.mStringId = record.mStringId; admitted.mType = record.mType;
+                    for (const auto& info : record.mInfo)
+                    {
+                        if (record.mType != ESM::Dialogue::Journal
+                            && std::ranges::none_of(speakers, [&](const auto& speaker) {
+                                return MWDialogue::Filter::matchesActor(speaker->getPtr(), info);
+                            })) continue;
+                        ++infos;
+                        bytes += info.mResponse.size() + info.mResultScript.size();
+                        if (admitted.mInfo.size() == MWScript::DialogueState::MaximumCatalogueInfos
+                            || infos > 65536 || bytes > 32 * 1024 * 1024)
+                            throw std::invalid_argument("Town dialogue content catalogue exceeds INFO/byte bounds");
+                        admitted.mInfo.push_back(info);
+                    }
+                    if (admitted.mInfo.empty()) continue;
+                    if (definition.dialogues.size() == MWScript::DialogueState::MaximumCatalogueRecords)
+                        throw std::invalid_argument("Town dialogue content catalogue exceeds record bounds");
+                    definition.dialogues.push_back(std::move(admitted));
+                }
+                std::vector<PersonalScripts::Definition> definitions;
+                for (auto player : start.binding.mPlayers)
+                { definition.character = player.value(); definitions.push_back(definition); }
+                uint64_t campaign = 0;
+                for (size_t i = 0; i < 8; ++i) campaign |= uint64_t(start.binding.mContent[i]) << (8 * i);
+                start.binding.mPersonalScripts = std::make_shared<const PersonalScripts>(campaign,
+                    std::move(definitions), crypto, true, true, true);
             }
             if (start.binding.mSummons)
             {

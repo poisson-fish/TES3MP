@@ -159,7 +159,7 @@ namespace MWDialogue
             mChoices.emplace_back(choice.text, choice.id);
         mIsInChoice = !mChoices.empty();
         if (mPersonalCallback && !view.response.empty())
-            mPersonalCallback->addResponse(view.topic, view.response);
+            mPersonalCallback->addResponse(view.topic == TES3MP::StockDialogueGreeting ? "" : view.topic, view.response);
         if (mPersonalCallback && mPersonalRevision != view.revision && !view.quests.empty())
         {
             std::string progress;
@@ -191,6 +191,9 @@ namespace MWDialogue
                 return false;
             mPersonalStory = views.front().story;
             MWBase::Environment::get().getJournal()->selectPersonalJournal(mPersonalStory);
+            if (mPersonalStory == TES3MP::StockDialogueStory)
+                return multiplayer->submitPersonalDialogue(mPersonalStory, *multiplayer->dialogueSpeaker(actor),
+                    TES3MP::StockDialogueGreeting, -1);
             presentPersonalDialogue(views.front());
             return true;
         }

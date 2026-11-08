@@ -17,7 +17,7 @@ import time
 from native_combat_families_capture import Evidence, record_id
 
 
-def capture(args):
+def capture(args, exercise=None):
     args.output.mkdir(parents=True, exist_ok=False)
     if args.profiles.stat().st_size > 65536:
         raise ValueError("Character profiles exceed 64 KiB")
@@ -118,14 +118,15 @@ def capture(args):
             for role in profiles:
                 user = args.runtime / (role + "-user")
                 launch(role, [str(args.binary / "openmw.exe"), "--tes3mp-enable=1", "--tes3mp-host=127.0.0.1",
-                    f"--tes3mp-port={settings['port']}", "--tes3mp-timeout-ms=15000",
+                    f"--tes3mp-port={settings['port']}", f"--tes3mp-timeout-ms={getattr(args, 'connection_timeout_ms', 15000)}",
                     f"--tes3mp-password-file={args.runtime / 'join-password.txt'}",
                     f"--tes3mp-player-credential-file={args.runtime / (role + '.credential')}",
                     f"--config={user}", "--replace=config", f"--user-data={user}",
                     f"--resources={args.binary / 'resources'}", f"--start={args.cell}", "--skip-menu=1", "--new-game=0",
                     "--no-grab=1", "--no-sound=1", "--script-console=1", f"--script-run={startup}",
                     "--tes3mp-automation-role=native-traversal", f"--tes3mp-automation-output={paths[role]}"])
-            wait(lambda: all(latest(r, "character_profile_confirmed") for r in profiles), "both character profiles")
+            wait(lambda: all(latest(r, "character_profile_confirmed") for r in profiles), "both character profiles",
+                 timeout=max(45, getattr(args, "connection_timeout_ms", 15000) / 1000 + 15))
             if args.phase == "complete":
                 for role, p in profiles.items():
                     confirmed = latest(role, "character_profile_confirmed")
@@ -151,7 +152,8 @@ def capture(args):
             time.sleep(1)
             for role in profiles:
                 command(role, "close")
-                if args.phase == "complete" and latest(role, "traversal_inventory")["player"]:
+                if args.phase == "complete" and not getattr(args, "allow_starting_inventory", False) \
+                        and latest(role, "traversal_inventory")["player"]:
                     raise RuntimeError("Fresh completion granted starter items")
             if args.steps:
                 if args.steps.stat().st_size > 65536:
@@ -182,6 +184,8 @@ def capture(args):
                         checks.append(dict(role=role, action=step["action"], expected=step["expect"]))
                     if step.get("profile"):
                         observe(role)
+            if exercise:
+                exercise(command, wait, rows)
             if args.interactive_seconds:
                 deadline = time.monotonic() + args.interactive_seconds
                 print("Rendered clients ready for bounded keyboard inspection", flush=True)
@@ -230,7 +234,11 @@ if __name__ == "__main__":
     for name in ("runtime", "output", "binary", "profiles"):
         parser.add_argument("--" + name, type=lambda p: Path(p).resolve(), required=True)
     parser.add_argument("--cell", required=True)
+    parser.add_argument("--connection-timeout-ms", type=int, default=15000)
     parser.add_argument("--server-binary", type=lambda p: Path(p).resolve(), help="Optional separately built native server executable")
     parser.add_argument("--steps", type=lambda p: Path(p).resolve(), help="Bounded JSON commands/assertions through normal desktop delegates")
     parser.add_argument("--interactive-seconds", type=int, choices=range(121), default=0, metavar="0..120")
-    capture(parser.parse_args())
+    args = parser.parse_args()
+    if not 1000 <= args.connection_timeout_ms <= 120000:
+        parser.error("Connection timeout outside 1,000..120,000 ms")
+    capture(args)

@@ -366,6 +366,8 @@ namespace TES3MP::OpenMWAdapter
                 const auto* desktop = dynamic_cast<const DesktopPresentation*>(&mPresentation);
                 const auto correction = desktop ? desktop->playerPhysicsCorrection() : std::nullopt;
                 mOutput << "{\"event\":\"native_player_sample\",\"self\":" << self->playerId().value()
+                    << ",\"received_ns\":" << receivedAt.nanoseconds()
+                    << ",\"tick\":" << self->serverTick().value()
                     << ",\"revision\":" << snapshot.header().canonicalRevision().value()
                     << ",\"cell\":" << (self->transform().cell().asInterior()
                         ? self->transform().cell().asInterior()->cellSpace().value() : 0)
@@ -1367,6 +1369,8 @@ namespace TES3MP::OpenMWAdapter
                 mOutput << "{\"topic\":"; json(view.quests[i].topic);
                 mOutput << ",\"index\":" << view.quests[i].index << ",\"finished\":" << (view.quests[i].finished ? "true" : "false") << '}';
             }
+            mOutput << "],\"topics\":[";
+            for (size_t i = 0; i < view.topics.size(); ++i) { if (i) mOutput << ','; json(view.topics[i]); }
             mOutput << "],\"messages\":[";
             for (size_t i = 0; i < view.messages.size(); ++i) { if (i) mOutput << ','; json(view.messages[i]); }
             mOutput << "],\"encounter\":";

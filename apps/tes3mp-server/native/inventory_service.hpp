@@ -138,6 +138,7 @@ namespace TES3MP::Native
         bool mPlayerLifecycle = false; // V72: life-owned consequences and respawn share the actor/spatial commit.
         bool mCommittedDeath = false; // V73: durable body-bound death clocks, sampled by the shared timeline.
         bool mGenericTargets = false; // V76: collision selects Target recipients.
+        bool mAuthoredAi = false; // Explicit fresh-campaign policy, included in content identity.
         bool mCellActors = false; // V77: all supported bound placements, with per-cell activity/collision.
         std::map<CellId, ESM::RefId> mEngineCells;
         bool mPassiveSelf = false; // V75: complete passive Self lifecycle.

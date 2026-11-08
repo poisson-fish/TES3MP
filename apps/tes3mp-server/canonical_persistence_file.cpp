@@ -281,7 +281,12 @@ namespace TES3MP::ServerApp
         // images must compact before the file limit, not fail permanently while
         // waiting for the old transaction-count threshold.
         constexpr auto fileBound = MaximumPersistenceFileBytes / MaximumPersistenceRecordBytes - 1;
-        if (transactions.size() > (std::min)(MaximumPersistenceTransactions, fileBound))
+        // Native ticks contain complete engine snapshots. Keep the prior and
+        // newest images without rehashing and rewriting a growing image journal
+        // on every physics tick; atomic replacement still preserves either save.
+        const auto transactionLimit = nativeInventory.empty()
+            ? (std::min)(MaximumPersistenceTransactions, fileBound) : std::size_t{2};
+        if (transactions.size() > transactionLimit)
         {
             const auto& previous = transactions[transactions.size() - 2];
             auto checkpoint = CanonicalDurableTick::create(previous.stateVersion(), previous.canonicalRevision(),

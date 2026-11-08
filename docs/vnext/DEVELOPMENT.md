@@ -73,6 +73,17 @@ two fresh profiles (`chargen` retains V78; never upgrade saves). Safe-point choi
 optional `starting_items COUNT` quoted-record/quantity/slot triples (`-1` unequipped,
 ≤64) commit once at completion. Policy changes require fresh campaigns; scripted
 rewards await M5.
+`town` instead of `player-physics` adds content-bound `authored_ai 1`: stock wander/travel/pathfinding/evasion,
+32 packages/actor, durable origins/queues/clocks/RNG. Fresh campaigns only.
+`scripts/setup_fresh_seyda_playtest.py` defaults to connected town interiors (radius 0);
+`single` is explicit. Connected launchers allow 60s for cold loading.
+Fresh `town` now uses V97: stock actor-filtered greetings/topics and selected scoped results;
+NPC scripts and unsupported services retain their admission rules. `--starting-clothes`
+grants/equips a basic shirt/pants once; otherwise stock nudity greetings may offer no topics.
+`--no-select` prepares without changing the current launcher. Filter: native dialogue `town`;
+capture: `scripts/capture_native_town_dialogue_desktop.py`.
+Unadmitted NPC/container interactions stay closed, without blocking physics. Filter: actor-region tests `routines`; capture:
+`scripts/capture_native_town_desktop.py` (instrumented client, product server).
 V80: append `shared_script RECORD globals COUNT GLOBAL...` (0–16 globals); validate
 winning content/ownership before publication.
 V81–83: `personal_scripts COUNT story ID scripts COUNT script "RECORD" running 0|1 ...
@@ -124,7 +135,11 @@ foreign-NPC ModDisposition and provenance GetItemCount/AddItem/RemoveItem
 steps private NPC banks against private pose/journal/activation/items and detached
 spawn stats after activity substeps, commits item receipts atomically,
 suspends terminal Disable banks until safe-return Enable, and enforces reservations.
-Filters: `npc-banks`, `story-npc-banks`, `script-banks`, `quest-audit`, `quest-content`, `tr-quest-content`.
+Scoped AiWander preserves range (0–32,767), hours (0–720), time (0–23), eight
+idle chances and repeat, using stock routines/private frame v7. Returned scopes freeze;
+V95/96 personal images change explicitly (fresh campaigns). Filters: `scripted-routines`
+(actor-region tests), `story-wander`, `npc-banks`, `story-npc-banks`, `script-banks`,
+`quest-audit`, `quest-content`, `tr-quest-content`.
 V95+ optional `acquisitions N story S container R item "ID" count C ...` (1-64 routes)
 binds authored container stacks to stories. Authenticated single-stack take copies source state;
 grant/receipt persist with the player tick. Source remains; surrender never renews rights.

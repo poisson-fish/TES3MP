@@ -2,57 +2,49 @@
 
 ## Product, authority and reuse
 
-**OpenMW gameplay is the foundation.** Reuse engine content, mechanics, world and
-scripting, including TR; no independent formulas, catalogs or quest language.
-Keep baseline 0.51.0; mod support requires evidence.
+**OpenMW gameplay:** reuse content/mechanics/scripts, including TR; no independent
+formulas/catalogs/quest language. Keep baseline 0.51.0; evidence gates compatibility.
 
-**Independent networking; native runtime.** Portable components/tes3mp;
-app-local OpenMW runtime. Preserve dependency checks.
+**Boundaries:** portable components/tes3mp; app-local OpenMW runtime and dependency checks.
+OpenMW resolves plugins/scripts/settings/resources bound to campaign identity.
+Python packages/hashes, never interprets ESM. Unsupported behavior rejects.
 
-**One gameplay loadout.** OpenMW resolves content. Bind plugins/scripts/settings/
-resources to campaign identity. Python packages/hashes, never reinterprets ESM.
-Unsupported behavior rejects.
+**Authority:** server owns actors/objects/resources/time/outcomes. Clients submit
+authenticated intent and present commits. Menus never pause scheduling; no NPC leases.
 
-**One server authority.** Own actors/objects/resources/time/outcomes. Clients submit
-authenticated intent and present commits. Schedule independently of menus; no NPC leases.
-
-**M3 doors:** stock activation/reversal; authenticated placement contact expires
-after ten ticks or reconnect/reversal, pending physics cutover.
+**M3 doors:** stock activation/reversal; contact expires after ten ticks or reconnect/reversal.
 
 **Presentation is separate.** Clients own UI/visuals/audio. Bind gameplay identity
 and bounded script contexts; never persist pointers, rendering or sessions.
 
 ## M4 actor simulation
 
-**Runtime/ticks.** App-local OpenMW owns AI/physics/combat/loot; preserve stock
-callers/boundaries. Stage intents/resources/effects/wear/deaths/loot/RNG/receipts;
-persist before publication. WhenUsed pays at launch; source identity survives
-movement. Door contact precedes physics; avoidance persists. Simulate the
-player/traveler area union once per actor; persist destinations/guards.
-Saturation pauses substeps; offline players freeze.
+**Runtime/ticks.** App-local OpenMW owns AI/physics/combat/loot. Stage intents,
+resources, effects, wear, deaths, loot, RNG and receipts; persist before publication.
+WhenUsed pays at launch; source identity survives movement. Door contact precedes
+physics; avoidance persists. Simulate player/traveler area unions once, retaining
+destinations/guards. Saturation pauses substeps; offline players freeze.
 
 **Gameplay animation.** CPU movement/hit/release/collision survives null presentation.
-V22 persists wind-up selection and rechecks hit-key reach.
+V22 persists windup selection and rechecks hit-key reach.
 
-**Ground collision.** Durable inventory membership/transforms drive physics,
-projectile/visibility/navigation before simulation. Durability swaps scenes without
-allocation. Recovery preserves actor frames; world changes replan travel. Animated
-ground hulls reject.
+**Ground collision.** Durable membership/transforms drive physics, projectile,
+visibility and navigation before simulation. Durability swaps scenes without allocation;
+recovery preserves frames, changes replan travel. Animated ground hulls reject.
 
-**Casting.** Retain caster kind/ID/life through flight/effects/death; respawn clears
-body effects, not attribution. Death cancels flights; NPC commands never enter
-client input. Selection orders distance then ID; stock ratings gate plans.
-Sources/lives/targets/payment/RNG/KF/effects persist together; inactive areas pause,
-launch revalidates.
+**Casting.** Retain caster kind/ID/life through flight/effects/death; respawn preserves
+attribution. Death cancels flights; clients cannot command NPCs. Select by distance/ID
+using stock ratings. Sources/lives/targets/payment/RNG/KF/effects persist together;
+inactive areas pause, launch revalidates.
 
 **Passives.** Select constants by item/effect ordinal before combat; retain equipped
 rolls, replace sources on replacement/respawn. Recovery never rerolls. Modifiers
 overlay detached stats.
 
 **Consumers.** Stock awareness uses canonical sneak/facing. Movement image 3 retains
-life-bound jump/inertia/falling and grounded landing-damage frames; fresh campaigns
-bind resources. Abilities/constants share ordered preparation/rolls; suppressing
-Invisibility preserves other ordinals.
+life-bound jump/inertia/falling and landing damage. Fresh campaigns bind resources.
+Abilities/constants share ordered rolls; suppressing Invisibility preserves other
+ordinals.
 
 **Presentation.** Predict visuals; server-time contacts, reliable action/life events
 and latest-wins motion govern outcomes. Persist stock damage/knockout/recovery,
@@ -69,9 +61,9 @@ Actions suppress Invisibility without deleting sources/rerolling. V56/T3D0/capab
 feeds eight inherited movement magnitudes with server-owned source/caster/deadline.
 WaterBreathing index zero differs from legacy ResistMagicka by source identity.
 
-**AI source navigation.** Stock target rules gate disposition per record. Command
-pursues its living, life-matched caster. Expiry restores authored travel atomically;
-rejection preserves path/position. Dialogue retains its owning context.
+**AI source navigation.** Stock target rules gate disposition. Command pursues its
+living, life-matched caster; expiry restores authored travel atomically. Rejection
+preserves paths/positions; dialogue retains context.
 
 **V79 player physics.** Capability 38 admits independently sequenced latest-wins
 controls/acknowledgements; inventory/combat remain reliable. Two stock 60 Hz steps
@@ -98,9 +90,8 @@ owns sequencing; parties are a later addition.
 | Character/story | Journals/topics/choices, relationships/factions, script globals/locals/instances/cursors, acquisition rights and rewards. |
 | Story encounter | Incompatible physical outcomes; actors/inventories/AI, doors/geometry, collision/navigation, projectiles/summons and scripts. |
 
-World globals/scripts need explicit ownership. Every physical instance has one
-server writer. Characters inhabit one physical scope at a time; clients present
-commits and never simulate canonical scripts.
+World scripts/globals require explicit ownership; each physical instance has one server
+writer. Characters occupy one physical scope; clients present committed state.
 
 Before a story's removal, relocation, spawn, inventory/AI edit or access change
 would deny others an opportunity, allocate a coherent scope. Discovering this
@@ -109,13 +100,11 @@ committed state and proven source reconstruction; never rewind live public comba
 Persist A's escorted NPC at its destination while B retains B's starting opportunity.
 Never teleport A's outcome home or merge scoped mutations into public state.
 
-Scope includes every interacting dependency across affected cells, including
-exterior escorts. Lookups, enumeration, dialogue, collision and combat resolve
-the same scope; no cross-scope hits, transfers or invisible blockers. Expand before
-crossing; saturation suspends safely. Scope creation/unload/rejoin never renews
-loot. Return players to shared exploration at a safe boundary; retain consequences.
-Show encounter ownership, separation and helper status.
-Player-supplied inventory retains original identities; forks never copy it.
+Scopes include interacting dependencies across cells/exterior escorts. Lookup,
+enumeration/dialogue/collision/combat share scope; forbid cross-scope hits/transfers/blockers.
+Expand before crossing; saturation suspends. Creation/unload/rejoin never renew loot.
+Safe return retains consequences. Show ownership/separation/helpers.
+Preserve player inventory identities; never copy into forks.
 
 ### Scripted quest execution contract
 
@@ -210,8 +199,7 @@ Persist scopes/source origins, lives, acquisition/depletion, invocations/waits,
 reservations, clocks/RNG, script state, party/enrollment/controller revisions and
 reward receipts coherently with gameplay. Bind content/policy/runtime versions;
 exclude pointers/sessions. Recovery stages and validates before installation;
-explicit migration or fresh campaigns, never silent reset. M6 generalizes this;
-M5 requires recovery from its first slice. Preserve engine serialization/v8 until
+explicit migration or fresh campaigns, never silent reset. Recovery starts in M5; M6 generalizes it. Preserve engine serialization/v8 until
 explicit migration.
 
 Prove arbitrary-name escort/departure/divergence, foreign-held versus voluntarily
@@ -219,9 +207,7 @@ spent items, indirect/polling dependencies, pre-quest/helper/stale-life credit,
 repeated foreign deaths, clock waits, contention, exterior scope isolation and
 failed writes after local/item mutations. Party checks cover separate rewards,
 personal costs, incompatible choices, late join, offline recipients, leader loss,
-leave/kick/rejoin and retry/restart without extra rewards or public loot. Then
-prove unchanged Seyda Neen branches and a TR quest: A finishes, B completes
-without A/items; compatible party members share events and each receive rewards.
+leave/kick/rejoin and retry/restart without extra rewards or public loot. Content acceptance follows [PLAN](PLAN.md#m5---complete-scripted-quests-independently-and-together).
 
 Refactor owning [context](../../apps/openmw/mwscript/interpretercontext.cpp),
 [dialogue](../../apps/openmw/mwscript/dialogueextensions.cpp),
@@ -235,10 +221,6 @@ native authority and engine-independent networking; retire replaced writers only
 after focused evidence.
 
 ## Integrity and migration
-
-**Scoped dialogue (V84).** Explicit content and staged stock filters/results commit
-Quest/Topic, banks and contextual receipts with gameplay. Bind bounded winning
-DIAL/INFO; revalidate speaker scope/life/script. Unstaged services and Lua/UI callbacks reject.
 
 **Authenticated dialogue (V85).** Banks/revisions/choices bind living unscripted
 source/life; two intents within sixteen invocations. Detached stock stats/resources
@@ -271,19 +253,19 @@ rejection installs nothing, uncertainty closes authority. Fresh images/capabilit
 silent recovery. V94 adds bounded stock escort/travel policy and durable private physics frames;
 arrival retains the destination without quest credit. Broader mutable AI remains later.
 
-**Persistence.** Validate before allocation/mutation. Stage gameplay/scripts/presentation;
-preserve miss/failure costs. Persist before publication; restore content/version-bound
-state atomically. No checkpoint-only acknowledgments or parallel files.
+**Borrowed lifetime:** retain destruction witnesses; validate lifetime and ownership before installation.
 
-**Borrowed lifetime.** Ptr copies retain destruction witnesses; assignment preserves
-destinations. Validate lifetime then ownership; addresses cannot authorize installation.
-
-**Inventory.** Commit session state, one intent and actor tick/wear together;
-reject later intents in ingress order. Recover bound identities and item state
-without rerolls/auto-equip.
+**Inventory:** commit session/one intent/actor tick/wear together; reject later intents in ingress order.
+Recover identities/item state without rerolls/reequipping.
 
 **Versioned domains.** Retain prior [layouts](../../apps/tes3mp-server/native/inventory_host.hpp);
 changed descriptors require fresh campaigns or explicit migration.
+
+**Town dialogue (V97).** Filter the bounded catalogue with stock actor rules; compile
+selected unchanged results against scoped services. Stage clothing, factions and speaker
+stats explicitly. Persist personal dialogue directly around player physics; no dummy shared
+script or implicit save upgrade.
+Script globals retain winning defaults; calendar aliases remain canonical. Quest writes reject.
 
 **Time/weather (v12+).** Stock calendar/REGN/fallbacks advance ≤4,096 regions at
 30 Hz independently of menus/occupancy. Bind content/RNG/clocks; no downtime catch-up.
@@ -327,54 +309,40 @@ trusted updates write them. Share stock aggression with server authority.
 ≤128 unscripted/unleveled witnesses retain placement-bound simulation/lives.
 Command requires an available living matching caster life; older caps persist.
 
-**Player travel (V67/V68).** Each player owns a durable Mark. Recall commits
-payment/destination/epoch; rejection retries, storage failure closes until coherent
-restart. V68 persists bounded Enable/DisableTeleporting. Disabled/unmarked casts
-pay without teleporting.
+**Player travel (V67/V68).** Persist per-player Mark and teleporting rules.
+Recall payment/destination/epoch commit together; disabled/unmarked casts still pay.
 
-**Object/travel (V69).** Explicit-player stock intervention caps interiors at 256;
-unbound destinations reject. Reach/Lock/Open, collision and effects commit together.
-Stock gem selection captures once per matching caster/creature life; gem/death/payment
-persist together. Capability 30 carries authoritative Telekinesis reach.
+**Object/travel (V69).** Stock intervention binds ≤256 interiors. Reach/Lock/Open,
+collision/effects and life-matched soul capture share durability; unbound destinations reject.
 
-**Equipment ownership (V70).** Stock bound/ExtraSpell handlers own temporary identities/
-acyclic restoration links; ordinary items stay independent. Forbid temporary stacking/
-transfers; splice expired links; manual changes win. Effects/constants/wear/draw/counters
-commit together. Rejections install nothing; failed permanent attempts wait for source
-changes. Recovery validates ownership.
+**Equipment ownership (V70).** Stock bound/ExtraSpell owns temporary identities and
+acyclic restoration links. Temporary stacking/transfers reject; manual changes win.
+Effects/gear commit together; recovery validates ownership.
 
-**Dynamic actors (V71).** Namespace 3 shares the inventory counter. Collision/inventory
-membership commits together; owner/source/life forms an acyclic forest. Remove descendants
-without respawn; recovery validates content/identity/life/animations. Stock writers own
-active-area collision. Wait/rest preserves action/respawn ticks while advancing game time.
+**Dynamic actors (V71).** Namespace 3 shares inventory identity allocation. Commit
+collision/inventory membership and acyclic owner/source/life links; descendants never
+respawn. Wait/rest preserves action/respawn ticks.
 
-**Player lives (V72).** Persist identity/generation/spawn/attributed deaths; zero killer
-is environmental. Death clears body/actions/sources while retaining attribution.
-Stock online respawn preserves inventory/social/Mark and increments generation.
-Cleanup/RNG/membership/epoch commit together; stale lives reject. Capabilities 32/37
-gate lives/early revival; UI waits for durability.
+**Player lives (V72).** Persist identity/generation/spawn/attributed deaths. Stock online
+respawn preserves inventory/social/Mark, increments generation and commits cleanup/RNG/epoch;
+stale lives reject. UI waits for durability.
 
-**Committed bodies (V73).** Persist stock death action/group/frame/RNG; sample active
-clocks without client cleanup. Capability 33 gates recipes; publish capability-30 aliases
-once. Projectile WhenStrikes application/consumption shares the inventory transaction.
+**Committed bodies (V73):** persist death actions/clocks/RNG; projectile WhenStrikes
+consumption shares inventory durability.
 
 **Spell sources (V74).** Persist stock power deadlines and source/launch/Dispel rules.
-Travel commits recipient/ordinal relocations; ignored entries preserve other ordinals.
-Scripts/spellbooks remain M5.
+Travel commits recipient/ordinal relocations, preserving ignored ordinals.
 
-**Passive Self (V75).** Bound witnesses/Corprus clocks; retain stock resistance,
-base-stat rules/no-ops. Cures quench ordinals; removal undoes harmful worsening,
-preserving benefits. Dormant actions wait; recovery never replays. Commit metadata/mutations together.
+**Passive Self (V75).** Stock resistance/base-stat rules, witnesses and Corprus clocks
+transact together. Cures quench ordinals; removal undoes harmful worsening while retaining
+benefits. Recovery never replays.
 
-**Target recipients (V76).** Zero-recipient Self launches by release facing;
-persist direction/caster life/time. Reuse stock effect transactions; reject recipients
-born after release, retain named lives/object revisions. Discover intervention cells
-before manifest binding; budget exhaustion rejects. Capability 35 admits ordinals
-beyond seven; older peers omit those transient applications.
+**Target recipients (V76).** Zero-recipient Self launches by release facing. Persist
+direction/caster life/time; reject recipients born after release. Bind intervention
+cells before authentication. Capability 35 extends transient ordinals beyond seven.
 
-**Spell presentation (capability 34).** Stock helpers publish committed life-bound
-windup/failed-school/ordinal cues. Atomic snapshots restore loops without transient
-replay. Capability 33 retains legacy cues; presentation never persists.
+**Spell presentation (capability 34).** Life-bound cues commit; recovery restores loops
+without replay. Presentation never persists.
 
 **Shared cells (V77).** Connected exteriors share physics/navigation; other regions
 isolate. Caps: 256 cells, 37 actors/summons, 8,192 references/region, 256 navigation
@@ -388,10 +356,9 @@ measure consumption across platforms. Preserve session authentication,
 identities, stale/retry rejection, bounded traffic and secret-free evidence.
 Direct-IP encryption lacks server identity authentication.
 
-**Native chargen (V78).** Persist two profiles/winning bodies/custom classes/resource
-signatures with stock inventory/stats/spells. Fresh profiles cannot simulate; bounded
-starters grant once. Omission stays empty; one safe point. Recovery validates resources.
-Gear/cell rebuilds preserve bodies/profiles; capabilities 6/36 gate creation and public gear.
+**Native chargen (V78):** persist two stock profiles/bodies/classes/resources. Unfinished
+profiles cannot simulate; starters grant once. Recovery and gear/cell rebuilds preserve
+bodies/resources. Capabilities 6/36 gate creation/public gear.
 
 **Character installation:** Profile revisions bind coherent installation; motion cannot
 raise inventory floors. Delayed lanes resync; gear presents independently.
@@ -400,4 +367,8 @@ raise inventory floors. Delayed lanes resync; gear presents independently.
 validated snapshots renew client deadlines. Disconnect stops renewal. Expired tokens
 and old generations reject; rotation/replay rules remain unchanged.
 
-**Modded chargen:** allow 8,192 pairs/race and 65,536 total; validate sizes before allocation.
+**Authored AI:** fresh opt-in policy uses shared stock wander/travel/pathfinding and
+existing physics, with durable per-package origins/queues/clocks/RNG/evasion. Combat/Command
+interrupt without resetting routines. Unavailable NPC/container/placement interactions stay closed without blocking actor authority.
+Scripted wander uses the same stock scheduler, private parameters/frames and atomic
+clocks/RNG; private frames cannot install publicly. NPC script admission remains separate.

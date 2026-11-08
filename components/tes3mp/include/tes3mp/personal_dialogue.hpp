@@ -7,10 +7,13 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace TES3MP
 {
+    inline constexpr uint64_t StockDialogueStory = UINT64_MAX;
+    inline constexpr std::string_view StockDialogueGreeting = "@greeting";
     struct DialogueIntent
     {
         uint64_t story = 0, speaker = 0, life = 0, revision = 0;

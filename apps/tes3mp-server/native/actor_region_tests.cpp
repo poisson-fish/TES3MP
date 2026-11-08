@@ -1,12 +1,15 @@
 #include "actor_scene.hpp"
 #include "actor_processing_regions.hpp"
 #include "loadout.hpp"
+#include <apps/openmw/mwmechanics/obstacle.hpp>
 #include <components/esm3/esmwriter.hpp>
 #include <components/esm3/loadcell.hpp>
 #include <components/esm3/loadland.hpp>
+#include <components/esm3/loadpgrd.hpp>
 #include <components/esm3/loadnpc.hpp>
 #include <components/esm3/loadregn.hpp>
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -27,7 +30,7 @@ namespace
     }
 
     void check(const std::filesystem::path& scratch, const std::filesystem::path& config,
-        const std::filesystem::path& settings, bool playersOnly = false)
+        const std::filesystem::path& settings, bool playersOnly = false, bool routines = false, bool scripted = false)
     {
         using namespace TES3MP::Native;
         const auto cell = [](int x) { return ESM::RefId::esm3ExteriorCell(x, 100); };
@@ -53,6 +56,7 @@ namespace
         std::filesystem::copy_file(config / "openmw.cfg", scratch / "openmw/openmw.cfg");
         constexpr float y = 100 * 8192.f + 1000, boundary = 3 * 8192.f;
         const auto record = ESM::RefId::stringRefId("region_actor");
+        const auto travelRecord = ESM::RefId::stringRefId("region_traveler");
         {
             const auto directory = config.string();
             const char* args[]{"actor-regions", "--config", directory.c_str()};
@@ -62,12 +66,28 @@ namespace
             npc.mNpdtType = ESM::NPC::NPC_DEFAULT;
             npc.mNpdt.mHealth = npc.mNpdt.mMana = npc.mNpdt.mFatigue = 1000;
             npc.mNpdt.mAttributes.fill(100); npc.mNpdt.mSkills.fill(100);
+            if (routines)
+            {
+                npc.mAiPackage.mList.clear();
+                ESM::AIPackage package{}; package.mType = ESM::AI_Wander;
+                package.mWander.mDistance = 1200; package.mWander.mDuration = 1;
+                package.mWander.mShouldRepeat = 1;
+                npc.mAiPackage.mList.push_back(package);
+            }
             npc.mAiData.mFight = 0; npc.mSpells.mList.clear();
             npc.mInventory.mList = {{1, ESM::RefId::stringRefId("iron shortsword")}};
             std::ofstream stream(scratch / "Regions.esp", std::ios::binary);
             ESM::ESMWriter out; out.setVersion(); out.setFormatVersion(ESM::DefaultFormatVersion); out.setType(0);
             out.addMaster("Morrowind.esm", 0); out.save(stream);
             out.startRecord(ESM::NPC::sRecordId, 0); npc.save(out); out.endRecord(ESM::NPC::sRecordId);
+            if (routines)
+            {
+                npc.mId = travelRecord;
+                ESM::AIPackage travel{}; travel.mType = ESM::AI_Travel;
+                travel.mTravel.mX = boundary + 700; travel.mTravel.mY = y + 500; travel.mTravel.mZ = 257;
+                npc.mAiPackage.mList.insert(npc.mAiPackage.mList.begin(), travel);
+                out.startRecord(ESM::NPC::sRecordId, 0); npc.save(out); out.endRecord(ESM::NPC::sRecordId);
+            }
             for (auto id : cells)
             {
                 ESM::Cell value; value.blank();
@@ -80,12 +100,22 @@ namespace
                 const int x = exterior ? exterior->getX() : -999;
                 if (x == 2 || x == 3 || x == 20)
                 {
-                    ESM::CellRef ref; ref.blank(); ref.mRefNum = {unsigned(x), 0}; ref.mRefID = record;
+                    ESM::CellRef ref; ref.blank(); ref.mRefNum = {unsigned(x), 0}; ref.mRefID = routines && x == 3 ? travelRecord : record;
                     ref.mPos = {{x == 2 ? boundary - 100 : x == 3 ? boundary + 100 : 20 * 8192.f + 100,
                         y, 257}, {0, 0, 0}};
                     ref.save(out);
                 }
                 out.endRecord(ESM::Cell::sRecordId);
+                if (routines && (x == 2 || x == 3 || x == 20))
+                {
+                    ESM::Pathgrid grid; grid.blank(); grid.mData.mX = x; grid.mData.mY = 100;
+                    const int start = x == 2 ? 8092 : 100;
+                    const int end = x == 2 ? 7492 : 700;
+                    grid.mPoints = {{start, 1000, 322}, {end, 1500, 322}, {end, 500, 322}};
+                    grid.mEdges = {{0, 1}, {1, 0}, {1, 2}, {2, 1}, {2, 0}, {0, 2}};
+                    grid.mData.mPoints = 3;
+                    out.startRecord(ESM::Pathgrid::sRecordId, 0); grid.save(out); out.endRecord(ESM::Pathgrid::sRecordId);
+                }
                 if (!exterior) continue;
                 ESM::Land land; land.blank(); land.mX = x; land.mY = 100;
                 land.mFlags = ESM::Land::Flag_HeightsNormals; land.add(ESM::Land::DATA_VHGT);
@@ -108,6 +138,169 @@ namespace
         const auto create = [&] { return std::make_unique<InteriorActorScene>(loadout, domains,
             "meshes/base_anim.nif", "meshes/base_animkna.nif", std::span<const DynamicActorBody>{}, cells); };
         auto scene = create();
+        if (scripted)
+        {
+            scene->bindDoors({}, true); scene->enableMovementEffects(); scene->enableNavigation(settings.string());
+            const auto publicImage = scene->image();
+            auto privateImage = scene->selectedImage();
+            const auto origin = scene->snapshot().mPosition;
+            ActorMovement control{.enabled = true, .timeScale = 1000,
+                .wander = ESM::AIWander{600, 1, 0, {}, 1}, .resetRoutine = true, .walkSpeed = 120};
+            float excursion = 0;
+            for (int tick = 0; tick < 300; ++tick)
+            {
+                auto aStep = scene->prepareScopedNavigation(privateImage, control, origin);
+                auto retry = scene->prepareScopedNavigation(privateImage, control, origin);
+                require(std::ranges::equal(aStep->image(), retry->image()), "Private wander retry changed RNG/path");
+                require(!aStep->routineCompleted(), "Repeating private wander completed");
+                require(!scene->canInstall(*aStep) && scene->image() == publicImage, "Private wander entered shared authority");
+                const auto point = aStep->snapshot().mPosition;
+                excursion = std::max(excursion, std::hypot(point[0] - origin[0], point[1] - origin[1]));
+                privateImage.assign(aStep->image().begin(), aStep->image().end()); control.resetRoutine = false;
+            }
+            require(excursion > 64, "Scoped AiWander remained stationary");
+            rejects([&] { scene->prepareSelectedRestore(privateImage); });
+            auto fresh = create(); fresh->bindDoors({}, true); fresh->enableMovementEffects(); fresh->enableNavigation(settings.string());
+            for (int tick = 0; tick < 60; ++tick)
+            {
+                auto aStep = scene->prepareScopedNavigation(privateImage, control, origin);
+                auto restored = fresh->prepareScopedNavigation(privateImage, control, origin);
+                require(std::ranges::equal(aStep->image(), restored->image()), "Private wander restart lost exact RNG/path");
+                privateImage.assign(aStep->image().begin(), aStep->image().end());
+            }
+            control.wander->mShouldRepeat = 0; control.resetRoutine = true;
+            bool complete = false;
+            for (int tick = 0; tick < 120; ++tick)
+            {
+                auto step = scene->prepareScopedNavigation(privateImage, control, origin);
+                complete = step->routineCompleted();
+                privateImage.assign(step->image().begin(), step->image().end()); control.resetRoutine = false;
+                if (complete) break;
+            }
+            require(complete, "Finite scripted wander ignored its game-time duration");
+            control.wander = ESM::AIWander{0, 0, 0, {255}, 0}; control.resetRoutine = true;
+            for (int tick = 0; tick < 30; ++tick)
+            {
+                auto step = scene->prepareScopedNavigation(privateImage, control, origin);
+                require(!step->routineCompleted(), "Zero-duration idle wander completed after one step");
+                privateImage.assign(step->image().begin(), step->image().end()); control.resetRoutine = false;
+            }
+            control.wander.reset(); control.resetRoutine = true;
+            auto travel = scene->prepareScopedNavigation(privateImage, control, {origin[0] - 200, origin[1], origin[2]});
+            require(!travel->scriptedWander() && scene->image() == publicImage, "Package replacement retained private wander or changed public state");
+            auto bad = control; bad.wander = ESM::AIWander{-1, 0, 0, {}, 0};
+            rejects([&] { scene->prepareScopedNavigation(privateImage, bad, origin); });
+            std::cout << "scripted AiWander excursion=" << excursion << " repeat/finite/zero-duration, private RNG/path restart, atomic retry, package replacement\n";
+            return;
+        }
+        if (routines)
+        {
+            MWMechanics::ObstacleCheck obstacle;
+            bool evaded = false;
+            for (int tick = 0; tick < 60; ++tick)
+            {
+                obstacle.update({0, 0, 0}, {1000, 0, 0}, 120, 1.f / 30, MWWorld::MovementDirectionFlag_Right);
+                if (obstacle.isEvading())
+                {
+                    MWMechanics::Movement move; obstacle.takeEvasiveAction(move);
+                    require(move.mPosition[0] == 1 && move.mPosition[1] == 0,
+                        "Stock obstacle evasion ignored supported movement directions");
+                    MWMechanics::ObstacleCheck recovered; recovered.restore(obstacle.state());
+                    MWMechanics::Movement again; recovered.takeEvasiveAction(again);
+                    require(again.mPosition[0] == move.mPosition[0] && again.mPosition[1] == move.mPosition[1],
+                        "Recovered stock obstacle state changed evasion");
+                    evaded = true; break;
+                }
+            }
+            require(evaded, "Stock obstacle checker did not detect an actor blocked at contact");
+            const auto setup = [&](InteriorActorScene& owner) {
+                owner.bindDoors({}, true); owner.enableMovementEffects();
+                owner.enableNavigation(settings.string()); owner.enableAuthoredAi();
+            };
+            setup(*scene);
+            const auto initial = scene->image();
+            const auto remote = std::vector<char>(scene->forActor(c).selectedImage());
+            const ActorMovement moving{.enabled = true, .authoredAi = true, .timeScale = 1000,
+                .walkSpeed = 120, .swimSpeed = 120, .flySpeed = 120};
+            const std::array movements{moving, moving};
+            const std::array<std::optional<std::array<float, 3>>, 2> destinations{};
+            const std::array<uint8_t, 2> active{1, 0};
+            const auto advance = [&](InteriorActorScene& owner) {
+                auto next = owner.prepareNavigation(moving);
+                owner.prepareNeighborNavigation(*next, movements, {}, destinations, {}, active);
+                owner.prepareSceneryDoors(*next, {});
+                return next;
+            };
+            float excursionA = 0, excursionB = 0;
+            const auto originA = scene->snapshot().mPosition;
+            const auto originB = scene->forActor(b).snapshot().mPosition;
+            for (int tick = 0; tick < 600; ++tick)
+            {
+                const auto before = scene->image();
+                auto discarded = advance(*scene);
+                const auto proposed = std::vector<char>(discarded->image().begin(), discarded->image().end());
+                require(scene->image() == before, "Rejected actor routine leaked position/clock/RNG");
+                discarded.reset();
+                auto retry = advance(*scene);
+                require(std::ranges::equal(retry->image(), proposed), "Actor routine retry changed RNG/destination");
+                scene->install(*retry);
+                const auto pa = scene->snapshot().mPosition, pb = scene->forActor(b).snapshot().mPosition;
+                excursionA = std::max(excursionA, std::hypot(pa[0] - originA[0], pa[1] - originA[1]));
+                excursionB = std::max(excursionB, std::hypot(pb[0] - originB[0], pb[1] - originB[1]));
+            }
+            require(excursionA > 64 && excursionB > 64, "Authored AI left town NPCs stationary");
+            require(scene->forActor(c).selectedImage() == remote, "Inactive region advanced actor routine");
+            const auto travelImage = scene->forActor(b).selectedImage();
+            size_t travelOffset = travelImage.size() - (208 + 2 * 24);
+            require(getAreaWord(travelImage, travelOffset) == 1 && getAreaWord(travelImage, travelOffset) == 1,
+                "Authored travel did not complete once and advance to wandering");
+            const auto anchor = [](std::vector<char> image, size_t packages) {
+                size_t offset = image.size() - (208 + packages * 24) + 32;
+                std::array<float, 3> value;
+                for (auto& v : value) v = std::bit_cast<float>(uint32_t(getAreaWord(image, offset)));
+                return value;
+            };
+            require(anchor(scene->selectedImage(), 1) == originA, "Repeated wander reset its authored origin");
+            const auto travelAnchor = anchor(scene->forActor(b).selectedImage(), 2);
+            const auto beforeInterrupt = scene->selectedImage();
+            const std::vector<char> routineBefore(beforeInterrupt.end() - 232, beforeInterrupt.end());
+            auto commanded = moving; commanded.authoredAi = false;
+            const auto here = scene->snapshot().mPosition;
+            const std::array commandTarget{here[0] + 200, here[1] + 100, here[2]};
+            for (int tick = 0; tick < 30; ++tick)
+            {
+                auto step = scene->prepareNavigation(commanded, {}, commandTarget);
+                scene->prepareNeighborNavigation(*step, movements, {}, destinations, {}, active);
+                scene->prepareSceneryDoors(*step, {});
+                scene->install(*step);
+            }
+            const auto interrupted = scene->selectedImage();
+            require(std::equal(routineBefore.begin(), routineBefore.end(), interrupted.end() - 232),
+                "Higher-priority movement advanced/reset the interrupted routine");
+            const auto checkpoint = scene->image();
+            auto fresh = create(); setup(*fresh);
+            auto restore = fresh->prepareRestore(checkpoint); fresh->install(*restore);
+            for (int tick = 0; tick < 180; ++tick)
+            {
+                auto aStep = advance(*scene), bStep = advance(*fresh);
+                require(std::ranges::equal(aStep->image(), bStep->image()), "Restart changed actor routines/RNG");
+                scene->install(*aStep); fresh->install(*bStep);
+            }
+            require(anchor(scene->forActor(b).selectedImage(), 2) == travelAnchor, "Repeating queued wander drifted after restart");
+            auto bad = scene->selectedImage();
+            require(bad.size() >= 232, "Actor routine image missing");
+            std::fill_n(bad.end() - 232, 8, char(0xff));
+            rejects([&] { scene->prepareSelectedRestore(bad); });
+            const auto committed = scene->image();
+            scene->unload();
+            auto reentry = create(); setup(*reentry); scene->reload(*reentry);
+            require(scene->image() == committed, "Actor routine reentry lost clocks/path/RNG");
+            auto reset = scene->prepareRestore(initial); scene->install(*reset);
+            require(scene->image() == initial, "Actor routine rollback failed");
+            std::cout << "town AI actors=3 active=2 independent-wander=" << excursionA << ',' << excursionB
+                << " travel=completed-once interruption=frozen rejected=atomic retry=exact inactive=paused restart=180-identical-ticks reentry=exact\n";
+            return;
+        }
         require(scene->neighborSnapshots().size() == 2 && scene->forCell(cell(9)).actorId() == a
             && scene->forCell(cell(20)).actorId() == c && scene->forCell(interior).actorId() == 0,
             "Region ownership lost, duplicated or mixed actors/scenery");
@@ -275,10 +468,16 @@ int main(int argc, char** argv)
 {
     try
     {
-        if (argc != 4 && argc != 5) throw std::invalid_argument("Usage: actor_region_tests NEW_SCRATCH CONFIG SETTINGS [players]");
+        if ((argc != 4 && argc != 5) || (argc == 5 && std::string_view(argv[4]) != "players"
+                && std::string_view(argv[4]) != "routines" && std::string_view(argv[4]) != "scripted-routines"))
+            throw std::invalid_argument("Usage: actor_region_tests NEW_SCRATCH CONFIG SETTINGS [players|routines|scripted-routines]");
         check(std::filesystem::absolute(argv[1]), std::filesystem::absolute(argv[2]), std::filesystem::absolute(argv[3]),
-            argc == 5 && std::string_view(argv[4]) == "players");
-        std::cout << (argc == 5 ? "PASS player-physics-scene (shared stock hulls, crossing, jump, stop, rollback/restart)\n" : "PASS actor-regions (synthetic terrain, shared stock physics/navigation, crossing/rollback/restart/reentry)\n");
+            argc == 5 && std::string_view(argv[4]) == "players",
+            argc == 5 && (std::string_view(argv[4]) == "routines" || std::string_view(argv[4]) == "scripted-routines"),
+            argc == 5 && std::string_view(argv[4]) == "scripted-routines");
+        if (argc == 5 && std::string_view(argv[4]) == "scripted-routines") std::cout << "PASS scripted-routines\n";
+        else if (argc == 5 && std::string_view(argv[4]) == "routines") std::cout << "PASS authored-ai (wander/travel, queues, frozen origins, atomic retry/restart/reentry)\n";
+        else std::cout << (argc == 5 ? "PASS player-physics-scene (shared stock hulls, crossing, jump, stop, rollback/restart)\n" : "PASS actor-regions (synthetic terrain, shared stock physics/navigation, crossing/rollback/restart/reentry)\n");
         return 0;
     }
     catch (const std::exception& error) { std::cerr << "FAIL actor-regions: " << error.what() << '\n'; return 1; }

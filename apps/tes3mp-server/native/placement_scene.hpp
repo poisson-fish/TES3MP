@@ -7,10 +7,16 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <stdexcept>
 
 namespace TES3MP::Native
 {
     class Loadout;
+    class PlacementSceneUnavailable : public std::invalid_argument
+    {
+    public:
+        using std::invalid_argument::invalid_argument;
+    };
     // Read-only OpenMW model scene for the currently bound cell. This target
     // owns no gameplay state; dynamic membership is supplied from the committed image.
     class PlacementScene

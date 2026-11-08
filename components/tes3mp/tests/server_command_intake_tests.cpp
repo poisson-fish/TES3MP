@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 
@@ -183,6 +184,35 @@ namespace
             && second.batches()[0].commands()[0].stamp().ingressOrdinal().value() == 2;
     }
 
+    bool single_tick_pumps_preserve_backlog_and_fifo_after_a_stall()
+    {
+        IntakeFixture fixture;
+        if (!fill(fixture, MaximumServerCommandsPerTick + 1)) return false;
+        fixture.clock.advance(10'000'000'000ULL);
+        const auto first = fixture.intake.pump(TickPumpMode::SingleTick);
+        if (!first || first.dueTickLag() != 300 || first.batches().size() != 1
+            || first.batches()[0].scheduledTick().value().value() != 1
+            || first.batches()[0].commands().size() != MaximumServerCommandsPerTick
+            || fixture.intake.pendingCount() != 1 || fixture.intake.nextTick().value() != 2)
+            return false;
+        // Input arriving between pumps is admitted after the retained FIFO suffix.
+        const auto input = proposal(10, 1);
+        if (fixture.intake.submit(input) != CommandSubmissionResult::Accepted) return false;
+        const auto second = fixture.intake.pump(TickPumpMode::SingleTick);
+        if (!second || second.dueTickLag() != 299 || second.batches().size() != 1
+            || second.batches()[0].scheduledTick().value().value() != 2
+            || second.batches()[0].commands().size() != 2 || fixture.intake.pendingCount() != 0
+            || second.batches()[0].commands()[0].proposal() != proposal(9, 1)
+            || second.batches()[0].commands()[1].proposal() != input
+            || second.batches()[0].commands()[0].stamp().ingressOrdinal().value() != 1025
+            || second.batches()[0].commands()[1].stamp().ingressOrdinal().value() != 1026)
+            return false;
+        const auto third = fixture.intake.pump(TickPumpMode::SingleTick);
+        return third && third.dueTickLag() == 298 && third.batches().size() == 1
+            && third.batches()[0].scheduledTick().value().value() == 3 && third.batches()[0].commands().empty()
+            && fixture.intake.nextTick().value() == 4;
+    }
+
     bool scheduler_stall_emits_at_most_four_sequential_bounded_batches()
     {
         IntakeFixture fixture;
@@ -356,7 +386,7 @@ namespace
     }
 }
 
-int main()
+int main(int argc, char** argv)
 {
     const std::array tests{
         std::pair{ "same_clock_and_submission_stream_produces_identical_ordered_trace",
@@ -367,6 +397,8 @@ int main()
             "tick_cutoff_seals_prefix_and_late_submission_waits", &tick_cutoff_seals_prefix_and_late_submission_waits },
         std::pair{ "scheduler_stall_emits_at_most_four_sequential_bounded_batches",
             &scheduler_stall_emits_at_most_four_sequential_bounded_batches },
+        std::pair{ "single_tick_pumps_preserve_backlog_and_fifo_after_a_stall",
+            &single_tick_pumps_preserve_backlog_and_fifo_after_a_stall },
         std::pair{ "tick_budget_stamps_1024_and_defers_fifo_suffix_without_loss",
             &tick_budget_stamps_1024_and_defers_fifo_suffix_without_loss },
         std::pair{ "session_generation_pending_limit_rejects_129th_without_consuming_ordinal",
@@ -388,11 +420,13 @@ int main()
     };
     for (const auto& [name, test] : tests)
     {
+        if (argc > 1 && std::string_view(argv[1]) != name) continue;
         if (!test())
         {
             std::cerr << "failed: " << name << '\n';
             return 1;
         }
+        if (argc > 1) std::cout << "PASS " << name << '\n';
     }
     return 0;
 }

@@ -19,9 +19,8 @@ offline suspends, recovery is silent. V80/V85 desktop proof:
 `build/m5-dialogue-disposition-{desktop-03,restart-02}/result.json`. NPC relationships/atomic recovery:
 `build/logs/m5-npc-state{,-host}.log`; journal: `build/logs/m5-journal-host.log`.
 
-**V86–88:** capability 41; one dry interior/NPC. Disable discovers scope by rollback/retry;
-lookup/visibility/Bullet/combat agree. Safe return/Enable preserve original lives,
-frozen outcomes and loot; recovery is silent.
+**V86–88/capability 41:** one dry interior/NPC; rollback/retry Disable/return/Enable preserve
+original lives, frozen outcomes and loot across visibility/physics/combat and silent recovery.
 Native: `build/logs/m5-encounter-state-recheck-01.log`,
 `build/logs/m5-encounter-{host,wire,stock}.log`,
 `build/logs/m5-return-host-recheck-03.log`, `build/logs/m5-enable-{state,host-02,stock}.log`.
@@ -63,7 +62,20 @@ Native: `build/logs/m5-{activity-host,departure-host,activity-state}-final.log`,
 Rendered: `build/m5-quest-banks-{desktop,restart}-02/result.json`,
 `build/logs/m5-quest-banks-{fixture,desktop,restart}-02.log`.
 
-**Town gap:** NPCs render; authored AI unscheduled; scoped AiWander stops/completes (`build/npc-seyda-repro-03/result.json`).
+**Town/interiors:** fresh `town` (V97, AI policy 4) defaults to exterior plus connected interiors.
+Nine areas start (`build/logs/connected-town-startup-03.log`); unadmitted interactions stay closed. Routines:
+`build/logs/town-ai-state-11.log`, `build/town-ai-{desktop-08,restart-04}/result.json`.
+Scoped wander arguments/pathgrid/clocks/RNG/private frames, replacement, A/B rollback/recovery:
+`build/logs/m5-scripted-wander-{state-02,host-10}.log`; content: `build/logs/m5-wander-quest-content.log`.
+Rendered: `build/connected-interiors-{desktop-03,restart-05}/connected-interiors.json`
+(activation, split/regroup, baselines/reconnect/restart). Cold joins allow 60s.
+V95/96 personal images require fresh campaigns; old images reject.
+Movement now preserves 30 Hz control phase across render rounding and polls native intake every ≤5ms.
+Checks: `build/logs/town-player-cadence.log`, `build/town-player-after-01/movement.json`.
+Bulk checksums/two retained saves: `build/logs/town-jitter-{native-persistence,crc}.log`.
+V97 basic stock greetings/topics use scoped snapshots and frozen script globals; quest writes reject.
+A/B activation/replies/reconnect/restart: `build/town-dialogue-{desktop-11,restart-01}/town-dialogue.json`;
+native rollback/recovery: `build/logs/town-dialogue-state.log`. Starter clothes grant once.
 
 **Acquisition:** authenticated single-stack container take validates an explicit content-bound
 source/story and character right. Source-state copy, inventory grant and receipt commit
@@ -76,6 +88,6 @@ helmet-consumption shortcuts, arbitrary placement scripts and animated object co
 Checks: `build/logs/m5-acquisition-guards.log`,
 `build/logs/m5-review-{dialogue-fallback,dialogue-client,quest-rights,quest-transfer,scene-admission}.log`.
 
-**Next:** town bootstrap/authored scripts/AI and rendered stock acquisition before M5 sign-off/M6 ([PLAN.md](PLAN.md)).
+**Next:** remaining town script admission and rendered stock acquisition before M5 sign-off/M6 ([PLAN.md](PLAN.md)).
 Helper-first dialogue-bank routing and the broader host filter's beast-profile derivation check remain unresolved;
 the focused `quest-acquisition` filter passes.

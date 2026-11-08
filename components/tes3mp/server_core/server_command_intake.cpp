@@ -172,7 +172,7 @@ namespace TES3MP
         return result;
     }
 
-    ServerCommandPumpResult ServerCommandIntakeCoordinator::pump()
+    ServerCommandPumpResult ServerCommandIntakeCoordinator::pump(TickPumpMode mode)
     {
         if (mTerminalError != ServerCommandPumpError::None)
         {
@@ -181,7 +181,7 @@ namespace TES3MP
             return result;
         }
 
-        const auto scheduled = mScheduler.pump();
+        const auto scheduled = mScheduler.pump(mode);
         observeTickLag(scheduled.dueTickLag());
         if (!scheduled)
             return terminate(

@@ -89,8 +89,7 @@ namespace TES3MP::OpenMWAdapter
         if (!mDesired) return std::nullopt;
         if (mDesired->intent.controls())
         {
-            if (!mLastQueuedAt || (mDesired->sampledAt >= *mLastQueuedAt
-                && mDesired->sampledAt.nanoseconds() - mLastQueuedAt->nanoseconds() >= 33'333'334))
+            if (!mNextControlSampleAt || mDesired->sampledAt >= *mNextControlSampleAt)
             {
                 auto controls = *mDesired->intent.controls();
                 controls.jump |= mJumpPending;
@@ -129,7 +128,18 @@ namespace TES3MP::OpenMWAdapter
         if (!mPending || (stopObservedAt && !mPending->stopObservedAt))
             mPending.emplace(PendingIntent{ sequence, queuedAt, stopObservedAt });
         mLastQueued = intent;
-        mLastQueuedAt = queuedAt;
+        if (intent.controls())
+        {
+            // Preserve the 30 Hz phase across render-frame rounding. Starting
+            // each interval at the actual send turns a 60 Hz renderer into a
+            // 20 Hz sender whenever two frames take just under one interval.
+            constexpr uint64_t interval = 33'333'334;
+            const auto now = queuedAt.nanoseconds();
+            const auto phase = mNextControlSampleAt ? mNextControlSampleAt->nanoseconds() : now;
+            const auto remaining = now >= phase ? interval - (now - phase) % interval : interval;
+            mNextControlSampleAt = MonotonicInstant::fromNanoseconds(
+                now + std::min(remaining, std::numeric_limits<uint64_t>::max() - now));
+        }
         if (intent.controls() && intent.controls()->jump && !mJumpQueuedSequence) mJumpQueuedSequence = sequence;
         return true;
     }
@@ -139,7 +149,7 @@ namespace TES3MP::OpenMWAdapter
         mDesired.reset();
         mPending.reset();
         mLastQueued.reset();
-        mLastQueuedAt.reset();
+        mNextControlSampleAt.reset();
         mJumpQueuedSequence.reset();
         mJumpPending = mLastSampleJump = false;
     }

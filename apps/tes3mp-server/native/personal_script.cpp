@@ -1,6 +1,7 @@
 #include "personal_script.hpp"
 #include <algorithm>
 #include <apps/openmw/mwdialogue/filter.hpp>
+#include <apps/openmw/mwdialogue/keywordsearch.hpp>
 #include <apps/openmw/mwmechanics/npcstats.hpp>
 #include <apps/openmw/mwmechanics/disposition.hpp>
 #include <apps/openmw/mwscript/interpretercontext.hpp>
@@ -42,8 +43,8 @@ namespace TES3MP::Native
         constexpr uint64_t LifeEventMagic = 0x4554535054335354;
         constexpr uint64_t ActivityMagic = 0x4754535054335354;
         constexpr uint64_t OpportunityMagic = 0x4654535054335354;
-        constexpr uint64_t NpcBankMagic = 0x4854535054335354;
-        constexpr uint64_t PartyMagic = 0x5054535054335354;
+        constexpr uint64_t NpcBankMagic = 0x4954535054335354;
+        constexpr uint64_t PartyMagic = 0x5154535054335354;
         void require(bool value, std::source_location location = std::source_location::current())
         {
             if (!value)
@@ -249,6 +250,7 @@ namespace TES3MP::Native
             const std::string_view cellName;
             const std::optional<std::string_view> customClassName;
             const Interpreter::Context* journalGlobals = nullptr;
+            std::span<const ESM::Global> readOnlyGlobals;
             FilterContext(const MWScript::ExecutionContext& execution, const MWWorld::ESMStore& content,
                 const MWScript::ReferenceResolver& resolver, Bank& bank, MWScript::DialogueState& dialogue,
                 const std::vector<ESM::Global>& values, MWMechanics::NpcStats* playerStats, std::string_view cell,
@@ -267,19 +269,26 @@ namespace TES3MP::Native
                 if (journalGlobals) return journalGlobals->getGlobals();
                 std::vector<std::string> names;
                 for (const auto& value : globals) names.emplace_back(value.mId.getRefIdString());
+                for (const auto& value : readOnlyGlobals)
+                    if (std::ranges::find(globals, value.mId, &ESM::Global::mId) == globals.end())
+                        names.emplace_back(value.mId.getRefIdString());
                 return names;
             }
             const ESM::Variant& global(std::string_view id) const
             {
                 auto found = std::ranges::find(globals, ESM::RefId::stringRefId(id), &ESM::Global::mId);
-                require(found != globals.end()); return found->mValue;
+                if (found != globals.end()) return found->mValue;
+                const auto borrowed = std::ranges::find(readOnlyGlobals, ESM::RefId::stringRefId(id), &ESM::Global::mId);
+                require(borrowed != readOnlyGlobals.end()); return borrowed->mValue;
             }
             char getGlobalType(std::string_view id) const override
             {
                 if (journalGlobals) return journalGlobals->getGlobalType(id);
                 auto found = std::ranges::find(globals, ESM::RefId::stringRefId(id), &ESM::Global::mId);
-                if (found == globals.end()) return ' ';
-                return found->mValue.getType() == ESM::VT_Float ? 'f' : found->mValue.getType() == ESM::VT_Short ? 's' : 'l';
+                const auto borrowed = std::ranges::find(readOnlyGlobals, ESM::RefId::stringRefId(id), &ESM::Global::mId);
+                if (found == globals.end() && borrowed == readOnlyGlobals.end()) return ' ';
+                const auto& value = found != globals.end() ? found->mValue : borrowed->mValue;
+                return value.getType() == ESM::VT_Float ? 'f' : value.getType() == ESM::VT_Short ? 's' : 'l';
             }
             int getGlobalShort(std::string_view id) const override
             { return journalGlobals ? journalGlobals->getGlobalShort(id) : global(id).getInteger(); }
@@ -354,6 +363,13 @@ namespace TES3MP::Native
             {
                 word(bytes, std::bit_cast<uint32_t>(a.packageType));
                 ref(bytes, a.destinationCell);
+                word(bytes, bool(a.wander));
+                if (a.wander)
+                {
+                    word(bytes, a.wander->mDistance); word(bytes, a.wander->mDuration);
+                    word(bytes, a.wander->mTimeOfDay); word(bytes, a.wander->mShouldRepeat);
+                    for (auto idle : a.wander->mIdle) word(bytes, idle);
+                }
             }
         }
         void activity(Cursor& input, PersonalScripts::Instance* state, bool npcBanks = false)
@@ -373,6 +389,14 @@ namespace TES3MP::Native
                 const auto pkgBits = input.word(); require(pkgBits <= UINT32_MAX);
                 a.packageType = std::bit_cast<int32_t>(uint32_t(pkgBits));
                 a.destinationCell = ref(input);
+                const auto wander = input.word(); require(wander <= 1);
+                if (wander)
+                {
+                    const auto range = input.word(), duration = input.word(), time = input.word(), repeat = input.word();
+                    require(range <= INT16_MAX && duration <= 720 && time <= 23 && repeat <= 1);
+                    a.wander = ESM::AIWander{int16_t(range), int16_t(duration), uint8_t(time), {}, uint8_t(repeat)};
+                    for (auto& idle : a.wander->mIdle) { const auto v = input.word(); require(v <= 255); idle = uint8_t(v); }
+                }
                 require(a.packageType >= -1 && a.packageType <= 3
                     && (a.destinationCell.empty() || a.packageType == 2 || a.packageType == 3));
             }
@@ -710,9 +734,12 @@ namespace TES3MP::Native
         size_t scripts = 0;
         require(!mBanks || mScheduled);
         mDialogues = std::ranges::any_of(mDefinitions, [](const auto& entry) { return !entry.dialogues.empty(); });
+        mStockDialogue = mDefinitions.front().stockDialogue;
+        require(!mStockDialogue || (mIntents && !mEncounters));
         require(!mDialogues || mBanks);
         require(!mIntents || mDialogues);
         mEncounters = std::ranges::any_of(mDefinitions, [](const auto& entry) { return bool(entry.encounter); });
+        require(!mStockDialogue || !mEncounters);
         require(!mEncounters || mIntents);
         require(!mReturns || mEncounters);
         require(!mEnables || mReturns);
@@ -727,7 +754,10 @@ namespace TES3MP::Native
         for (size_t i = 0; i < mDefinitions.size(); ++i)
         {
             const auto& entry = mDefinitions[i];
+            require(entry.stockDialogue == mStockDialogue && (!mStockDialogue || entry.story == StockDialogueStory));
             require(entry.character && entry.story && entry.script);
+            require(!mStockDialogue || (!entry.running && entry.members.empty()
+                && entry.script->initial().runtime.globals.empty()));
             require(!mSourceWaits || entry.encounter);
             require(entry.script->sourceRecord() == (mSourceWaits ? entry.encounter->record : ESM::RefId{}));
             require(!mEncounters || (entry.encounter && entry.encounter->reference
@@ -755,20 +785,26 @@ namespace TES3MP::Native
                 require(entry.character != mDefinitions[j].character || entry.story != mDefinitions[j].story);
                 require(!mEncounters || entry.story != mDefinitions[j].story || entry.encounter == mDefinitions[j].encounter);
             }
-            require(!mDialogues || (!entry.dialogues.empty() && entry.dialogues.size() <= MWScript::DialogueState::MaximumRecords));
-            size_t infos = 0;
+            require(!mDialogues || (!entry.dialogues.empty() && entry.dialogues.size() <= (mStockDialogue
+                ? MWScript::DialogueState::MaximumCatalogueRecords : MWScript::DialogueState::MaximumRecords)));
+            size_t infos = 0, catalogueBytes = 0;
             for (size_t d = 0; d < entry.dialogues.size(); ++d)
             {
                 const auto& dialogue = entry.dialogues[d];
                 require(dialogue.mId.is<ESM::StringRefId>() && !dialogue.mId.empty()
                     && dialogue.mId.getRefIdString().size() <= MWScript::WorldScript::MaximumNameBytes
                     && dialogue.mId.getRefIdString().find('\0') == std::string_view::npos
-                    && (dialogue.mType == ESM::Dialogue::Topic || dialogue.mType == ESM::Dialogue::Journal));
+                    && (dialogue.mType == ESM::Dialogue::Topic || dialogue.mType == ESM::Dialogue::Journal
+                        || (mStockDialogue && dialogue.mType == ESM::Dialogue::Greeting)));
                 for (size_t j = 0; j < d; ++j) require(entry.dialogues[j].mId != dialogue.mId);
-                infos += dialogue.mInfo.size(); require(infos <= MWScript::DialogueState::MaximumInfos);
+                infos += dialogue.mInfo.size();
+                require(mStockDialogue ? (infos <= 65536 && dialogue.mInfo.size() <= MWScript::DialogueState::MaximumCatalogueInfos)
+                    : infos <= MWScript::DialogueState::MaximumInfos);
                 std::vector<ESM::RefId> identities;
                 for (const auto& info : dialogue.mInfo)
                 {
+                    catalogueBytes += info.mResponse.size() + info.mResultScript.size();
+                    require(!mStockDialogue || catalogueBytes <= 32 * 1024 * 1024);
                     require(!info.mId.empty() && info.mId.is<ESM::StringRefId>()
                         && info.mId.getRefIdString().size() <= MWScript::WorldScript::MaximumNameBytes
                         && info.mId.getRefIdString().find('\0') == std::string_view::npos
@@ -790,7 +826,7 @@ namespace TES3MP::Native
                         if (const auto* value = std::get_if<float>(&select.mValue)) require(std::isfinite(*value));
                     }
                     identities.push_back(info.mId);
-                    if (dialogue.mType == ESM::Dialogue::Topic)
+                    if (!mStockDialogue && dialogue.mType == ESM::Dialogue::Topic)
                         mResults[i].push_back({dialogue.mId, info.mId, entry.script->compileResult(info.mResultScript,
                             mEncounters && (!mLifeEvents || mNpcBanks),
                             mEncounters && (!mLifeEvents || mNpcBanks) ? entry.encounter->record : ESM::RefId{},
@@ -863,6 +899,11 @@ namespace TES3MP::Native
         }
         if (mDialogues)
         {
+            if (mStockDialogue)
+            {
+                constexpr std::string_view limits = "stock-town-dialogue-2;2048;65536;4096;33554432;selected-result;16-known-topics;stock-greetings;staged-player-stats;canonical-clothing;passive-scripts-only;frozen-globals-128;canonical-calendar;no-quest-writes";
+                binding.insert(binding.end(), limits.begin(), limits.end());
+            }
             constexpr std::string_view limits = "scoped-dialogue-results-1;16;64;16;8192;4096;64;128;1048576";
             binding.insert(binding.end(), limits.begin(), limits.end());
             if (mIntents)
@@ -894,7 +935,7 @@ namespace TES3MP::Native
             state.push_back({{MWScript::ExecutionContext::Ownership::Character, mCampaign, entry.story, 1,
                 entry.character, 0, 0, 0, 0}, 0, entry.script->initial()});
             auto& instance = state.back(); instance.runtime.runtime.script.mRunning = entry.running;
-            if (mIntents)
+            if (mIntents && !mStockDialogue)
                 for (const auto& dialogue : entry.dialogues)
                     if (dialogue.mType == ESM::Dialogue::Topic)
                     {
@@ -1024,8 +1065,9 @@ namespace TES3MP::Native
                 if (!execution.invocation)
                     execution.invocation = 1;
                 auto copy = state.dialogue;
-                MWScript::DialogueState dialogue(execution, copy, expected.dialogues, mIntents);
-                (void)dialogue.record(ESM::RefId::stringRefId(request.topic), ESM::Dialogue::Topic);
+                MWScript::DialogueState dialogue(execution, copy, expected.dialogues, mIntents, mStockDialogue);
+                if (!mStockDialogue || request.topic != StockDialogueGreeting)
+                    (void)dialogue.record(ESM::RefId::stringRefId(request.topic), ESM::Dialogue::Topic);
                 require(std::ranges::find(state.talkedSpeakers, request.speaker) != state.talkedSpeakers.end());
             }
             else
@@ -1070,12 +1112,15 @@ namespace TES3MP::Native
         {
             auto execution = last; if (!execution.invocation) execution.invocation = 1;
             auto progress = state.dialogue;
-            MWScript::DialogueState dialogue(execution, progress, expected.dialogues, mIntents);
+            MWScript::DialogueState dialogue(execution, progress, expected.dialogues, mIntents, mStockDialogue);
             require((mSourceWaits || state.lastTopic.empty() == !last.sourceReference)
                 && state.lastTopic.empty() == state.lastInfo.empty());
             if (!state.lastTopic.empty())
             {
-                const auto& topic = dialogue.record(state.lastTopic, ESM::Dialogue::Topic);
+                const auto found = std::ranges::find(expected.dialogues, state.lastTopic, &ESM::Dialogue::mId);
+                require(found != expected.dialogues.end());
+                const auto& topic = dialogue.record(state.lastTopic,
+                    mStockDialogue && found->mType == ESM::Dialogue::Greeting ? ESM::Dialogue::Greeting : ESM::Dialogue::Topic);
                 require(last.causalEvent && state.lastChoice >= -1
                     && std::ranges::any_of(topic.mInfo, [&](const auto& info) { return info.mId == state.lastInfo; }));
             }
@@ -1206,6 +1251,9 @@ namespace TES3MP::Native
             && std::isfinite(followDistance) && followDistance >= 250 && followDistance <= 4096
             && std::isfinite(walkSpeed) && walkSpeed >= 0 && walkSpeed <= 4096
             && packageType >= -1 && packageType <= 3
+            && (bool(wander) == (packageType == 0))
+            && (!wander || (wander->mDistance >= 0 && wander->mDuration >= 0 && wander->mDuration <= 720
+                && wander->mTimeOfDay <= 23 && wander->mShouldRepeat <= 1))
             && (destinationCell.empty()
                 || (destinationCell.is<ESM::StringRefId>()
                     && destinationCell.getRefIdString().size() <= MWScript::WorldScript::MaximumNameBytes
@@ -1469,7 +1517,7 @@ namespace TES3MP::Native
             auto& state = prepared.state[index];
             const auto& definition = mDefinitions[index];
             std::optional<MWScript::DialogueState> dialogue;
-            if (mDialogues) dialogue.emplace(execution, state.dialogue, definition.dialogues, mIntents);
+            if (mDialogues) dialogue.emplace(execution, state.dialogue, definition.dialogues, mIntents, mStockDialogue);
             Bank bank(execution, definition, state);
             std::optional<FilterContext> filterContext;
             std::optional<JournalText> journalText;
@@ -1579,6 +1627,7 @@ namespace TES3MP::Native
                     || a.activity->completed != b.activity->completed
                     || a.activity->effectivePackageType() != b.activity->effectivePackageType()
                     || a.activity->destinationCell != b.activity->destinationCell
+                    || a.activity->wander != b.activity->wander
                     || a.activity->destination != b.activity->destination))
                 return false;
             if (!a.choices.empty() && (a.dialogueRequest.speaker != b.dialogueRequest.speaker
@@ -2086,7 +2135,8 @@ namespace TES3MP::Native
         const MWScript::ReferenceResolver& resolver, size_t budget, const MWMechanics::NpcStats* playerStats,
         std::optional<std::string_view> customClassName, const MWMechanics::NpcStats* speakerStats,
         std::optional<MWScript::DialogueState::Stamp> journalStamp, bool encounterPrepared,
-        std::optional<std::span<const ItemBalance>> playerInventory) const
+        std::optional<std::span<const ItemBalance>> playerInventory, std::optional<int> clothingModifier,
+        std::span<const ESM::Global> readOnlyGlobals) const
     {
         Prepared prepared; auto& result = prepared.result; result.invocationTick = execution.invocation;
         try
@@ -2183,7 +2233,7 @@ namespace TES3MP::Native
                 }
                 void aiPackage(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr, int packageType,
                     const std::array<float, 3>& destination, bool repeat, const ESM::RefId& follower, float duration,
-                    std::string_view cellName) override
+                    std::string_view cellName, std::span<const unsigned char> idle = {}) override
                 {
                     validate(execution, ptr);
                     require(activities && !removed && !relocated && !reservedByOther);
@@ -2210,7 +2260,10 @@ namespace TES3MP::Native
                         destCell = ESM::RefId::stringRefId(cellName);
                     }
                     if (packageType == 0)
-                        require(follower.empty());
+                        require(follower.empty() && idle.size() <= 8
+                            && std::ranges::all_of(destination, [](float v) { return std::isfinite(v) && v == std::trunc(v) && v >= 0; })
+                            && destination[0] <= INT16_MAX && destination[1] <= 720 && destination[2] <= 23);
+                    else if (!idle.empty()) require(false);
                     else if (packageType == 1)
                         require(duration == 0 && follower.empty());
                     else
@@ -2233,6 +2286,12 @@ namespace TES3MP::Native
                     next.steps = 0;
                     next.packageType = (packageType == 0 || packageType == 3 || !destCell.empty()) ? packageType : -1;
                     next.destinationCell = std::move(destCell);
+                    if (packageType == 0)
+                    {
+                        next.wander = ESM::AIWander{int16_t(destination[0]), int16_t(destination[1]),
+                            uint8_t(destination[2]), {}, uint8_t(repeat)};
+                        std::copy(idle.begin(), idle.end(), next.wander->mIdle);
+                    }
                     activity = std::move(next);
                     if (!relocation)
                         relocation = Instance::Relocation{origin, curPos, p.rot[2]};
@@ -2359,8 +2418,9 @@ namespace TES3MP::Native
             }
 
             const MWScript::ReferenceResolver& runningResolver = mEncounters ? scopedResolver : resolver;
-            MWScript::DialogueState dialogue(runningExecution, state.dialogue, found->dialogues, mIntents);
-            const auto& record = dialogue.record(topic, ESM::Dialogue::Topic);
+            MWScript::DialogueState dialogue(runningExecution, state.dialogue, found->dialogues, mIntents, mStockDialogue);
+            const bool greeting = mStockDialogue && topic == ESM::RefId::stringRefId(StockDialogueGreeting);
+            const ESM::Dialogue* record = greeting ? nullptr : &dialogue.record(topic, ESM::Dialogue::Topic);
             Bank bank(runningExecution, *found, state);
             // Player stats remain read-only. The source NPC snapshot has one
             // admitted result writer and restores this story's durable base.
@@ -2368,12 +2428,14 @@ namespace TES3MP::Native
             if (playerStats) stats.emplace(*playerStats);
             FilterContext script(runningExecution, content, runningResolver, bank, dialogue, state.runtime.runtime.globals,
                 stats ? &*stats : nullptr, cellName, customClassName, mEncounters ? &scene : nullptr);
+            require(readOnlyGlobals.size() <= 128 && (mStockDialogue || readOnlyGlobals.empty()));
+            script.readOnlyGlobals = readOnlyGlobals;
             JournalText journalText(script, journalStamp.value_or(MWScript::DialogueState::Stamp{}));
             if (mIntents) dialogue.setJournalText(journalText);
             const auto actor = script.resolveReference({});
             const auto actorScript = actor.hasLiveReference() ? actor.getClass().getScript(actor) : ESM::RefId{};
             require(actor.hasLiveReference()
-                && (mIntents ? (actorScript.empty()
+                && (mIntents ? (actorScript.empty() || (mStockDialogue && MWWorld::passiveScriptedNpc(actorScript))
                                    || std::ranges::any_of(bank.instances, [&](const auto& instance) {
                                           return instance.mLocals.getScriptId() == actorScript;
                                       }))
@@ -2402,7 +2464,12 @@ namespace TES3MP::Native
             if (mIntents)
             {
                 disposition = 0;
-                if (std::ranges::any_of(record.mInfo, [](const auto& info) { return info.mData.mDisposition != 0; }))
+                const auto needsDisposition = [](const auto& candidate) {
+                    return std::ranges::any_of(candidate.mInfo, [](const auto& info) { return info.mData.mDisposition != 0; });
+                };
+                if (greeting ? std::ranges::any_of(found->dialogues, [&](const auto& candidate) {
+                        return candidate.mType == ESM::Dialogue::Greeting && needsDisposition(candidate);
+                    }) : needsDisposition(*record))
                 {
                     require(stats && npcStats && actor.getType() == ESM::NPC::sRecordId);
                     const auto player = script.resolveReference(ESM::RefId::stringRefId("player"));
@@ -2418,13 +2485,29 @@ namespace TES3MP::Native
                 }
             }
             MWDialogue::Filter::Scoped scoped{ script, dialogue, disposition, cellName,
-                mIntents ? (actorScript.empty() ? result.script : actorScript) : ESM::RefId{} };
+                mIntents ? (actorScript.empty() ? result.script : actorScript) : ESM::RefId{}, clothingModifier,
+                npcStats ? &*npcStats : nullptr };
             MWDialogue::Filter filter(actor, choice, talkedToPlayer, scoped);
-            const auto response = filter.search(record, false);
+            MWDialogue::Filter::Response response{};
+            if (greeting)
+            {
+                for (const auto& candidate : found->dialogues)
+                    if (candidate.mType == ESM::Dialogue::Greeting)
+                    {
+                        response = filter.search(candidate, false);
+                        if (response.second) { record = &candidate; break; }
+                    }
+            }
+            else response = filter.search(*record, false);
             require(response.second != nullptr);
             const auto program = std::ranges::find_if(mResults[index], [&](const auto& value) {
                 return value.topic == topic && value.info == response.second->mId; });
-            require(program != mResults[index].end());
+            require(mStockDialogue || program != mResults[index].end());
+            // Catalogue admission owns content and bounds, not every operation
+            // mentioned by unrelated INFOs. Compile the selected unchanged result
+            // against the same scoped interpreter before mutating any state.
+            const auto selectedProgram = mStockDialogue
+                ? found->script->compileResult(response.second->mResultScript) : Interpreter::Program{};
             // Stock dialogue expands the response before executing its result block.
             // Keep the private text local until every staged result succeeds.
             const auto text = mIntents ? Interpreter::fixDefinesDialog(response.second->mResponse, script, 4096) : std::string{};
@@ -2433,7 +2516,27 @@ namespace TES3MP::Native
             });
             auto invocation = found->script->executeResult(state.runtime, runningExecution, content, runningResolver,
                 bank, actorBank != bank.instances.end() ? *actorBank : bank.instances.front(), dialogue,
-                program->program, result.trace, npcStats ? &*npcStats : nullptr, mEncounters ? &scene : nullptr);
+                mStockDialogue ? selectedProgram : program->program, result.trace, npcStats ? &*npcStats : nullptr,
+                mEncounters ? &scene : nullptr);
+            if (mStockDialogue)
+            {
+                MWDialogue::KeywordSearch keywords;
+                for (const auto& candidate : found->dialogues)
+                    if (candidate.mType == ESM::Dialogue::Topic)
+                        keywords.seed(candidate.mStringId, candidate.mId.getRefIdString());
+                std::vector<MWDialogue::KeywordSearch::Match> matches;
+                keywords.highlightKeywords(text.begin(), text.end(), matches);
+                for (const auto& match : matches)
+                {
+                    const auto id = ESM::RefId::stringRefId(match.mTopicId);
+                    if (state.dialogue.topics.size() >= MWScript::DialogueState::MaximumRecords) break;
+                    const auto& candidate = dialogue.record(id, ESM::Dialogue::Topic);
+                    // Discovery is read-only. Unavailable filters never open a
+                    // topic whose context the authority cannot evaluate.
+                    try { if (filter.search(candidate, false).second) dialogue.addTopic(id); }
+                    catch (const std::invalid_argument&) {}
+                }
+            }
             if (scene.goodbyeCalled)
             {
                 require(mNpcBanks && dialogue.choices.empty());
@@ -2512,12 +2615,23 @@ namespace TES3MP::Native
             }
             ++state.runtime.tick;
             bank.write(state);
+            if (mStockDialogue)
+            {
+                require(state.dialogue.entries == current.dialogue.entries
+                    && std::ranges::equal(state.dialogue.quests, current.dialogue.quests,
+                        [](const auto& a, const auto& b) {
+                            return a.mTopic == b.mTopic && a.mState == b.mState && a.mFinished == b.mFinished;
+                        })
+                    && state.runtime.runtime.globals == current.runtime.runtime.globals
+                    && state.runtime.runtime.script.mLocals.mVariables == current.runtime.runtime.script.mLocals.mVariables
+                    && state.runtime.runtime.script.mRunning == current.runtime.runtime.script.mRunning);
+            }
             state.last = runningExecution; state.eventCursor = execution.causalEvent;
             if (state.encounterLife)
                 state.last.physicalScope = (mParties && state.party.sharedScope && !state.encounterReturned)
                     ? state.party.sharedScope
                     : index + 2;
-            state.lastTopic = topic; state.lastInfo = response.second->mId; state.lastChoice = choice;
+            state.lastTopic = record->mId; state.lastInfo = response.second->mId; state.lastChoice = choice;
             if (!mIntents)
                 prepared.image = encode(prepared.state);
             prepared.invocations = 1;
@@ -2537,7 +2651,8 @@ namespace TES3MP::Native
                 return prepared;
             }
             auto retry = prepareDialogue(before, execution, topic, choice, disposition, talkedToPlayer, cellName,
-                content, resolver, budget - 1, playerStats, customClassName, speakerStats, journalStamp, true, playerInventory);
+                content, resolver, budget - 1, playerStats, customClassName, speakerStats, journalStamp, true,
+                playerInventory, clothingModifier, readOnlyGlobals);
             retry.result.trace.executed += result.trace.executed;
             if (retry.result.executed) ++retry.invocations;
             return retry;
@@ -2564,7 +2679,8 @@ namespace TES3MP::Native
         std::optional<std::string_view> customClassName, const MWMechanics::NpcStats* speakerStats,
         std::optional<MWScript::DialogueState::Stamp> journalStamp,
         std::optional<std::span<const ItemBalance>> playerInventory,
-        std::span<const ParticipantContext> partyParticipants) const
+        std::span<const ParticipantContext> partyParticipants, std::optional<int> clothingModifier,
+        std::span<const ESM::Global> readOnlyGlobals) const
     {
         Prepared rejected;
         try
@@ -2595,8 +2711,9 @@ namespace TES3MP::Native
             {
                 require(found->choices.empty() || request.speaker != found->dialogueRequest.speaker
                     || request.life != found->dialogueRequest.life);
-                require(std::ranges::find(found->dialogue.topics, ESM::RefId::stringRefId(request.topic))
-                    != found->dialogue.topics.end());
+                require((mStockDialogue && request.topic == StockDialogueGreeting)
+                    || std::ranges::find(found->dialogue.topics, ESM::RefId::stringRefId(request.topic))
+                        != found->dialogue.topics.end());
             }
             State effectiveBefore = before;
             bool dissented = false;
@@ -2638,7 +2755,7 @@ namespace TES3MP::Native
             const ESM::RefId topicId = ESM::RefId::stringRefId(request.topic);
             auto prepared = prepareDialogue(effectiveBefore, execution, topicId, request.choice,
                 0, talked, cellName, content, resolver, budget, playerStats, customClassName, speakerStats, journalStamp,
-                false, playerInventory);
+                false, playerInventory, clothingModifier, readOnlyGlobals);
             if (prepared.result.outcome != SharedWorldScript::Outcome::Committed || !prepared.result.executed)
                 return prepared;
             auto& state = prepared.state[callerIdx];
@@ -2761,7 +2878,8 @@ namespace TES3MP::Native
                             || (pState.activity->escort == cState.activity->escort
                                 && pState.activity->effectivePackageType() == cState.activity->effectivePackageType()
                                 && pState.activity->destination == cState.activity->destination
-                                && pState.activity->destinationCell == cState.activity->destinationCell));
+                                && pState.activity->destinationCell == cState.activity->destinationCell
+                                && pState.activity->wander == cState.activity->wander));
                     if (!samePhysical)
                     {
                         // Incompatible physical writes split safely before commitment.
@@ -3032,7 +3150,7 @@ namespace TES3MP::Native
                 }
                 void aiPackage(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr, int packageType,
                     const std::array<float, 3>& destination, bool repeat, const ESM::RefId& follower, float duration,
-                    std::string_view cellName) override
+                    std::string_view cellName, std::span<const unsigned char> idle = {}) override
                 {
                     require(encounters && activities && npcBanks && ptr == resolve(execution, source.record, false)
                         && ptr.hasLiveReference() && ptr.getType() == ESM::NPC::sRecordId);
@@ -3047,7 +3165,10 @@ namespace TES3MP::Native
                         destCell = ESM::RefId::stringRefId(cellName);
                     }
                     if (packageType == 0)
-                        require(follower.empty());
+                        require(follower.empty() && idle.size() <= 8
+                            && std::ranges::all_of(destination, [](float v) { return std::isfinite(v) && v == std::trunc(v) && v >= 0; })
+                            && destination[0] <= INT16_MAX && destination[1] <= 720 && destination[2] <= 23);
+                    else if (!idle.empty()) require(false);
                     else if (packageType == 1)
                         require(duration == 0 && follower.empty());
                     else
@@ -3069,6 +3190,12 @@ namespace TES3MP::Native
                     next.steps = 0;
                     next.packageType = (packageType == 0 || packageType == 3 || !destCell.empty()) ? packageType : -1;
                     next.destinationCell = std::move(destCell);
+                    if (packageType == 0)
+                    {
+                        next.wander = ESM::AIWander{int16_t(destination[0]), int16_t(destination[1]),
+                            uint8_t(destination[2]), {}, uint8_t(repeat)};
+                        std::copy(idle.begin(), idle.end(), next.wander->mIdle);
+                    }
                     activeActivity = std::move(next);
                     activityChanged = true;
                 }
@@ -3480,7 +3607,8 @@ namespace TES3MP::Native
                                 || (mState.activity->escort == cState.activity->escort
                                     && mState.activity->effectivePackageType() == cState.activity->effectivePackageType()
                                     && mState.activity->destination == cState.activity->destination
-                                    && mState.activity->destinationCell == cState.activity->destinationCell));
+                                    && mState.activity->destinationCell == cState.activity->destinationCell
+                                    && mState.activity->wander == cState.activity->wander));
                         if (!samePhysical)
                         {
                             const bool online

@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <string_view>
 
 namespace
 {
@@ -504,6 +505,60 @@ namespace
             == checksum;
     }
 
+    bool native_snapshots_keep_previous_and_latest_images_on_recovery()
+    {
+        TemporaryDirectory directory;
+        const auto path = directory.path() / "native.t3p";
+        auto opened = CanonicalPersistenceFile::open(path, identity());
+        auto* file = std::get_if<std::unique_ptr<CanonicalPersistenceFile>>(&opened);
+        if (!file) return false;
+        NullMetricSink metrics;
+        NullStructuredEventSink events;
+        Observability observability(metrics, events);
+        auto empty = std::get<CanonicalServerState>(createCanonicalServerState({}, {}));
+        CanonicalCommandReducer reducer(std::move(empty), observability, testContentManifest());
+        const auto scripts = CanonicalScriptState::initial(identity().scriptStateCatalog());
+        if (!scripts) return false;
+        auto joined = reducer.prepareJoin(player(), CanonicalSessionProgress(id<SessionId>(1),
+            id<SessionGeneration>(1), id<PlayerId>(1), id<EntityId>(2), std::nullopt), id<ServerTick>(1));
+        if (!joined || !reducer.commit(std::move(*joined))) return false;
+        std::vector<std::byte> image(256 * 1024, std::byte{0x5a});
+        const auto start = std::chrono::steady_clock::now();
+        for (std::uint64_t tick = 1; tick <= 18; ++tick)
+        {
+            if (tick > 1)
+            {
+                auto prepared = reducer.preparePlayerSafePoint(id<PlayerId>(1),
+                    Transform(player().transform().cell(), Position3(static_cast<std::int64_t>(tick), 20, 30),
+                        player().transform().orientation()), id<ServerTick>(tick));
+                if (!prepared || !reducer.commit(std::move(*prepared))) return false;
+            }
+            image.front() = static_cast<std::byte>(tick);
+            if ((*file)->commit(reducer.latestPublication(), reducer.canonicalRevision(), {},
+                    nullptr, nullptr, nullptr, nullptr, nullptr, &*scripts, image)
+                != CanonicalDurabilityResult::Committed) return false;
+            const auto& prefix = (*file)->prefix();
+            if (prefix.transactions().size() != (tick == 1 ? 1 : 2)
+                || prefix.latest()->checkpointTick() != id<ServerTick>(tick)
+                || prefix.latest()->nativeInventory().size() != image.size()
+                || prefix.latest()->nativeInventory().front() != image.front()
+                || (tick > 1 && (prefix.checkpoint()->checkpointTick() != id<ServerTick>(tick - 1)
+                    || prefix.checkpoint()->nativeInventory().front() != static_cast<std::byte>(tick - 1))))
+                return false;
+        }
+        std::cout << "native snapshot commits=18 elapsed_us=" << std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - start).count() << '\n';
+        const auto expected = (*file)->prefix();
+        const auto committed = read(path);
+        file->reset();
+        auto temporary = path;
+        temporary += ".tmp";
+        write(temporary, std::span(committed).first(committed.size() / 2));
+        auto reopened = CanonicalPersistenceFile::open(path, identity());
+        const auto* restored = std::get_if<std::unique_ptr<CanonicalPersistenceFile>>(&reopened);
+        return restored && (*restored)->prefix() == expected && !std::filesystem::exists(temporary);
+    }
+
     bool bounded_compaction_keeps_one_checkpoint_and_a_bounded_tail()
     {
         TemporaryDirectory directory;
@@ -527,7 +582,7 @@ namespace
         }
         const bool result = (*file)->prefix().transactions().size() <= MaximumPersistenceTransactions
             && (*file)->prefix().journal().size() <= MaximumPersistenceJournalTransactions
-            && (*file)->prefix().checkpoint() && (*file)->prefix().checkpoint()->checkpointTick() == id<ServerTick>(33)
+            && (*file)->prefix().checkpoint() && (*file)->prefix().checkpoint()->checkpointTick() == id<ServerTick>(37)
             && (*file)->prefix().latest()->checkpointTick() == id<ServerTick>(41);
         if (!result)
             std::cerr << "compaction shape " << (*file)->prefix().transactions().size() << ' '
@@ -621,7 +676,7 @@ namespace
     }
 }
 
-int main()
+int main(int argc, char** argv)
 {
     const std::array tests{
         std::pair{ "file_round_trip_restores_one_verified_session_independent_prefix",
@@ -634,16 +689,22 @@ int main()
             &stale_uncommitted_temporary_file_never_replaces_the_committed_prefix },
         std::pair{ "bounded_compaction_keeps_one_checkpoint_and_a_bounded_tail",
             &bounded_compaction_keeps_one_checkpoint_and_a_bounded_tail },
+        std::pair{ "native_snapshots_keep_previous_and_latest_images_on_recovery",
+            &native_snapshots_keep_previous_and_latest_images_on_recovery },
         std::pair{ "crash_cuts_preserve_time_global_script_key_door_and_actor_transactions",
             &crash_cuts_preserve_time_global_script_key_door_and_actor_transactions },
         std::pair{
             "crash_cuts_preserve_actor_death_and_respawn_state", &crash_cuts_preserve_actor_death_and_respawn_state },
     };
     for (const auto& [name, test] : tests)
+    {
+        if (argc > 1 && std::string_view(argv[1]) != name) continue;
         if (!test())
         {
             std::cerr << "failed: " << name << '\n';
             return 1;
         }
+        if (argc > 1) std::cout << "PASS " << name << '\n';
+    }
     return 0;
 }

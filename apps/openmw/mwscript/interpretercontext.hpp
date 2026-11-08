@@ -3,6 +3,7 @@
 
 #include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <variant>
 
@@ -106,7 +107,7 @@ namespace MWScript
         bool disabled(const MWWorld::Ptr& reference) const;
         void aiTravel(const MWWorld::Ptr&, const std::array<float, 3>&, bool, const ESM::RefId&, float) const;
         void aiPackage(const MWWorld::Ptr&, int, const std::array<float, 3>&, bool, const ESM::RefId&, float,
-            std::string_view = {}) const;
+            std::string_view = {}, std::span<const unsigned char> = {}) const;
         bool aiPackageDone(const MWWorld::Ptr&) const;
         int currentAiPackage(const MWWorld::Ptr&) const;
         bool pcCell(std::string_view) const;

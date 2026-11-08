@@ -49,7 +49,7 @@ namespace TES3MP
     {
     }
 
-    SchedulerPumpResult FixedTickScheduler::pump() noexcept
+    SchedulerPumpResult FixedTickScheduler::pump(TickPumpMode mode) noexcept
     {
         SchedulerPumpResult result;
         const MonotonicInstant observation = mClock.now();
@@ -88,7 +88,8 @@ namespace TES3MP
         }
         const std::uint64_t latestDue = mEpochTick.value() + dueOffset;
         result.mDueTickLag = latestDue - mNextTick.value() + 1;
-        const std::uint64_t emitted = std::min<std::uint64_t>(result.mDueTickLag, MaximumCatchUpTicks);
+        const auto limit = mode == TickPumpMode::SingleTick ? std::size_t{1} : MaximumCatchUpTicks;
+        const std::uint64_t emitted = std::min<std::uint64_t>(result.mDueTickLag, limit);
 
         ServerTick tick = mNextTick;
         for (std::uint64_t index = 0; index < emitted; ++index)

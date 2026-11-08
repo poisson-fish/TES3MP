@@ -197,6 +197,7 @@ namespace TES3MP::OpenMWAdapter
         std::optional<InventoryTransactionCapture> inventoryUse(const MWWorld::Ptr& item) const noexcept;
         std::optional<InventoryTransactionCapture> inventoryPickup(const MWWorld::Ptr& item) const noexcept;
         bool observesInventoryItem(const MWWorld::Ptr& item) const noexcept;
+        bool observesInventoryContainer(const MWWorld::Ptr& container) const noexcept;
         void clear() noexcept override;
         // Read-only presentation evidence: positions of the actual rendered
         // native actors, in OpenMW units, with their last committed sample tick.

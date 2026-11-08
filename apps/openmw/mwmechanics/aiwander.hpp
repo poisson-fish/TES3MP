@@ -179,12 +179,6 @@ namespace MWMechanics
 
         void setCurrentPositionToClosestAllowedPosition(AiWanderStorage& storage);
 
-        void addNonPathGridAllowedPoints(const ESM::Pathgrid* pathGrid, size_t pointIndex, AiWanderStorage& storage,
-            const Misc::CoordinateConverter& converter);
-
-        void addPositionBetweenPathgridPoints(
-            const ESM::Pathgrid::Point& start, const ESM::Pathgrid::Point& end, AiWanderStorage& storage);
-
         /// lookup table for converting idleSelect value to groupName
         static const std::string_view sIdleSelectToGroupName[GroupIndex_MaxIdle - GroupIndex_MinIdle + 1];
     };

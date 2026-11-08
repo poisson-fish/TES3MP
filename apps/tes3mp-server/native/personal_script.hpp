@@ -5,6 +5,7 @@
 #include <apps/openmw/mwscript/dialoguestate.hpp>
 #include <apps/openmw/mwscript/executioncontext.hpp>
 #include <components/esm3/objectstate.hpp>
+#include <components/esm3/aipackage.hpp>
 #include <memory>
 #include <tes3mp/personal_dialogue.hpp>
 
@@ -85,6 +86,7 @@ namespace TES3MP::Native
             bool running = true;
             std::vector<ESM::Dialogue> dialogues;
             std::optional<EncounterBinding> encounter;
+            bool stockDialogue = false; // Content catalogue; selected results still require scoped admission.
         };
         struct Instance
         {
@@ -120,6 +122,7 @@ namespace TES3MP::Native
                 std::vector<char> actorImage; // Same placement/origin life; no store or new actor identity.
                 int packageType = -1; // -1 uses default (escort ? 2 : 1); 0=Wander, 1=Travel, 2=Escort, 3=Follow.
                 ESM::RefId destinationCell;
+                std::optional<ESM::AIWander> wander;
                 int effectivePackageType() const noexcept { return packageType >= 0 ? packageType : (escort ? 2 : 1); }
                 bool operator==(const Activity&) const = default;
                 void validate() const;
@@ -226,6 +229,7 @@ namespace TES3MP::Native
         bool banks() const { return mBanks; }
         bool dialogues() const { return mDialogues; }
         bool intents() const { return mIntents; }
+        bool stockDialogue() const { return mStockDialogue; }
         bool encounters() const { return mEncounters; }
         bool returns() const { return mReturns; }
         bool enables() const { return mEnables; }
@@ -269,7 +273,8 @@ namespace TES3MP::Native
             std::optional<std::string_view> customClassName = {},
             const MWMechanics::NpcStats* speakerStats = nullptr,
             std::optional<MWScript::DialogueState::Stamp> journalStamp = {}, bool encounterPrepared = false,
-            std::optional<std::span<const ItemBalance>> playerInventory = {}) const;
+            std::optional<std::span<const ItemBalance>> playerInventory = {}, std::optional<int> clothingModifier = {},
+            std::span<const ESM::Global> readOnlyGlobals = {}) const;
         Prepared prepareIntent(const State&, uint64_t character, uint64_t command, const DialogueIntent&,
             std::string_view cellName, const MWWorld::ESMStore&, const MWScript::ReferenceResolver&,
             size_t budget = MaximumInvocationsPerTransaction, const MWMechanics::NpcStats* playerStats = nullptr,
@@ -277,7 +282,8 @@ namespace TES3MP::Native
             const MWMechanics::NpcStats* speakerStats = nullptr,
             std::optional<MWScript::DialogueState::Stamp> journalStamp = {},
             std::optional<std::span<const ItemBalance>> playerInventory = {},
-            std::span<const ParticipantContext> partyParticipants = {}) const;
+            std::span<const ParticipantContext> partyParticipants = {}, std::optional<int> clothingModifier = {},
+            std::span<const ESM::Global> readOnlyGlobals = {}) const;
 
     private:
         uint64_t mCampaign;
@@ -287,6 +293,7 @@ namespace TES3MP::Native
         bool mBanks;
         bool mDialogues = false;
         bool mIntents = false;
+        bool mStockDialogue = false;
         bool mEncounters = false;
         bool mReturns = false;
         bool mEnables = false;

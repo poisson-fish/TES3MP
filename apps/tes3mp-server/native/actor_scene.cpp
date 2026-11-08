@@ -2,6 +2,9 @@
 #include "actor_scene.hpp"
 #include "actor_processing_regions.hpp"
 #include "stock_actor_script.hpp"
+#include <apps/openmw/mwmechanics/wanderpolicy.hpp>
+#include <apps/openmw/mwmechanics/aitravel.hpp>
+#include <apps/openmw/mwmechanics/obstacle.hpp>
 #include <components/sceneutil/animationkeys.hpp>
 #include <apps/openmw/mwmechanics/weapontype.hpp>
 #include <components/esm3/loadweap.hpp>
@@ -75,6 +78,18 @@ namespace TES3MP::Native
         constexpr size_t MaxBodies = 8192;
         constexpr size_t MaxContacts = 64;
         constexpr uint64_t NeighborImageMagic = 0x31524f424847494e;
+
+        void validatePathgrid(const ESM::Pathgrid& grid)
+        {
+            if (grid.mPoints.size() > 2048 || grid.mEdges.size() > 8192
+                || std::ranges::any_of(grid.mEdges, [&](const auto& edge) {
+                    return edge.mV0 >= grid.mPoints.size() || edge.mV1 >= grid.mPoints.size();
+                }) || std::ranges::any_of(grid.mPoints, [](const auto& point) {
+                    return std::abs(int64_t(point.mX)) > 10'000'000 || std::abs(int64_t(point.mY)) > 10'000'000
+                        || std::abs(int64_t(point.mZ)) > 10'000'000;
+                })) throw std::invalid_argument("Actor pathgrid exceeds structural/coordinate bounds");
+        }
+
 
         std::vector<char> joinActorImages(std::span<const char> primary, std::span<const char> neighbor)
         {
@@ -271,8 +286,24 @@ namespace TES3MP::Native
         bool mOnlyAppropriateAmmunitionBypassesResistance = false;
         bool mUncappedDamageFatigue = false;
         bool mClassicReflectedAbsorb = true;
+        bool mAuthoredAi = false, mRoutineAnimationsBound = false;
+        std::span<const ESM::AIPackage> mPackages;
+        std::map<unsigned short, float> mIdleDurations;
+        MWWorld::MovementDirectionFlags mSupportedMovement = MWWorld::MovementDirectionFlag_Forward;
+        struct Routine
+        {
+            uint64_t package = 0, finished = 0, originsKnown = 0;
+            std::array<osg::Vec3f, 32> origins{};
+            MWMechanics::ObstacleCheck obstacle;
+            uint64_t evasionFrames = 0;
+            bool initialized = false, moving = false;
+            osg::Vec3f origin{}, destination{};
+            float remaining = 0, reaction = 0, idle = 0, stuck = 0;
+        };
         struct Travel
         {
+            Routine routine;
+            std::optional<ESM::AIWander> scriptedWander;
             osg::Vec3f destination;
             bool hasDestination = false;
             uint64_t door = 0;
@@ -336,6 +367,9 @@ namespace TES3MP::Native
         {
             const auto speed = [](float value) { return std::isfinite(value) && value >= 0.f && value <= 4096.f; };
             const auto fraction = [](float value) { return std::isfinite(value) && value >= 0.f && value <= 1.f; };
+            if (movement.evasion && std::ranges::any_of(*movement.evasion,
+                    [](float value) { return !std::isfinite(value) || std::abs(value) > 1.f; }))
+                throw std::invalid_argument("Actor evasion axes outside bounds");
             if (!speed(movement.walkSpeed) || (movement.enabled && (!speed(movement.swimSpeed)
                     || !speed(movement.flySpeed) || !speed(movement.jumpSpeed)
                     || !fraction(movement.slowFall) || !fraction(movement.airControl)))
@@ -436,6 +470,47 @@ namespace TES3MP::Native
             path.clearPath();
             if (!travel.hasDestination) return;
             syncNavigationPosition(position);
+            if (mAuthoredAi || travel.scriptedWander)
+            {
+                ESM::RefId cellId = mCells.front();
+                if (cellId.is<ESM::ESM3ExteriorCellRefId>()) cellId = ESM::RefId::esm3ExteriorCell(
+                    int(std::floor(position.x() / ESM::Land::REAL_SIZE)), int(std::floor(position.y() / ESM::Land::REAL_SIZE)));
+                const auto& cell = *mReferences.getCell(cellId).getCell();
+                const auto* grid = mStore.get<ESM::Pathgrid>().search(cell);
+                std::optional<MWMechanics::PathgridGraph> graph;
+                if (grid)
+                {
+                    validatePathgrid(*grid);
+                    graph.emplace(*grid);
+                }
+                const auto converter = Misc::makeCoordinateConverter(cell);
+                MWMechanics::PathfindingContext context{*mNavigator, converter, true,
+                    [&](const osg::Vec3f& from, const osg::Vec3f& to) {
+                        struct Ray : btCollisionWorld::ClosestRayResultCallback
+                        {
+                            const Impl& scene;
+                            Ray(const btVector3& a, const btVector3& b, const Impl& owner)
+                                : ClosestRayResultCallback(a, b), scene(owner) {}
+                            bool needsCollision(btBroadphaseProxy* proxy) const override
+                            {
+                                if (!ClosestRayResultCallback::needsCollision(proxy)) return false;
+                                const auto* object = static_cast<const btCollisionObject*>(proxy->m_clientObject);
+                                const auto id = scene.mIdentities.find(object);
+                                return id == scene.mIdentities.end() || !scene.mOrdinaryDoors.contains(id->second);
+                            }
+                        } ray(Misc::Convert::toBullet(from), Misc::Convert::toBullet(to), *this);
+                        ray.m_collisionFilterGroup = MWPhysics::CollisionType_Actor;
+                        ray.m_collisionFilterMask = MWPhysics::CollisionType_World;
+                        mWorld.rayTest(ray.m_rayFromWorld, ray.m_rayToWorld, ray);
+                        return !ray.hasHit();
+                    }, {}};
+                path.buildPath(position, travel.destination, graph ? *graph : MWMechanics::PathgridGraph::sEmpty,
+                    mAgentBounds, navigationFlags(), {}, 0, MWMechanics::PathType::Full, context);
+                if (path.getPathSize() > 2048) throw std::length_error("Actor stock path exceeds bound");
+                if (std::ranges::any_of(path.getPath(), [&](const auto& point) { return !containsPoint(point); }))
+                    path.clearPath();
+                return;
+            }
             std::vector<osg::Vec3f> points;
             const auto status = DetourNavigator::findPath(*mNavigator, mAgentBounds, position,
                 travel.destination, navigationFlags(),
@@ -581,6 +656,8 @@ namespace TES3MP::Native
                     if (id == actor)
                     {
                         mActorBase = ptr.getCellRef().getRefId();
+                        mPackages = npc ? ptr.get<ESM::NPC>()->mBase->mAiPackage.mList
+                            : ptr.get<ESM::Creature>()->mBase->mAiPackage.mList;
                         mIntrinsicFlying = !npc && (ptr.get<ESM::Creature>()->mBase->mFlags & ESM::Creature::Flies);
                         mActorOffset = shape->mCollisionBox.mCenter * scale;
                         mActorRotating = !hull.mRotationallyInvariant;
@@ -801,7 +878,13 @@ namespace TES3MP::Native
             path.update(frame.mPosition, 8, 8, 0, mAgentBounds,
                 navigationFlags(), *mNavigator);
             if (path.isPathConstructed()) frame.mRotation.y()=path.getZAngleToNext(frame.mPosition.x(), frame.mPosition.y());
-            move(frame, contacts, {0, path.isPathConstructed() ? speed : 0, 0}, movement, travel);
+            osg::Vec3f direction(0, path.isPathConstructed() ? 1.f : 0.f, 0);
+            if (movement.evasion && path.isPathConstructed())
+            {
+                direction = {(*movement.evasion)[0], (*movement.evasion)[1], 0};
+                if (direction.length2() > 1) direction.normalize();
+            }
+            move(frame, contacts, direction * speed, movement, travel);
         }
         btTransform actorTransform(const MWPhysics::ActorFrameData& frame) const noexcept
         {
@@ -863,6 +946,144 @@ namespace TES3MP::Native
             }
             navigate(frame, path, contacts, speed, movement, travel);
             updateBreath(frame, travel, movement);
+        }
+
+        std::optional<std::array<float, 3>> routineDestination(const MWPhysics::ActorFrameData& frame,
+            MWMechanics::PathFinder& path, Travel& travel, float timeScale, ActorMovement& controls, std::span<const ESM::AIPackage> packages)
+        {
+            auto& r = travel.routine;
+            constexpr float dt = 1.f / 30;
+            const float speed = controls.walkSpeed;
+            const auto point = [](const osg::Vec3f& p) { return std::array{p.x(), p.y(), p.z()}; };
+            if (r.package == packages.size()) return {};
+            if (r.package > packages.size()) throw std::invalid_argument("Actor AI package index exceeds content");
+            const auto& package = packages[r.package];
+            const bool wander = package.mType == ESM::AI_Wander;
+            if (!r.initialized)
+            {
+                r.initialized = true;
+                const auto bit = uint64_t(1) << r.package;
+                if (!(r.originsKnown & bit)) { r.origins[r.package] = frame.mPosition; r.originsKnown |= bit; }
+                r.origin = r.origins[r.package];
+                r.remaining = wander ? package.mWander.mDuration : 0;
+                r.reaction = r.stuck = 0; r.idle = wander ? 0 : 2;
+                r.moving = !wander;
+                if (!wander) r.destination = {package.mTravel.mX, package.mTravel.mY, package.mTravel.mZ};
+            }
+            const auto finish = [&] {
+                const bool repeat = wander ? package.mWander.mShouldRepeat != 0 : package.mTravel.mShouldRepeat != 0;
+                if (!repeat) r.finished |= uint64_t(1) << r.package;
+                const auto prior = r.package;
+                do { r.package = (r.package + 1) % packages.size(); }
+                while (r.package != prior && (r.finished & (uint64_t(1) << r.package)));
+                if (r.finished & (uint64_t(1) << r.package)) r.package = packages.size();
+                r.initialized = r.moving = false; r.obstacle.clear(); r.evasionFrames = 0;
+            };
+            const auto evade = [&] {
+                if (travel.hasDestination && travel.destination == r.destination && path.isPathConstructed())
+                {
+                    r.obstacle.update(frame.mPosition, path.getPath().front(), speed, dt, mSupportedMovement);
+                    if (r.obstacle.isEvading())
+                    {
+                        r.evasionFrames = std::min<uint64_t>(10, r.evasionFrames + 2);
+                        MWMechanics::Movement avoidance;
+                        r.obstacle.takeEvasiveAction(avoidance);
+                        controls.evasion = std::array{avoidance.mPosition[0], avoidance.mPosition[1]};
+                    }
+                }
+            };
+            if (wander && package.mWander.mDuration)
+            {
+                r.remaining = std::max(0.f, MWMechanics::remainingWanderDuration(r.remaining, dt, timeScale));
+                if (r.remaining == 0) { finish(); return {}; }
+            }
+            if (!wander)
+            {
+                if ((frame.mPosition - r.destination).length2() > 7168.f * 7168.f) return {};
+                const bool reached = travel.hasDestination && travel.destination == r.destination && path.checkPathCompleted();
+                if (MWMechanics::AiTravel::destinationReached(frame.mPosition, r.destination, frame.mHalfExtentsZ,
+                        speed, dt, reached, r.idle)) { finish(); return {}; }
+                evade();
+                return point(r.destination);
+            }
+            if (r.moving)
+            {
+                constexpr float tolerance = 64.f;
+                const bool ownPath = travel.hasDestination && travel.destination == r.destination;
+                // Authored pathgrid Z can sit above the projected navmesh. Stock
+                // AiWander also completes when its path is exhausted; comparing
+                // only the raw marker would strand a grounded actor forever.
+                const auto target = ownPath && path.isPathConstructed() ? path.getPath().back() : r.destination;
+                if ((ownPath && path.checkPathCompleted())
+                    || (frame.mPosition - target).length2() <= tolerance * tolerance)
+                {
+                    r.moving = false; r.stuck = 0; r.obstacle.clear(); r.evasionFrames = 0;
+                }
+                else
+                {
+                    r.stuck = (frame.mStuckFrames || (ownPath && !path.isPathConstructed()))
+                        ? std::min(10.f, r.stuck + dt) : 0.f;
+                    evade();
+                    if (r.stuck < 10.f && r.evasionFrames < 10) return point(r.destination);
+                    r.moving = false; r.stuck = 0; r.obstacle.clear(); r.evasionFrames = 0;
+                    controls.evasion.reset();
+                }
+            }
+            r.idle = std::max(0.f, r.idle - dt);
+            r.reaction = std::max(0.f, r.reaction - dt);
+            if (r.idle > 0 || r.reaction > 0) return {};
+            r.reaction = .25f;
+            const auto& data = package.mWander;
+            const auto idle = MWMechanics::randomWanderIdle(data.mIdle,
+                mStore.get<ESM::GameSetting>().find("fIdleChanceMultiplier")->mValue.getFloat(), travel.random);
+            if (idle)
+            {
+                const auto duration = mIdleDurations.find(idle);
+                if (duration != mIdleDurations.end()) { r.idle = duration->second; return {}; }
+            }
+            if (!data.mDistance) return {};
+            std::vector<osg::Vec3f> points;
+            ESM::RefId cellId = mCells.front();
+            if (cellId.is<ESM::ESM3ExteriorCellRefId>()) cellId = ESM::RefId::esm3ExteriorCell(
+                int(std::floor(r.origin.x() / ESM::Land::REAL_SIZE)), int(std::floor(r.origin.y() / ESM::Land::REAL_SIZE)));
+            const auto& cell = *mReferences.getCell(cellId).getCell();
+            const auto* grid = mStore.get<ESM::Pathgrid>().search(cell);
+            if (grid)
+            {
+                validatePathgrid(*grid);
+                points = MWMechanics::wanderAllowedPositions(*grid, MWMechanics::PathgridGraph(*grid),
+                    Misc::makeCoordinateConverter(cell), r.origin, data.mDistance);
+                std::erase_if(points, [&](const auto& p) { return (p - frame.mPosition).length2() < 64.f * 64.f; });
+            }
+            // The stock fallback tries manual wandering only on a reaction roll.
+            if (points.empty() && !MWMechanics::tryManualWander(mIntrinsicFlying, travel.random)) return {};
+            for (int attempt = 0; attempt < 10; ++attempt)
+            {
+                const auto candidate = points.empty()
+                    ? MWMechanics::randomWanderDestination(*mNavigator, mAgentBounds, navigationFlags(),
+                        r.origin, frame.mPosition, data.mDistance, mIntrinsicFlying, travel.random)
+                    : std::optional(points[Misc::Rng::rollDice(points.size(), travel.random)]);
+                if (!candidate || !containsPoint(*candidate) || (*candidate - frame.mPosition).length2() < 64.f * 64.f) continue;
+                if (!mIntrinsicFlying && candidate->z() < waterAt(*candidate)) continue;
+                auto probe = travel; probe.hasDestination = true; probe.destination = *candidate;
+                MWMechanics::PathFinder proposed;
+                rebuildPath(proposed, frame.mPosition, probe);
+                if (!proposed.isPathConstructed()) continue;
+                r.destination = *candidate; r.moving = true; r.obstacle.clear(); r.evasionFrames = 0;
+                path = std::move(proposed);
+                travel.hasDestination = true; travel.destination = *candidate;
+                return point(*candidate);
+            }
+            return {};
+        }
+
+        bool containsPoint(const osg::Vec3f& position) const
+        {
+            if (!std::isfinite(position.length2())) return false;
+            if (!mCells.front().is<ESM::ESM3ExteriorCellRefId>()) return std::abs(position.x()) <= 1e7f
+                && std::abs(position.y()) <= 1e7f && std::abs(position.z()) <= 1e7f;
+            return std::ranges::find(mCells, ESM::RefId::esm3ExteriorCell(
+                int(std::floor(position.x() / ESM::Land::REAL_SIZE)), int(std::floor(position.y() / ESM::Land::REAL_SIZE)))) != mCells.end();
         }
 
         ActorSceneSnapshot snapshot() const
@@ -1690,6 +1911,64 @@ namespace TES3MP::Native
         mImpl->mFingerprint += "npc-jump-fall-1\n";
         if (mNeighbor) mNeighbor->enableMovementEffects();
     }
+    void InteriorActorScene::bindRoutineAnimations()
+    {
+        if (mImpl->mRoutineAnimationsBound) return;
+        const auto sources = bindAnimationSources(mImpl->mActorBase).first;
+        for (const auto& [name, flag] : std::array{
+            std::pair{"walkback", MWWorld::MovementDirectionFlag_Back},
+            std::pair{"walkleft", MWWorld::MovementDirectionFlag_Left},
+            std::pair{"walkright", MWWorld::MovementDirectionFlag_Right}})
+            if (std::ranges::any_of(sources, [&](const auto& keys) { return keys->hasGroupStart(name); }))
+                mImpl->mSupportedMovement |= flag;
+        for (unsigned short idle = 2; idle <= 9; ++idle)
+        {
+            const auto name = "idle" + std::to_string(idle);
+            for (auto source = sources.rbegin(); source != sources.rend(); ++source)
+            {
+                const auto& keys = *source;
+                std::optional<float> start;
+                for (const auto& [time, text] : *keys)
+                {
+                    if (text == name + ": start") start = time;
+                    if (text == name + ": stop" && start && time > *start && time - *start <= 3600)
+                    { mImpl->mIdleDurations[idle] = time - *start; break; }
+                }
+                if (mImpl->mIdleDurations.contains(idle)) break;
+            }
+        }
+        mImpl->mRoutineAnimationsBound = true;
+    }
+
+    void InteriorActorScene::enableAuthoredAi()
+    {
+        if (!mImpl || !mImpl->mNavigator || !mImpl->mWaterNavigation || !mImpl->mAvoidanceEnabled || mImpl->mAuthoredAi)
+            throw std::logic_error("Authored AI requires fresh movement/door/navigation binding");
+        if (mImpl->mPackages.size() > 32) throw std::invalid_argument("Actor AI package budget exceeds 32");
+        for (const auto& package : mImpl->mPackages)
+        {
+            if (package.mType == ESM::AI_Wander)
+            {
+                if (package.mWander.mDistance < 0 || package.mWander.mDuration < 0)
+                    throw std::invalid_argument("Actor wander parameters outside stock bounds");
+            }
+            else if (package.mType == ESM::AI_Travel)
+            {
+                const std::array p{package.mTravel.mX, package.mTravel.mY, package.mTravel.mZ};
+                if (!contains(p)) throw std::invalid_argument("Authored travel exceeds actor processing domain");
+                for (float v : p) if (!std::isfinite(v) || std::abs(v) > 1e7f)
+                    throw std::invalid_argument("Authored travel coordinates outside bounds");
+            }
+            else throw std::invalid_argument("Authored actor AI package requires unavailable target/activation context: actor="
+                + std::to_string(mImpl->mActorId) + " package=" + std::to_string(package.mType));
+        }
+        bindRoutineAnimations();
+        mImpl->mAuthoredAi = true;
+        mImpl->mTravel.random.seed(static_cast<unsigned>(mImpl->mActorId ^ (mImpl->mActorId >> 32)));
+        mImpl->mFingerprint += "authored-ai-4\n";
+        if (mNeighbor) mNeighbor->enableAuthoredAi();
+    }
+
     bool InteriorActorScene::isSwimming(uint64_t actor) const
     {
         for (auto* scene = this; scene; scene = scene->mNeighbor.get())
@@ -2268,6 +2547,10 @@ namespace TES3MP::Native
     { return !mState->path.isPathConstructed() && !mState->path.checkPathCompleted(); }
     bool InteriorActorScene::Prepared::pathCompleted() const
     { return mState->path.checkPathCompleted(); }
+    bool InteriorActorScene::Prepared::routineCompleted() const
+    { return mState->travel.scriptedWander && mState->travel.routine.package == 1; }
+    const std::optional<ESM::AIWander>& InteriorActorScene::Prepared::scriptedWander() const
+    { return mState->travel.scriptedWander; }
 
     std::vector<char> InteriorActorScene::selectedImage() const
     {
@@ -2290,7 +2573,7 @@ namespace TES3MP::Native
     }
 
     std::unique_ptr<InteriorActorScene::Prepared> InteriorActorScene::prepareSelectedRestore(
-        std::span<const char> bytes, std::span<const ActorSceneDoor> doors, std::span<const uint64_t> removed)
+        std::span<const char> bytes, std::span<const ActorSceneDoor> doors, std::span<const uint64_t> removed, bool scoped)
     {
         if (!mImpl) throw std::logic_error("Actor scene is unloaded");
         std::vector<ActorSceneDoor> defaultDoors;
@@ -2305,9 +2588,9 @@ namespace TES3MP::Native
                 return a.mId == b.mId; }), defaultDoors.end());
             doors = defaultDoors;
         }
-        if (!mNeighbor) return prepareRestore(bytes, doors, removed);
+        if (!mNeighbor) return prepareRestore(bytes, doors, removed, scoped);
         const auto combined = joinActorImages(bytes, mNeighbor->image());
-        return prepareRestore(combined, doors, removed);
+        return prepareRestore(combined, doors, removed, scoped);
     }
     std::unique_ptr<InteriorActorScene::Prepared> InteriorActorScene::prepareNeighborRestore(
         std::span<const char> bytes, std::span<const ActorSceneDoor> doors)
@@ -2335,7 +2618,7 @@ namespace TES3MP::Native
         const auto word = [&](uint64_t value) { putAreaWord(bytes, value); };
         const auto real = [&](float value) { word(std::bit_cast<uint32_t>(value)); };
         const auto vector = [&](const osg::Vec3f& value) { for (int i=0; i<3; ++i) real(value[i]); };
-        word(frame.mIsPlayer ? 4 : mWaterNavigation ? 3 : mAvoidanceEnabled ? 2 : 1); word(mActorId);
+        word(frame.mIsPlayer ? 4 : travel.scriptedWander ? 7 : mAuthoredAi ? 6 : mWaterNavigation ? 3 : mAvoidanceEnabled ? 2 : 1); word(mActorId);
         vector(frame.mPosition); vector(frame.mInertia); vector(frame.mLastStuckPosition);
         real(frame.mRotation.x()); real(frame.mRotation.y()); real(frame.mOldHeight);
         word(frame.mStuckFrames); word(frame.mIsOnGround); word(frame.mIsOnSlope);
@@ -2355,6 +2638,25 @@ namespace TES3MP::Native
         if (mWaterNavigation)
         {
             real(travel.breath); word(travel.jumpFlags); real(travel.fallHeight);
+        }
+        if (travel.scriptedWander)
+        {
+            const auto& w = *travel.scriptedWander;
+            word(w.mDistance); word(w.mDuration); word(w.mTimeOfDay); word(w.mShouldRepeat);
+            for (auto idle : w.mIdle) word(idle);
+        }
+        if (mAuthoredAi || travel.scriptedWander)
+        {
+            const auto& r = travel.routine;
+            word(r.package); word(r.finished); word(r.initialized); word(r.moving);
+            vector(r.origin); vector(r.destination);
+            real(r.remaining); real(r.reaction); real(r.idle); real(r.stuck);
+            word(r.originsKnown);
+            for (size_t i = 0; i < (travel.scriptedWander ? 1 : mPackages.size()); ++i) vector(r.origins[i]);
+            word(r.evasionFrames);
+            const auto o = r.obstacle.state();
+            word(o.walk); real(o.duration); real(o.initialDistance); word(o.direction);
+            vector(o.previous); vector(o.destination);
         }
         if (frame.mIsPlayer) word(frame.mWalkingOnWater);
         return bytes;
@@ -2376,7 +2678,7 @@ namespace TES3MP::Native
     }
 
     std::unique_ptr<InteriorActorScene::Prepared> InteriorActorScene::prepareRestore(
-        std::span<const char> bytes, std::span<const ActorSceneDoor> doors, std::span<const uint64_t> removed)
+        std::span<const char> bytes, std::span<const ActorSceneDoor> doors, std::span<const uint64_t> removed, bool scoped)
     {
         if (!mImpl) throw std::logic_error("Actor scene is unloaded");
         const auto allDoors = std::vector<ActorSceneDoor>(doors.begin(), doors.end());
@@ -2403,7 +2705,9 @@ namespace TES3MP::Native
         const auto vector = [&]() { const auto x=real(), y=real(), z=real(); return osg::Vec3f(x,y,z); };
         const auto boolean = [&]() { const auto value=word(); if (value>1) throw std::invalid_argument("Invalid actor image boolean"); return bool(value); };
         const auto version = word(), actor = word();
-        if (version != (mImpl->mActor->mIsPlayer ? 4 : mImpl->mWaterNavigation ? 3 : mImpl->mAvoidanceEnabled ? 2 : 1) || actor != mImpl->mActorId)
+        if ((!(version == 7 && scoped && mImpl->mWaterNavigation && !mImpl->mActor->mIsPlayer)
+                && version != (mImpl->mActor->mIsPlayer ? 4 : mImpl->mAuthoredAi ? 6 : mImpl->mWaterNavigation ? 3 : mImpl->mAvoidanceEnabled ? 2 : 1))
+            || actor != mImpl->mActorId)
             throw std::invalid_argument("Actor image identity mismatch: version=" + std::to_string(version)
                 + " actor=" + std::to_string(actor) + " expected=" + std::to_string(mImpl->mActorId));
         auto frame = std::make_unique<MWPhysics::ActorFrameData>(*mImpl->mActor);
@@ -2484,6 +2788,60 @@ namespace TES3MP::Native
             travel.fallHeight = real();
             if (travel.fallHeight < 0.f) throw std::invalid_argument("Actor fall height outside bounds");
         }
+        ESM::AIPackage scripted{};
+        if (version == 7)
+        {
+            const auto distance = word(), duration = word(), time = word(), repeat = word();
+            if (distance > INT16_MAX || duration > 720 || time > 23 || repeat > 1)
+                throw std::invalid_argument("Scripted wander parameters outside bounds");
+            scripted.mType = ESM::AI_Wander;
+            scripted.mWander = {int16_t(distance), int16_t(duration), uint8_t(time), {}, uint8_t(repeat)};
+            for (auto& idle : scripted.mWander.mIdle)
+            { const auto v = word(); if (v > 255) throw std::invalid_argument("Scripted wander idle outside bounds"); idle = uint8_t(v); }
+            travel.scriptedWander = scripted.mWander;
+        }
+        const std::span<const ESM::AIPackage> packages = version == 7
+            ? std::span<const ESM::AIPackage>(&scripted, 1) : mImpl->mPackages;
+        if (version == 6 || version == 7)
+        {
+            auto& r = travel.routine;
+            r.package = word(); r.finished = word(); r.initialized = boolean(); r.moving = boolean();
+            r.origin = vector(); r.destination = vector();
+            r.remaining = real(); r.reaction = real(); r.idle = real(); r.stuck = real();
+            r.originsKnown = word();
+            if (r.package > packages.size() || (r.initialized && r.package == packages.size())
+                || (r.originsKnown >> packages.size()) || (r.finished >> packages.size()))
+                throw std::invalid_argument("Actor routine indices exceed content bounds");
+            for (size_t i = 0; i < packages.size(); ++i) r.origins[i] = vector();
+            r.evasionFrames = word();
+            const auto obstacleWalk = word();
+            if (r.evasionFrames > 10 || obstacleWalk > 3) throw std::invalid_argument("Actor obstacle phase outside bounds");
+            MWMechanics::ObstacleCheck::State obstacle;
+            obstacle.walk = uint8_t(obstacleWalk); obstacle.duration = real(); obstacle.initialDistance = real();
+            obstacle.direction = word(); obstacle.previous = vector(); obstacle.destination = vector();
+            r.obstacle.restore(obstacle);
+            uint64_t repeatMask = 0;
+            for (size_t i = 0; i < packages.size(); ++i)
+            {
+                const auto& p = packages[i];
+                if (p.mType == ESM::AI_Wander ? p.mWander.mShouldRepeat : p.mTravel.mShouldRepeat)
+                    repeatMask |= uint64_t(1) << i;
+                if ((r.originsKnown & (uint64_t(1) << i)) && !mImpl->containsPoint(r.origins[i]))
+                    throw std::invalid_argument("Actor routine origin outside bound cells");
+            }
+            if ((r.originsKnown >> packages.size()) || (r.finished & repeatMask)
+                || (r.initialized && (!(r.originsKnown & (uint64_t(1) << r.package)) || r.origin != r.origins[r.package]))
+                || (r.package < packages.size() && (r.finished & (uint64_t(1) << r.package)))
+                || (r.package == packages.size() && (repeatMask || r.finished != ((uint64_t(1) << packages.size()) - 1))))
+                throw std::invalid_argument("Actor routine queue/origins differ from content");
+            if ((r.finished >> packages.size()) || r.package > packages.size() || (r.initialized && r.package == packages.size())
+                || (!r.initialized && r.moving) || r.remaining < 0 || r.remaining > 32767
+                || r.reaction < 0 || r.reaction > .25f || r.idle < 0 || r.idle > 3600
+                || r.stuck < 0 || r.stuck > 10
+                || (r.initialized && !contains({r.origin.x(), r.origin.y(), r.origin.z()}))
+                || (r.moving && !contains({r.destination.x(), r.destination.y(), r.destination.z()})))
+                throw std::invalid_argument("Actor routine image outside content/clock bounds");
+        }
         if (frame->mIsPlayer) frame->mWalkingOnWater = boolean();
         if (offset != bytes.size()) throw std::invalid_argument("Trailing actor image data");
         auto retained = removed.empty() ? std::vector<char>(bytes.begin(), bytes.end())
@@ -2513,8 +2871,10 @@ namespace TES3MP::Native
         std::span<const char> image, const ActorMovement& movement, const std::array<float, 3>& destination)
     {
         if (!mImpl) throw std::logic_error("Actor scene is unloaded");
-        auto before = prepareSelectedRestore(image);
-        return prepareNavigationFrom(before.get(), movement, mImpl->mDoors, destination);
+        auto before = prepareSelectedRestore(image, {}, {}, true);
+        if (movement.wander) bindRoutineAnimations();
+        return prepareNavigationFrom(before.get(), movement, mImpl->mDoors,
+            movement.wander ? std::nullopt : std::optional(destination));
     }
 
     std::unique_ptr<InteriorActorScene::Prepared> InteriorActorScene::prepareNavigationFrom(
@@ -2540,6 +2900,44 @@ namespace TES3MP::Native
                 throw std::invalid_argument("Actor jump control outside movement domain");
             travel.jumpFlags = *movement.jumpFlags;
         }
+        auto controls = movement;
+        if (movement.resetRoutine)
+        {
+            travel.routine = {}; travel.scriptedWander.reset(); travel.hasDestination = false; path.clearPath();
+        }
+        if (movement.wander)
+        {
+            const auto& w = *movement.wander;
+            if (w.mDistance < 0 || w.mDuration < 0 || w.mDuration > 720 || w.mTimeOfDay > 23 || w.mShouldRepeat > 1)
+                throw std::invalid_argument("Scripted wander parameters outside bounds");
+            if (travel.scriptedWander != movement.wander)
+                travel.routine = {};
+            travel.scriptedWander = movement.wander;
+        }
+        else if (travel.scriptedWander)
+        { travel.scriptedWander.reset(); travel.routine = {}; }
+        if (movement.authoredAi || movement.wander)
+        {
+            if ((!mImpl->mAuthoredAi && !movement.wander) || !std::isfinite(movement.timeScale)
+                || movement.timeScale < 0 || movement.timeScale > 1000)
+                throw std::invalid_argument("Actor routine context outside binding");
+            if (!destination && movement.walkSpeed > 0)
+            {
+                mImpl->syncNavigation(doors);
+                ESM::AIPackage scripted{}; scripted.mType = ESM::AI_Wander;
+                if (movement.wander) scripted.mWander = *movement.wander;
+                destination = mImpl->routineDestination(*frame, path, travel, movement.timeScale, controls,
+                    movement.wander ? std::span<const ESM::AIPackage>(&scripted, 1) : mImpl->mPackages);
+                if (!destination)
+                {
+                    controls.walkSpeed = controls.swimSpeed = controls.flySpeed = 0;
+                    travel.hasDestination = false;
+                    path.clearPath();
+                }
+            }
+        }
+        if (mImpl->mAuthoredAi && !movement.authoredAi && !movement.wander && !destination)
+            controls.walkSpeed = controls.swimSpeed = controls.flySpeed = 0;
         if (destination)
         {
             for (float value : *destination)
@@ -2578,8 +2976,8 @@ namespace TES3MP::Native
             ~RestoreDoors() { scene.applyDoors(scene.mDoors); }
         } restore{*mImpl};
         mImpl->applyDoors(doors);
-        mImpl->advance(*frame,path,contacts,travel,movement,doors);
-        mImpl->advance(*frame,path,contacts,travel,movement,doors);
+        mImpl->advance(*frame,path,contacts,travel,controls,doors);
+        mImpl->advance(*frame,path,contacts,travel,controls,doors);
         auto bytes = mImpl->encode(*frame,path,contacts,travel);
         return std::unique_ptr<Prepared>(new Prepared(std::make_unique<Prepared::State>(Prepared::State{
             mImpl->mLifetime, mImpl->mActorId, std::move(frame), std::move(path), std::move(contacts), std::move(bytes),
@@ -2748,6 +3146,7 @@ namespace TES3MP::Native
     }
     bool InteriorActorScene::canInstall(const Prepared& prepared) const noexcept
     {
+        if (prepared.mState->travel.scriptedWander) return false;
         if (!mImpl || prepared.mState->lifetime != mImpl->mLifetime
             || prepared.mState->sceneryDoors.size() != mScenery.size()
             || (mNeighbor && (!prepared.mNeighbor || !mNeighbor->canInstall(*prepared.mNeighbor)))) return false;

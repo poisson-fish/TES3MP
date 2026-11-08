@@ -758,6 +758,8 @@ namespace TES3MP::OpenMWAdapter
                 return true;
             }
             auto* presentation = dynamic_cast<const DesktopPresentation*>(mImpl->presentation);
+            if (toActivate.getType() == ESM::Container::sRecordId)
+                return !presentation || !presentation->observesInventoryContainer(toActivate);
             if (presentation && presentation->activateReplicatedNpc(toActivate, player))
                 return true;
             auto capture = presentation ? presentation->inventoryPickup(toActivate) : std::nullopt;
@@ -770,6 +772,7 @@ namespace TES3MP::OpenMWAdapter
         catch (...)
         {
             return !toActivate.isEmpty() && (toActivate.getType() == ESM::Door::sRecordId
+                || toActivate.getType() == ESM::Container::sRecordId
                 || MWWorld::ContainerStore::isStorableType(toActivate.getType()));
         }
     }
@@ -4472,6 +4475,16 @@ namespace TES3MP::OpenMWAdapter
         {
             return false;
         }
+    }
+
+    bool DesktopPresentation::observesInventoryContainer(const MWWorld::Ptr& container) const noexcept
+    {
+        try
+        {
+            const auto id = mImpl->containerId(container);
+            return id && mImpl->observedContainerRevisions.contains(*id);
+        }
+        catch (...) { return false; }
     }
 
     std::vector<PublicPlayerAppearance> DesktopPresentation::renderedPlayerAppearances() const

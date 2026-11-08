@@ -179,6 +179,119 @@ namespace
         resolver.expected = execution;
         return runtime.prepareDialogue(state, execution, id(topic), choice, 50, talked, "", fixture.content, resolver);
     }
+    void town(CredentialCrypto& crypto)
+    {
+        Fixture fixture(crypto, {}, true);
+        ESM::Dialogue greeting; greeting.blank(); greeting.mId = id("greeting 1");
+        greeting.mType = ESM::Dialogue::Greeting;
+        ESM::DialInfo hello; hello.blank(); hello.mId = id("welcome_q73");
+        hello.mActor = id("speaker_r29"); hello.mResponse = "Welcome. Ask about village_r73.";
+        hello.mSelects = {condition(ESM::DialogueCondition::Function_PcVampire, "", 0),
+            condition(ESM::DialogueCondition::Function_PcClothingModifier, "", 0),
+            condition(ESM::DialogueCondition::Function_Reputation, "", 17),
+            condition(ESM::DialogueCondition::Function_PcLevel, "", 1),
+            condition(ESM::DialogueCondition::Function_Global, "frozen_q83", 42)};
+        auto guildOnly = hello;
+        guildOnly.mId = id("guild_only_f14"); guildOnly.mPcFaction = id("guild_q84"); guildOnly.mData.mPCrank = 0;
+        guildOnly.mResponse = "Only a guild member may hear this.";
+        greeting.mInfo.push_back(guildOnly);
+        greeting.mInfo.push_back(hello);
+        ESM::Dialogue topic; topic.blank(); topic.mId = id("village_r73");
+        topic.mStringId = "village_r73"; topic.mType = ESM::Dialogue::Topic;
+        ESM::DialInfo advice; advice.blank(); advice.mId = id("advice_q19"); advice.mResponse = "The village is nearby.";
+        topic.mInfo.push_back(advice);
+        auto definitions = fixture.definitions;
+        definitions.resize(2);
+        ESM::Script empty; empty.blank(); empty.mId = id("town_bank_v8");
+        empty.mScriptText = "begin town_bank_v8\nend\n";
+        const std::array bank{empty};
+        auto owner = std::make_shared<SharedWorldScript>(empty, std::vector<ESM::Global>{}, "town-content-1", crypto, bank);
+        for (auto& definition : definitions)
+        {
+            definition.script = owner; definition.members.clear();
+            definition.story = StockDialogueStory; definition.stockDialogue = true;
+            definition.dialogues = {greeting, topic};
+            // An unrelated unsupported result must not disable all greetings.
+            auto unavailable = topic; unavailable.mId = id("unavailable_z31");
+            unavailable.mInfo.front().mResultScript = "player->SetStrength 1";
+            definition.dialogues.push_back(unavailable);
+            for (unsigned i = 0; i < 20; ++i)
+            {
+                ESM::Dialogue journal; journal.blank(); journal.mId = id("unused_journal_" + std::to_string(i));
+                journal.mType = ESM::Dialogue::Journal;
+                definition.dialogues.push_back(journal);
+            }
+        }
+        MWMechanics::NpcStats playerStats(fixture.content);
+        playerStats.setLevel(1);
+        MWMechanics::NpcStats speakerStats(fixture.content);
+        speakerStats.setReputation(17);
+        ESM::Global frozen; frozen.blank(); frozen.mId = id("frozen_q83");
+        frozen.mValue.setType(ESM::VT_Long); frozen.mValue.setInteger(42);
+        const std::array readOnlyGlobals{frozen};
+        const auto run = [&](const PersonalScripts& policy, const PersonalScripts::State& state,
+                             uint64_t character, std::string_view name, uint64_t command) {
+            const auto idx = character == 11 ? 0 : 1;
+            auto execution = state[idx].last; ++execution.invocation;
+            execution.causalEvent = state[idx].eventCursor + 1;
+            execution.sourceReference = 41; execution.sourceLife = 3;
+            Resolver resolver; resolver.actor = fixture.actor.getPtr(); resolver.player = fixture.actor.getPtr();
+            resolver.expected = execution;
+            return policy.prepareIntent(state, character, command,
+                {StockDialogueStory, 41, 3, state[idx].dialogueRevision, std::string(name), -1},
+                "", fixture.content, resolver, 16, &playerStats, {}, &speakerStats, JournalDate, {}, {}, 0, readOnlyGlobals);
+        };
+        PersonalScripts policy(7, definitions, crypto, true, true, true);
+        const auto initial = policy.initial();
+        struct NoLookup final : MWScript::ReferenceResolver
+        {
+            MWWorld::Ptr resolve(const MWScript::ExecutionContext&, const ESM::RefId&, bool) const override
+            { throw std::invalid_argument("Stopped town bank attempted reference lookup"); }
+        } noLookup;
+        const std::array<uint64_t, 2> active{11, 22};
+        const auto scheduled = policy.prepareScheduled(initial, 1, active, fixture.content, noLookup);
+        require(scheduled.result.outcome == SharedWorldScript::Outcome::Committed,
+            scheduled.result.diagnostic.c_str());
+        auto helloResult = run(policy, initial, 11, StockDialogueGreeting, 1);
+        require(helloResult.result.executed, helloResult.result.diagnostic.c_str());
+        require(helloResult.response == hello.mResponse && helloResult.state[0].lastTopic == greeting.mId
+            && helloResult.state[0].dialogue.topics == std::vector{topic.mId}
+            && helloResult.state[1].talkedSpeakers.empty(), "Stock greeting/topic discovery leaked or failed");
+        const auto image = policy.encode(helloResult.state);
+        require(policy.encode(policy.restore(image)) == image, "Town conversation recovery failed");
+        auto adviceResult = run(policy, helloResult.state, 11, "village_r73", 2);
+        require(adviceResult.result.executed && adviceResult.response == advice.mResponse,
+            adviceResult.result.diagnostic.c_str());
+        auto unknown = run(policy, helloResult.state, 11, "unavailable_z31", 2);
+        require(unknown.result.outcome == SharedWorldScript::Outcome::Rejected && unknown.state.empty(),
+            "Unknown catalogue topic was accessible");
+        auto granted = helloResult.state;
+        granted[0].dialogue.topics.push_back(id("unavailable_z31"));
+        const auto before = policy.encode(granted);
+        auto rejected = run(policy, granted, 11, "unavailable_z31", 2);
+        require(rejected.result.outcome == SharedWorldScript::Outcome::Rejected && rejected.state.empty()
+            && rejected.response.empty() && rejected.result.presentation.empty() && policy.encode(granted) == before,
+            "Unadmitted selected result leaked town state/output");
+        require(run(policy, initial, 22, StockDialogueGreeting, 1).result.executed,
+            "Second character could not greet independently");
+        for (const auto& result : {"MessageBox \"private\"\nJournal unused_journal_0 10",
+                 "MessageBox \"private\"\nset frozen_q83 to 1"})
+        {
+            auto unavailableDefinitions = definitions;
+            for (auto& definition : unavailableDefinitions)
+                definition.dialogues[2].mInfo.front().mResultScript = result;
+            PersonalScripts unavailablePolicy(7, unavailableDefinitions, crypto, true, true, true);
+            auto state = unavailablePolicy.initial();
+            state[0].dialogue.topics.push_back(id("unavailable_z31"));
+            const auto before = unavailablePolicy.encode(state);
+            const auto failed = run(unavailablePolicy, state, 11, "unavailable_z31", 1);
+            require(failed.result.outcome == SharedWorldScript::Outcome::Rejected && failed.state.empty()
+                && failed.response.empty() && failed.result.presentation.empty()
+                && unavailablePolicy.encode(state) == before && frozen.mValue.getInteger() == 42,
+                "Town conversation changed quest state or a frozen global");
+        }
+        std::cout << "town dialogue: stock greetings, keyword discovery, independent characters, selected-result rollback and recovery\n";
+    }
     void isolation(CredentialCrypto& crypto)
     {
         Fixture fixture(crypto);
@@ -1105,6 +1218,18 @@ namespace
             && coordinator.submitted.size() == intentCount && resumed.responses.size() == responseCount,
             "Missing/lost personal dialogue capability entered local dialogue or mutated pending choices");
         manager.goodbyeSelected();
+        manager.clear();
+        coordinator.personal = true;
+        auto stock = coordinator.views.front();
+        stock.story = StockDialogueStory; stock.revision = stock.speaker = stock.life = stock.command = 0;
+        stock.topic.clear(); stock.response.clear(); stock.choices.clear(); stock.topics.clear();
+        coordinator.views = {stock};
+        const auto beforeGreeting = resumed.responses.size();
+        require(manager.startDialogue(fixture.actor.getPtr(), &resumed)
+            && coordinator.submitted.back().story == StockDialogueStory
+            && coordinator.submitted.back().topic == StockDialogueGreeting
+            && resumed.responses.size() == beforeGreeting,
+            "Stock town dialogue did not request an authoritative greeting on activation");
         manager.clear();
         std::cout
             << "dialogue client: stock manager consumes committed owned views; topic/choice only submit; "
@@ -3175,6 +3300,7 @@ int main(int argc, char** argv)
         else if (filter == "disposition")
             disposition(*crypto);
         else if (filter == "npc-state") disposition(*crypto, true);
+        else if (filter == "town") town(*crypto);
         else if (filter == "encounter") encounter(*crypto);
         else if (filter == "enable") encounter(*crypto, true);
         else if (filter == "activities") activities(*crypto);

@@ -20,11 +20,13 @@ namespace MWScript
         { if (!condition) throw std::invalid_argument("Invalid or unowned scoped dialogue state"); }
     }
     DialogueState::DialogueState(
-        const ExecutionContext& execution, State& state, std::span<const ESM::Dialogue> records, bool choicesAllowed)
+        const ExecutionContext& execution, State& state, std::span<const ESM::Dialogue> records, bool choicesAllowed,
+        bool catalogue)
         : mExecution(execution)
         , mState(state)
         , mRecords(records)
         , mChoicesAllowed(choicesAllowed)
+        , mCatalogue(catalogue)
     {
         execution.validate();
         require(execution.ownership == ExecutionContext::Ownership::Character);
@@ -157,7 +159,7 @@ namespace MWScript
     }
     void DialogueState::validate() const
     {
-        require(mRecords.size() <= MaximumRecords && mState.quests.size() <= MaximumRecords
+        require(mRecords.size() <= (mCatalogue ? MaximumCatalogueRecords : MaximumRecords) && mState.quests.size() <= MaximumRecords
             && mState.entries.size() <= MaximumEntries && mState.topics.size() <= MaximumRecords);
         for (size_t i = 0; i < mState.quests.size(); ++i)
         {

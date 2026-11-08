@@ -18,6 +18,8 @@ namespace MWScript
     public:
         static constexpr size_t MaximumRecords = 16;
         static constexpr size_t MaximumInfos = 64;
+        static constexpr size_t MaximumCatalogueRecords = 2048;
+        static constexpr size_t MaximumCatalogueInfos = 4096;
         static constexpr size_t MaximumEntries = 64;
         static constexpr size_t MaximumTextBytes = 4096;
         static constexpr size_t MaximumJournalTextBytes = 16384;
@@ -64,7 +66,9 @@ namespace MWScript
         void addChoice(std::string_view, int);
         void seedNpcDisposition(const ESM::RefId&, int);
         void modNpcDisposition(const ESM::RefId&, int, int);
-        DialogueState(const ExecutionContext&, State&, std::span<const ESM::Dialogue>, bool choicesAllowed = false);
+        DialogueState(const ExecutionContext&, State&, std::span<const ESM::Dialogue>, bool choicesAllowed = false,
+            bool catalogue = false);
+        bool catalogue() const { return mCatalogue; }
         const ESM::Dialogue& record(const ESM::RefId&, ESM::Dialogue::Type) const;
         int journalIndex(const ESM::RefId&) const;
         void setJournalIndex(const ESM::RefId&, int);
@@ -78,6 +82,7 @@ namespace MWScript
         State& mState;
         std::span<const ESM::Dialogue> mRecords;
         bool mChoicesAllowed;
+        bool mCatalogue;
         const JournalText* mJournalText = nullptr;
         ESM::QuestState& quest(const ESM::RefId&);
     };

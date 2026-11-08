@@ -1589,6 +1589,22 @@ int main(int argc, char** argv)
             PlayerMovementControls{1024, 0, 0, zero, false});
         const LocomotionIntent stopped(LocomotionMode::Walk, zero, LinearVelocity3(0, 0, 0), {}, {}, PlayerMovementControls{});
         MotionIntentTracker tracker;
+        // Fractional frame timing must not accumulate into a lost control tick
+        // every other send. Late frames skip missed slots without a burst.
+        MotionIntentTracker cadence;
+        uint64_t sends = 0;
+        for (uint64_t frame = 0; frame <= 120; ++frame)
+        {
+            const auto instant = now(frame * 16'666'666);
+            cadence.sample(held, instant);
+            if (const auto next = cadence.next({0, 0, 0}))
+                require(cadence.markQueued(value<CommandSequence>(++sends), *next, instant));
+        }
+        require(sends == 60);
+        cadence.sample(stopped, now(4'000'000'000));
+        require(cadence.next({0, 0, 0}) == stopped);
+        require(cadence.markQueued(value<CommandSequence>(++sends), stopped, now(4'000'000'000)));
+        require(!cadence.next({0, 0, 0}));
         tracker.sample(held, now(0));
         require(tracker.next({0, 0, 0}) == held);
         require(tracker.markQueued(value<CommandSequence>(1), held, now(0)));

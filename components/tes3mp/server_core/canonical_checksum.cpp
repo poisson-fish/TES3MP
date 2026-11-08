@@ -25,6 +25,17 @@ namespace
         return (checksum << 8) ^ Crc64EcmaTable[static_cast<std::uint8_t>(checksum >> 56) ^ byte];
     }
 
+    // Eight independent lookups avoid a byte-by-byte dependency chain when
+    // hashing the complete native image and durable prefix every server tick.
+    constexpr auto Crc64EcmaBulkTables = [] {
+        std::array<std::array<std::uint64_t, 256>, 8> tables{};
+        tables[0] = Crc64EcmaTable;
+        for (std::size_t slice = 1; slice < tables.size(); ++slice)
+            for (std::size_t byte = 0; byte < tables[slice].size(); ++byte)
+                tables[slice][byte] = updateCrc64Ecma(tables[slice - 1][byte], 0);
+        return tables;
+    }();
+
     class CanonicalByteWriter
     {
     public:
@@ -154,10 +165,27 @@ namespace TES3MP
 
     CanonicalChecksum crc64Ecma182(std::span<const std::uint8_t> bytes) noexcept
     {
-        CanonicalChecksumWriter writer;
-        for (const std::uint8_t byte : bytes)
-            writer.byte(byte);
-        return writer.checksum();
+        std::uint64_t checksum = 0;
+        while (bytes.size() >= 8)
+        {
+            // Explicit shifts support unaligned input and either host byte order.
+            const auto word = checksum ^ (std::uint64_t(bytes[0]) << 56) ^ (std::uint64_t(bytes[1]) << 48)
+                ^ (std::uint64_t(bytes[2]) << 40) ^ (std::uint64_t(bytes[3]) << 32)
+                ^ (std::uint64_t(bytes[4]) << 24) ^ (std::uint64_t(bytes[5]) << 16)
+                ^ (std::uint64_t(bytes[6]) << 8) ^ std::uint64_t(bytes[7]);
+            checksum = Crc64EcmaBulkTables[7][word >> 56]
+                ^ Crc64EcmaBulkTables[6][(word >> 48) & 0xff]
+                ^ Crc64EcmaBulkTables[5][(word >> 40) & 0xff]
+                ^ Crc64EcmaBulkTables[4][(word >> 32) & 0xff]
+                ^ Crc64EcmaBulkTables[3][(word >> 24) & 0xff]
+                ^ Crc64EcmaBulkTables[2][(word >> 16) & 0xff]
+                ^ Crc64EcmaBulkTables[1][(word >> 8) & 0xff]
+                ^ Crc64EcmaBulkTables[0][word & 0xff];
+            bytes = bytes.subspan(8);
+        }
+        for (const auto byte : bytes)
+            checksum = updateCrc64Ecma(checksum, byte);
+        return CanonicalChecksum(checksum);
     }
 
     CanonicalChecksum canonicalStateChecksumV2(
