@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -992,6 +993,9 @@ namespace TES3MP
                                                 }
                                             }
                                         }
+                                        else if (mNativeInventory && mNativeInventory->appendScriptedActivation(
+                                                     *prepared.mState, proposal, prepared.mNativeInventory, world))
+                                            disposition = CommandDisposition::Applied;
                                         else if (mNativeInventory && mNativeInventory->requiresDoorTraversal())
                                             disposition = CommandDisposition::ObjectInteractionRejected;
                                         else if (!prepared.mInteractiveObjects || objectCatalog == nullptr)
@@ -2245,6 +2249,11 @@ namespace TES3MP
         prepared.mStateVersion = *version;
         prepared.mCanonicalRevision = *revision;
         return true;
+    }
+    catch (const std::exception& error)
+    {
+        std::fprintf(stderr, "native tick rejected: %.256s\n", error.what());
+        return false;
     }
     catch (...) { return false; }
 

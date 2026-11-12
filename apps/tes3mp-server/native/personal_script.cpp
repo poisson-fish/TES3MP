@@ -15,6 +15,7 @@
 #include <bit>
 #include <cmath>
 #include <components/esm3/esmwriter.hpp>
+#include <components/esm3/loadcont.hpp>
 #include <components/esm3/loadnpc.hpp>
 #include <components/esm3/loadfact.hpp>
 #include <components/interpreter/defines.hpp>
@@ -765,6 +766,20 @@ namespace TES3MP::Native
             require(!stockDialogue || (!entry.running && entry.members.empty()
                 && entry.script->initial().runtime.globals.empty()));
             require(!mSourceWaits || stockDialogue || entry.encounter);
+            if (entry.containerActivation)
+            {
+                const auto globals = entry.script->initial().runtime.globals;
+                const auto& seed = *entry.containerActivation;
+                require(mSourceWaits && mStockDialogue && !stockDialogue && entry.encounter && entry.running
+                    && entry.members.empty() && globals.size() == 1
+                    && (globals.front().mValue.getType() == ESM::VT_Short || globals.front().mValue.getType() == ESM::VT_Long)
+                    && seed.globalValue >= INT16_MIN && seed.globalValue <= INT16_MAX
+                    && entry.dialogues.size() == 1 && entry.dialogues.front().mType == ESM::Dialogue::Journal
+                    && entry.dialogues.front().mId == seed.quest.mTopic && !seed.quest.mFinished
+                    && std::ranges::any_of(entry.dialogues.front().mInfo, [&](const auto& info) {
+                        return info.mData.mJournalIndex == seed.quest.mState && info.mQuestStatus == ESM::DialInfo::QS_None;
+                    }));
+            }
             require(entry.script->sourceRecord() == (mSourceWaits && entry.encounter ? entry.encounter->record : ESM::RefId{}));
             require(!mEncounters || stockDialogue || (entry.encounter && entry.encounter->reference
                 && entry.encounter->record.is<ESM::StringRefId>() && !entry.encounter->record.empty()
@@ -772,7 +787,7 @@ namespace TES3MP::Native
                 && (entry.encounter->cell.is<ESM::ESM3ExteriorCellRefId>()
                     || (entry.encounter->cell.is<ESM::StringRefId>() && entry.encounter->cell.getRefIdString().size() <= 128))
                 && entry.encounter->record.getRefIdString().size() <= 128));
-            if (mEnables && entry.encounter)
+            if (mEnables && entry.encounter && !entry.containerActivation)
                 mRestorations[i] = entry.script->compileResult("Enable", true, entry.encounter->record, true);
             require(entry.members.size() < MaximumScriptsPerBank
                 && (mBanks || (entry.members.empty() && entry.running))
@@ -947,6 +962,11 @@ namespace TES3MP::Native
             state.push_back({{MWScript::ExecutionContext::Ownership::Character, mCampaign, entry.story, 1,
                 entry.character, 0, 0, 0, 0}, 0, entry.script->initial()});
             auto& instance = state.back(); instance.runtime.runtime.script.mRunning = entry.running;
+            if (entry.containerActivation)
+            {
+                instance.runtime.runtime.globals.front().mValue.setInteger(entry.containerActivation->globalValue);
+                instance.dialogue.quests.push_back(entry.containerActivation->quest);
+            }
             if (mIntents && !entry.stockDialogue)
                 for (const auto& dialogue : entry.dialogues)
                     if (dialogue.mType == ESM::Dialogue::Topic)
@@ -1005,6 +1025,10 @@ namespace TES3MP::Native
     {
         const auto& expected = mDefinitions.at(index);
         const auto& last = state.last;
+        if (expected.containerActivation)
+            require(!state.encounterLife && !state.sourceWait && !state.deathCursor && !state.reservedLife && !state.clockTicks
+                && !state.scheduledTick && !state.dialogueCommand && !last.causalEvent
+                && (!last.sourceReference || (last.sourceReference == expected.encounter->reference && last.sourceLife == 1)));
         const bool stockDialogue = expected.stockDialogue;
         const bool sourceWaits = mSourceWaits && !stockDialogue;
         require(!stockDialogue || (!state.runtime.runtime.script.mRunning && !state.encounterLife
@@ -1531,7 +1555,8 @@ namespace TES3MP::Native
 
     PersonalScripts::Prepared PersonalScripts::prepareBank(const State& before, size_t index,
         const MWScript::ExecutionContext& execution, const MWWorld::ESMStore& content,
-        const MWScript::ReferenceResolver& resolver, size_t budget, MWScript::ReferenceState* referenceState) const
+        const MWScript::ReferenceResolver& resolver, size_t budget, MWScript::ReferenceState* referenceState,
+        MWScript::DialogueState::Stamp stamp) const
     {
         Prepared prepared;
         auto& result = prepared.result;
@@ -1551,7 +1576,7 @@ namespace TES3MP::Native
             {
                 filterContext.emplace(execution, content, resolver, bank, *dialogue, state.runtime.runtime.globals,
                     nullptr, std::string_view{}, std::nullopt, referenceState);
-                journalText.emplace(*filterContext, MWScript::DialogueState::Stamp{0, 7, 16});
+                journalText.emplace(*filterContext, stamp);
                 dialogue->setJournalText(*journalText);
             }
             const auto& scripts = bank.scripts;
@@ -3007,6 +3032,61 @@ namespace TES3MP::Native
         return false;
     }
 
+    PersonalScripts::Prepared PersonalScripts::prepareContainerActivation(const State& before, uint64_t character,
+        uint64_t reference, const MWWorld::ESMStore& content, size_t budget, MWScript::DialogueState::Stamp stamp) const
+    {
+        const auto found = std::ranges::find_if(mDefinitions, [&](const auto& definition) {
+            return definition.containerActivation && definition.character == character
+                && definition.encounter->reference == reference;
+        });
+        if (found == mDefinitions.end() || before.size() != mDefinitions.size() || !budget
+            || !stamp.valid() || physicalScope(before, character) != 1)
+            return {};
+        const size_t index = size_t(found - mDefinitions.begin());
+        auto execution = before[index].last;
+        if (execution.invocation == UINT64_MAX)
+            return {};
+        ++execution.invocation;
+        execution.sourceReference = reference;
+        execution.sourceLife = 1; // Immutable authored placement.
+        struct Activation final : MWScript::ReferenceResolver, MWScript::ReferenceState
+        {
+            MWWorld::ManualRef source;
+            const MWScript::ExecutionContext& expected;
+            bool opened = false;
+            Activation(const MWWorld::ESMStore& store, const ESM::RefId& record, const MWScript::ExecutionContext& execution)
+                : source(store, record), expected(execution)
+            {
+                require(source.getPtr().getType() == ESM::Container::sRecordId);
+                auto& data = source.getPtr().getRefData();
+                (void)data.onActivate();
+                require(!data.activate());
+            }
+            MWWorld::Ptr resolve(const MWScript::ExecutionContext& context, const ESM::RefId& id, bool) const override
+            {
+                require(context == expected && (id.empty() || id == source.getPtr().getCellRef().getRefId()));
+                return source.getPtr();
+            }
+            bool onActivate(const MWScript::ExecutionContext& context, const MWWorld::Ptr& ptr) override
+            {
+                require(ptr == resolve(context, {}, false));
+                return source.getPtr().getRefData().onActivate();
+            }
+            void activate(const MWScript::ExecutionContext& context, const MWWorld::Ptr& ptr) override
+            {
+                require(ptr == resolve(context, {}, false) && !opened && source.getPtr().getRefData().activateByScript());
+                opened = true;
+            }
+            void enable(const MWScript::ExecutionContext&, const MWWorld::Ptr&) override { require(false); }
+            void disable(const MWScript::ExecutionContext&, const MWWorld::Ptr&) override { require(false); }
+            bool disabled(const MWScript::ExecutionContext&, const MWWorld::Ptr&) const override { require(false); return false; }
+        } activation(content, found->encounter->record, execution);
+        auto prepared = prepareBank(before, index, execution, content, activation, budget, &activation, stamp);
+        if (prepared.result.executed && !activation.opened)
+            return {};
+        return prepared;
+    }
+
     PersonalScripts::Prepared PersonalScripts::prepareScheduled(const State& before, uint64_t worldTick,
         std::span<const uint64_t> activeCharacters, const MWWorld::ESMStore& content,
         const MWScript::ReferenceResolver& resolver, const Source* source,
@@ -3044,7 +3124,7 @@ namespace TES3MP::Native
             {
                 for (size_t d = 0; d < mDefinitions.size(); ++d)
                 {
-                    if (mDefinitions[d].stockDialogue) continue;
+                    if (mDefinitions[d].stockDialogue || mDefinitions[d].containerActivation) continue;
                     const auto* storySource = findSource(d);
                     require(storySource && storySource->life
                         && (storySource->living ? !storySource->respawnTick : bool(storySource->respawnTick)));
@@ -3397,7 +3477,7 @@ namespace TES3MP::Native
             }
             for (size_t i = 0; i < before.size(); ++i)
             {
-                if (mDefinitions[i].stockDialogue) continue;
+                if (mDefinitions[i].stockDialogue || mDefinitions[i].containerActivation) continue;
                 source = findSource(i);
                 std::unique_ptr<SourceResolver> sourceResolver;
                 if (mSourceWaits)

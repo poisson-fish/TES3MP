@@ -87,6 +87,12 @@ namespace TES3MP::Native
             std::vector<ESM::Dialogue> dialogues;
             std::optional<EncounterBinding> encounter;
             bool stockDialogue = false; // Content catalogue; selected results still require scoped admission.
+            struct ActivationSeed
+            {
+                ESM::QuestState quest;
+                int globalValue;
+            };
+            std::optional<ActivationSeed> containerActivation;
         };
         struct Instance
         {
@@ -268,6 +274,8 @@ namespace TES3MP::Native
         Prepared prepareScheduled(const State&, uint64_t worldTick, std::span<const uint64_t> activeCharacters,
             const MWWorld::ESMStore&, const MWScript::ReferenceResolver&, const Source* = nullptr,
             std::span<const Source> sources = {}) const;
+        Prepared prepareContainerActivation(const State&, uint64_t character, uint64_t reference,
+            const MWWorld::ESMStore&, size_t budget, MWScript::DialogueState::Stamp) const;
         Prepared prepareDialogue(const State&, const MWScript::ExecutionContext&, const ESM::RefId& topic,
             int choice, int disposition, bool talkedToPlayer, std::string_view cellName,
             const MWWorld::ESMStore&, const MWScript::ReferenceResolver&, size_t budget = MaximumInvocationsPerTransaction,
@@ -307,7 +315,8 @@ namespace TES3MP::Native
         std::vector<std::vector<ResultProgram>> mResults;
         void validate(const Instance&, size_t) const;
         Prepared prepareBank(const State&, size_t, const MWScript::ExecutionContext&, const MWWorld::ESMStore&,
-            const MWScript::ReferenceResolver&, size_t budget, MWScript::ReferenceState*) const;
+            const MWScript::ReferenceResolver&, size_t budget, MWScript::ReferenceState*,
+            MWScript::DialogueState::Stamp = {0, 7, 16}) const;
     };
 }
 #endif

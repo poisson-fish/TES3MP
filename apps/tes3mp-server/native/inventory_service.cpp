@@ -2177,6 +2177,8 @@ namespace TES3MP::Native
         }
         const auto sharedIndex = container(command.containerId);
         const auto& shared = mBinding.mContainers[sharedIndex];
+        if (mBinding.mScriptedActivation == shared.mId)
+            throw std::invalid_argument("Scripted activation container rejects inventory transfer");
         if (areaContainerLock(sharedIndex).level)
             throw std::invalid_argument("Locked native container rejects inventory transfer");
         const auto sharedOwner = mRuntime.ownerPtr(sharedIndex + 2);
@@ -3234,6 +3236,7 @@ namespace TES3MP::Native
             if (personalState && mBinding.mPersonalScripts->sourceWaits())
                 for (size_t s = 0; s < personalState->size(); ++s)
                 {
+                    if (mBinding.mPersonalScripts->definitions()[s].containerActivation) continue;
                     const auto* life = storySourceLife(s, (*personalState)[s].last.sourceReference);
                     if (!life || (*personalState)[s].last.sourceLife > life->generation)
                         throw std::invalid_argument("Story source receipt exceeds canonical life");
@@ -3241,6 +3244,7 @@ namespace TES3MP::Native
             if (personalState && mBinding.mPersonalScripts->lifeEvents())
                 for (size_t s = 0; s < personalState->size(); ++s)
                 {
+                    if (mBinding.mPersonalScripts->definitions()[s].containerActivation) continue;
                     const auto& story = (*personalState)[s];
                     const auto* life = storySourceLife(s, story.last.sourceReference);
                     if (!life || life->deaths.size() > PersonalScripts::MaximumLifeEvents
@@ -5627,6 +5631,7 @@ namespace TES3MP::Native
         PersonalScripts::State state;
         std::vector<ReliablePersonalDialogue> outputs;
         std::vector<PersonalScripts::Prepared::StagedItemTransfer> itemTransfers;
+        std::array<bool, 2> containerActivations{};
         size_t invocations = 0;
         DialogueTransaction(InventoryService& owner)
             : service(owner)
@@ -5640,6 +5645,68 @@ namespace TES3MP::Native
             return CanonicalDurabilityResult::Rejected;
         }
     };
+
+    bool InventoryService::appendScriptedActivation(const CanonicalServerState& players,
+        const ServerCommandProposal& proposal, std::unique_ptr<PreparedNativeInventory>& candidate,
+        const CanonicalWorldState* world)
+    {
+        const auto* input = std::get_if<InteractiveObjectCommandProposal>(&proposal.payload());
+        if (!mBinding.mScriptedActivation || !input || input->objectId().value() != mBinding.mScriptedActivation->value()
+            || !hasPersonalDialogue() || !mCombat || inventoryImage().empty())
+            return false;
+        const auto* session = players.findActiveSession(proposal.sessionId());
+        const auto* player = session ? players.findPlayer(session->playerId()) : nullptr;
+        if (!player || session->sessionGeneration() != proposal.sessionGeneration()
+            || proposal.entityPrecondition().entityId() != player->entityId()
+            || proposal.entityPrecondition().expectedAuthorityEpoch() != player->authorityEpoch()
+            || input->kind() != ObjectInteractionKind::Activate || input->requestedKey() || input->requestedTool()
+            || input->expectedInventoryRevision() || input->expectedCombatRevision()
+            || input->expectedRevision() != ObjectRevision::initial()
+            || !world || !world->time().daysPassed || *world->time().daysPassed > INT32_MAX)
+            return false;
+        auto* prior = dynamic_cast<DialogueTransaction*>(candidate.get());
+        if (candidate && (!prior || &prior->service != this || prior->before != mActorImage))
+            return false;
+        try
+        {
+            const auto self = actor(player->playerId());
+            if (!mBinding.mCharacters[self] || mCombat->actors[self][8][2] <= 0
+                || (prior && (prior->containerActivations[self] || prior->invocations >= 4)))
+                return false;
+            const auto index = container(mBinding.mScriptedActivation);
+            const auto& source = mBinding.mContainers[index];
+            const auto& transform = player->transform();
+            const auto reach = interactionReach(player->playerId(), true);
+            if (transform.cell() != source.mCell || input->cell() != source.mCell || areaContainerLock(index).level
+                || !positionsWithinReach(transform.position(), source.mPosition, reach)
+                || !positionsWithinReach(input->interactionOrigin(), source.mPosition, reach)
+                || !positionsWithinReach(transform.position(), input->interactionOrigin(),
+                    interactionReach(player->playerId(), false))
+                || !interactionVisible(transform, source.mId.value()))
+                return false;
+            const auto& state = prior ? prior->state : *mPersonalScriptState;
+            const MWScript::DialogueState::Stamp stamp{int(*world->time().daysPassed),
+                int(world->time().month), int(world->time().day)};
+            auto prepared = mBinding.mPersonalScripts->prepareContainerActivation(state, player->playerId().value(),
+                source.mId.value(), mRuntime.mStore, 4 - (prior ? prior->invocations : 0), stamp);
+            if (!prepared.result.executed || prepared.result.outcome != SharedWorldScript::Outcome::Committed)
+                return false;
+            if (!prior)
+            {
+                auto fresh = std::make_unique<DialogueTransaction>(*this);
+                prior = fresh.get();
+                candidate = std::move(fresh);
+            }
+            prior->state = std::move(prepared.state);
+            prior->invocations += prepared.invocations;
+            prior->containerActivations[self] = true;
+            return true;
+        }
+        catch (const std::invalid_argument&)
+        {
+            return false;
+        }
+    }
 
     bool InventoryService::appendDialogueIntent(const CanonicalServerState& players,
         const ServerCommandProposal& proposal, std::unique_ptr<PreparedNativeInventory>& candidate,

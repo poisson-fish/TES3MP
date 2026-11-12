@@ -86,6 +86,8 @@ capture: `scripts/capture_native_dialogue_desktop.py --town-acquisition`.
 `--nuccius` adds the stock departure bank. For `--town-nuccius` capture, use both
 admissions, Morrowind.esm only, and `--starting-clothes --starting-gold 100 --spawn=-8398:-69510:760`.
 Restart with `--recover-from FIRST/result.json`.
+Lookout checkpoint capture `--town-lookout` uses `--lookout-stump --spawn=-12638:-71012:-165`
+with stock expansions.
 Unadmitted NPC/container interactions stay closed, without blocking physics. Filter: actor-region tests `routines`; capture:
 `scripts/capture_native_town_desktop.py` (instrumented client, product server).
 V80: append `shared_script RECORD globals COUNT GLOBAL...` (0–16 globals); validate

@@ -19,6 +19,8 @@ parser.add_argument("--starting-clothes", action="store_true", help="Grant and e
 parser.add_argument("--starting-gold", type=int, default=0, help="Grant this many stock drakes once at character completion")
 parser.add_argument("--fargoth-ring", action="store_true", help="Explicitly admit stock LocalState, ring dialogue and its authored container route in a fresh V98 town")
 parser.add_argument("--nuccius", action="store_true", help="Explicitly admit stock voduniusScript and MS_Nuccius dialogue in a fresh V98 town")
+parser.add_argument("--lookout-stump", action="store_true",
+                    help="Start both characters at the post-lookout stump activation checkpoint in a fresh V98 town")
 parser.add_argument("--connection-timeout-ms", type=int, default=60000, help="Allow cold connected-cell resource loading (1,000..120,000 ms)")
 parser.add_argument("--spawn", default="-11450:-71000:300", help="Stock town street, outside the tutorial courtyard (X:Y:Z)")
 parser.add_argument("--radius", choices=("single", "0", "1", "2", "3", "4", "5", "6", "7"), default="0",
@@ -42,29 +44,39 @@ for name in ("native.txt", "manifest.txt", "client-content.cfg", "server-content
     (out / name).write_bytes((source / name).read_bytes())
 stories = []
 acquisitions = ""
-if args.fargoth_ring:
-    # OpenMW resolves the winning authored placement/stack. Python only packages
-    # this explicit route; it never interprets scripts or infers acquisition rights.
+container_activation = ""
+if args.fargoth_ring or args.lookout_stump:
+    # OpenMW resolves winning placements and authored stacks.
     inspected = subprocess.run([str(binary / "tes3mp_native_bootstrap.exe"), "--inspect-containers",
         str(args.config.resolve()), "exterior:-2:-9"], env=environment, capture_output=True, text=True, check=True)
     (out / "containers.log").write_text(inspected.stdout)
-    sources = []
+    containers = []
     for line in inspected.stdout.splitlines():
         if not line.startswith("container="):
             continue
         fields = [field.split("=", 1) for field in shlex.split(line)]
-        items = [(fields[i][1], fields[i + 1][1]) for i in range(len(fields) - 1) if fields[i][0] == "item"]
-        if ("ring_keley", "1") in items:
-            sources.append(dict(fields[:3]))
+        containers.append((dict(fields[:3]), [(fields[i][1], fields[i + 1][1])
+            for i in range(len(fields) - 1) if fields[i][0] == "item"]))
+if args.fargoth_ring:
+    sources = [placement for placement, items in containers if ("ring_keley", "1") in items]
     if len(sources) != 1:
         raise ValueError("Expected exactly one authored Seyda Neen ring container")
     stories.append('story 91 scripts 1 script "LocalState" running 1 globals 0 dialogues 2 "ring" "MS_FargothRing"')
     acquisitions = f'acquisitions 1 story 91 container {sources[0]["container"]} item "ring_keley" count 1\n'
 if args.nuccius:
     stories.append('story 92 scripts 1 script "voduniusScript" running 1 globals 0 dialogues 2 "vodunius nuccius" "MS_Nuccius"')
+if args.lookout_stump:
+    stumps = [placement for placement, _ in containers if placement["record"] == "flora_treestump_unique"]
+    if len(stumps) != 1:
+        raise ValueError("Expected exactly one authored Seyda Neen lookout stump")
+    stump = int(stumps[0]["container"])
+    stories.append('story 93 scripts 1 script "treestumpScript" running 1 globals 1 "fargothwalk" dialogues 1 "MS_Lookout"')
+    container_activation = f"container_activation 93 {stump} 20 2\n"
+    with (out / "client-content.cfg").open("a", newline="\n") as client:
+        client.write(f"tes3mp-content-interactive-object-map={stump}={stump & 0xffffffff}\n")
 if stories:
     native = (out / "native.txt").read_text().replace("native-inventory-97\n", "native-inventory-98\n", 1)
-    native += f'personal_scripts {len(stories)} {" ".join(stories)}\n' + acquisitions
+    native += f'personal_scripts {len(stories)} {" ".join(stories)}\n' + acquisitions + container_activation
     prior = (out / "manifest.txt").read_text().strip()
     manifest = hashlib.sha256((prior + native).encode()).hexdigest()
     for name in ("native.txt", "server-content.cfg", "client-content.cfg"):

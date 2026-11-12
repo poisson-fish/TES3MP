@@ -204,6 +204,7 @@ namespace TES3MP::Native
         std::shared_ptr<const PersonalScripts> mPersonalScripts;
         // Explicit content-bound acquisition routes; never supplied by a client.
         std::vector<QuestItemSource> mQuestItemSources;
+        std::optional<ContainerId> mScriptedActivation;
         std::vector<StartingItem> mStartingInventory; // Explicit campaign policy, granted once at completion.
         std::array<std::optional<CharacterProfile>, 2> mCharacters;
         std::array<std::string, 2> mCharacterResources;
@@ -462,6 +463,8 @@ namespace TES3MP::Native
         }
         bool appendDialogueIntent(const CanonicalServerState&, const ServerCommandProposal&,
             std::unique_ptr<PreparedNativeInventory>&, const CanonicalWorldState* = nullptr) override;
+        bool appendScriptedActivation(const CanonicalServerState&, const ServerCommandProposal&,
+            std::unique_ptr<PreparedNativeInventory>&, const CanonicalWorldState*) override;
         std::vector<ReliablePersonalDialogue> projectPersonalDialogue(const CanonicalServerState&, SessionId,
             ServerTick, CanonicalRevision, const PreparedNativeInventory* = nullptr) const override;
         std::optional<ReliableAmbientBatch> projectAmbient(const CanonicalServerState&,

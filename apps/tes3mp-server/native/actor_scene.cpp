@@ -1123,7 +1123,7 @@ namespace TES3MP::Native
         : mImpl(std::make_unique<Impl>(loadout, cells, actor, baseAnimation, beastAnimation, sharedParent, dynamic, scenery, regions))
     {
         if (actor && !contains(snapshot().mPosition))
-            throw std::invalid_argument("Actor start outside dry processing neighborhood");
+            throw std::invalid_argument("Actor start outside processing neighborhood");
         if (!neighbors.empty())
         {
             if (neighbors.size() > 36 || !neighbors.front()
@@ -2288,7 +2288,9 @@ namespace TES3MP::Native
         return std::ranges::any_of(mImpl->mCells, [&](const auto& cell) {
             const auto* exterior = cell.template getIf<ESM::ESM3ExteriorCellRefId>();
             return x == exterior->getX() && y == exterior->getY()
-                && (mImpl->mWaterNavigation || position[2] >= mImpl->mCellWater.at(cell));
+                // Controlled player scenes enable water movement after construction.
+                && (mImpl->mWaterNavigation || (mImpl->mActor && mImpl->mActor->mIsPlayer)
+                    || position[2] >= mImpl->mCellWater.at(cell));
         });
     }
     bool InteriorActorScene::pathUnavailable() const

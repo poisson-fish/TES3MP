@@ -136,7 +136,7 @@ namespace TES3MP::OpenMWAdapter
         std::optional<DialogueChoiceId> mapDialogueChoice(int localChoice) const noexcept override;
 
         bool handleActivation(const MWWorld::Ptr& toActivate, const MWWorld::Ptr& player) noexcept;
-        bool queueObjectActivation(const MWWorld::Ptr& doorPtr) noexcept;
+        bool queueObjectActivation(const MWWorld::Ptr& object) noexcept;
         void clearSessionState() noexcept override;
 
     private:

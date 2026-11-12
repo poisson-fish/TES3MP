@@ -1373,6 +1373,20 @@ namespace TES3MP::OpenMWAdapter
                 mOutput << "{\"topic\":"; json(view.quests[i].topic);
                 mOutput << ",\"index\":" << view.quests[i].index << ",\"finished\":" << (view.quests[i].finished ? "true" : "false") << '}';
             }
+            mOutput << "],\"journal_entries\":[";
+            for (size_t i = 0; i < view.entries.size(); ++i)
+            {
+                if (i) mOutput << ',';
+                const auto& entry = view.entries[i];
+                mOutput << "{\"topic\":";
+                json(entry.topic);
+                mOutput << ",\"info\":";
+                json(entry.info);
+                mOutput << ",\"text\":";
+                json(entry.text);
+                mOutput << ",\"day\":" << entry.day << ",\"month\":" << entry.month
+                    << ",\"day_of_month\":" << entry.dayOfMonth << '}';
+            }
             mOutput << "],\"topics\":[";
             for (size_t i = 0; i < view.topics.size(); ++i) { if (i) mOutput << ','; json(view.topics[i]); }
             mOutput << "],\"messages\":[";

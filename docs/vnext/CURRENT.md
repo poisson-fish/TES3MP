@@ -70,26 +70,26 @@ V97 stock greetings/topics, scoped snapshots/frozen globals, closed quest writes
 `build/town-dialogue-{desktop-11,restart-01}/town-dialogue.json`;
 rollback/recovery: `build/logs/town-dialogue-state.log`. Starter clothes grant once.
 
-**Acquisition / V98 town:** `--fargoth-ring` explicitly admits unchanged `LocalState`, `ring_keley`,
-`ring`/`MS_FargothRing` and the authored barrel route through existing story/acquisition/stock UI
-transactions. Other NPC scripts stay closed. Single-stack copies retain the full source;
-spent rights never renew. Native: `build/logs/m5-town-ring-{state-05,acquisition-host-02,client-routing-02,guards}.log`.
-Rendered direct semantic UI, fresh nine-area town:
-`build/m5-town-ring-{desktop-14,restart-03}/result.json` (A acquisition/surrender, spent
-reconnect/restart, independent B completion, office transfers and coherent routines).
-Detached inventories preserve stock non-item omission; unsupported scripts reject.
-Prior fixture: `build/m5-acquisition-{desktop-09,restart-02}/result.json`.
-Loose pickup/mixed Take All remain closed.
+**V98 ring** admits stock `LocalState`, `ring`/`MS_FargothRing` and the authored `ring_keley`
+barrel via `--fargoth-ring`. Copies retain the source; spent rights never renew.
+`build/m5-town-ring-{desktop-14,restart-03}/result.json` proves surrender, recovery,
+independent B completion, office transfers and routines.
+Native `build/logs/m5-town-ring-{state-05,acquisition-host-02,client-routing-02,guards}.log`.
+Prior `build/m5-acquisition-{desktop-09,restart-02}/result.json`.
 
-**Review safety:** no local dialogue fallback. Unadmitted ring take/mixed Take All,
-helmet-consumption shortcuts, arbitrary placement scripts and animated object collision reject.
-Checks: `build/logs/m5-acquisition-guards.log`,
+**Review safety** closes local dialogue fallback, loose pickup, unadmitted take, mixed Take All,
+helmet consumption, unsupported scripts and animated object collision.
+`build/logs/m5-acquisition-guards.log`,
 `build/logs/m5-review-{dialogue-fallback,dialogue-client,quest-rights,quest-transfer,scene-admission}.log`.
 
-**V98 Nuccius:** `--nuccius` admits Darvame/Nuccius dialogue, `MS_Nuccius` and `voduniusScript`.
-`build/m5-town-nuccius-{desktop-12,restart-08}/result.json` proves purchase, cell-change
-departure, recovery and B's independent completion. Private departures retain authored teleports
-and restrict mutable interactions.
-Native: `build/logs/m5-town-nuccius-town-story-03.log`.
+**V98 Nuccius** admits stock dialogue and `voduniusScript` via `--nuccius`.
+`build/m5-town-nuccius-{desktop-12,restart-08}/result.json` proves purchase, private
+departure, recovery and B's completion. `build/logs/m5-town-nuccius-town-story-03.log`.
 
-**Next:** stock lookout in town. Broader host beast-profile derivation remains open.
+**V98 lookout** wires the authored stump and `treestumpScript` through authenticated
+town activation. `--lookout-stump` seeds stage 20 and `fargothwalk=2` for both characters.
+`build/m5-town-lookout-{desktop-06,restart-01}/result.json` proves A40/B20, silent recovery
+and B's independent advance to 40. Native `build/logs/m5-town-lookout-quest-content.log`.
+
+**Next** admit the stock nighttime stash sequence and Hrisskar's stage-100 turn-in.
+Broader host beast-profile derivation remains open.

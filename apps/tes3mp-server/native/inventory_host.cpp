@@ -82,6 +82,12 @@ namespace TES3MP::Native
             std::vector<PersonalRecord> personalScripts;
             bool personalScheduling = false;
             bool personalBanks = false;
+            struct ContainerActivation
+            {
+                uint64_t story = 0, placement = 0;
+                int journalIndex = 0, globalValue = 0;
+            };
+            std::optional<ContainerActivation> containerActivation;
         };
         Startup startup(const std::filesystem::path& path, const ContentManifest& manifest,
             const PlayerIdentityRegistry& players)
@@ -289,6 +295,7 @@ namespace TES3MP::Native
             std::vector<ESM::RefId> sharedGlobals;
             std::vector<Startup::PersonalRecord> personalScripts;
             std::vector<InventoryServiceBinding::QuestItemSource> acquisitions;
+            std::optional<Startup::ContainerActivation> containerActivation;
             bool haveAcquisitions = false, authoredAi = false;
             while (in >> std::ws, in && !in.eof())
             {
@@ -357,6 +364,14 @@ namespace TES3MP::Native
                         acquisitions.push_back(std::move(route));
                     }
                 }
+                else if (field == "container_activation" && descriptorVersion == 98 && !containerActivation)
+                {
+                    auto& activation = containerActivation.emplace();
+                    in >> activation.story >> activation.placement >> activation.journalIndex >> activation.globalValue;
+                    if (!in || !activation.story || !activation.placement || activation.journalIndex <= 0
+                        || activation.globalValue < INT16_MIN || activation.globalValue > INT16_MAX)
+                        throw std::invalid_argument("Invalid scripted container activation descriptor");
+                }
                 else if (field == "personal_scripts" && descriptorVersion >= 81 && personalScripts.empty())
                 {
                     size_t count = 0; in >> count;
@@ -421,6 +436,9 @@ namespace TES3MP::Native
                 || (descriptorVersion >= 97 && (!authoredAi || !sharedScript.empty()))
                 || (descriptorVersion == 97 && !personalScripts.empty())
                 || (descriptorVersion == 98 && personalScripts.empty())
+                || (containerActivation && std::ranges::none_of(personalScripts, [&](const auto& story) {
+                       return story.story == containerActivation->story;
+                   }))
                 || lootLevel < 1 || lootLevel > 1000 || lootSeed > UINT32_MAX
                 || (!wholeInterior && plugin.empty()) || plugin.size() > 256 || index > UINT32_MAX
                 || !cells || cells->size() != 1 || !manifest.contains(cells->front())
@@ -535,10 +553,13 @@ namespace TES3MP::Native
             }
             for (const auto& route : binding.mQuestItemSources)
                 semantic << "acquisition:" << route.story << ':' << route.container << ':' << route.item << ':' << route.count << '\n';
+            if (containerActivation)
+                semantic << "container-activation:" << containerActivation->story << ':' << containerActivation->placement
+                         << ':' << containerActivation->journalIndex << ':' << containerActivation->globalValue << '\n';
             return {semantic.str(), std::move(options), std::move(binding), cell, plugin, uint32_t(index), cells->front(),
                 version == "native-inventory-6" || version == "native-inventory-7" || version == "native-inventory-8" || door,
                 version == "native-inventory-7" || version == "native-inventory-8" || door,
-                version == "native-inventory-8" || door, std::move(doorPlugin), uint32_t(doorIndex), std::move(secondCell), secondWireCell, std::move(additionalCells), std::move(navigation), std::move(startingItems), sharedScript, std::move(sharedGlobals), std::move(personalScripts), descriptorVersion >= 82, descriptorVersion >= 83};
+                version == "native-inventory-8" || door, std::move(doorPlugin), uint32_t(doorIndex), std::move(secondCell), secondWireCell, std::move(additionalCells), std::move(navigation), std::move(startingItems), sharedScript, std::move(sharedGlobals), std::move(personalScripts), descriptorVersion >= 82, descriptorVersion >= 83, containerActivation};
         }
     }
     struct InventoryHost::Impl
@@ -1283,6 +1304,33 @@ namespace TES3MP::Native
                         const auto* dialogue = loadout.store().get<ESM::Dialogue>().search(id);
                         if (!dialogue) throw std::invalid_argument("Personal dialogue absent from winning content");
                         dialogues.push_back(*dialogue);
+                    }
+                    if (start.containerActivation && entry.story == start.containerActivation->story)
+                    {
+                        const auto& activation = *start.containerActivation;
+                        const auto owner = std::ranges::find(start.binding.mContainers, activation.placement,
+                            [](const auto& candidate) { return candidate.mId.value(); });
+                        const auto* container = owner == start.binding.mContainers.end() ? nullptr
+                            : loadout.store().get<ESM::Container>().search(owner->mBase);
+                        if (!container || container->mScript != entry.script || container->mScript != "treestumpScript"
+                            || container->mId != "flora_treestump_unique" || !container->mInventory.mList.empty()
+                            || !owner->mPlacement || owner->mPlacement->mIsLocked
+                            || !owner->mPlacement->mKey.empty() || !owner->mPlacement->mTrap.empty()
+                            || entry.bank.size() != 1 || !entry.bank.front().second || dialogues.size() != 1)
+                            throw std::invalid_argument("Lookout requires the bound, empty authored stump and its script");
+                        const auto cell = start.binding.mEngineCells.at(owner->mCell);
+                        const auto& scriptRecord = *loadout.store().get<ESM::Script>().find(entry.script);
+                        auto script = admitSharedWorldScript(loadout, entry.script, entry.globals, crypto,
+                            std::span(&scriptRecord, 1), owner->mBase);
+                        PersonalScripts::Definition definition{0, entry.story, std::move(script)};
+                        definition.encounter = PersonalScripts::EncounterBinding{owner->mId.value(), owner->mBase, cell};
+                        definition.containerActivation = PersonalScripts::Definition::ActivationSeed{
+                            {dialogues.front().mId, activation.journalIndex, 0}, activation.globalValue};
+                        definition.dialogues = std::move(dialogues);
+                        start.binding.mScriptedActivation = owner->mId;
+                        for (auto player : start.binding.mPlayers)
+                        { definition.character = player.value(); definitions.push_back(definition); }
+                        continue;
                     }
                     const InventoryContainerBinding* targetOwner = nullptr;
                     for (const auto* candidate : npcContainers)

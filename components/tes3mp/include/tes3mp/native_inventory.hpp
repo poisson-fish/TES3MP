@@ -66,6 +66,8 @@ namespace TES3MP
         {
             return false;
         }
+        virtual bool appendScriptedActivation(const CanonicalServerState&, const ServerCommandProposal&,
+            std::unique_ptr<PreparedNativeInventory>&, const CanonicalWorldState*) { return false; }
         virtual bool appendMagicUse(const CanonicalServerState&, const ServerCommandProposal&,
             ServerTick, PreparedNativeInventory&) { return false; }
         virtual std::span<const std::byte> inventoryImage() const noexcept = 0;

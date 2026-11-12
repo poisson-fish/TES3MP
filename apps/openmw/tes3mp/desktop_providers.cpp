@@ -759,7 +759,11 @@ namespace TES3MP::OpenMWAdapter
             }
             auto* presentation = dynamic_cast<const DesktopPresentation*>(mImpl->presentation);
             if (toActivate.getType() == ESM::Container::sRecordId)
+            {
+                if (queueObjectActivation(toActivate))
+                    return true;
                 return !presentation || !presentation->observesInventoryContainer(toActivate);
+            }
             if (presentation && presentation->activateReplicatedNpc(toActivate, player))
                 return true;
             auto capture = presentation ? presentation->inventoryPickup(toActivate) : std::nullopt;
@@ -777,20 +781,23 @@ namespace TES3MP::OpenMWAdapter
         }
     }
 
-    bool DesktopSemanticInput::queueObjectActivation(const MWWorld::Ptr& doorPtr) noexcept
+    bool DesktopSemanticInput::queueObjectActivation(const MWWorld::Ptr& object) noexcept
     {
         try
         {
-            if (doorPtr.isEmpty() || !mImpl->mapping)
+            if (object.isEmpty() || !mImpl->mapping)
                 return false;
-            if (doorPtr.getType() != ESM::Door::sRecordId)
+            const bool scriptedContainer = object.getType() == ESM::Container::sRecordId
+                && object.getCellRef().getRefId() == "flora_treestump_unique"
+                && object.getClass().getScript(object) == "treestumpScript";
+            if (object.getType() != ESM::Door::sRecordId && !scriptedContainer)
                 return false;
 
-            const auto refNum = doorPtr.getCellRef().getRefNum();
+            const auto refNum = object.getCellRef().getRefNum();
             std::optional<InteractiveObjectId> objectId;
             bool explicitlyMapped = false;
             const auto placed = MWWorld::placedRefId(refNum, MWBase::Environment::get().getWorld()->getContentFiles());
-            if (placed && mImpl->presentation
+            if (!scriptedContainer && placed && mImpl->presentation
                 && mImpl->presentation->observedObjectRevision(*InteractiveObjectId::fromValue(*placed)))
             {
                 objectId = InteractiveObjectId::fromValue(*placed);
@@ -800,6 +807,7 @@ namespace TES3MP::OpenMWAdapter
             {
                 if (objectId) break;
                 if (objMap.refNumIndex == refNum.mIndex
+                    && (!scriptedContainer || objMap.id.value() == placed)
                     && (objMap.refNumContentFile == -1 || objMap.refNumContentFile == refNum.mContentFile))
                 {
                     objectId = objMap.id;
@@ -807,6 +815,8 @@ namespace TES3MP::OpenMWAdapter
                     break;
                 }
             }
+            if (scriptedContainer && !objectId)
+                return false;
             if (!objectId)
             {
                 objectId = InteractiveObjectId::fromValue(refNum.mIndex);
@@ -814,7 +824,7 @@ namespace TES3MP::OpenMWAdapter
             if (!objectId)
                 return false;
 
-            auto* cellStore = doorPtr.getCell();
+            auto* cellStore = object.getCell();
             if (!cellStore)
             {
                 auto scene = MWBase::Environment::get().getWorldScene();
@@ -838,7 +848,8 @@ namespace TES3MP::OpenMWAdapter
 
             if (!mImpl->presentation)
                 return false;
-            const auto expectedRev = mImpl->presentation->observedObjectRevision(*objectId);
+            const auto expectedRev = scriptedContainer ? std::optional(ObjectRevision::initial())
+                : mImpl->presentation->observedObjectRevision(*objectId);
             if (!expectedRev)
                 return explicitlyMapped;
 

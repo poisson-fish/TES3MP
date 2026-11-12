@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import time
@@ -28,7 +29,14 @@ def read_json(path, limit):
 
 
 def capture(args):
-    town = args.town_acquisition or args.town_nuccius
+    town = args.town_acquisition or args.town_nuccius or args.town_lookout
+    stump = None
+    if args.town_lookout:
+        descriptor = (args.runtime / "native.txt").read_text()
+        match = re.search(r"^container_activation 93 (\d+) 20 2$", descriptor, re.MULTILINE)
+        if not descriptor.startswith("native-inventory-98\n") or not match:
+            raise ValueError("Town lookout proof requires the V98 stump checkpoint")
+        stump = int(match[1])
     if args.town_nuccius:
         descriptor = (args.runtime / "native.txt").read_text()
         if not descriptor.startswith("native-inventory-98\n") or "personal_scripts 2 story 91" not in descriptor \
@@ -74,12 +82,13 @@ def capture(args):
     result["quest_banks"] = args.quest_banks
     result["quest_acquisition"] = args.quest_acquisition
     result["town_nuccius"] = args.town_nuccius
+    result["town_lookout"] = args.town_lookout
     if town or args.quest_acquisition or (args.encounter and not args.quest_banks):
         result["impairment"] = "direct"
     save = args.runtime / (settings["player_identity_file"] + ".world-v2")
     previous = read_json(args.recover_from, 65536) if args.recover_from else None
-    if args.town_nuccius and not previous and save.exists():
-        raise ValueError("First town departure proof requires a fresh campaign")
+    if (args.town_nuccius or args.town_lookout) and not previous and save.exists():
+        raise ValueError("First town story proof requires a fresh campaign")
     if previous and (not previous.get("success") or not save.exists()
                      or hashlib.sha256(save.read_bytes()).hexdigest() != previous["durable_sha256"]):
         raise ValueError("Restart requires the exact successful prior campaign")
@@ -200,7 +209,10 @@ def capture(args):
                     if confirmed["result"] != 0:
                         raise RuntimeError("Character choice rejected")
             wait(lambda: all((s := latest(r, "native_player_sample")) and s.get("physics") for r in paths), "both rendered players", 90)
-            if args.town_nuccius:
+            if args.town_lookout:
+                from native_town_lookout_capture import verify_lookout
+                verify_lookout(result, previous, stump, evidence, command, wait, view, screenshot)
+            elif args.town_nuccius:
                 from native_town_nuccius_capture import verify_nuccius
                 verify_nuccius(result, previous, evidence, command, wait, view, screenshot, latest)
             elif args.quest_acquisition:
@@ -353,6 +365,8 @@ if __name__ == "__main__":
     parser.add_argument("--quest-acquisition", action="store_true")
     parser.add_argument("--town-acquisition", action="store_true", help="Exercise the admitted ring in a fresh V98 connected Seyda Neen town")
     parser.add_argument("--town-nuccius", action="store_true", help="Exercise stock Nuccius dialogue and departure in V98 connected Seyda Neen")
+    parser.add_argument("--town-lookout", action="store_true",
+                        help="Exercise stock stump activation at the V98 post-lookout checkpoint")
     parser.add_argument("--substitutions", action="store_true")
     parser.add_argument("--disposition", action="store_true")
     parser.add_argument("--speaker-name", default="", help="Expected winning speaker display name")
@@ -360,10 +374,11 @@ if __name__ == "__main__":
                         help="Validate semantic evidence without native-window capture; this remains synthetic")
     args = parser.parse_args()
     args.quest_acquisition |= args.town_acquisition
-    if args.town_nuccius and (args.quest_acquisition or args.quest_banks or args.life_events or args.fair_opportunities
+    if (args.town_nuccius or args.town_lookout) and (args.town_nuccius and args.town_lookout
+            or args.quest_acquisition or args.quest_banks or args.life_events or args.fair_opportunities
             or args.encounter or args.return_path or args.enable_source or args.relocate_source
             or args.substitutions or args.disposition):
-        parser.error("Town departure uses its own bounded stock-content scene")
+        parser.error("Select one bounded town story capture")
     if args.quest_acquisition and any((args.quest_banks, args.life_events, args.fair_opportunities,
             args.encounter, args.return_path, args.enable_source, args.relocate_source, args.substitutions, args.disposition)):
         parser.error("Quest acquisition uses its own bounded stock-content scene")
