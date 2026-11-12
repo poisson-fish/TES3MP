@@ -470,6 +470,28 @@ namespace TES3MP::OpenMWAdapter
             mOutput << std::quoted(active->getCell()->getId().toString());
         }
         mOutput << ']';
+        if (event == "observe")
+        {
+            mOutput << ",\"rendered_npcs\":[";
+            comma = false;
+            const auto recordNpc = [&](const MWWorld::Ptr& ptr) {
+                if (ptr.hasLiveReference() && ptr.getType() == ESM::NPC::sRecordId && ptr.getCell() == cell
+                    && ptr.getRefData().isEnabled() && ptr.getRefData().getBaseNode())
+                {
+                    if (comma) mOutput << ',';
+                    comma = true;
+                    mOutput << std::quoted(ptr.getCellRef().getRefId().toString());
+                }
+            };
+            cell->forEachType<ESM::NPC>([&](const MWWorld::Ptr& ptr) {
+                recordNpc(ptr);
+                return true;
+            });
+            std::vector<MWWorld::Ptr> replicas;
+            mPresentation.appendMeleeTargets(replicas);
+            for (const auto& ptr : replicas) recordNpc(ptr);
+            mOutput << ']';
+        }
         if (mTraversalGround->door)
         {
             mOutput << ",\"door_angle\":" << mTraversalGround->door->angle

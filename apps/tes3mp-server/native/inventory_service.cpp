@@ -2490,9 +2490,12 @@ namespace TES3MP::Native
         constexpr uint32_t ReachQuanta = 384 * 1024;
         const auto* input = std::get_if<InteractiveObjectCommandProposal>(&proposal.payload());
         const auto* session = players.findActiveSession(proposal.sessionId());
-        if (session && physicalScope(session->playerId()) != 1) return {};
         const auto* player = session ? players.findPlayer(session->playerId()) : nullptr;
-        if (input && player && mBinding.mStreamExteriors)
+        const bool scoped = player && physicalScope(player->playerId()) != 1;
+        // A terminal town outcome can traverse bound, immutable teleport doors.
+        // The public door state and the private outcome are both retained.
+        if (scoped && !hasTownDeparture(player->playerId())) return {};
+        if (input && player && mBinding.mStreamExteriors && !scoped)
         {
             for (size_t i = 0; i < mBinding.mDoors.size(); ++i)
             {
@@ -2539,7 +2542,7 @@ namespace TES3MP::Native
                 catch (const std::invalid_argument&) { return {}; }
             }
         }
-        if (!mBinding.mDoor || !input || !player || session->sessionGeneration() != proposal.sessionGeneration()
+        if (scoped || !mBinding.mDoor || !input || !player || session->sessionGeneration() != proposal.sessionGeneration()
             || input->objectId().value() != mBinding.mDoorId || input->kind() != ObjectInteractionKind::Activate
             || input->requestedKey() || input->requestedTool() || input->expectedInventoryRevision() || input->expectedCombatRevision()
             || input->expectedRevision().value() != mRuntime.mDoorMotion
@@ -6370,6 +6373,17 @@ namespace TES3MP::Native
         return state ? PersonalScripts::physicalScope(*state, player.value()) : 1;
     }
 
+    bool InventoryService::hasTownDeparture(PlayerId player, const PreparedNativeInventory* candidate) const
+    {
+        if (!mBinding.mStreamExteriors || !mBinding.mPersonalScripts || !mBinding.mPersonalScripts->stockDialogue())
+            return false;
+        const auto* stories = personalState(candidate);
+        return stories && std::ranges::any_of(*stories, [&](const auto& story) {
+            return story.last.character == player.value() && story.encounterLife
+                && !story.encounterReturned && !story.relocation;
+        });
+    }
+
     uint64_t InventoryService::sourceOpportunityOwner() const
     {
         if (!mBinding.mPersonalScripts || !mBinding.mPersonalScripts->fairOpportunities() || !mLife) return 0;
@@ -7207,7 +7221,10 @@ namespace TES3MP::Native
                                     playerCellNameStorage[i] = c.getCellName(mRuntime.mStore);
                                 }
                             }
-                            playerLocations.push_back({mBinding.mPlayers[i].value(), plrPos, playerCellNameStorage[i]});
+                            const auto& previousRoot = restore.frames[i].root;
+                            const bool cellChanged = previousRoot && rootTransform
+                                && previousRoot->cell() != rootTransform->cell();
+                            playerLocations.push_back({mBinding.mPlayers[i].value(), plrPos, playerCellNameStorage[i], cellChanged});
                         }
                     const size_t nPlacements = native->combat->npcPlacements.size();
                     sources.reserve(nPlacements);
@@ -7376,6 +7393,7 @@ namespace TES3MP::Native
                     || native->combat->knockedDown[i] || native->combat->hitRecoveryTicks[i]
                     || std::ranges::none_of(inputPlayers.activeSessions(), [&](const auto& session) { return session.playerId() == player; }))
                     continue;
+                if (hasTownDeparture(player, transaction.get())) continue;
                 const auto* stories = personalState(transaction.get());
                 const auto activeStory = std::ranges::find_if(*stories, [&](const auto& story) {
                     return story.last.character == player.value() && story.encounterLife && !story.encounterReturned;

@@ -256,6 +256,7 @@ namespace TES3MP::Native
             const CanonicalServerState&, const ServerApp::InventoryCommandBinding&);
         const PreparedNativeInventory* unwrapPlayerPhysics(const PreparedNativeInventory*) const;
         const PersonalScripts::State* personalState(const PreparedNativeInventory* = nullptr) const;
+        bool hasTownDeparture(PlayerId, const PreparedNativeInventory* = nullptr) const;
         class Transaction;
         class EquipmentTransaction;
         class WorldTransaction;

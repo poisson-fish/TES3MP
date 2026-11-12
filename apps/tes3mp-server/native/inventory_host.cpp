@@ -1266,6 +1266,7 @@ namespace TES3MP::Native
                 throw std::runtime_error("Native content binding digest unavailable");
             for (size_t i = 0; i < digest.bytes.size(); ++i)
                 start.binding.mContent[i] = std::to_integer<unsigned char>(digest.bytes[i]);
+            const bool townStories = start.text.starts_with("native-inventory-98\n");
             std::vector<PersonalScripts::Definition> definitions;
             if (!start.personalScripts.empty())
             {
@@ -1291,10 +1292,14 @@ namespace TES3MP::Native
                             && (entry.script == npc->mScript
                                 || std::ranges::any_of(entry.bank, [&](const auto& member) { return member.first == npc->mScript; })))
                         {
+                            if (townStories && targetOwner)
+                                throw std::invalid_argument("Town story script has multiple bound placements");
                             targetOwner = candidate;
-                            break;
+                            if (!townStories) break;
                         }
                     }
+                    if (townStories && !targetOwner)
+                        throw std::invalid_argument("Town story requires one bound NPC with the admitted bank script");
                     if (!targetOwner)
                         for (const auto* candidate : npcContainers)
                             if (std::ranges::any_of(dialogues, [&](const auto& d) {

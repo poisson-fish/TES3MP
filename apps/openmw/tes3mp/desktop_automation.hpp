@@ -57,7 +57,8 @@ namespace TES3MP::OpenMWAdapter
     {
     public:
         // Bounded test-build traces also cover grouped combat families on two desktops.
-        static constexpr std::size_t MaximumEvidenceEvents = 131'072;
+        // Connected-town captures sample several actors per tick throughout the walk.
+        static constexpr std::size_t MaximumEvidenceEvents = 262'144;
 
         DesktopAutomation(DesktopAutomationRole role, const std::filesystem::path& output,
             ContentManifest contentManifest, DesktopPresentation& presentation, ConnectionStatusProvider& status);

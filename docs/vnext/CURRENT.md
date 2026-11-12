@@ -86,6 +86,10 @@ helmet-consumption shortcuts, arbitrary placement scripts and animated object co
 Checks: `build/logs/m5-acquisition-guards.log`,
 `build/logs/m5-review-{dialogue-fallback,dialogue-client,quest-rights,quest-transfer,scene-admission}.log`.
 
-**Next:** town admission of unchanged `voduniusScript`/`MS_Nuccius` through existing story paths;
-M5 remains active. Helper-first explicit-bank dialogue routing and the broader host filter's
-beast-profile derivation failure remain unresolved (broader filter not rerun); focused `quest-acquisition` passes.
+**V98 Nuccius:** `--nuccius` admits Darvame/Nuccius dialogue, `MS_Nuccius` and `voduniusScript`.
+`build/m5-town-nuccius-{desktop-12,restart-08}/result.json` proves purchase, cell-change
+departure, recovery and B's independent completion. Private departures retain authored teleports
+and restrict mutable interactions.
+Native: `build/logs/m5-town-nuccius-town-story-03.log`.
+
+**Next:** stock lookout in town. Broader host beast-profile derivation remains open.

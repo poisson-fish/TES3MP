@@ -55,6 +55,21 @@
 
 namespace MWDialogue
 {
+    namespace
+    {
+        bool personalTopicForActor(std::string_view topic, const MWWorld::Ptr& actor)
+        {
+            if (!actor.hasLiveReference())
+                return false;
+            const auto& dialogues = MWBase::Environment::get().getESMStore()->get<ESM::Dialogue>();
+            const auto* record = dialogues.search(ESM::RefId::stringRefId(topic));
+            return record && record->mType == ESM::Dialogue::Topic
+                && std::ranges::any_of(record->mInfo, [&](const auto& info) {
+                    return info.mActor == actor.getCellRef().getRefId() && Filter::matchesActor(actor, info);
+                });
+        }
+    }
+
     DialogueManager::DialogueManager(
         const Compiler::Extensions& extensions, Translation::Storage& translationDataStorage)
         : mTranslationDataStorage(translationDataStorage)
@@ -190,11 +205,16 @@ namespace MWDialogue
             if (views.empty())
                 return false;
             auto selected = views.begin();
-            const auto script = actor.getClass().getScript(actor);
-            if (script.empty())
+            const auto stock = std::ranges::find(views, TES3MP::StockDialogueStory, &TES3MP::ReliablePersonalDialogue::story);
+            if (stock != views.end())
             {
-                const auto stock = std::ranges::find(views, TES3MP::StockDialogueStory, &TES3MP::ReliablePersonalDialogue::story);
-                if (stock != views.end()) selected = stock;
+                selected = std::ranges::find_if(views, [&](const auto& view) {
+                    return view.story != TES3MP::StockDialogueStory
+                        && std::ranges::any_of(view.topics, [&](const auto& topic) {
+                            return personalTopicForActor(topic, actor);
+                        });
+                });
+                if (selected == views.end()) selected = stock;
             }
             mPersonalStory = selected->story;
             MWBase::Environment::get().getJournal()->selectPersonalJournal(mPersonalStory);
@@ -472,10 +492,23 @@ namespace MWDialogue
         {
             std::list<std::string> topics;
             mPersonalTopics.clear();
-            for (const auto& view : multiplayer->personalDialogue())
+            const auto views = multiplayer->personalDialogue();
+            const auto stock = std::ranges::find(views, TES3MP::StockDialogueStory, &TES3MP::ReliablePersonalDialogue::story);
+            for (const auto& view : views)
                 for (const auto& topic : view.topics)
                 {
-                    const auto label = multiplayer->personalDialogue().size() > 1
+                    if (stock != views.end())
+                    {
+                        if (view.story != TES3MP::StockDialogueStory && !personalTopicForActor(topic, mActor))
+                            continue;
+                        if (view.story == TES3MP::StockDialogueStory && personalTopicForActor(topic, mActor)
+                            && std::ranges::any_of(views, [&](const auto& bank) {
+                                return bank.story != TES3MP::StockDialogueStory
+                                    && std::ranges::find(bank.topics, topic) != bank.topics.end();
+                            }))
+                            continue;
+                    }
+                    const auto label = views.size() > 1
                         ? topic + " (story " + std::to_string(view.story) + ")"
                         : topic;
                     mPersonalTopics.emplace(Misc::StringUtils::lowerCase(label), std::pair{ view.story, topic });

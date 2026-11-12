@@ -325,7 +325,12 @@ namespace
         auto dialogues = records();
         dialogues[1].mInfo.resize(1);
         dialogues[1].mInfo.front().mSelects.clear();
-        dialogues[1].mInfo.front().mResultScript = "Journal journey_t37 20\nset state to 1";
+        dialogues[1].mInfo.front().mResultScript = "Journal journey_t37 20\nset state to 1\nRemoveItem plain_item_z84 1";
+        ESM::NPC guest; guest.blank(); guest.mId = id("guest_u87"); fixture.content.insertStatic(guest);
+        MWWorld::ManualRef guestRef(fixture.content, guest.mId);
+        ESM::DialInfo advice; advice.blank(); advice.mId = id("advice_u88"); advice.mActor = guest.mId;
+        advice.mResultScript = "Journal journey_t37 10";
+        dialogues[1].mInfo.push_back(advice);
         ESM::Dialogue greeting; greeting.blank(); greeting.mId = id("greeting 1"); greeting.mType = ESM::Dialogue::Greeting;
         ESM::DialInfo hello; hello.blank(); hello.mId = id("welcome_u83"); hello.mResponse = "Welcome.";
         greeting.mInfo.push_back(hello);
@@ -351,10 +356,21 @@ namespace
         require(helloResult.state[0].dialogue.quests.empty(), "Town greeting changed explicit story");
         state = policy.restore(helloResult.image);
         execution = state[0].last; ++execution.invocation; execution.causalEvent = 1;
-        execution.sourceReference = 41; execution.sourceLife = 3; resolver.expected = execution;
-        auto quest = policy.prepareIntent(state, 11, 2, {31, 41, 3, 0, "passage_k61", -1}, "",
+        execution.sourceReference = 42; execution.sourceLife = 1; resolver.expected = execution;
+        resolver.actor = guestRef.getPtr(); resolver.sourceReference = 42; resolver.sourceLife = 1;
+        auto introduction = policy.prepareIntent(state, 11, 2, {31, 42, 1, 0, "passage_k61", -1}, "",
             fixture.content, resolver, 16, &stats, {}, &stats, JournalDate);
-        require(quest.result.executed && quest.state[0].dialogue.quests.front().mState == 20,
+        require(introduction.result.executed && introduction.state[0].dialogue.quests.front().mState == 10
+            && introduction.state[1].dialogue.quests.empty() && introduction.state[2].dialogue.quests.empty(),
+            introduction.result.diagnostic.c_str());
+        state = policy.restore(introduction.image);
+        execution = state[0].last; ++execution.invocation; ++execution.causalEvent;
+        execution.sourceReference = 41; execution.sourceLife = 3; resolver.expected = execution;
+        resolver.actor = fixture.actor.getPtr(); resolver.sourceReference = 41; resolver.sourceLife = 3;
+        auto quest = policy.prepareIntent(state, 11, 3, {31, 41, 3, 1, "passage_k61", -1}, "",
+            fixture.content, resolver, 16, &stats, {}, &stats, JournalDate);
+        require(quest.result.executed && quest.state[0].dialogue.quests.front().mState == 20
+            && quest.state[0].itemReceipts.empty() && quest.state[0].npcItems.empty(),
             quest.result.diagnostic.c_str());
         require(quest.state[1].dialogue.quests.empty() && quest.state[2].dialogue.quests.empty()
             && policy.encode(policy.restore(quest.image)) == quest.image,
@@ -364,7 +380,7 @@ namespace
             "", fixture.content, resolver);
         require(rejected.result.outcome == SharedWorldScript::Outcome::Rejected && rejected.state.empty()
             && policy.encode(state) == before, "Catalogue admitted explicit story writes");
-        std::cout << "town story: explicit source bank and closed catalogue coexist, isolated progression and recovery\n";
+        std::cout << "town story: authored guest and source share an explicit bank, isolated progression and recovery\n";
     }
     void isolation(CredentialCrypto& crypto)
     {

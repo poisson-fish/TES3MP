@@ -16,7 +16,9 @@ parser.add_argument("--profiles", type=Path, default=root / "build/chargen-start
 parser.add_argument("--port", type=int, default=25943)
 parser.add_argument("--no-select", action="store_true", help="Prepare a separate campaign without changing the current launcher selection")
 parser.add_argument("--starting-clothes", action="store_true", help="Grant and equip a basic stock shirt and pants once at character completion")
+parser.add_argument("--starting-gold", type=int, default=0, help="Grant this many stock drakes once at character completion")
 parser.add_argument("--fargoth-ring", action="store_true", help="Explicitly admit stock LocalState, ring dialogue and its authored container route in a fresh V98 town")
+parser.add_argument("--nuccius", action="store_true", help="Explicitly admit stock voduniusScript and MS_Nuccius dialogue in a fresh V98 town")
 parser.add_argument("--connection-timeout-ms", type=int, default=60000, help="Allow cold connected-cell resource loading (1,000..120,000 ms)")
 parser.add_argument("--spawn", default="-11450:-71000:300", help="Stock town street, outside the tutorial courtyard (X:Y:Z)")
 parser.add_argument("--radius", choices=("single", "0", "1", "2", "3", "4", "5", "6", "7"), default="0",
@@ -24,6 +26,7 @@ parser.add_argument("--radius", choices=("single", "0", "1", "2", "3", "4", "5",
 args = parser.parse_args()
 if not 1 <= args.port <= 65535: parser.error("port outside 1..65535")
 if not 1000 <= args.connection_timeout_ms <= 120000: parser.error("connection timeout outside 1,000..120,000 ms")
+if not 0 <= args.starting_gold <= 1000000: parser.error("starting gold outside 0..1,000,000")
 out = args.output.resolve() if args.output else root / "build" / f"playtest-seyda-neen-{timestamp}"
 out.mkdir(parents=True, exist_ok=False)
 
@@ -37,6 +40,8 @@ with (out / "bootstrap.log").open("wb") as log:
         str(root / "files/settings-default.cfg"), "town"], env=environment, stdout=log, stderr=subprocess.STDOUT, check=True)
 for name in ("native.txt", "manifest.txt", "client-content.cfg", "server-content.cfg"):
     (out / name).write_bytes((source / name).read_bytes())
+stories = []
+acquisitions = ""
 if args.fargoth_ring:
     # OpenMW resolves the winning authored placement/stack. Python only packages
     # this explicit route; it never interprets scripts or infers acquisition rights.
@@ -53,19 +58,27 @@ if args.fargoth_ring:
             sources.append(dict(fields[:3]))
     if len(sources) != 1:
         raise ValueError("Expected exactly one authored Seyda Neen ring container")
+    stories.append('story 91 scripts 1 script "LocalState" running 1 globals 0 dialogues 2 "ring" "MS_FargothRing"')
+    acquisitions = f'acquisitions 1 story 91 container {sources[0]["container"]} item "ring_keley" count 1\n'
+if args.nuccius:
+    stories.append('story 92 scripts 1 script "voduniusScript" running 1 globals 0 dialogues 2 "vodunius nuccius" "MS_Nuccius"')
+if stories:
     native = (out / "native.txt").read_text().replace("native-inventory-97\n", "native-inventory-98\n", 1)
-    native += ('personal_scripts 1 story 91 scripts 1 script "LocalState" running 1 globals 0 '
-        'dialogues 2 "ring" "MS_FargothRing"\n'
-        f'acquisitions 1 story 91 container {sources[0]["container"]} item "ring_keley" count 1\n')
+    native += f'personal_scripts {len(stories)} {" ".join(stories)}\n' + acquisitions
     prior = (out / "manifest.txt").read_text().strip()
     manifest = hashlib.sha256((prior + native).encode()).hexdigest()
     for name in ("native.txt", "server-content.cfg", "client-content.cfg"):
         text = native if name == "native.txt" else (out / name).read_text()
         (out / name).write_text(text.replace(prior, manifest), newline="\n")
     (out / "manifest.txt").write_text(manifest + "\n", newline="\n")
+starting_items = []
 if args.starting_clothes:
+    starting_items.extend(('"common_shirt_01" 1 8', '"common_pants_01" 1 9'))
+if args.starting_gold:
+    starting_items.append(f'"gold_001" {args.starting_gold} -1')
+if starting_items:
     with (out / "native.txt").open("a", newline="\n") as descriptor:
-        descriptor.write('starting_items 2 "common_shirt_01" 1 8 "common_pants_01" 1 9\n')
+        descriptor.write(f'starting_items {len(starting_items)} {" ".join(starting_items)}\n')
 
 port = args.port
 server_cfg_content = (

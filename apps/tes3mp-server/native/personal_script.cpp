@@ -689,23 +689,27 @@ namespace TES3MP::Native
             void removeItem(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr, const ESM::RefId& item, int count)
             {
                 validateInventoryItem(*content, item);
-                require(count > 0 && count <= PersonalScripts::MaximumItemTransferCount
-                    && receipts->size() < PersonalScripts::MaximumItemReceiptsPerStory);
+                require(count > 0 && count <= PersonalScripts::MaximumItemTransferCount);
                 const bool playerTarget = isPlayer(execution, ptr);
                 auto& balances = playerTarget ? *playerItems : *npcItems;
                 auto found = std::ranges::find(balances, item, &PersonalScripts::ItemBalance::item);
+                const int available = found == balances.end() ? (playerTarget ? 0 : baseNpcCount(item)) : found->count;
+                // Keep player payments exact. Stock removal from the source
+                // inventory consumes up to the available count.
+                const int removed = playerTarget ? count : std::min(count, available);
+                if (!removed) return;
+                require(available >= removed && receipts->size() < PersonalScripts::MaximumItemReceiptsPerStory);
                 if (found == balances.end())
                 {
-                    require(!playerTarget && balances.size() < PersonalScripts::MaximumTrackedItemsPerStory);
-                    balances.push_back({item, baseNpcCount(item)});
+                    require(balances.size() < PersonalScripts::MaximumTrackedItemsPerStory);
+                    balances.push_back({item, available});
                     found = std::prev(balances.end());
                 }
-                require(found->count >= count);
-                found->count -= count;
+                found->count -= removed;
                 if (playerTarget && found->count == 0)
                     balances.erase(found);
                 const PersonalScripts::ItemReceipt receipt{execution.physicalScope, sourceKind, sourceReference,
-                    execution.invocation, playerTarget, false, item, count};
+                    execution.invocation, playerTarget, false, item, removed};
                 receipts->push_back(receipt);
                 transfers->push_back({character, story, receipt});
             }
@@ -829,10 +833,16 @@ namespace TES3MP::Native
                     }
                     identities.push_back(info.mId);
                     if (!stockDialogue && dialogue.mType == ESM::Dialogue::Topic)
+                    {
+                        // An authored town guest can advance the bank through its
+                        // own INFO. Physical services belong to the bound source.
+                        const bool guest = mStockDialogue && mNpcBanks && !mParties && entry.encounter
+                            && !info.mActor.empty() && info.mActor != entry.encounter->record;
+                        const bool physical = mEncounters && (!mLifeEvents || mNpcBanks) && !guest;
                         mResults[i].push_back({dialogue.mId, info.mId, entry.script->compileResult(info.mResultScript,
-                            mEncounters && (!mLifeEvents || mNpcBanks),
-                            mEncounters && (!mLifeEvents || mNpcBanks) ? entry.encounter->record : ESM::RefId{},
-                            false, mRelocations && (!mActivities || mNpcBanks), mActivities)});
+                            physical, physical ? entry.encounter->record : ESM::RefId{},
+                            false, !guest && mRelocations && (!mActivities || mNpcBanks), !guest && mActivities)});
+                    }
                 }
             }
         }
@@ -1001,10 +1011,19 @@ namespace TES3MP::Native
             && !state.sourceWait && !state.reservedLife && !state.clockTicks
             && state.playerItems.empty() && state.npcItems.empty() && state.itemReceipts.empty()));
         require(!mLifeEvents || mNpcBanks || !state.encounterLife); // Mixing terminal scenes and life opportunities requires npcBanks.
-        require(!sourceWaits || !last.sourceReference
-            || (last.sourceReference == expected.encounter->reference && last.sourceLife));
+        const bool guest = sourceWaits && last.sourceReference && last.sourceReference != expected.encounter->reference;
+        if (guest)
+        {
+            require(mStockDialogue && mNpcBanks && !mParties && last.causalEvent);
+            const auto topic = std::ranges::find(expected.dialogues, state.lastTopic, &ESM::Dialogue::mId);
+            require(topic != expected.dialogues.end() && topic->mType == ESM::Dialogue::Topic
+                && std::ranges::any_of(topic->mInfo, [&](const auto& info) {
+                    return info.mId == state.lastInfo && !info.mActor.empty() && info.mActor != expected.encounter->record;
+                }));
+        }
+        require(!sourceWaits || !last.sourceReference || last.sourceLife);
         require(sourceWaits ? state.clockTicks <= state.scheduledTick : !state.clockTicks && !state.sourceWait);
-        require(mLifeEvents ? state.deathCursor <= MaximumLifeEvents && state.deathCursor <= last.sourceLife
+        require(mLifeEvents ? state.deathCursor <= MaximumLifeEvents && (guest || state.deathCursor <= last.sourceLife)
             : !state.deathCursor);
         require(mFairOpportunities ? (bool(state.reservedLife) == bool(state.reservationTick)
                 && (!state.reservedLife || (!state.encounterLife && state.reservedLife > state.deathCursor
@@ -2154,7 +2173,9 @@ namespace TES3MP::Native
             require(found != mDefinitions.end());
             const auto index = size_t(found - mDefinitions.begin()); const auto& current = before[index];
             const bool stockDialogue = found->stockDialogue;
-            const bool encounters = bool(found->encounter);
+            const bool encounters = found->encounter && execution.sourceReference == found->encounter->reference;
+            const bool townGuest = found->encounter && !encounters && mStockDialogue && mNpcBanks && !mParties;
+            require(!found->encounter || encounters || townGuest);
             const bool activeRelocatedScope = mNpcBanks && current.encounterLife && current.relocation && !current.encounterReturned;
             const uint64_t expectedScope = activeRelocatedScope
                 ? (mParties && current.party.sharedScope ? current.party.sharedScope : index + 2)
@@ -2449,6 +2470,7 @@ namespace TES3MP::Native
                                           return instance.mLocals.getScriptId() == actorScript;
                                       }))
                              : actorScript == result.script));
+            require(!townGuest || (actorScript.empty() && actor.getCellRef().getRefId() != found->encounter->record));
             std::optional<MWMechanics::NpcStats> npcStats;
             auto ownedNpc = std::ranges::find(state.npcs, execution.sourceReference, &Instance::Npc::reference);
             if (ownedNpc == state.npcs.end())
@@ -2509,6 +2531,7 @@ namespace TES3MP::Native
             }
             else response = filter.search(*record, false);
             require(response.second != nullptr);
+            require(!townGuest || response.second->mActor == actor.getCellRef().getRefId());
             const auto program = std::ranges::find_if(mResults[index], [&](const auto& value) {
                 return value.topic == topic && value.info == response.second->mId; });
             require(stockDialogue || program != mResults[index].end());
@@ -3317,6 +3340,8 @@ namespace TES3MP::Native
                 bool cellChanged(const MWScript::ExecutionContext& execution) const override
                 {
                     validateScope(execution);
+                    const auto player = std::ranges::find(source.playerLocations, execution.character, &PlayerLocation::character);
+                    if (player != source.playerLocations.end()) return player->cellChanged;
                     return source.cellChanged && (!source.cellChangedCharacter || source.cellChangedCharacter == execution.character);
                 }
                 bool menuMode(const MWScript::ExecutionContext& execution) const override
@@ -3450,7 +3475,8 @@ namespace TES3MP::Native
                             &prepared.state[i].playerItems, &prepared.state[i].npcItems,
                             &prepared.state[i].itemReceipts, &sourceResolver->transfers};
                     }
-                    require((sourceResolver->privateScope ? current.encounterLife : source->life) >= current.last.sourceLife);
+                    if (current.last.sourceReference == source->reference)
+                        require((sourceResolver->privateScope ? current.encounterLife : source->life) >= current.last.sourceLife);
                     execution.sourceReference = source->reference;
                     execution.sourceLife = sourceResolver->expectedLife;
                     if (current.sourceWait)

@@ -2,11 +2,9 @@
 
 ## Working loop
 
-Follow [AGENTS.md](../../AGENTS.md): code/tests/`git status`, one writer,
-focused checks/fixes, reviewed diffs/current evidence. Commit when authorized;
-report executed checks only.
-
-Evidence: ignored `build/`; never track assets/credentials/saves/local paths.
+Follow [AGENTS.md](../../AGENTS.md). Use focused checks and reviewed diffs.
+Commit when authorized. Keep evidence in ignored `build/`, outside tracked files.
+Exclude assets, credentials, saves and local paths.
 
 ## Dependency and migration rules
 
@@ -85,6 +83,9 @@ capture: `scripts/capture_native_town_dialogue_desktop.py`.
 `--fargoth-ring` explicitly admits unchanged `LocalState`, `ring`/`MS_FargothRing` and the
 authored barrel route in fresh V98; other NPC scripts stay closed. Filter: `town-story`;
 capture: `scripts/capture_native_dialogue_desktop.py --town-acquisition`.
+`--nuccius` adds the stock departure bank. For `--town-nuccius` capture, use both
+admissions, Morrowind.esm only, and `--starting-clothes --starting-gold 100 --spawn=-8398:-69510:760`.
+Restart with `--recover-from FIRST/result.json`.
 Unadmitted NPC/container interactions stay closed, without blocking physics. Filter: actor-region tests `routines`; capture:
 `scripts/capture_native_town_desktop.py` (instrumented client, product server).
 V80: append `shared_script RECORD globals COUNT GLOBAL...` (0–16 globals); validate

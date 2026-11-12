@@ -179,6 +179,7 @@ namespace TES3MP::Native
             uint64_t character = 0;
             std::array<float, 3> position{};
             std::string_view cellName;
+            bool cellChanged = false;
         };
         struct Source
         {

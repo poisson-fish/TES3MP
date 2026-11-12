@@ -28,6 +28,12 @@ def read_json(path, limit):
 
 
 def capture(args):
+    town = args.town_acquisition or args.town_nuccius
+    if args.town_nuccius:
+        descriptor = (args.runtime / "native.txt").read_text()
+        if not descriptor.startswith("native-inventory-98\n") or "personal_scripts 2 story 91" not in descriptor \
+                or 'story 92 scripts 1 script "voduniusScript"' not in descriptor:
+            raise ValueError("Town departure proof requires both explicit V98 town banks")
     if args.quest_acquisition:
         version = 98 if args.town_acquisition else 95
         if not (args.runtime / "native.txt").read_text().startswith(f"native-inventory-{version}\n"):
@@ -67,10 +73,13 @@ def capture(args):
     result["fair_opportunities"] = args.fair_opportunities
     result["quest_banks"] = args.quest_banks
     result["quest_acquisition"] = args.quest_acquisition
-    if args.quest_acquisition or (args.encounter and not args.quest_banks):
+    result["town_nuccius"] = args.town_nuccius
+    if town or args.quest_acquisition or (args.encounter and not args.quest_banks):
         result["impairment"] = "direct"
     save = args.runtime / (settings["player_identity_file"] + ".world-v2")
     previous = read_json(args.recover_from, 65536) if args.recover_from else None
+    if args.town_nuccius and not previous and save.exists():
+        raise ValueError("First town departure proof requires a fresh campaign")
     if previous and (not previous.get("success") or not save.exists()
                      or hashlib.sha256(save.read_bytes()).hexdigest() != previous["durable_sha256"]):
         raise ValueError("Restart requires the exact successful prior campaign")
@@ -165,7 +174,7 @@ def capture(args):
             for role in paths:
                 user = args.runtime / (role + "-user")
                 launch(role, [str(args.binary / "openmw.exe"), "--tes3mp-enable=1", "--tes3mp-host=127.0.0.1",
-                    f"--tes3mp-port={relay.listen_port}", f"--tes3mp-timeout-ms={60000 if args.town_acquisition else 15000}",
+                    f"--tes3mp-port={relay.listen_port}", f"--tes3mp-timeout-ms={60000 if town else 15000}",
                     f"--tes3mp-password-file={args.runtime / 'join-password.txt'}",
                     f"--tes3mp-player-credential-file={args.runtime / (role + '.credential')}",
                     f"--config={user}", "--replace=config", f"--user-data={user}",
@@ -191,7 +200,10 @@ def capture(args):
                     if confirmed["result"] != 0:
                         raise RuntimeError("Character choice rejected")
             wait(lambda: all((s := latest(r, "native_player_sample")) and s.get("physics") for r in paths), "both rendered players", 90)
-            if args.quest_acquisition:
+            if args.town_nuccius:
+                from native_town_nuccius_capture import verify_nuccius
+                verify_nuccius(result, previous, evidence, command, wait, view, screenshot, latest)
+            elif args.quest_acquisition:
                 from native_quest_acquisition_capture import verify_acquisition
                 town = None
                 if args.town_acquisition:
@@ -340,6 +352,7 @@ if __name__ == "__main__":
     parser.add_argument("--quest-banks", action="store_true")
     parser.add_argument("--quest-acquisition", action="store_true")
     parser.add_argument("--town-acquisition", action="store_true", help="Exercise the admitted ring in a fresh V98 connected Seyda Neen town")
+    parser.add_argument("--town-nuccius", action="store_true", help="Exercise stock Nuccius dialogue and departure in V98 connected Seyda Neen")
     parser.add_argument("--substitutions", action="store_true")
     parser.add_argument("--disposition", action="store_true")
     parser.add_argument("--speaker-name", default="", help="Expected winning speaker display name")
@@ -347,6 +360,10 @@ if __name__ == "__main__":
                         help="Validate semantic evidence without native-window capture; this remains synthetic")
     args = parser.parse_args()
     args.quest_acquisition |= args.town_acquisition
+    if args.town_nuccius and (args.quest_acquisition or args.quest_banks or args.life_events or args.fair_opportunities
+            or args.encounter or args.return_path or args.enable_source or args.relocate_source
+            or args.substitutions or args.disposition):
+        parser.error("Town departure uses its own bounded stock-content scene")
     if args.quest_acquisition and any((args.quest_banks, args.life_events, args.fair_opportunities,
             args.encounter, args.return_path, args.enable_source, args.relocate_source, args.substitutions, args.disposition)):
         parser.error("Quest acquisition uses its own bounded stock-content scene")
