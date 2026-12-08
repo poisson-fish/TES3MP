@@ -11,6 +11,7 @@
 #include <apps/openmw/mwworld/inventoryrecordid.hpp>
 #include <apps/openmw/mwworld/manualref.hpp>
 #include <apps/openmw/mwworld/class.hpp>
+#include <apps/openmw/mwworld/placedrefid.hpp>
 #include <apps/openmw/mwdialogue/filter.hpp>
 #include <apps/openmw/mwclass/classes.hpp>
 #include <algorithm>
@@ -87,7 +88,7 @@ namespace TES3MP::Native
                 uint64_t story = 0, placement = 0;
                 int journalIndex = 0, globalValue = 0;
             };
-            std::optional<ContainerActivation> containerActivation;
+            std::vector<ContainerActivation> containerActivations;
         };
         Startup startup(const std::filesystem::path& path, const ContentManifest& manifest,
             const PlayerIdentityRegistry& players)
@@ -295,7 +296,7 @@ namespace TES3MP::Native
             std::vector<ESM::RefId> sharedGlobals;
             std::vector<Startup::PersonalRecord> personalScripts;
             std::vector<InventoryServiceBinding::QuestItemSource> acquisitions;
-            std::optional<Startup::ContainerActivation> containerActivation;
+            std::vector<Startup::ContainerActivation> containerActivations;
             bool haveAcquisitions = false, authoredAi = false;
             while (in >> std::ws, in && !in.eof())
             {
@@ -364,13 +365,19 @@ namespace TES3MP::Native
                         acquisitions.push_back(std::move(route));
                     }
                 }
-                else if (field == "container_activation" && descriptorVersion == 98 && !containerActivation)
+                else if (field == "container_activation" && descriptorVersion == 98)
                 {
-                    auto& activation = containerActivation.emplace();
+                    Startup::ContainerActivation activation;
                     in >> activation.story >> activation.placement >> activation.journalIndex >> activation.globalValue;
-                    if (!in || !activation.story || !activation.placement || activation.journalIndex <= 0
-                        || activation.globalValue < INT16_MIN || activation.globalValue > INT16_MAX)
+                    if (!in || !activation.story || !(activation.placement & MWWorld::PlacedRefTag)
+                        || activation.journalIndex < 0 || (!activation.journalIndex && activation.globalValue)
+                        || activation.globalValue < INT16_MIN || activation.globalValue > INT16_MAX
+                        || containerActivations.size() >= PersonalScripts::MaximumInstances / 2
+                        || std::ranges::any_of(containerActivations, [&](const auto& prior) {
+                            return prior.story == activation.story || prior.placement == activation.placement;
+                        }))
                         throw std::invalid_argument("Invalid scripted container activation descriptor");
+                    containerActivations.push_back(activation);
                 }
                 else if (field == "personal_scripts" && descriptorVersion >= 81 && personalScripts.empty())
                 {
@@ -436,9 +443,9 @@ namespace TES3MP::Native
                 || (descriptorVersion >= 97 && (!authoredAi || !sharedScript.empty()))
                 || (descriptorVersion == 97 && !personalScripts.empty())
                 || (descriptorVersion == 98 && personalScripts.empty())
-                || (containerActivation && std::ranges::none_of(personalScripts, [&](const auto& story) {
-                       return story.story == containerActivation->story;
-                   }))
+                || std::ranges::any_of(containerActivations, [&](const auto& activation) {
+                    return std::ranges::none_of(personalScripts, [&](const auto& story) { return story.story == activation.story; });
+                })
                 || lootLevel < 1 || lootLevel > 1000 || lootSeed > UINT32_MAX
                 || (!wholeInterior && plugin.empty()) || plugin.size() > 256 || index > UINT32_MAX
                 || !cells || cells->size() != 1 || !manifest.contains(cells->front())
@@ -553,13 +560,13 @@ namespace TES3MP::Native
             }
             for (const auto& route : binding.mQuestItemSources)
                 semantic << "acquisition:" << route.story << ':' << route.container << ':' << route.item << ':' << route.count << '\n';
-            if (containerActivation)
-                semantic << "container-activation:" << containerActivation->story << ':' << containerActivation->placement
-                         << ':' << containerActivation->journalIndex << ':' << containerActivation->globalValue << '\n';
+            for (const auto& activation : containerActivations)
+                semantic << "container-activation:" << activation.story << ':' << activation.placement
+                         << ':' << activation.journalIndex << ':' << activation.globalValue << '\n';
             return {semantic.str(), std::move(options), std::move(binding), cell, plugin, uint32_t(index), cells->front(),
                 version == "native-inventory-6" || version == "native-inventory-7" || version == "native-inventory-8" || door,
                 version == "native-inventory-7" || version == "native-inventory-8" || door,
-                version == "native-inventory-8" || door, std::move(doorPlugin), uint32_t(doorIndex), std::move(secondCell), secondWireCell, std::move(additionalCells), std::move(navigation), std::move(startingItems), sharedScript, std::move(sharedGlobals), std::move(personalScripts), descriptorVersion >= 82, descriptorVersion >= 83, containerActivation};
+                version == "native-inventory-8" || door, std::move(doorPlugin), uint32_t(doorIndex), std::move(secondCell), secondWireCell, std::move(additionalCells), std::move(navigation), std::move(startingItems), sharedScript, std::move(sharedGlobals), std::move(personalScripts), descriptorVersion >= 82, descriptorVersion >= 83, std::move(containerActivations)};
         }
     }
     struct InventoryHost::Impl
@@ -682,6 +689,12 @@ namespace TES3MP::Native
             {
                 const auto& cell = names[cellIndex];
                 const auto wireCell = wireCells[cellIndex];
+                const auto placedBinding = [wireCell](const Loadout::PlacedInventory& placed) {
+                    const auto& p = placed.mRef.mPos.pos;
+                    return InventoryContainerBinding{ContainerId::fromValue(placed.mIdentity).value(), wireCell,
+                        Position3(std::llround(double(p[0]) * 1024), std::llround(double(p[1]) * 1024),
+                            std::llround(double(p[2]) * 1024)), placed.mRef.mRefID, placed.mRef};
+                };
                 InventoryServiceBinding::WorldItems* world = nullptr;
                 auto references = start.plugin.empty()
                     ? (start.worldActors ? loadout.placedContainers(cell) : loadout.resolveContainers(cell, MaxEquipmentContainers))
@@ -798,6 +811,14 @@ namespace TES3MP::Native
                         for (const auto& container : placed)
                         {
                             const auto* cont = loadout.store().get<ESM::Container>().search(container.mRef.mRefID);
+                            if (std::ranges::find(start.containerActivations, container.mIdentity,
+                                    &Startup::ContainerActivation::placement) != start.containerActivations.end())
+                            {
+                                if (!cont || cont->mScript.empty() || !cont->mInventory.mList.empty()
+                                    || container.mRef.mIsLocked || !container.mRef.mTrap.empty() || !container.mRef.mKey.empty())
+                                    throw std::invalid_argument("Scripted activation requires an empty, unlocked authored container");
+                                start.binding.mScriptedActivations.push_back(placedBinding(container));
+                            }
                             if ((container.mScripted && !(cont && MWWorld::passiveScriptedContainer(cont->mScript)))
                                 || !container.mRef.mTrap.empty() || !container.mRef.mKey.empty())
                             {
@@ -806,7 +827,7 @@ namespace TES3MP::Native
                                 // Keep its authored geometry, but never publish an
                                 // inventory owner whose activation cannot be staged.
                                 placement << "\nunavailable-container:" << container.mIdentity;
-                                Log(Debug::Warning) << "Native container interaction unavailable: cell=" << cell
+                                Log(Debug::Warning) << "Native container inventory unavailable: cell=" << cell
                                     << " container=" << container.mRef.mRefID;
                                 continue;
                             }
@@ -850,11 +871,8 @@ namespace TES3MP::Native
                 }
                 for (const auto& placed : references)
                 {
-                    const auto& p = placed.mRef.mPos.pos;
-                    const Position3 position(std::llround(double(p[0]) * 1024),
-                        std::llround(double(p[1]) * 1024), std::llround(double(p[2]) * 1024));
-                    start.binding.mContainers.push_back({ContainerId::fromValue(placed.mIdentity).value(),
-                        wireCell, position, placed.mRef.mRefID, placed.mRef});
+                    start.binding.mContainers.push_back(placedBinding(placed));
+                    const auto& position = start.binding.mContainers.back().mPosition;
                     if (start.binding.mContainers.size() > 1) placement << '\n';
                     placement << std::quoted(cell.serializeText())
                         << ':' << placed.mIdentity << ':' << placed.mRef.mRefID << ':'
@@ -1279,6 +1297,8 @@ namespace TES3MP::Native
                 start.binding.mNavigationSpeed = start.navigation->speed;
                 start.binding.mNavigatingActor = std::move(scene);
             }
+            if (start.binding.mScriptedActivations.size() != start.containerActivations.size())
+                throw std::invalid_argument("Scripted activation placements are absent or ambiguous");
             // Re-resolve before recovery. The image envelope binds resolved
             // placement plus actual ordered file bytes, encoding and player roles.
             auto material = start.text + placement.str() + '\n' + loadout.contentFingerprint();
@@ -1305,29 +1325,32 @@ namespace TES3MP::Native
                         if (!dialogue) throw std::invalid_argument("Personal dialogue absent from winning content");
                         dialogues.push_back(*dialogue);
                     }
-                    if (start.containerActivation && entry.story == start.containerActivation->story)
+                    const auto activation = std::ranges::find(start.containerActivations, entry.story,
+                        &Startup::ContainerActivation::story);
+                    if (activation != start.containerActivations.end())
                     {
-                        const auto& activation = *start.containerActivation;
-                        const auto owner = std::ranges::find(start.binding.mContainers, activation.placement,
+                        const auto owner = std::ranges::find(start.binding.mScriptedActivations, activation->placement,
                             [](const auto& candidate) { return candidate.mId.value(); });
-                        const auto* container = owner == start.binding.mContainers.end() ? nullptr
+                        const auto* container = owner == start.binding.mScriptedActivations.end() ? nullptr
                             : loadout.store().get<ESM::Container>().search(owner->mBase);
-                        if (!container || container->mScript != entry.script || container->mScript != "treestumpScript"
-                            || container->mId != "flora_treestump_unique" || !container->mInventory.mList.empty()
-                            || !owner->mPlacement || owner->mPlacement->mIsLocked
-                            || !owner->mPlacement->mKey.empty() || !owner->mPlacement->mTrap.empty()
-                            || entry.bank.size() != 1 || !entry.bank.front().second || dialogues.size() != 1)
-                            throw std::invalid_argument("Lookout requires the bound, empty authored stump and its script");
+                        if (!container || container->mScript != entry.script
+                            || entry.bank.size() != 1 || !entry.bank.front().second)
+                            throw std::invalid_argument("Scripted activation requires one bound placement and its running script");
                         const auto cell = start.binding.mEngineCells.at(owner->mCell);
                         const auto& scriptRecord = *loadout.store().get<ESM::Script>().find(entry.script);
                         auto script = admitSharedWorldScript(loadout, entry.script, entry.globals, crypto,
                             std::span(&scriptRecord, 1), owner->mBase);
                         PersonalScripts::Definition definition{0, entry.story, std::move(script)};
                         definition.encounter = PersonalScripts::EncounterBinding{owner->mId.value(), owner->mBase, cell};
-                        definition.containerActivation = PersonalScripts::Definition::ActivationSeed{
-                            {dialogues.front().mId, activation.journalIndex, 0}, activation.globalValue};
+                        definition.containerActivation = true;
+                        if (activation->journalIndex)
+                        {
+                            if (dialogues.size() != 1)
+                                throw std::invalid_argument("Scripted activation seed requires one journal record");
+                            definition.activationSeed = PersonalScripts::Definition::ActivationSeed{
+                                {dialogues.front().mId, activation->journalIndex, 0}, activation->globalValue};
+                        }
                         definition.dialogues = std::move(dialogues);
-                        start.binding.mScriptedActivation = owner->mId;
                         for (auto player : start.binding.mPlayers)
                         { definition.character = player.value(); definitions.push_back(definition); }
                         continue;

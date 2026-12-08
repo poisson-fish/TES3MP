@@ -65,60 +65,67 @@ retire replaced independent writers only after replacement evidence.
 
 ## M5 - Complete scripted quests independently and together
 
-**Outcome:** unchanged engine scripts support shared exploration, independent
-progression and optional parties with individual rewards. **Active:** initial
-shared execution/delivery and synthetic two-desktop reentry/restart proven. M4 is closed. The [M5 contract](DECISIONS.md#m5-implementation-contract)
-owns behavior, party defaults, admission rules and acceptance; sequence bounded slices:
+**Outcome:** unchanged engine scripts support shared cooperative exploration,
+independent personal progression and optional parties with individual rewards.
+**Active:** M4 is closed. The [M5 contract](DECISIONS.md#m5-implementation-contract)
+defines the pragmatic co-op scope model (shared non-destructive town/world state;
+personal dialogue, journals, disposition, acquisition rights and rewards; physical
+scoping reserved for genuinely destructive/conflicting outcomes). Sequence bounded slices:
 
 1. **Shared world first:** one context-free engine script executes once across two
-   desktops. Prove atomic failure, presentation separation and reentry/restart.
-   Inspect excluded Seyda Neen content; restore only proven operations.
-2. **Context and transactions:** scope InterpreterContext, reference lookup, dialogue
-   filters, journals/topics and cross-script state. Prove isolated characters and
-   stock callers; introduce committed/deferred/rejected outcomes.
-3. **Waits and death:** persist runtime dependencies, attributed life-event cursors
-   and affected clocks. Prove foreign/own/pre-quest/helper credit, fair access after
-   repeated foreign deaths, retry/restart and bounded diagnostics.
-4. **Physical scope and acquisition:** implement reservations, durable activities,
-   coherent instances across cells and provenance-based acquisition/depletion.
-   Prove cross-cell escorts/departures, package replacement, stock AI packages,
-   quest-item drop/transfer provenance locks, non-depleting loose/container
-   quest-item acquisition rights and recovery-copy restrictions.
-5. **Lua and recovery:** carry context through bindings/storage/events/timers; prove
-   rollback before admission. Generalize coherent recovery already required by earlier
-   slices. No quest handlers, prerequisite graphs or inference of ambiguous origins.
-6. **Content proof:** Seyda Neen activation/ring/departure/routines/taxman, then one
-   unchanged TR quest. A finishes; B completes without A/items. Exercise concurrent
-   dialogue, failed writes, waiting/reserved restart and retained M4 behavior.
-7. **Party addition:** compatible enrollment, shared choices/events, helper roles,
-   per-character costs/rewards, shared party kill XP and durable receipts. Prove late
-   join, disagreement, offline/leader loss, leave/kick/rejoin and independent
-   continuation. General progress merging stays deferred; parties do not delay the
-   first shared-script slice.
+   desktops with atomic failure, presentation separation and reentry/restart.
+2. **Context and transactions:** scope `InterpreterContext`, reference lookup,
+   dialogue filters, journals/topics and cross-script state with committed/deferred/rejected
+   outcomes.
+3. **Waits and death:** persist foreign-death waits, attributed `OnDeath` cursors,
+   paused story clocks and oldest-wait reservations preventing repeated foreign-kill lockout.
+4. **Physical scope and acquisition:** implement reservations, scoped destructive
+   outcomes (disable/return/enable, persistent relocation/departure, escorts),
+   non-depleting quest-item acquisition rights and provenance drop/transfer locks.
+5. **Lua seam and rollback:** carry explicit context through `MWLua` bindings,
+   storage, events and timers with atomic rollback/recovery at the engine seam
+   before live-host admission.
+6. **Consolidation and runtime admission (next):** retire superseded V3–V96
+   descriptor/feature-flag scaffolding in `apps/tes3mp-server/native`, lift prototype
+   2-player, static 256-cell/37-actor and 16-instance ceilings into one canonical
+   runtime, replace manual `native.txt` quest tables with content-driven runtime
+   discovery/admission, bind foreign actor/container effects under Option B via
+   `ReferenceStateRouter`, and wire admitted `MWLua` into the live host.
+7. **End-to-end content proof:** prove reusable services with arbitrary-name fixtures,
+   then prove unchanged Seyda Neen (`MS_FargothRing`, `MS_Nuccius`, full `MS_Lookout`
+   nighttime stash/turn-in, `MV_DeadTaxman`) and Tamriel Rebuilt quests live on the
+   consolidated server with A/B isolation, concurrent dialogue, rollback, restart and
+   retained M4 behavior.
+8. **Party integration:** connect proven V96 opt-in party enrollment, controller
+   delegation, dissent splits, helper roles, per-character stock rewards, shared kill XP
+   and durable `RewardReceipt`s to live town/TR quests (late join, offline/leader
+   handoff, leave/kick/rejoin and independent continuation).
 
 **Acceptance:** satisfy the contract's proof obligations using arbitrary-name fixtures
-and unchanged content; no mutation leaks, duplicate public loot/spawns/rewards or
-authored-corpse revival. Run stock script harness/filtered native tests individually.
+and unchanged live content; no mutation leaks, duplicate public loot/spawns/rewards or
+authored-corpse revival. Run stock script harnesses and filtered native tests individually.
 
-**Retire:** bespoke quests, duplicate logic, old ABI/unscoped callers after replacement
-evidence; retain engine serialization and unsupported-API diagnostics.
+**Retire:** bespoke quests, manual `native.txt` quest tables, superseded V3–V96
+descriptor ladders/flags and unscoped callers after replacement evidence; retain
+engine serialization and unsupported-API diagnostics.
 
 ## M6 - Restore the world and personal progression
 
-**Outcome:** restart restores shared world/NPC lives/personal progression.
+**Outcome:** restart restores shared world, NPC lives and personal progression on the
+consolidated N-player / dynamic-cell runtime (not on legacy V3–V98 prototype wrappers).
 
 Persist dynamic definitions, references, actor/AI/effects, inventories, personal
-quest/journal/faction state, reward receipts, story scopes, respawn deadlines/generations,
-scripts, time/weather and RNG. Bind saves to content/policy/runtime versions;
-exclude pointers/sessions. Reuse engine serializers; stage and validate before
+quest/journal/faction state, reward receipts, scoped encounters, respawn
+deadlines/generations, scripts, time/weather and RNG. Bind saves to content/policy/runtime
+versions; exclude pointers/sessions. Reuse OpenMW serializers; stage and validate before
 installing coherent recovery.
 
-**Exit:** save/restart after the M4 encounter and M5 quest restores both clients'
-views. Interrupted writes, mismatched content, and duplicate reconnect requests
-preserve a complete prior/new state and never duplicate rewards or items.
+**Exit:** save/restart after M4 combat and M5 quests restores all clients' views.
+Interrupted writes, mismatched content and duplicate reconnect requests preserve a
+complete prior/new state and never duplicate rewards or items.
 
-**Retire:** replaced serializers and parallel persistence. Require explicit resets;
-development compatibility cannot justify two worlds or silent progress loss.
+**Retire:** replaced ad-hoc binary codecs and parallel persistence. Require explicit
+resets or migrations; never maintain two worlds or silently drop progress.
 
 ## M7 - Establish the supported modded release
 

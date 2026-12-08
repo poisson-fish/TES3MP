@@ -18,7 +18,7 @@ M4 closed, 2026-10-06; [M5](PLAN.md#m5---complete-scripted-quests-independently-
 
 - Shared world, independent progression; others cannot permanently consume opportunities.
   The [M5 contract](DECISIONS.md#m5-implementation-contract) owns personal consequences,
-  instances, proven acquisition/recovery and later parties with individual rewards.
+  scoped encounters, proven acquisition/recovery and opt-in parties with individual rewards.
   Histories never merge; private campaigns/quest edits are not prerequisites.
 - Match gameplay plugins, ordering, scripts and resources. Visual-only
   differences may remain client-local.

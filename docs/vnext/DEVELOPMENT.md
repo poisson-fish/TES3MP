@@ -56,105 +56,48 @@ python3 -m unittest scripts.tests.test_vnext_documentation.VnextDocumentationTes
 python3 -m unittest scripts.tests.test_vnext_documentation.VnextDocumentationTests.test_active_local_links_resolve > build/logs/docs-links.log 2>&1
 ```
 
-Build owning targets/dependencies in an existing tree; one filter, never `_tests_run`.
+Build owning targets/dependencies in an existing tree; run one filter at a time, never `_tests_run`.
 
-NPC playtests, optional stock navigation:
+## Active town playtests and captures
+
+Bootstrap fresh campaigns with:
 
 ```text
-tes3mp_native_bootstrap CONFIG_DIR NEW_OUTPUT_DIR START NPC_A NPC_B 1 X:Y:Z NAV_SETTINGS
+tes3mp_native_bootstrap CONFIG_DIR NEW_OUTPUT_DIR START NPC_A NPC_B RADIUS X:Y:Z NAV_SETTINGS [player-physics|town]
 ```
 
-Emits V77 (`actors auto`, established characters); startup validates actor/cell/resource
-bounds and binds the manifest. V78 requires capabilities 6/36.
-V79 (capabilities 6/36/38): append `player-physics` after `NAV_SETTINGS`; register
-two fresh profiles (`chargen` retains V78; never upgrade saves). Safe-point choices;
-optional `starting_items COUNT` quoted-record/quantity/slot triples (`-1` unequipped,
-≤64) commit once at completion. Policy changes require fresh campaigns; scripted
-rewards await M5.
-`town` instead of `player-physics` adds content-bound `authored_ai 1`: stock wander/travel/pathfinding/evasion,
-32 packages/actor, durable origins/queues/clocks/RNG. Fresh campaigns only.
-`scripts/setup_fresh_seyda_playtest.py` defaults to connected town interiors (radius 0);
-`single` is explicit. Connected launchers allow 60s for cold loading.
-Fresh `town` now uses V97: stock actor-filtered greetings/topics and selected scoped results;
-NPC scripts and unsupported services retain their admission rules. `--starting-clothes`
-grants/equips a basic shirt/pants once; otherwise stock nudity greetings may offer no topics.
-`--no-select` prepares without changing the current launcher. Filter: native dialogue `town`;
-capture: `scripts/capture_native_town_dialogue_desktop.py`.
-`--fargoth-ring` explicitly admits unchanged `LocalState`, `ring`/`MS_FargothRing` and the
-authored barrel route in fresh V98; other NPC scripts stay closed. Filter: `town-story`;
-capture: `scripts/capture_native_dialogue_desktop.py --town-acquisition`.
-`--nuccius` adds the stock departure bank. For `--town-nuccius` capture, use both
-admissions, Morrowind.esm only, and `--starting-clothes --starting-gold 100 --spawn=-8398:-69510:760`.
-Restart with `--recover-from FIRST/result.json`.
-Lookout checkpoint capture `--town-lookout` uses `--lookout-stump --spawn=-12638:-71012:-165`
-with stock expansions.
-Unadmitted NPC/container interactions stay closed, without blocking physics. Filter: actor-region tests `routines`; capture:
-`scripts/capture_native_town_desktop.py` (instrumented client, product server).
-V80: append `shared_script RECORD globals COUNT GLOBAL...` (0–16 globals); validate
-winning content/ownership before publication.
-V81–83: `personal_scripts COUNT story ID scripts COUNT script "RECORD" running 0|1 ...
-globals COUNT GLOBAL...`; 1–8 stories/character, 1–4 ordered members/story, ≤16
-mirrored scripts. V81 is trusted-call-only; V82–83 schedule online characters
-once/tick without catch-up; banks recover with gameplay.
-V84 adds `dialogues COUNT "RECORD"...` per story (1–16 DIAL, 64 INFO, 16 conditions/INFO).
-V85 (capability 40): ≤14 mirrored scripts reserve two dialogue calls/tick, one/character.
-First topic seeds menus; living unscripted speakers validate reach/sight/life.
-Stock filters read staged attributes/skills/resources/health% (disposition 0–100).
-Substitutions use staged social state/globals/cell names; action bindings reject.
-Journal freezes text/calendar (64 entries/story, 4,096B/entry, 16,384B total,
-32,768B frames); notices follow durability. Source-only ModDisposition persists
-≤64 relationships/character/story by record/life. Stat writes, scene changes and
-silent migration reject.
-V86–88 (capability 41): one dry interior/living unscripted NPC, static geometry.
-Source-only Disable/GetDisabled; ≤12 mirrored scripts reserve four discovery/retry
-calls. Terminal scopes suspend banks/interactions, ground mutations and summons.
-V87 returns grounded online bodies at a quiescent hull boundary (NPC/peer gaps
-≥256/128 plus radii+32); dormant outcomes freeze. V88 runs fixed stock source
-Enable against the original life (≤16 instructions/one call in 16-call tick budget).
-V89–90 (capability 42): source-only Position/PositionCell/GetPos/GetAngle, same
-interior, coordinates ≤1,000,000, displacement ≤4,096, rotation ≤360°. Validate
-scoped hull before durability and geometry on recovery; one inert pose, occupied
-scope, ≤37 capabilities. V90 returns grounded bodies beyond original/destination
-NPC (≥256) and peer (≥128) hulls (plus radii+32) with living original life.
-Filters: `relocation-return`, `story-relocation-return`; capture: `--relocate-source --return-path`.
-V91–93 (capability 41): one foreign-death dependency/story preserves pending
-context/script/instruction/reference/life/deadline, banks and paused clock.
-GetDisabled discovers waits; GetSecondsPassed advances 30 Hz after bank success
-(16-call wake budget). V92 OnDeath: ≤256 source-life events, character/story cursor,
-pre-quest history, whole-bank rollback, commit-only consumption; canonical player
-killers only. V93 reserves oldest wait's next life (ties: character/story) across
-wake/offline/restart until credit, protecting one canonical opportunity.
-Filters: `source-waits`, `life-events`, `opportunities` (host: `story-` prefix).
-Source-only GetHealth/GetHealthGetRatio use staged stats; health writes, targeted
-StartScript and calendar arithmetic reject.
-V94 (capability 42): one nonrepeating source-only AiTravel/AiEscort player
-(duration 0), same interior, V89 bounds, ≤2 active private frames (≤65,536B/frame),
-two 60 Hz substeps/30 Hz commit. Freezes walk speed at quiescent admission;
-temporary effects/paralysis/levitation/overencumbrance reject. Offline owners
-suspend; arrival retains private destination without auto-credit/loot.
-Filters: `activities`, `story-activities`, `story-departure`.
-V95 (`native-inventory-95`, capabilities 41–42): unifies V85–95; admits
-source-bank GetPos/GetAngle/GetJournalIndex/Journal/SetJournalIndex/AddTopic/CellChanged/MenuMode/GetPCSleep/OnActivate/Activate/Disable,
-GetSpell/AddSpell/RemoveSpell, StartCombat/StopCombat/SetFight/Cast,
-foreign-NPC ModDisposition and provenance GetItemCount/AddItem/RemoveItem
-(plus Function_Item; rejects `player` non-item ops, source-free journal writes and Position/PositionCell in banks),
-steps private NPC banks against private pose/journal/activation/items and detached
-spawn stats after activity substeps, commits item receipts atomically,
-suspends terminal Disable banks until safe-return Enable, and enforces reservations.
-Scoped AiWander preserves range (0–32,767), hours (0–720), time (0–23), eight
-idle chances and repeat, using stock routines/private frame v7. Returned scopes freeze;
-V95/96 personal images change explicitly (fresh campaigns). Filters: `scripted-routines`
-(actor-region tests), `story-wander`, `npc-banks`, `story-npc-banks`, `script-banks`,
-`quest-audit`, `quest-content`, `tr-quest-content`.
-V95+ optional `acquisitions N story S container R item "ID" count C ...` (1-64 routes)
-binds authored container stacks to stories. Authenticated single-stack take copies source state;
-grant/receipt persist with the player tick. Source remains; surrender never renews rights.
-Loose pickup/mixed Take All reject. Filter: `quest-acquisition`.
-V96 (`native-inventory-96`): persistent opt-in party/helper enrollment, controller delegation,
-dissent/physical split, per-character costs/rewards with durable `RewardReceipt`s,
-offline suspension/leader-loss handoff, leave/kick/rejoin and wire v4 `DialogueEncounterStatus`.
-Filters: `parties`, `story-parties`, `personal-dialogue`.
-Desktop captures emit `player_appearance_sample` across join/reentry/reconnect/restart.
+- `scripts/setup_fresh_seyda_playtest.py` prepares a connected Seyda Neen town campaign
+  (V97/V98, radius `0` by default; `single` is explicit; 60s cold-load timeout;
+  `--no-select` avoids changing the current launcher).
+- `--starting-clothes` grants/equips basic shirt/pants once at character completion
+  (otherwise stock nudity greetings may offer no topics); `--starting-gold N` grants drakes once.
+- Current V98 manual story switches (migration scaffolding pending content-driven admission):
+  - `--fargoth-ring`: admits stock `LocalState`, `ring`/`MS_FargothRing` and the authored
+    barrel acquisition route; capture via `scripts/capture_native_dialogue_desktop.py --town-acquisition`.
+  - `--nuccius`: adds `voduniusScript` and `MS_Nuccius`; capture `--town-nuccius` uses both
+    admissions, `Morrowind.esm` only, `--starting-clothes --starting-gold 100 --spawn=-8398:-69510:760`.
+  - `--lookout-stump`: emits `container_activation STORY PLACEMENT STAGE GLOBAL_VALUE`
+    (`0 0` uses content defaults; placement mapped via `tes3mp-content-interactive-object-map`);
+    capture `--town-lookout` uses `--lookout-stump --spawn=-12638:-71012:-165` with stock expansions.
+  - Restart recovery captures pass `--recover-from FIRST/result.json`.
+- Town captures: `scripts/capture_native_town_desktop.py` (AI/routines, instrumented client +
+  product server) and `scripts/capture_native_town_dialogue_desktop.py` (V97 greetings/topics).
+  Desktop captures emit `player_appearance_sample` across join/reentry/reconnect/restart.
+
+## Focused native test filters
+
+- **Town & AI:** `tes3mp_native_actor_region_tests` (`routines`, `scripted-routines`);
+  `tes3mp_native_dialogue_tests` (`town`, `town-story`, `quest-acquisition`).
+- **Script context & Lua seam:** `tes3mp_native_script_context_tests` (`lookup`, `rollback`,
+  `stock`, `cross-script`, `reference-effects`, `lua-context`, `lua-rollback`, `lua-stock`).
+- **M5 mechanics & seams:** `tes3mp_native_dialogue_tests` (`encounter`, `enable`,
+  `relocation-return`, `source-waits`, `life-events`, `opportunities`, `health`,
+  `activities`, `npc-banks`, `parties`); `tes3mp_native_loadout_tests` (`story-` prefix for
+  corresponding host checks, plus `story-wander`, `story-departure`);
+  `tes3mp_native_world_script_tests` (`script-banks`, `quest-audit`, `quest-content`, `tr-quest-content`).
+- **Legacy descriptors (V3–V96):** retained temporarily for existing tests until retired during
+  the M5 consolidation cutover; see [inventory_host.hpp](../../apps/tes3mp-server/native/inventory_host.hpp)
+  for historical descriptor layouts. Policy/schema changes require fresh campaigns, never silent upgrades.
 
 ## Documentation contract
 

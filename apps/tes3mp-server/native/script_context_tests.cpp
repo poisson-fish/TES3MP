@@ -9,6 +9,9 @@
 #include <apps/openmw/mwlua/userdataserializer.hpp>
 #include <apps/openmw/mwmechanics/npcstats.hpp>
 #include <apps/openmw/mwscript/interpretercontext.hpp>
+#include <apps/openmw/mwscript/aiextensions.hpp>
+#include <apps/openmw/mwscript/containerextensions.hpp>
+#include <apps/openmw/mwscript/referencestaterouter.hpp>
 #include <apps/openmw/mwscript/locals.hpp>
 #include <apps/openmw/mwscript/miscextensions.hpp>
 #include <apps/openmw/mwscript/ref.hpp>
@@ -24,6 +27,7 @@
 #include <components/compiler/scanner.hpp>
 #include <components/esm/luascripts.hpp>
 #include <components/esm3/loadclas.hpp>
+#include <components/esm3/loadcont.hpp>
 #include <components/esm3/loadfact.hpp>
 #include <components/esm3/loadnpc.hpp>
 #include <components/esm3/loadrace.hpp>
@@ -77,12 +81,14 @@ namespace
             ESM::Faction faction; faction.blank(); faction.mId = id("fixture_faction"); faction.mName = "Faction";
             for (int i = 0; i < 10; ++i) faction.mRanks[i] = "Rank " + std::to_string(i);
             store.insertStatic(faction);
-            for (const char* name : {"player_a", "player_b", "fixture_actor"})
+            for (const char* name : {"player_a", "player_b", "fixture_actor", "courier_q83"})
             {
                 ESM::NPC npc; npc.blank(); npc.mId = id(name); npc.mName = name;
                 npc.mRace = race.mId; npc.mClass = characterClass.mId; npc.mFaction = faction.mId;
                 store.insertStatic(npc);
             }
+            ESM::Container container; container.blank(); container.mId = id("coffer_n47");
+            store.insertStatic(container);
         }
     };
 
@@ -210,6 +216,7 @@ namespace
         bool isId(const ESM::RefId& name) const override
         {
             return name == "player" || name == "fixture_actor" || name == "absent"
+                || name == "courier_q83" || name == "coffer_n47"
                 || (mMembers && (name == "ledger_x73" || name == "relay_q19"));
         }
     };
@@ -236,6 +243,8 @@ namespace
         extensions.registerInstruction("startscript", "c", Compiler::Misc::opcodeStartScript,
             Compiler::Misc::opcodeStartScriptExplicit);
         extensions.registerInstruction("stopscript", "c", Compiler::Misc::opcodeStopScript);
+        MWScript::Ai::registerActivityOpcodes(extensions);
+        MWScript::Container::registerItemOpcodes(extensions);
         CompilerContext context(members); context.setExtensions(&extensions);
         Errors errors; errors.setWarningsMode(2);
         Compiler::FileParser parser(errors, context);
@@ -299,6 +308,154 @@ namespace
         require(committedLocals.write(saved, good.declarations), "Committed locals did not serialize with stock declarations");
         auto recovered = MWScript::Locals::restore(saved, id("arbitrary_context"), good.declarations);
         require(recovered.mShorts == committedLocals.mShorts, "Scoped locals failed stock recovery");
+    }
+
+    void referenceEffects()
+    {
+        Content content;
+        MWWorld::ManualRef source(content.store, id("fixture_actor")), courier(content.store, id("courier_q83")),
+            coffer(content.store, id("coffer_n47")), foreignCoffer(content.store, id("coffer_n47"));
+        const auto expected = execution(1);
+        struct Targets final : MWScript::ReferenceResolver
+        {
+            MWScript::ExecutionContext expected;
+            MWWorld::Ptr source, courier, coffer, unbound;
+            MWWorld::Ptr resolve(const MWScript::ExecutionContext& c, const ESM::RefId& name, bool) const override
+            {
+                require(c == expected, "Target lookup rewrote caller identity");
+                if (name.empty() || name == "fixture_actor") return source;
+                if (name == "courier_q83") return courier;
+                if (name == "coffer_n47") return coffer;
+                if (name == "absent") return unbound;
+                return {};
+            }
+        } resolver;
+        resolver.expected = expected; resolver.source = source.getPtr(); resolver.courier = courier.getPtr();
+        resolver.coffer = coffer.getPtr(); resolver.unbound = foreignCoffer.getPtr();
+        struct State
+        {
+            int items = 0, package = -1;
+            std::array<float, 3> destination{};
+            bool operator==(const State&) const = default;
+        };
+        // These are transaction-owned service doubles, not gameplay mechanics.
+        // Stock opcodes must dispatch to the right service with the original caller.
+        struct Effects final : MWScript::ReferenceState
+        {
+            MWScript::ExecutionContext expected;
+            MWWorld::Ptr reference;
+            State* staged = nullptr;
+            bool unavailable = false;
+            void check(const MWScript::ExecutionContext& c, const MWWorld::Ptr& p) const
+            {
+                require(c == expected && p == reference, "Effect crossed targets or rewrote causal identity");
+                if (unavailable) throw MWScript::ScriptContextUnavailable();
+            }
+            void enable(const MWScript::ExecutionContext&, const MWWorld::Ptr&) override { require(false, "Unexpected Enable"); }
+            void disable(const MWScript::ExecutionContext&, const MWWorld::Ptr&) override { require(false, "Unexpected Disable"); }
+            bool disabled(const MWScript::ExecutionContext&, const MWWorld::Ptr&) const override { return false; }
+            int itemCount(const MWScript::ExecutionContext& c, const MWWorld::Ptr& p, const ESM::RefId& item) const override
+            { check(c, p); require(item == "token_z61", "Item argument changed"); return staged->items; }
+            void addItem(const MWScript::ExecutionContext& c, const MWWorld::Ptr& p, const ESM::RefId& item, int count) override
+            { (void)itemCount(c, p, item); require(count > 0 && count <= 10, "Invalid test grant"); staged->items += count; }
+            void removeItem(const MWScript::ExecutionContext& c, const MWWorld::Ptr& p, const ESM::RefId& item, int count) override
+            { require(itemCount(c, p, item) >= count && count > 0, "Invalid test removal"); staged->items -= count; }
+            void aiPackage(const MWScript::ExecutionContext& c, const MWWorld::Ptr& p, int type,
+                const std::array<float, 3>& destination, bool repeat, const ESM::RefId& actor, float duration,
+                std::string_view cell, std::span<const unsigned char> idle) override
+            {
+                check(c, p);
+                require(p.getType() == ESM::NPC::sRecordId && type == 1 && !repeat && actor.empty()
+                    && duration == 0 && cell.empty() && idle.empty(), "AI arguments changed");
+                staged->package = type; staged->destination = destination;
+            }
+            int currentAiPackage(const MWScript::ExecutionContext& c, const MWWorld::Ptr& p) const override
+            { check(c, p); return staged->package; }
+        };
+        const std::string body = "set phase to phase + 1\n"
+            "courier_q83->AiTravel 120 -35 8\n"
+            "coffer_n47->AddItem token_z61 5\n"
+            "coffer_n47->RemoveItem token_z61 2\n"
+            "if ( coffer_n47->GetItemCount token_z61 != 3 )\nabsent->AddItem token_z61 1\nendif\n"
+            "if ( courier_q83->GetCurrentAiPackage != 1 )\nabsent->AddItem token_z61 1\nendif";
+        const auto good = compile(body);
+        const auto bad = compile(body + "\nabsent->AddItem token_z61 1");
+        std::array<State, 3> committed{};
+        MWScript::Locals committedLocals; committedLocals.mShorts = {0};
+        enum class Outcome { Committed, Rejected, Deferred };
+        auto transact = [&](const Compiled& program, bool durable, bool unavailable = false) {
+            auto staged = committed;
+            auto locals = committedLocals;
+            std::array<Effects, 3> effects;
+            const std::array pointers{source.getPtr(), courier.getPtr(), coffer.getPtr()};
+            std::array<MWScript::ReferenceStateRouter::Binding, 3> bindings;
+            for (size_t i = 0; i < effects.size(); ++i)
+            {
+                effects[i].expected = expected; effects[i].reference = pointers[i]; effects[i].staged = &staged[i];
+                bindings[i] = {pointers[i], &effects[i]};
+            }
+            effects[2].unavailable = unavailable;
+            MWScript::ReferenceStateRouter router(expected, effects[0], bindings);
+            MWScript::InterpreterContext context(&locals, expected, content.store, resolver,
+                nullptr, nullptr, nullptr, nullptr, &router);
+            Interpreter::Interpreter interpreter; Interpreter::installOpcodes(interpreter);
+            MWScript::Ai::installActivityOpcodes(interpreter);
+            MWScript::Container::installItemOpcodes(interpreter);
+            try { interpreter.run(program.program, context, 256); }
+            catch (const MWScript::ScriptContextUnavailable&) { return Outcome::Deferred; }
+            catch (const std::exception&) { return Outcome::Rejected; }
+            if (!durable) return Outcome::Deferred;
+            committed = staged; committedLocals = locals;
+            return Outcome::Committed;
+        };
+        const auto initial = committed;
+        require(transact(bad, true) == Outcome::Rejected && committed == initial && committedLocals.mShorts[0] == 0,
+            "Late unbound-target rejection leaked another target's AI/inventory or locals");
+        require(transact(good, false) == Outcome::Deferred && committed == initial && committedLocals.mShorts[0] == 0,
+            "Failed durability leaked cross-reference effects");
+        require(transact(good, true, true) == Outcome::Deferred && committed == initial && committedLocals.mShorts[0] == 0,
+            "Target dependency wait leaked earlier actor mutation");
+        require(transact(good, true) == Outcome::Committed && committed[0] == State{}
+            && committed[1].package == 1 && committed[1].destination == std::array<float, 3>{120, -35, 8}
+            && committed[1].items == 0 && committed[2].items == 3 && committed[2].package == -1
+            && committedLocals.mShorts[0] == 1, "Stock cross-reference effects did not commit to their targets");
+
+        Effects service; service.expected = expected; service.reference = coffer.getPtr(); service.staged = &committed[2];
+        using Router = MWScript::ReferenceStateRouter;
+        const std::array bindings{Router::Binding{coffer.getPtr(), &service}};
+        Router router(expected, service, bindings);
+        rejects([&] { router.addItem(expected, foreignCoffer.getPtr(), id("token_z61"), 1); },
+            "Same-record foreign scope acquired inventory authority");
+        for (auto member : {&MWScript::ExecutionContext::campaign, &MWScript::ExecutionContext::story,
+                 &MWScript::ExecutionContext::physicalScope, &MWScript::ExecutionContext::character,
+                 &MWScript::ExecutionContext::sourceReference, &MWScript::ExecutionContext::sourceLife,
+                 &MWScript::ExecutionContext::invocation, &MWScript::ExecutionContext::causalEvent})
+        {
+            auto stale = expected; ++(stale.*member);
+            rejects([&] { router.addItem(stale, coffer.getPtr(), id("token_z61"), 1); }, "Mismatched context acquired target authority");
+        }
+        const std::array duplicate{bindings[0], bindings[0]};
+        rejects([&] { Router invalid(expected, service, duplicate); }, "Ambiguous target binding accepted");
+        rejects([&] { Router invalid(expected, service, {}); }, "Empty target admission accepted");
+        const std::array missingService{Router::Binding{coffer.getPtr(), nullptr}};
+        rejects([&] { Router invalid(expected, service, missingService); }, "Missing target service accepted");
+        std::vector<Router::Binding> oversized(Router::MaximumTargets + 1, bindings[0]);
+        rejects([&] { Router invalid(expected, service, oversized); }, "Unbounded targets accepted");
+        std::optional<MWWorld::LiveCellRef<ESM::Container>> storage;
+        storage.emplace(*coffer.getPtr().get<ESM::Container>());
+        const MWWorld::Ptr dead(&*storage);
+        const std::array temporaryBinding{Router::Binding{dead, &service}};
+        Router expired(expected, service, temporaryBinding);
+        storage.reset();
+        rejects([&] { expired.addItem(expected, dead, id("token_z61"), 1); }, "Destroyed target reached its service");
+        storage.emplace(*coffer.getPtr().get<ESM::Container>());
+        const MWWorld::Ptr replacement(&*storage);
+        service.reference = replacement;
+        require(replacement == dead && replacement.hasLiveReference() && !dead.hasLiveReference(),
+            "Address-reuse fixture did not replace the original target");
+        rejects([&] { expired.addItem(expected, replacement, id("token_z61"), 1); }, "Address reuse inherited target admission");
+        require(committed[2].items == 3, "Rejected routing mutated inventory");
+        std::cout << "reference-effects: stock foreign AI/inventory, preserved caller, atomic reject/defer/durability, scoped identity and bounds\n";
     }
 
     void stock()
@@ -1549,12 +1706,13 @@ int main(int argc, char** argv)
     try
     {
         require(argc == 2,
-            "Usage: tes3mp_native_script_context_tests lookup|rollback|stock|cross-script|cross-script-rollback|cross-script-stock|lua-context|lua-rollback|lua-stock");
+            "Usage: tes3mp_native_script_context_tests lookup|rollback|stock|reference-effects|cross-script|cross-script-rollback|cross-script-stock|lua-context|lua-rollback|lua-stock");
         MWClass::registerClasses();
         const std::string_view filter = argv[1];
         if (filter == "lookup") lookup();
         else if (filter == "rollback") rollback();
         else if (filter == "stock") stock();
+        else if (filter == "reference-effects") referenceEffects();
         else if (filter == "cross-script") crossScript();
         else if (filter == "cross-script-rollback") crossScriptRollback();
         else if (filter == "cross-script-stock") crossScriptStock();

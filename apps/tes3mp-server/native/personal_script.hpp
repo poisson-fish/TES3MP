@@ -92,7 +92,8 @@ namespace TES3MP::Native
                 ESM::QuestState quest;
                 int globalValue;
             };
-            std::optional<ActivationSeed> containerActivation;
+            bool containerActivation = false;
+            std::optional<ActivationSeed> activationSeed;
         };
         struct Instance
         {

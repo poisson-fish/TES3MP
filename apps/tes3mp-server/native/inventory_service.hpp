@@ -204,7 +204,7 @@ namespace TES3MP::Native
         std::shared_ptr<const PersonalScripts> mPersonalScripts;
         // Explicit content-bound acquisition routes; never supplied by a client.
         std::vector<QuestItemSource> mQuestItemSources;
-        std::optional<ContainerId> mScriptedActivation;
+        std::vector<InventoryContainerBinding> mScriptedActivations;
         std::vector<StartingItem> mStartingInventory; // Explicit campaign policy, granted once at completion.
         std::array<std::optional<CharacterProfile>, 2> mCharacters;
         std::array<std::string, 2> mCharacterResources;

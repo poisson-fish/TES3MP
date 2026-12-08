@@ -2177,7 +2177,8 @@ namespace TES3MP::Native
         }
         const auto sharedIndex = container(command.containerId);
         const auto& shared = mBinding.mContainers[sharedIndex];
-        if (mBinding.mScriptedActivation == shared.mId)
+        if (std::ranges::find(mBinding.mScriptedActivations, shared.mId, &InventoryContainerBinding::mId)
+            != mBinding.mScriptedActivations.end())
             throw std::invalid_argument("Scripted activation container rejects inventory transfer");
         if (areaContainerLock(sharedIndex).level)
             throw std::invalid_argument("Locked native container rejects inventory transfer");
@@ -5651,8 +5652,11 @@ namespace TES3MP::Native
         const CanonicalWorldState* world)
     {
         const auto* input = std::get_if<InteractiveObjectCommandProposal>(&proposal.payload());
-        if (!mBinding.mScriptedActivation || !input || input->objectId().value() != mBinding.mScriptedActivation->value()
-            || !hasPersonalDialogue() || !mCombat || inventoryImage().empty())
+        if (!input || mBinding.mScriptedActivations.empty())
+            return false;
+        const auto source = std::ranges::find(mBinding.mScriptedActivations, input->objectId().value(),
+            [](const auto& binding) { return binding.mId.value(); });
+        if (source == mBinding.mScriptedActivations.end() || !hasPersonalDialogue() || !mCombat || inventoryImage().empty())
             return false;
         const auto* session = players.findActiveSession(proposal.sessionId());
         const auto* player = session ? players.findPlayer(session->playerId()) : nullptr;
@@ -5673,22 +5677,25 @@ namespace TES3MP::Native
             if (!mBinding.mCharacters[self] || mCombat->actors[self][8][2] <= 0
                 || (prior && (prior->containerActivations[self] || prior->invocations >= 4)))
                 return false;
-            const auto index = container(mBinding.mScriptedActivation);
-            const auto& source = mBinding.mContainers[index];
+            // Legacy campaigns can also project this placement as an inventory owner.
+            const auto inventoryOwner = std::ranges::find(mBinding.mContainers, source->mId, &InventoryContainerBinding::mId);
+            if (inventoryOwner != mBinding.mContainers.end()
+                && areaContainerLock(size_t(inventoryOwner - mBinding.mContainers.begin())).level)
+                return false;
             const auto& transform = player->transform();
             const auto reach = interactionReach(player->playerId(), true);
-            if (transform.cell() != source.mCell || input->cell() != source.mCell || areaContainerLock(index).level
-                || !positionsWithinReach(transform.position(), source.mPosition, reach)
-                || !positionsWithinReach(input->interactionOrigin(), source.mPosition, reach)
+            if (transform.cell() != source->mCell || input->cell() != source->mCell
+                || !positionsWithinReach(transform.position(), source->mPosition, reach)
+                || !positionsWithinReach(input->interactionOrigin(), source->mPosition, reach)
                 || !positionsWithinReach(transform.position(), input->interactionOrigin(),
                     interactionReach(player->playerId(), false))
-                || !interactionVisible(transform, source.mId.value()))
+                || !interactionVisible(transform, source->mId.value()))
                 return false;
             const auto& state = prior ? prior->state : *mPersonalScriptState;
             const MWScript::DialogueState::Stamp stamp{int(*world->time().daysPassed),
                 int(world->time().month), int(world->time().day)};
             auto prepared = mBinding.mPersonalScripts->prepareContainerActivation(state, player->playerId().value(),
-                source.mId.value(), mRuntime.mStore, 4 - (prior ? prior->invocations : 0), stamp);
+                source->mId.value(), mRuntime.mStore, 4 - (prior ? prior->invocations : 0), stamp);
             if (!prepared.result.executed || prepared.result.outcome != SharedWorldScript::Outcome::Committed)
                 return false;
             if (!prior)

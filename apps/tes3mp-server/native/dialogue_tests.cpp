@@ -26,6 +26,7 @@
 #include <components/compiler/extensions.hpp>
 #include <components/compiler/opcodes.hpp>
 #include <components/esm3/loadnpc.hpp>
+#include <components/esm3/loadcont.hpp>
 #include <components/esm3/npcstate.hpp>
 #include <components/esm3/readerscache.hpp>
 #include <components/esm3/loadcrea.hpp>
@@ -294,6 +295,66 @@ namespace
         }
         std::cout << "town dialogue: stock greetings, keyword discovery, independent characters, selected-result rollback and recovery\n";
     }
+    void containerActivation(CredentialCrypto& crypto)
+    {
+        MWWorld::ESMStore content;
+        auto journal = records().front();
+        ESM::Script empty; empty.blank(); empty.mId = id("catalogue_n76");
+        empty.mScriptText = "begin catalogue_n76\nend\n";
+        const std::array emptyBank{empty};
+        auto catalogue = std::make_shared<SharedWorldScript>(empty, std::vector<ESM::Global>{},
+            "container-activation", crypto, emptyBank);
+        ESM::Dialogue greeting; greeting.blank(); greeting.mId = id("greeting 1"); greeting.mType = ESM::Dialogue::Greeting;
+        std::vector<PersonalScripts::Definition> definitions;
+        for (const auto placement : {41u, 42u})
+        {
+            ESM::Script script; script.blank(); script.mId = id("latch_s" + std::to_string(placement));
+            script.mScriptText = "begin " + script.mId.toString()
+                + "\nif ( OnActivate )\nJournal journey_t37 10\n"
+                + (placement == 42 ? "Disable\n" : "") + "Activate\nendif\nend\n";
+            ESM::Container source; source.blank(); source.mId = id("receptacle_h" + std::to_string(placement));
+            source.mScript = script.mId;
+            content.insertStatic(source);
+            const std::array bank{script};
+            auto program = std::make_shared<SharedWorldScript>(script, std::vector<ESM::Global>{},
+                "container-activation", crypto, bank, source.mId);
+            for (const uint64_t character : {11, 22})
+            {
+                auto& definition = definitions.emplace_back(PersonalScripts::Definition{character, placement, program});
+                definition.dialogues = {journal};
+                definition.encounter = PersonalScripts::EncounterBinding{placement, source.mId, id("chamber_g29")};
+                definition.containerActivation = true;
+            }
+        }
+        for (const uint64_t character : {11, 22})
+        {
+            auto& stock = definitions.emplace_back(PersonalScripts::Definition{character, StockDialogueStory, catalogue});
+            stock.running = false;
+            stock.stockDialogue = true;
+            stock.dialogues = {greeting};
+        }
+        PersonalScripts policy(7, std::move(definitions), crypto, true, true, true, true, true, true, true, true, true, true, true);
+        const auto start = policy.initial();
+        Resolver resolver;
+        require(!policy.prepareScheduled(start, 1, std::array<uint64_t, 2>{11, 22}, content, resolver).result.executed,
+            "Activation-only scripts ran during a scheduled tick");
+        require(!policy.prepareContainerActivation(start, 11, 43, content, 1, JournalDate).result.executed,
+            "Unbound placement accepted scripted activation");
+        const auto alice = policy.prepareContainerActivation(start, 11, 41, content, 1, JournalDate);
+        require(alice.result.executed && alice.state[0].dialogue.quests.size() == 1
+                && alice.state[0].dialogue.quests.front().mState == 10 && alice.state[1].dialogue.quests.empty(),
+            "Authored activation did not advance Alice from default state independently");
+        const auto restored = policy.restore(alice.image);
+        const auto rejected = policy.prepareContainerActivation(restored, 22, 42, content, 1, JournalDate);
+        require(!rejected.result.executed && rejected.image.empty() && policy.encode(restored) == alice.image,
+            "Unsupported scene write committed an earlier journal write");
+        const auto bob = policy.prepareContainerActivation(restored, 22, 41, content, 1, JournalDate);
+        require(bob.result.executed && bob.state[1].dialogue.quests.size() == 1
+                && bob.state[1].dialogue.quests.front().mState == 10
+                && bob.state[0].dialogue.entries == restored[0].dialogue.entries,
+            "Bob lost independent activation after recovery or changed Alice's journal");
+    }
+
     void townStory(CredentialCrypto& crypto)
     {
         Fixture fixture(crypto, {}, true);
@@ -3391,6 +3452,7 @@ int main(int argc, char** argv)
             disposition(*crypto);
         else if (filter == "npc-state") disposition(*crypto, true);
         else if (filter == "town") town(*crypto);
+        else if (filter == "container-activation") containerActivation(*crypto);
         else if (filter == "town-story") townStory(*crypto);
         else if (filter == "encounter") encounter(*crypto);
         else if (filter == "enable") encounter(*crypto, true);

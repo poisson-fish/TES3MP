@@ -7,6 +7,7 @@
 #include <apps/openmw/mwscript/interpretercontext.hpp>
 #include <apps/openmw/mwscript/scriptstate.hpp>
 #include <apps/openmw/mwscript/referencestate.hpp>
+#include <apps/openmw/mwscript/referencestaterouter.hpp>
 #include <apps/openmw/mwscript/miscextensions.hpp>
 #include <apps/openmw/mwworld/manualref.hpp>
 #include <apps/openmw/mwworld/class.hpp>
@@ -767,11 +768,15 @@ namespace TES3MP::Native
                 && entry.script->initial().runtime.globals.empty()));
             require(!mSourceWaits || stockDialogue || entry.encounter);
             if (entry.containerActivation)
+                require(mSourceWaits && mStockDialogue && !stockDialogue && entry.encounter && entry.running
+                    && entry.members.empty() && std::ranges::all_of(entry.dialogues, [](const auto& dialogue) {
+                        return dialogue.mType == ESM::Dialogue::Journal;
+                    }));
+            if (entry.activationSeed)
             {
                 const auto globals = entry.script->initial().runtime.globals;
-                const auto& seed = *entry.containerActivation;
-                require(mSourceWaits && mStockDialogue && !stockDialogue && entry.encounter && entry.running
-                    && entry.members.empty() && globals.size() == 1
+                const auto& seed = *entry.activationSeed;
+                require(entry.containerActivation && globals.size() == 1
                     && (globals.front().mValue.getType() == ESM::VT_Short || globals.front().mValue.getType() == ESM::VT_Long)
                     && seed.globalValue >= INT16_MIN && seed.globalValue <= INT16_MAX
                     && entry.dialogues.size() == 1 && entry.dialogues.front().mType == ESM::Dialogue::Journal
@@ -962,10 +967,10 @@ namespace TES3MP::Native
             state.push_back({{MWScript::ExecutionContext::Ownership::Character, mCampaign, entry.story, 1,
                 entry.character, 0, 0, 0, 0}, 0, entry.script->initial()});
             auto& instance = state.back(); instance.runtime.runtime.script.mRunning = entry.running;
-            if (entry.containerActivation)
+            if (entry.activationSeed)
             {
-                instance.runtime.runtime.globals.front().mValue.setInteger(entry.containerActivation->globalValue);
-                instance.dialogue.quests.push_back(entry.containerActivation->quest);
+                instance.runtime.runtime.globals.front().mValue.setInteger(entry.activationSeed->globalValue);
+                instance.dialogue.quests.push_back(entry.activationSeed->quest);
             }
             if (mIntents && !entry.stockDialogue)
                 for (const auto& dialogue : entry.dialogues)
@@ -2473,6 +2478,15 @@ namespace TES3MP::Native
             }
 
             const MWScript::ReferenceResolver& runningResolver = encounters ? scopedResolver : resolver;
+            std::optional<MWScript::ReferenceStateRouter> referenceEffects;
+            if (encounters)
+            {
+                std::vector<MWScript::ReferenceStateRouter::Binding> targets{{scene.source, &scene}};
+                if (mNpcBanks)
+                    targets.push_back({runningResolver.resolve(runningExecution,
+                        ESM::RefId::stringRefId("player"), false), &scene});
+                referenceEffects.emplace(runningExecution, scene, targets);
+            }
             MWScript::DialogueState dialogue(runningExecution, state.dialogue, found->dialogues, mIntents, stockDialogue);
             const bool greeting = stockDialogue && topic == ESM::RefId::stringRefId(StockDialogueGreeting);
             const ESM::Dialogue* record = greeting ? nullptr : &dialogue.record(topic, ESM::Dialogue::Topic);
@@ -2482,7 +2496,7 @@ namespace TES3MP::Native
             std::optional<MWMechanics::NpcStats> stats;
             if (playerStats) stats.emplace(*playerStats);
             FilterContext script(runningExecution, content, runningResolver, bank, dialogue, state.runtime.runtime.globals,
-                stats ? &*stats : nullptr, cellName, customClassName, encounters ? &scene : nullptr);
+                stats ? &*stats : nullptr, cellName, customClassName, referenceEffects ? &*referenceEffects : nullptr);
             require(readOnlyGlobals.size() <= 128 && (stockDialogue || readOnlyGlobals.empty()));
             script.readOnlyGlobals = readOnlyGlobals;
             JournalText journalText(script, journalStamp.value_or(MWScript::DialogueState::Stamp{}));
@@ -2574,7 +2588,7 @@ namespace TES3MP::Native
             auto invocation = found->script->executeResult(state.runtime, runningExecution, content, runningResolver,
                 bank, actorBank != bank.instances.end() ? *actorBank : bank.instances.front(), dialogue,
                 stockDialogue ? selectedProgram : program->program, result.trace, npcStats ? &*npcStats : nullptr,
-                encounters ? &scene : nullptr);
+                referenceEffects ? &*referenceEffects : nullptr);
             if (stockDialogue)
             {
                 MWDialogue::KeywordSearch keywords;
@@ -3581,8 +3595,16 @@ namespace TES3MP::Native
                         }
                     }
                 }
+                std::optional<MWScript::ReferenceStateRouter> referenceEffects;
+                if (sourceResolver)
+                {
+                    const std::array targets{
+                        MWScript::ReferenceStateRouter::Binding{sourceResolver->reference.getPtr(), sourceResolver.get()},
+                        MWScript::ReferenceStateRouter::Binding{sourceResolver->playerReference.getPtr(), sourceResolver.get()}};
+                    referenceEffects.emplace(execution, *sourceResolver, targets);
+                }
                 auto invocation = prepare(prepared.state, execution, content, sourceResolver ? *sourceResolver : resolver,
-                    MaximumInvocationsPerTransaction - prepared.invocations, sourceResolver.get());
+                    MaximumInvocationsPerTransaction - prepared.invocations, referenceEffects ? &*referenceEffects : nullptr);
                 result = std::move(invocation.result);
                 // Personal presentation remains closed; never send it as shared output.
                 result.presentation.clear();

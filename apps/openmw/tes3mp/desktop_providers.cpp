@@ -788,8 +788,7 @@ namespace TES3MP::OpenMWAdapter
             if (object.isEmpty() || !mImpl->mapping)
                 return false;
             const bool scriptedContainer = object.getType() == ESM::Container::sRecordId
-                && object.getCellRef().getRefId() == "flora_treestump_unique"
-                && object.getClass().getScript(object) == "treestumpScript";
+                && !object.getClass().getScript(object).empty();
             if (object.getType() != ESM::Door::sRecordId && !scriptedContainer)
                 return false;
 

@@ -1,95 +1,73 @@
 # Current state and next action
 
-**Active: M5 [PLAN.md](PLAN.md), bounded story encounters. M4 closed, 2026-10-06.**
-[Host](../../apps/tes3mp-server/native/inventory_host.hpp): 60 Hz physics/30 Hz commits; preserve V77-85.
+**Active: M5 ([PLAN.md](PLAN.md)). M4 closed, 2026-10-06.**
+Route updated in [DECISIONS.md](DECISIONS.md): **pragmatic co-op scope model (Option B)**
+(shared non-destructive town/world state; personal dialogue, journals, acquisition rights
+and rewards; physical scoping reserved for genuinely destructive/conflicting outcomes) and
+**architectural consolidation** before adding further ad-hoc V99+ persistence.
 
-**M4/V79 split/regroup/recovery:** `build/m4-user-acceptance-player-v79-20261006-live-01/operator-acceptance.json`;
-impaired movement/recovery: `build/player-physics-desktop-{impaired-16,restart-04}/result.json`.
-TR remains appearance-only; scripts await M5 content proof.
+## Live server end-to-end (verified)
 
-**M5 execution:** contexts/banks commit with gameplay; unavailable services reject/defer,
-offline suspends, recovery is silent. V80/V85 desktop proof:
-`build/m5-ambient-desktop-{02,restart-01,ui-01}/result.json`,
-`build/m5-dialogue-desktop-{06,restart-02}/result.json`.
+- **M4 / V79 physics & combat:** 60 Hz physics / 30 Hz commits
+  ([inventory_host.hpp](../../apps/tes3mp-server/native/inventory_host.hpp)).
+  `build/m4-user-acceptance-player-v79-20261006-live-01/operator-acceptance.json`,
+  `build/player-physics-desktop-{impaired-16,restart-04}/result.json`. TR remains appearance-only.
+- **Connected Seyda Neen town (V97/V98):** nine exterior/interior areas, authored stock AI
+  routines, stock town greetings/topics, 30 Hz player control cadence and review safety guards
+  (closing local dialogue fallback, loose pickup, unadmitted takes, mixed Take All, helmet
+  consumption, unsupported scripts, animated ground collision).
+  `build/logs/connected-town-startup-03.log`, `build/town-ai-{desktop-08,restart-04}/result.json`,
+  `build/connected-interiors-{desktop-03,restart-05}/connected-interiors.json`,
+  `build/town-dialogue-{desktop-11,restart-01}/town-dialogue.json`,
+  `build/town-player-after-01/movement.json`, `build/logs/m5-review-{dialogue-fallback,dialogue-client,quest-rights,quest-transfer,scene-admission}.log`.
+- **Live rendered town quests (via manual V98 `native.txt` switches):**
+  - **Fargoth's Ring (`--fargoth-ring`):** non-depleting barrel acquisition, surrender, recovery
+    and independent B completion (`build/m5-town-ring-{desktop-14,restart-03}/result.json`).
+  - **Vodunius Nuccius (`--nuccius`):** purchase, private departure, recovery and B completion
+    (`build/m5-town-nuccius-{desktop-12,restart-08}/result.json`).
+  - **Generic container activation & Lookout checkpoint (`--lookout-stump`, seeded stage 20 /
+    `fargothwalk=2`):** arbitrary placed empty containers bind authored scripts; A40/B20,
+    recovery and independent B40 (`build/m5-generic-activation-{stock-desktop,stock-restart,desktop-02}/result.json`,
+    `build/logs/m5-generic-activation-native.log`).
+- **Bounded target dispatch:**
+  [ReferenceStateRouter](../../apps/openmw/mwscript/referencestaterouter.hpp) routes up to 64
+  staged targets while preserving caller `ExecutionContext`, wired into dialogue/scheduled banks
+  (currently binding `source`/`player` only; `build/logs/m5-reference-effects{,-npc-banks,-source-waits}.log`).
 
-**V85/capability 40:** authenticated stock dialogue/relationships/journals transact with banks. Accepted
-2026-10-07: `build/m5-dialogue-ui-01/agent-signoff.json` and
-`build/logs/m5-dialogue-operator-restart-01.log`. Rendered substitutions/disposition/journal UI:
-`build/m5-dialogue-substitutions-{desktop-05,restart-02}/result.json`,
-`build/m5-dialogue-disposition-{desktop-03,restart-02}/result.json`. NPC relationships/atomic recovery:
-`build/logs/m5-npc-state{,-host}.log`; journal: `build/logs/m5-journal-host.log`.
+## Verified at engine/unit seam only (not yet live in town server)
 
-**V86–88/capability 41:** one dry interior/NPC; rollback/retry Disable/return/Enable preserve
-original lives, frozen outcomes and loot across visibility/physics/combat and silent recovery.
-Native: `build/logs/m5-encounter-state-recheck-01.log`,
-`build/logs/m5-encounter-{host,wire,stock}.log`,
-`build/logs/m5-return-host-recheck-03.log`, `build/logs/m5-enable-{state,host-02,stock}.log`.
-Rendered: `build/m5-encounter-restart-recheck-03/result.json`,
-`build/m5-return-{desktop,restart}-recheck-02/result.json`,
-`build/m5-enable-{desktop-02,restart-01}/result.json`.
-GUI lifetime guard closes removed replicas.
+- **Scoped `MWLua`:** context, storage, events, timers and rollback/recovery pass
+  `build/logs/m5-script-context-lua-{context,rollback,stock}.log`, **not yet wired into
+  `InventoryHost` or `InventoryService`**.
+- **Additional unchanged content records:** `MV_DeadTaxman`, `MV_TraderAbandoned` (Pemenie)
+  and TR *Duel of Riddles* pass standalone `PersonalScripts` harnesses
+  (`build/logs/m5-town-lookout-quest-content.log`, `build/logs/m5-tr-quest-preflight.log`),
+  not yet live rendered town/world sessions.
+- **M5 mechanics harnesses (V85–V96):** stock dialogue/journals/disposition (`build/m5-dialogue-ui-01/agent-signoff.json`),
+  Disable/return/Enable (`build/m5-{encounter-restart-recheck-03,return-desktop-recheck-02,enable-desktop-02}/result.json`),
+  relocation/return (`build/m5-relocation-return-{desktop,restart}-01/result.json`),
+  foreign-death waits/`OnDeath` cursors/reservations (`build/m5-wait-v{92,93}-restart-credit-01/result.json`),
+  escort/travel/wander (`build/m5-quest-banks-{desktop,restart}-02/result.json`) and
+  V96 opt-in parties (`build/logs/m5-closeout-story-{activities,npc-banks,parties}.log`)
+  are proven in dedicated fixtures and need integration into the consolidated town runtime.
 
-**V89–90:** capability 42; [bounded stock relocation](DEVELOPMENT.md). Grounded
-return clears original/destination/peer hulls, preserving original lives,
-dormant outcomes and B's opportunity; recovery is silent.
-Native: `build/logs/m5-relocation-return-{state,host-02,v89-state,enable-regression}.log`.
-Rendered: `build/m5-relocation-return-{desktop,restart}-01/result.json`.
+## Known runtime ceilings and debt
 
-**V91-93:** durable foreign-death waits/paused clocks; newer-life wake
-(`build/logs/m5-source-wait-{state,host-09}.log`). Attributed OnDeath and oldest-wait reservations
-preserve own/pre-quest credit and B's opportunity without renewed loot/lives; stale/foreign/helper
-credit rejects. Summons remain closed (`build/logs/m5-{life-event-{state,host-03,stock},opportunity-{state,host-03}}.log`).
-Staged health reads/wait UI: `build/logs/m5-{health-{state-final,host-03},wait-adapter}.log`,
-`build/m5-wait-v{92,93}-restart-credit-01/result.json`.
+- **Hardcoded 2-player arrays** (`InventoryServiceBinding`, `EquipmentRuntime`, `InventoryHost`).
+- **Static startup world bounds:** `≤256` cells, `≤37` actors/summons, `16` personal-script
+  instances (8 stories across 2 players).
+- **Manual per-quest `native.txt` admission** (`personal_scripts`, `acquisitions`,
+  `container_activation`) instead of content-driven runtime discovery.
+- **Unretired V3–V98 scaffolding:** 74 `descriptorVersion` branches in `inventory_host.cpp`,
+  ~65 feature booleans in `inventory_service.hpp`, and 14.6k-line `inventory_service.cpp`.
+- **Host beast-profile derivation** remains open.
 
-**V94–96 (#5–7):** independent stock escort/travel, multi-cell NPC banks, provenance locks,
-party/helper choices, individual receipts and recovery. Scoped Lua rolls back/persists
-state/storage/lifetimes. Unchanged content: Seyda Neen ring/Nuccius/lookout/taxman,
-Pemenie and TR Duel of Riddles.
-Native: `build/logs/m5-{activity-host,departure-host,activity-state}-final.log`,
-`build/logs/m5-npc-bank-{state,script}.log`, `build/logs/m5-{npc-state,dialogue-stock,quest-audit,multi-cell-build}.log`,
-`build/logs/m5-dialogue-{activities,npc-banks,parties,stock}.log`, `build/logs/m5-parties-{adapter,dialogue,all-dialogue}.log`,
-`build/logs/m5-closeout-story-{activities,npc-banks,parties}.log`,
-`build/logs/m5-{lua-build,script-context-lua-{context,rollback,stock}}.log`,
-`build/logs/m5-{world-script-quest-audit,seyda-quest-preflight,tr-quest-preflight,seyda-content-preflight-final}.log`.
-Rendered: `build/m5-quest-banks-{desktop,restart}-02/result.json`,
-`build/logs/m5-quest-banks-{fixture,desktop,restart}-02.log`.
+## Next concrete actions
 
-**Town/interiors:** fresh `town` (V97, AI policy 4): nine connected exterior/interior areas
-(`build/logs/connected-town-startup-03.log`); unadmitted interactions closed.
-Routines: `build/logs/town-ai-state-11.log`, `build/town-ai-{desktop-08,restart-04}/result.json`.
-Scoped wander/pathgrid/clocks/RNG/private frames, replacement and A/B rollback/recovery:
-`build/logs/m5-scripted-wander-{state-02,host-10}.log`; content: `build/logs/m5-wander-quest-content.log`.
-Rendered activation/split/regroup/baselines/reconnect/restart:
-`build/connected-interiors-{desktop-03,restart-05}/connected-interiors.json`.
-Cold joins allow 60s; V95/96 personal images require fresh campaigns.
-30 Hz control phase survives render rounding; native intake polls every ≤5ms:
-`build/logs/town-player-cadence.log`, `build/town-player-after-01/movement.json`.
-Bulk checksums/two retained saves: `build/logs/town-jitter-{native-persistence,crc}.log`.
-V97 stock greetings/topics, scoped snapshots/frozen globals, closed quest writes:
-`build/town-dialogue-{desktop-11,restart-01}/town-dialogue.json`;
-rollback/recovery: `build/logs/town-dialogue-state.log`. Starter clothes grant once.
-
-**V98 ring** admits stock `LocalState`, `ring`/`MS_FargothRing` and the authored `ring_keley`
-barrel via `--fargoth-ring`. Copies retain the source; spent rights never renew.
-`build/m5-town-ring-{desktop-14,restart-03}/result.json` proves surrender, recovery,
-independent B completion, office transfers and routines.
-Native `build/logs/m5-town-ring-{state-05,acquisition-host-02,client-routing-02,guards}.log`.
-Prior `build/m5-acquisition-{desktop-09,restart-02}/result.json`.
-
-**Review safety** closes local dialogue fallback, loose pickup, unadmitted take, mixed Take All,
-helmet consumption, unsupported scripts and animated object collision.
-`build/logs/m5-acquisition-guards.log`,
-`build/logs/m5-review-{dialogue-fallback,dialogue-client,quest-rights,quest-transfer,scene-admission}.log`.
-
-**V98 Nuccius** admits stock dialogue and `voduniusScript` via `--nuccius`.
-`build/m5-town-nuccius-{desktop-12,restart-08}/result.json` proves purchase, private
-departure, recovery and B's completion. `build/logs/m5-town-nuccius-town-story-03.log`.
-
-**V98 lookout** wires the authored stump and `treestumpScript` through authenticated
-town activation. `--lookout-stump` seeds stage 20 and `fargothwalk=2` for both characters.
-`build/m5-town-lookout-{desktop-06,restart-01}/result.json` proves A40/B20, silent recovery
-and B's independent advance to 40. Native `build/logs/m5-town-lookout-quest-content.log`.
-
-**Next** admit the stock nighttime stash sequence and Hrisskar's stage-100 turn-in.
-Broader host beast-profile derivation remains open.
+1. **Start M5 Slice 6 consolidation cutover** ([PLAN.md](PLAN.md)): retire superseded
+   V3–V96 descriptor/feature-flag paths into one canonical runtime layout, design and lift
+   the 2-player / static-cell / 16-instance ceilings, and replace manual `native.txt` quest
+   tables with content-driven runtime admission.
+2. **Bind foreign actor/container state under Option B** through `ReferenceStateRouter`
+   (arbitrary-name fixtures first, no quest-name handlers), then prove full unchanged
+   `MS_Lookout` (nighttime stash + Hrisskar turn-in) and a live TR quest end-to-end.
