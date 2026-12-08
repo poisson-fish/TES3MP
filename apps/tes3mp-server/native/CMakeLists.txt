@@ -44,7 +44,11 @@ tes3mp_verify_target_includes(tes3mp_native_actor_runtime
     FORBIDDEN "components/tes3mp" "apps/openmw/mwbase" "apps/openmw/mwgui" "apps/openmw/mwrender")
 
 # Concrete application adapter; engine/network types meet only in this leaf.
-add_library(tes3mp_native_world_script STATIC world_script.cpp world_script.hpp personal_script.cpp personal_script.hpp)
+add_library(tes3mp_native_world_script STATIC
+    world_script.cpp world_script.hpp
+    personal_script.cpp personal_script.hpp
+    content_admission.cpp content_admission.hpp
+    lua_runtime.cpp lua_runtime.hpp)
 target_compile_features(tes3mp_native_world_script PUBLIC cxx_std_20)
 target_link_libraries(tes3mp_native_world_script PRIVATE openmw-lib tes3mp_server_core)
 tes3mp_verify_target_dependencies(tes3mp_native_world_script ALLOWED openmw-lib tes3mp_server_core)
@@ -71,7 +75,16 @@ target_link_libraries(tes3mp_native_script_context_tests PRIVATE openmw-lib)
 tes3mp_verify_target_dependencies(tes3mp_native_script_context_tests ALLOWED openmw-lib)
 set_target_properties(tes3mp_native_script_context_tests PROPERTIES FOLDER "TES3MP/NativeProbe")
 
-add_library(tes3mp_native_inventory_service STATIC inventory_service.cpp inventory_service.hpp area_doors.cpp
+add_library(tes3mp_native_inventory_service STATIC
+    inventory_service.cpp
+    inventory_service.hpp
+    inventory_service_internal.hpp
+    inventory_service_helpers.cpp
+    inventory_service_recovery.cpp
+    inventory_service_stories.cpp
+    inventory_service_player.cpp
+    inventory_service_projection.cpp
+    area_doors.cpp
     faction_scripts.cpp faction_scripts.hpp)
 target_compile_features(tes3mp_native_inventory_service PUBLIC cxx_std_20)
 target_link_libraries(tes3mp_native_inventory_service PUBLIC tes3mp_server_app PRIVATE tes3mp_native_equipment_runtime tes3mp_native_actor_runtime tes3mp_native_character_construction tes3mp_native_world_script openmw-lib)

@@ -63,7 +63,7 @@ Build owning targets/dependencies in an existing tree; run one filter at a time,
 Bootstrap fresh campaigns with:
 
 ```text
-tes3mp_native_bootstrap CONFIG_DIR NEW_OUTPUT_DIR START NPC_A NPC_B RADIUS X:Y:Z NAV_SETTINGS [player-physics|town]
+tes3mp_native_bootstrap CONFIG_DIR NEW_OUTPUT_DIR START PLAYER_ACTOR RADIUS X:Y:Z NAV_SETTINGS [player-physics|town]
 ```
 
 - `scripts/setup_fresh_seyda_playtest.py` prepares a connected Seyda Neen town campaign

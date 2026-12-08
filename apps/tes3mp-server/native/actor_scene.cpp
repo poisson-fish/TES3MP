@@ -75,8 +75,9 @@ namespace TES3MP::Native
 {
     namespace
     {
-        constexpr size_t MaxBodies = 8192;
+        constexpr size_t MaxBodies = 32768;
         constexpr size_t MaxContacts = 64;
+        constexpr size_t MaxSceneImageBytes = 4 * 1024 * 1024;
         constexpr uint64_t NeighborImageMagic = 0x31524f424847494e;
 
         void validatePathgrid(const ESM::Pathgrid& grid)
@@ -93,7 +94,8 @@ namespace TES3MP::Native
 
         std::vector<char> joinActorImages(std::span<const char> primary, std::span<const char> neighbor)
         {
-            if (primary.empty() || neighbor.empty() || primary.size() + neighbor.size() > 65536 - 24)
+            if (primary.empty() || neighbor.empty() || primary.size() > MaxSceneImageBytes - 24
+                || neighbor.size() > MaxSceneImageBytes - 24 - primary.size())
                 throw std::invalid_argument("Neighbor actor image exceeds bound");
             std::vector<char> result;
             result.reserve(24 + primary.size() + neighbor.size());
@@ -107,7 +109,7 @@ namespace TES3MP::Native
 
         std::pair<std::span<const char>, std::span<const char>> splitActorImages(std::span<const char> bytes)
         {
-            if (bytes.size() < 24 || bytes.size() > 65536)
+            if (bytes.size() < 24 || bytes.size() > MaxSceneImageBytes)
                 throw std::invalid_argument("Neighbor actor image size invalid");
             size_t offset = 0;
             if (getAreaWord(bytes, offset) != NeighborImageMagic)
@@ -247,13 +249,34 @@ namespace TES3MP::Native
         std::vector<std::unique_ptr<Terrain>> mTerrain;
         std::vector<ESM::RefId> mCells;
         std::map<ESM::RefId, float> mCellWater;
+        struct ActorMeta
+        {
+            ESM::RefId base;
+            std::span<const ESM::AIPackage> packages;
+            bool intrinsicFlying = false;
+            osg::Vec3f offset;
+            bool rotating = false;
+            DetourNavigator::AgentBounds agentBounds;
+            osg::Vec3f position;
+            osg::Vec2f rotation;
+            float halfExtentsZ = 0;
+        };
+        std::map<uint64_t, ActorMeta> mActorMeta;
+        std::string mMeshFingerprint;
+        bool mStreamedGeometry = false;
+        std::set<ESM::RefId> mLoadedGeometryCells;
+        std::set<uint64_t> mPinnedIds;
+        osg::Vec3f mNavigatorOrigin{};
+        bool mNavigatorOriginValid = false;
+        const Impl& geometryOwner() const noexcept { return mSharedParent ? *mSharedParent : *this; }
+        Impl& geometryOwner() noexcept { return mSharedParent ? *mSharedParent : *this; }
         bool mMultipleDomains = false;
         bool mExpandedExterior = false;
         std::vector<ActorSceneDoor> localDoors(std::span<const ActorSceneDoor> doors) const
         {
             std::vector<ActorSceneDoor> result(doors.begin(), doors.end());
             if (mMultipleDomains)
-                std::erase_if(result, [&](const auto& door) { return !mOrdinaryDoors.contains(door.mId); });
+                std::erase_if(result, [&](const auto& door) { return !geometryOwner().mOrdinaryDoors.contains(door.mId); });
             return result;
         }
         std::map<const btCollisionObject*, uint64_t> mIdentities;
@@ -458,8 +481,14 @@ namespace TES3MP::Native
         void syncNavigationPosition(const osg::Vec3f& position)
         {
             if (!mExpandedExterior || !mNavigator) return;
-            // The tile cache follows this actor, not the region's initial anchor.
-            // It is derived state: every query recenters even after rejection.
+            auto& owner = geometryOwner();
+            if (owner.mNavigatorOriginValid && (position - owner.mNavigatorOrigin).length2() <= 4096.f * 4096.f)
+                return;
+            // The tile cache follows the active query actor, not the region's
+            // initial anchor. It is derived state: every query recenters when
+            // outside the cached tile window, even after rejection.
+            owner.mNavigatorOrigin = position;
+            owner.mNavigatorOriginValid = true;
             mNavigator->updateBounds(ESM::RefId::stringRefId("native-interior"), {}, position, nullptr);
             mNavigator->update(position, nullptr);
             mNavigator->wait(DetourNavigator::WaitConditionType::allJobsDone, nullptr);
@@ -496,7 +525,7 @@ namespace TES3MP::Native
                                 if (!ClosestRayResultCallback::needsCollision(proxy)) return false;
                                 const auto* object = static_cast<const btCollisionObject*>(proxy->m_clientObject);
                                 const auto id = scene.mIdentities.find(object);
-                                return id == scene.mIdentities.end() || !scene.mOrdinaryDoors.contains(id->second);
+                                return id == scene.mIdentities.end() || !scene.geometryOwner().mOrdinaryDoors.contains(id->second);
                             }
                         } ray(Misc::Convert::toBullet(from), Misc::Convert::toBullet(to), *this);
                         ray.m_collisionFilterGroup = MWPhysics::CollisionType_Actor;
@@ -529,7 +558,8 @@ namespace TES3MP::Native
             for (size_t i = 0; i < doors.size(); ++i)
             {
                 if (doors[i].mId != mDoors[i].mId) throw std::invalid_argument("Actor door identity mismatch");
-                const auto closed = mTransforms[mOrdinaryDoors.at(doors[i].mId)].mPosition.rot[2];
+                const auto& owner = geometryOwner();
+                const auto closed = owner.mTransforms[owner.mOrdinaryDoors.at(doors[i].mId)].mPosition.rot[2];
                 const auto opened = MWWorld::doorMotion(MWWorld::DoorState::Opening, closed, closed, 1).mTargetAngle;
                 if (!std::isfinite(doors[i].mAngle) || doors[i].mAngle < closed || doors[i].mAngle > opened)
                     throw std::invalid_argument("Actor door angle outside authored swing");
@@ -554,7 +584,8 @@ namespace TES3MP::Native
 
         Impl(Loadout& loadout, std::span<const ESM::RefId> cells, uint64_t actor,
             const std::string& baseAnimation, const std::string& beastAnimation, Impl* sharedParent = nullptr,
-            std::span<const DynamicActorBody> dynamic = {}, bool scenery = false, bool regions = false)
+            std::span<const DynamicActorBody> dynamic = {}, bool scenery = false, bool regions = false,
+            const ActorGeometryDemand& demand = {})
             : mStore(loadout.store()), mAssets(acquireAssets(loadout, sharedParent)),
               mVfs(mAssets->mVfs), mResources(mAssets->mResources),
               mShapes(mAssets->mShapes), mReferences(mAssets->mReferences),
@@ -564,7 +595,8 @@ namespace TES3MP::Native
         {
             if (cells.empty() || cells.size() > (regions ? MaxActorProcessingCells : 9) || (!actor && !scenery)
                 || baseAnimation.empty() || baseAnimation.size() > 1024
-                || beastAnimation.empty() || beastAnimation.size() > 1024)
+                || beastAnimation.empty() || beastAnimation.size() > 1024
+                || demand.activeCells.size() > MaxActiveProcessingCells)
                 throw std::invalid_argument("Interior NPC binding outside bounds");
             mCells.assign(cells.begin(), cells.end());
             std::set<ESM::RefId> unique;
@@ -582,6 +614,7 @@ namespace TES3MP::Native
                 return std::abs(int64_t(exterior.getX()) - anchor->getX()) > 1
                     || std::abs(int64_t(exterior.getY()) - anchor->getY()) > 1;
             });
+            mStreamedGeometry = sharedParent ? sharedParent->mStreamedGeometry : demand.filtered;
             const VFS::Path::Normalized base(baseAnimation), beast(beastAnimation);
             std::set<std::string> meshes;
             std::set<uint64_t> identities;
@@ -653,20 +686,31 @@ namespace TES3MP::Native
                         Misc::Convert::toBullet(hullRotation));
                     body->mObject->setCollisionFlags(btCollisionObject::CF_KINEMATIC_OBJECT);
                     body->mObject->setActivationState(DISABLE_DEACTIVATION);
+                    const ActorMeta meta{
+                        ptr.getCellRef().getRefId(),
+                        npc ? std::span<const ESM::AIPackage>(ptr.get<ESM::NPC>()->mBase->mAiPackage.mList)
+                            : std::span<const ESM::AIPackage>(ptr.get<ESM::Creature>()->mBase->mAiPackage.mList),
+                        !npc && (ptr.get<ESM::Creature>()->mBase->mFlags & ESM::Creature::Flies) != 0,
+                        shape->mCollisionBox.mCenter * scale,
+                        !hull.mRotationallyInvariant,
+                        {hull.mType, extents * scale},
+                        position.asVec3(),
+                        {position.rot[0], position.rot[2]},
+                        extents.z() * scale};
+                    if (!mSharedParent) mActorMeta.emplace(id, meta);
                     if (id == actor)
                     {
-                        mActorBase = ptr.getCellRef().getRefId();
-                        mPackages = npc ? ptr.get<ESM::NPC>()->mBase->mAiPackage.mList
-                            : ptr.get<ESM::Creature>()->mBase->mAiPackage.mList;
-                        mIntrinsicFlying = !npc && (ptr.get<ESM::Creature>()->mBase->mFlags & ESM::Creature::Flies);
-                        mActorOffset = shape->mCollisionBox.mCenter * scale;
-                        mActorRotating = !hull.mRotationallyInvariant;
-                        mAgentBounds = {hull.mType, extents * scale};
+                        mActorBase = meta.base;
+                        mPackages = meta.packages;
+                        mIntrinsicFlying = meta.intrinsicFlying;
+                        mActorOffset = meta.offset;
+                        mActorRotating = meta.rotating;
+                        mAgentBounds = meta.agentBounds;
                         mActor = std::make_unique<MWPhysics::ActorFrameData>(MWPhysics::ActorFrameData{
-                            .mPosition = position.asVec3(),
+                            .mPosition = meta.position,
                             .mCollisionObject = body->mObject.get(),
-                            .mRotation = { position.rot[0], position.rot[2] },
-                            .mHalfExtentsZ = extents.z() * scale,
+                            .mRotation = meta.rotation,
+                            .mHalfExtentsZ = meta.halfExtentsZ,
                             .mIsPlayer = std::ranges::any_of(dynamic, [id](const auto& body) {
                                 return body.actor == id && bool(body.playerBody);
                             }) });
@@ -694,30 +738,121 @@ namespace TES3MP::Native
                         actorBody ? (MWPhysics::CollisionType_World | MWPhysics::CollisionType_HeightMap | MWPhysics::CollisionType_Actor) : MWPhysics::CollisionType_Actor);
                 return true;
             };
-            for (auto cellId : cells)
+
+            const auto hashMeshes = [&](std::ostringstream& out) {
+                for (const auto& mesh : meshes)
+                {
+                    auto cached = mAssets->mMeshHashes.find(mesh);
+                    const bool looseOnDisk = std::ranges::any_of(loadout.options().mDataPaths, [&](const auto& dir) {
+                        return std::filesystem::exists(dir / mesh);
+                    });
+                    if (cached == mAssets->mMeshHashes.end() || (mAssets->mPersistentCache && looseOnDisk)
+                        || (mStreamedGeometry && looseOnDisk))
+                    {
+                        auto stream = mVfs.get(VFS::Path::toNormalized(mesh));
+                        const auto freshHash = Files::getHash(mesh, *stream);
+                        if (mStreamedGeometry && cached != mAssets->mMeshHashes.end() && cached->second != freshHash)
+                            throw std::invalid_argument("Streamed collision resources changed after binding");
+                        cached = mAssets->mMeshHashes.insert_or_assign(mesh, freshHash).first;
+                    }
+                    const auto& hash = cached->second;
+                    out << mesh.size() << ':' << mesh << ':' << hash[0] << ':' << hash[1] << '\n';
+                }
+            };
+
+            if (mSharedParent)
             {
-            bodyCell = cellId;
-            auto& cell = mReferences.getCell(cellId);
-            mCellWater.emplace(cellId, cell.getWaterLevel());
-            if (!cell.isExterior() && cell.getCell()->hasWater())
-            {
-                const float level = cell.getWaterLevel();
-                if (!std::isfinite(level)) throw std::invalid_argument("Actor water level outside bounds");
-                mInteriorWater = level;
+                if (mCells != mSharedParent->mCells)
+                    throw std::invalid_argument("Shared actor region differs from parent domain");
+                mCellWater = mSharedParent->mCellWater;
+                mInteriorWater = mSharedParent->mInteriorWater;
+                mLoadedGeometryCells = mSharedParent->mLoadedGeometryCells;
+                mPinnedIds = mSharedParent->mPinnedIds;
+                const auto metaIt = mSharedParent->mActorMeta.find(actor);
+                if (metaIt != mSharedParent->mActorMeta.end())
+                {
+                    const auto& meta = metaIt->second;
+                    mActorBase = meta.base;
+                    mPackages = meta.packages;
+                    mIntrinsicFlying = meta.intrinsicFlying;
+                    mActorOffset = meta.offset;
+                    mActorRotating = meta.rotating;
+                    mAgentBounds = meta.agentBounds;
+                    const auto obstacle = mSharedParent->mActorObstacles.find(actor);
+                    if (obstacle == mSharedParent->mActorObstacles.end())
+                        throw std::invalid_argument("Shared NPC collision body absent");
+                    mActor = std::make_unique<MWPhysics::ActorFrameData>(MWPhysics::ActorFrameData{
+                        .mPosition = meta.position,
+                        .mCollisionObject = obstacle->second,
+                        .mRotation = meta.rotation,
+                        .mHalfExtentsZ = meta.halfExtentsZ,
+                        .mIsPlayer = false });
+                }
+                else
+                {
+                    if (dynamic.size() > MaximumDynamicActors)
+                        throw std::invalid_argument("Dynamic collision capacity exceeded");
+                    const auto dynIt = std::ranges::find(dynamic, actor, &DynamicActorBody::actor);
+                    if (dynIt == dynamic.end())
+                        throw std::invalid_argument("Selected NPC absent from interior collision scene");
+                    bodyCell = dynIt->cell;
+                    MWWorld::ManualRef reference(mStore, dynIt->record);
+                    auto ptr = reference.getPtr();
+                    if (dynIt->playerBody)
+                    {
+                        if (ptr.getType() != ESM::NPC::sRecordId)
+                            throw std::invalid_argument("Player collision requires an NPC body");
+                        ptr.get<ESM::NPC>()->mBase = dynIt->playerBody.get();
+                    }
+                    ESM::Position position{};
+                    std::copy(dynIt->position.begin(), dynIt->position.end(), position.pos);
+                    position.rot[2] = dynIt->yaw;
+                    ptr.getRefData().setPosition(position);
+                    addBody(ptr, dynIt->actor);
+                    if (!mActor) throw std::invalid_argument("Selected NPC absent from interior collision scene");
+                    if (!mActor->mIsPlayer)
+                        throw std::invalid_argument("Shared NPC collision body absent");
+                    // The player child owns the hull; its lifetime is nested in
+                    // the regional owner and ends before that collision world.
+                    mWorld.addCollisionObject(mActor->mCollisionObject, MWPhysics::CollisionType_Actor,
+                        MWPhysics::CollisionType_World | MWPhysics::CollisionType_HeightMap
+                            | MWPhysics::CollisionType_Actor);
+                    mSharedParent->mIdentities.emplace(mActor->mCollisionObject, actor);
+                    mSharedParent->mActorObstacles.emplace(actor, mActor->mCollisionObject);
+                }
+                mIdentities = mSharedParent->mIdentities;
+                if (mInteriorWater || mCells.front().is<ESM::ESM3ExteriorCellRefId>())
+                {
+                    mWaterShape = mSharedParent->mWaterShape;
+                    mWaterObject = mSharedParent->mWaterObject;
+                    if (!mWaterObject) throw std::invalid_argument("Shared actor water domain differs");
+                }
+                std::ostringstream meshOut;
+                hashMeshes(meshOut);
+                std::ostringstream fingerprint;
+                fingerprint << (mStreamedGeometry ? "native-interior-collision-streamed-1\n" : "native-interior-collision-1\n")
+                    << loadout.contentFingerprint() << '\n'
+                    << (anchor ? "exterior-neighborhood-1" : std::string(cells.front().getRefIdString())) << '\n' << actor << '\n';
+                if (anchor) for (auto cell : cells) fingerprint << cell.serializeText() << '\n';
+                if (!mStreamedGeometry) fingerprint << mSharedParent->mMeshFingerprint << meshOut.str();
+                mFingerprint = fingerprint.str();
+                return;
             }
-            cell.forEach([&](const MWWorld::Ptr& ptr) {
-                const auto id = MWWorld::placedRefId(ptr.getCellRef().getRefNum(), loadout.options().mContent);
-                if (!id) throw std::invalid_argument("Collision reference identity invalid");
-                return addBody(ptr, *id);
-            });
-            if (const auto* exterior = cellId.getIf<ESM::ESM3ExteriorCellRefId>();
-                exterior && (!mSharedParent || mExpandedExterior || mCells != mSharedParent->mCells))
-            {
+
+            std::set<ESM::RefId> activeSet(demand.activeCells.begin(), demand.activeCells.end());
+            std::set<uint64_t> pinnedSet(demand.pinnedIds.begin(), demand.pinnedIds.end());
+            std::set<ESM::RefId> pinnedCellSet(demand.pinnedCells.begin(), demand.pinnedCells.end());
+            std::set<ESM::RefId> actorCellSet;
+            for (const auto& [actorId, actorCell] : demand.actorCells) actorCellSet.insert(actorCell);
+            mLoadedGeometryCells = activeSet;
+            mPinnedIds = pinnedSet;
+
+            const auto addTerrain = [&](size_t cellIdx, const ESM::ESM3ExteriorCellRefId& exterior, float water) {
                 auto terrain = std::make_unique<Terrain>(mWorld);
-                terrain->cell = {exterior->getX(), exterior->getY()};
-                terrain->water = cell.getWaterLevel();
+                terrain->cell = {exterior.getX(), exterior.getY()};
+                terrain->water = water;
                 if (!std::isfinite(terrain->water)) throw std::invalid_argument("Actor water level outside bounds");
-                const auto* land = loadout.store().get<ESM::Land>().search(exterior->getX(), exterior->getY());
+                const auto* land = loadout.store().get<ESM::Land>().search(exterior.getX(), exterior.getY());
                 const auto* data = land ? land->getLandData(ESM::Land::DATA_VHGT) : nullptr;
                 if (data) terrain->heights = data->mHeights;
                 else terrain->heights.fill(ESM::Land::DEFAULT_HEIGHT);
@@ -736,16 +871,59 @@ namespace TES3MP::Native
                 const float scale = float(ESM::Land::REAL_SIZE) / (ESM::Land::LAND_SIZE - 1);
                 terrain->shape->setLocalScaling({scale, scale, 1});
                 terrain->object = BulletHelpers::makeCollisionObject(terrain->shape.get(),
-                    BulletHelpers::getHeightfieldShift(exterior->getX(), exterior->getY(), ESM::Land::REAL_SIZE, *lo, *hi),
+                    BulletHelpers::getHeightfieldShift(exterior.getX(), exterior.getY(), ESM::Land::REAL_SIZE, *lo, *hi),
                     btQuaternion::getIdentity());
-                terrain->identity = mTerrain.size() + 1;
+                terrain->identity = cellIdx + 1;
                 mIdentities.emplace(terrain->object.get(), terrain->identity);
-                if (!mSharedParent)
-                    mWorld.addCollisionObject(terrain->object.get(), MWPhysics::CollisionType_HeightMap, MWPhysics::CollisionType_Actor);
+                mWorld.addCollisionObject(terrain->object.get(), MWPhysics::CollisionType_HeightMap, MWPhysics::CollisionType_Actor);
                 mTerrain.push_back(std::move(terrain));
+            };
+
+            for (size_t cellIdx = 0; cellIdx < cells.size(); ++cellIdx)
+            {
+                const auto cellId = cells[cellIdx];
+                bodyCell = cellId;
+                const auto* exterior = cellId.getIf<ESM::ESM3ExteriorCellRefId>();
+                const bool active = !demand.filtered || activeSet.contains(cellId);
+                const bool hasTerrainPin = demand.filtered && exterior && pinnedSet.contains(cellIdx + 1);
+                const bool hasActor = !demand.filtered || demand.actorCells.empty() || actorCellSet.contains(cellId);
+                const bool hasPinCell = demand.filtered && pinnedCellSet.contains(cellId);
+                if (demand.filtered && !active && !hasActor && !hasPinCell)
+                {
+                    const auto* esmCell = mStore.get<ESM::Cell>().search(cellId);
+                    const float water = esmCell ? esmCell->mWater : 0.f;
+                    mCellWater.emplace(cellId, water);
+                    if (!exterior && esmCell && esmCell->hasWater())
+                    {
+                        if (!std::isfinite(water)) throw std::invalid_argument("Actor water level outside bounds");
+                        mInteriorWater = water;
+                    }
+                    if (hasTerrainPin) addTerrain(cellIdx, *exterior, water);
+                    continue;
+                }
+                auto& cell = mReferences.getCell(cellId);
+                mCellWater.emplace(cellId, cell.getWaterLevel());
+                if (!cell.isExterior() && cell.getCell()->hasWater())
+                {
+                    const float level = cell.getWaterLevel();
+                    if (!std::isfinite(level)) throw std::invalid_argument("Actor water level outside bounds");
+                    mInteriorWater = level;
+                }
+                cell.forEach([&](const MWWorld::Ptr& ptr) {
+                    const auto id = MWWorld::placedRefId(ptr.getCellRef().getRefNum(), loadout.options().mContent);
+                    if (!id) throw std::invalid_argument("Collision reference identity invalid");
+                    if (!active)
+                    {
+                        const bool isActor = ptr.getType() == ESM::NPC::sRecordId
+                            || ptr.getType() == ESM::Creature::sRecordId;
+                        if (!isActor && !pinnedSet.contains(*id)) return true;
+                    }
+                    return addBody(ptr, *id);
+                });
+                if (exterior && (active || hasTerrainPin))
+                    addTerrain(cellIdx, *exterior, cell.getWaterLevel());
             }
-            }
-            if (dynamic.size() > 32) throw std::invalid_argument("Dynamic collision capacity exceeded");
+            if (dynamic.size() > MaximumDynamicActors) throw std::invalid_argument("Dynamic collision capacity exceeded");
             for (const auto& value : dynamic)
             {
                 bodyCell = value.cell;
@@ -764,60 +942,23 @@ namespace TES3MP::Native
                 addBody(ptr, value.actor);
             }
             if (actor && !mActor) throw std::invalid_argument("Selected NPC absent from interior collision scene");
-            if (mSharedParent)
-            {
-                auto shared = mSharedParent->mActorObstacles.find(actor);
-                if (shared == mSharedParent->mActorObstacles.end() && mActor->mIsPlayer)
-                {
-                    // The player child owns the hull; its lifetime is nested in
-                    // the regional owner and ends before that collision world.
-                    mWorld.addCollisionObject(mActor->mCollisionObject, MWPhysics::CollisionType_Actor,
-                        MWPhysics::CollisionType_World | MWPhysics::CollisionType_HeightMap
-                            | MWPhysics::CollisionType_Actor);
-                    mSharedParent->mIdentities.emplace(mActor->mCollisionObject, actor);
-                    shared = mSharedParent->mActorObstacles.emplace(actor, mActor->mCollisionObject).first;
-                }
-                if (shared == mSharedParent->mActorObstacles.end())
-                    throw std::invalid_argument("Shared NPC collision body absent");
-                mActor->mCollisionObject = shared->second;
-                mIdentities = mSharedParent->mIdentities;
-            }
             if (mInteriorWater || mCells.front().is<ESM::ESM3ExteriorCellRefId>())
             {
-                if (mSharedParent)
-                {
-                    mWaterShape = mSharedParent->mWaterShape;
-                    mWaterObject = mSharedParent->mWaterObject;
-                    if (!mWaterObject) throw std::invalid_argument("Shared actor water domain differs");
-                }
-                else
-                {
-                    mWaterShape = std::make_shared<btStaticPlaneShape>(btVector3(0, 0, 1), 0);
-                    mWaterObject = std::make_shared<btCollisionObject>();
-                    mWaterObject->setCollisionShape(mWaterShape.get());
-                    mWorld.addCollisionObject(mWaterObject.get(), MWPhysics::CollisionType_Water,
-                        MWPhysics::CollisionType_Actor);
-                }
+                mWaterShape = std::make_shared<btStaticPlaneShape>(btVector3(0, 0, 1), 0);
+                mWaterObject = std::make_shared<btCollisionObject>();
+                mWaterObject->setCollisionShape(mWaterShape.get());
+                mWorld.addCollisionObject(mWaterObject.get(), MWPhysics::CollisionType_Water,
+                    MWPhysics::CollisionType_Actor);
             }
+            std::ostringstream meshOut;
+            hashMeshes(meshOut);
+            mMeshFingerprint = meshOut.str();
             std::ostringstream fingerprint;
-            fingerprint << "native-interior-collision-1\n" << loadout.contentFingerprint() << '\n'
+            fingerprint << (mStreamedGeometry ? "native-interior-collision-streamed-1\n" : "native-interior-collision-1\n")
+                << loadout.contentFingerprint() << '\n'
                 << (anchor ? "exterior-neighborhood-1" : std::string(cells.front().getRefIdString())) << '\n' << actor << '\n';
             if (anchor) for (auto cell : cells) fingerprint << cell.serializeText() << '\n';
-            for (const auto& mesh : meshes)
-            {
-                auto cached = mAssets->mMeshHashes.find(mesh);
-                if (cached == mAssets->mMeshHashes.end()
-                    || (mAssets->mPersistentCache
-                        && std::ranges::any_of(loadout.options().mDataPaths, [&](const auto& dir) {
-                               return std::filesystem::exists(dir / mesh);
-                           })))
-                {
-                    auto stream = mVfs.get(VFS::Path::toNormalized(mesh));
-                    cached = mAssets->mMeshHashes.insert_or_assign(mesh, Files::getHash(mesh, *stream)).first;
-                }
-                const auto& hash = cached->second;
-                fingerprint << mesh.size() << ':' << mesh << ':' << hash[0] << ':' << hash[1] << '\n';
-            }
+            if (!mStreamedGeometry) fingerprint << mMeshFingerprint;
             mFingerprint = fingerprint.str();
         }
 
@@ -875,6 +1016,7 @@ namespace TES3MP::Native
         {
             if (!mNavigator || !std::isfinite(speed) || speed<0 || speed>4096)
                 throw std::invalid_argument("Interior navigation speed outside bounds");
+            syncNavigationPosition(frame.mPosition);
             path.update(frame.mPosition, 8, 8, 0, mAgentBounds,
                 navigationFlags(), *mNavigator);
             if (path.isPathConstructed()) frame.mRotation.y()=path.getZAngleToNext(frame.mPosition.x(), frame.mPosition.y());
@@ -928,8 +1070,9 @@ namespace TES3MP::Native
             if (travel.door)
             {
                 const auto door = std::ranges::find(doors, travel.door, &ActorSceneDoor::mId);
+                const auto& owner = geometryOwner();
                 const auto angle = travel.avoidance.update(frame.mPosition,
-                    mTransforms[mOrdinaryDoors.at(travel.door)].mPosition.asVec3(),
+                    owner.mTransforms[owner.mOrdinaryDoors.at(travel.door)].mPosition.asVec3(),
                     door != doors.end() && door->mMoving, 1.f / 60, travel.random);
                 if (angle)
                 {
@@ -1104,6 +1247,8 @@ namespace TES3MP::Native
         std::vector<char> image;
         std::vector<ActorSceneDoor> doors;
         bool arrived;
+        std::vector<uint64_t> pinnedIds;
+        std::vector<ESM::RefId> pinnedCells;
     };
 
     InteriorActorScene::InteriorActorScene(Loadout& loadout, const std::string& cell, uint64_t actor,
@@ -1119,19 +1264,21 @@ namespace TES3MP::Native
         : InteriorActorScene(loadout, cells, actor, baseAnimation, beastAnimation, neighbors, nullptr) {}
     InteriorActorScene::InteriorActorScene(Loadout& loadout, std::span<const ESM::RefId> cells, uint64_t actor,
         const std::string& baseAnimation, const std::string& beastAnimation,
-        std::span<const uint64_t> neighbors, Impl* sharedParent, std::span<const DynamicActorBody> dynamic, bool scenery, bool regions)
-        : mImpl(std::make_unique<Impl>(loadout, cells, actor, baseAnimation, beastAnimation, sharedParent, dynamic, scenery, regions))
+        std::span<const uint64_t> neighbors, Impl* sharedParent, std::span<const DynamicActorBody> dynamic,
+        bool scenery, bool regions, const ActorGeometryDemand& demand)
+        : mImpl(std::make_unique<Impl>(loadout, cells, actor, baseAnimation, beastAnimation, sharedParent, dynamic, scenery, regions, demand))
     {
         if (actor && !contains(snapshot().mPosition))
             throw std::invalid_argument("Actor start outside processing neighborhood");
         if (!neighbors.empty())
         {
-            if (neighbors.size() > 36 || !neighbors.front()
+            if (neighbors.size() > MaximumActors - 1 || !neighbors.front()
                 || std::ranges::find(neighbors, actor) != neighbors.end()
                 || std::ranges::find(neighbors.begin() + 1, neighbors.end(), neighbors.front()) != neighbors.end())
                 throw std::invalid_argument("Neighbor actor placements invalid");
             mNeighbor.reset(new InteriorActorScene(loadout, cells, neighbors.front(),
-                baseAnimation, beastAnimation, neighbors.subspan(1), sharedParent ? sharedParent : mImpl.get(), dynamic));
+                baseAnimation, beastAnimation, neighbors.subspan(1), sharedParent ? sharedParent : mImpl.get(), dynamic,
+                false, regions, demand));
             mNeighbor->mImpl->mDynamicDestination = true;
         }
     }
@@ -1143,14 +1290,18 @@ namespace TES3MP::Native
     InteriorActorScene::InteriorActorScene(Loadout& loadout,
         const std::vector<std::pair<uint64_t, std::vector<ESM::RefId>>>& actors,
         const std::string& baseAnimation, const std::string& beastAnimation,
-        std::span<const DynamicActorBody> dynamic, std::span<const ESM::RefId> allCells)
+        std::span<const DynamicActorBody> dynamic, std::span<const ESM::RefId> allCells,
+        const ActorGeometryDemand& demand)
     {
-        if (actors.empty() || actors.size() > 37)
+        if (actors.empty() || actors.size() > MaximumActors)
             throw std::invalid_argument("Actor processing domain capacity exceeded");
+        if (demand.activeCells.size() > MaxActiveProcessingCells)
+            throw std::invalid_argument("Active geometry cell capacity exceeded");
         std::set<uint64_t> identities;
         std::vector<ESM::RefId> boundCells;
+        std::set<ESM::RefId> boundCellSet;
         const auto addCell = [&](ESM::RefId cell) {
-            if (std::ranges::find(boundCells, cell) != boundCells.end()) return;
+            if (!boundCellSet.insert(cell).second) return;
             if (boundCells.size() == MaxActorProcessingCells)
                 throw std::invalid_argument("Actor processing cell capacity exceeded");
             boundCells.push_back(cell);
@@ -1168,43 +1319,68 @@ namespace TES3MP::Native
             throw std::invalid_argument("Duplicate bound processing cell");
         for (auto cell : allCells) addCell(cell);
         const auto regions = actorProcessingRegions(boundCells);
+        std::map<ESM::RefId, size_t> cellToRegion;
+        for (size_t r = 0; r < regions.size(); ++r)
+            for (auto cell : regions[r]) cellToRegion.emplace(cell, r);
         std::vector<size_t> actorRegions;
+        actorRegions.reserve(actors.size());
         for (const auto& [id, cells] : actors)
         {
-            const auto region = std::ranges::find_if(regions, [&](const auto& value) {
-                return std::ranges::find(value, cells.front()) != value.end();
-            });
-            if (!std::ranges::all_of(cells, [&](auto cell) {
-                    return std::ranges::find(*region, cell) != region->end(); }))
+            const size_t regionIndex = cellToRegion.at(cells.front());
+            if (!std::ranges::all_of(cells, [&](auto cell) { return cellToRegion.at(cell) == regionIndex; }))
                 throw std::invalid_argument("Actor domain spans separate processing regions");
-            actorRegions.push_back(size_t(region - regions.begin()));
+            actorRegions.push_back(regionIndex);
         }
-        std::map<std::vector<ESM::RefId>, Impl*> parents;
+        std::vector<ActorGeometryDemand> regionDemands(regions.size());
+        if (demand.filtered)
+        {
+            for (auto& rd : regionDemands)
+            {
+                rd.filtered = true;
+                rd.pinnedIds = demand.pinnedIds;
+            }
+            for (auto cell : demand.activeCells)
+                if (const auto found = cellToRegion.find(cell); found != cellToRegion.end())
+                    regionDemands[found->second].activeCells.push_back(cell);
+            for (auto cell : demand.pinnedCells)
+                if (const auto found = cellToRegion.find(cell); found != cellToRegion.end())
+                    regionDemands[found->second].pinnedCells.push_back(cell);
+            for (const auto& [actorId, actorCell] : demand.actorCells)
+                if (const auto found = cellToRegion.find(actorCell); found != cellToRegion.end())
+                    regionDemands[found->second].actorCells.emplace(actorId, actorCell);
+        }
+        std::vector<Impl*> parents(regions.size(), nullptr);
+        std::vector<bool> regionHasActor(regions.size(), false);
         InteriorActorScene* previous = nullptr;
         for (size_t i = 0; i < actors.size(); ++i)
         {
             const auto id = actors[i].first;
-            const auto& cells = regions[actorRegions[i]];
+            const size_t rIdx = actorRegions[i];
+            regionHasActor[rIdx] = true;
+            const auto& cells = regions[rIdx];
             std::vector<DynamicActorBody> bodies;
             for (const auto& body : dynamic)
-                if (std::ranges::find(cells, body.cell) != cells.end()) bodies.push_back(body);
+                if (const auto found = cellToRegion.find(body.cell); found != cellToRegion.end() && found->second == rIdx)
+                    bodies.push_back(body);
             auto next = std::unique_ptr<InteriorActorScene>(new InteriorActorScene(loadout, cells, id,
-                baseAnimation, beastAnimation, {}, parents[cells], bodies, false, true));
+                baseAnimation, beastAnimation, {}, parents[rIdx], bodies, false, true, regionDemands[rIdx]));
             next->mImpl->mMultipleDomains = true;
             next->mImpl->mDynamicDestination = previous != nullptr;
-            if (!parents[cells]) parents[cells] = next->mImpl.get();
+            if (!parents[rIdx]) parents[rIdx] = next->mImpl.get();
             if (!previous) { mImpl.swap(next->mImpl); previous = this; }
             else { previous->mNeighbor = std::move(next); previous = previous->mNeighbor.get(); }
         }
         for (size_t i = 0; i < regions.size(); ++i)
         {
-            if (std::ranges::find(actorRegions, i) != actorRegions.end()) continue;
+            if (regionHasActor[i]) continue;
             auto scenery = std::unique_ptr<InteriorActorScene>(new InteriorActorScene(loadout,
-                regions[i], 0, baseAnimation, beastAnimation, {}, nullptr, {}, true, true));
+                regions[i], 0, baseAnimation, beastAnimation, {}, nullptr, {}, true, true, regionDemands[i]));
             scenery->mImpl->mMultipleDomains = true;
             mImpl->mFingerprint += scenery->fingerprint();
             mScenery.push_back(std::move(scenery));
         }
+        if (demand.filtered)
+            mGeometryDemand.assign(demand.activeCells.begin(), demand.activeCells.end());
     }
 
     const InteriorActorScene& InteriorActorScene::forActor(uint64_t actor) const
@@ -1238,7 +1414,7 @@ namespace TES3MP::Native
 
     void InteriorActorScene::bindPlayers(Loadout& loadout, std::span<const DynamicActorBody> players)
     {
-        if (!mImpl || !mPlayers.empty() || players.size() > 2)
+        if (!mImpl || !mPlayers.empty() || players.size() > MaximumPlayers)
             throw std::invalid_argument("Player collision domain invalid");
         std::set<uint64_t> unique;
         for (const auto& player : players)
@@ -1313,6 +1489,14 @@ namespace TES3MP::Native
         if (!mImpl || world.placements.size() > MaxBodies || world.objects.size() > MaxBodies)
             throw std::invalid_argument("Collision world image outside bounds");
         auto& scene = *mImpl;
+        if (scene.mSharedParent)
+        {
+            // Parent owns the regional Bullet world, bodies, and shared navigator.
+            scene.mIdentities = scene.mSharedParent->mIdentities;
+            if (mNeighbor) mNeighbor->replaceWorld(world);
+            for (const auto& scenery : mScenery) scenery->replaceWorld(world);
+            return;
+        }
         const std::set<uint64_t> placements(world.placements.begin(), world.placements.end());
         if (placements.size() != world.placements.size() || placements.contains(0))
             throw std::invalid_argument("Ground collision placement domain invalid");
@@ -1323,7 +1507,7 @@ namespace TES3MP::Native
             if (!placements.contains(scene.mBodies[i]->mId)) continue;
             if (scene.mBodies[i]->mHull || scene.mOrdinaryDoors.contains(scene.mBodies[i]->mId))
                 throw std::invalid_argument("Ground collision domain contains actor/door");
-            if (scene.mNavigator && (!scene.mSharedParent || scene.mNavigator != scene.mSharedParent->mNavigator))
+            if (scene.mNavigator)
                 scene.mNavigator->removeObject(DetourNavigator::ObjectId(object), nullptr);
             scene.mIdentities.erase(object);
             scene.mBodies.erase(scene.mBodies.begin() + i);
@@ -1334,9 +1518,12 @@ namespace TES3MP::Native
         {
             if (scene.mMultipleDomains && (!world.cells.contains(id)
                 || std::ranges::find(scene.mCells, world.cells.at(id)) == scene.mCells.end())) continue;
+            const auto cellId = scene.mMultipleDomains ? world.cells.at(id) : scene.mCells.front();
+            if (scene.mStreamedGeometry && !scene.mLoadedGeometryCells.contains(cellId)
+                && !scene.mPinnedIds.contains(id)) continue;
             if (!id || !live.insert(id).second || state.mRef.mCount <= 0
-                || scene.mBodies.size() == MaxBodies || (!scene.mSharedParent
-                    && std::ranges::any_of(scene.mIdentities, [id](const auto& entry) { return entry.second == id; })))
+                || scene.mBodies.size() == MaxBodies
+                || std::ranges::any_of(scene.mIdentities, [id](const auto& entry) { return entry.second == id; }))
                 throw std::invalid_argument("Ground collision identity/count outside bounds");
             validatePosition(state.mPosition, state.mRef.mScale);
             MWWorld::ManualRef reference(scene.mStore, state.mRef.mRefID);
@@ -1349,31 +1536,30 @@ namespace TES3MP::Native
             if (shape->isAnimated()) throw std::invalid_argument("Animated ground collision requires CPU evaluation");
             auto body = std::make_unique<Impl::Body>(scene.mWorld);
             body->mId = id;
-            body->mCell = scene.mMultipleDomains ? world.cells.at(id) : scene.mCells.front();
+            body->mCell = cellId;
             body->mResource = shape;
             shape->setLocalScaling(btVector3(state.mRef.mScale, state.mRef.mScale, state.mRef.mScale));
             body->mObject = BulletHelpers::makeCollisionObject(shape->mCollisionShape.get(),
                 Misc::Convert::toBullet(state.mPosition.asVec3()),
                 Misc::Convert::toBullet(Misc::Convert::makeOsgQuat(state.mPosition)));
             auto* object = body->mObject.get();
-            if (!scene.mSharedParent)
-                scene.mWorld.addCollisionObject(object, MWPhysics::CollisionType_World, MWPhysics::CollisionType_Actor);
+            scene.mWorld.addCollisionObject(object, MWPhysics::CollisionType_World, MWPhysics::CollisionType_Actor);
             scene.mIdentities.emplace(object, id);
             scene.mTransforms.push_back({state.mPosition, state.mRef.mScale});
             scene.mBodies.push_back(std::move(body));
-            if (scene.mNavigator && (!scene.mSharedParent || scene.mNavigator != scene.mSharedParent->mNavigator))
+            if (scene.mNavigator)
                 scene.mNavigator->addObject(DetourNavigator::ObjectId(object),
                     DetourNavigator::ObjectShapes(shape, scene.mTransforms.back()), object->getWorldTransform(), nullptr);
         }
-        // Neighbor solvers query the parent's Bullet objects, using the parent's identity map.
-        if (scene.mSharedParent) scene.mIdentities = scene.mSharedParent->mIdentities;
-        if (scene.mNavigator && (!scene.mSharedParent || scene.mNavigator != scene.mSharedParent->mNavigator))
+        if (scene.mNavigator)
         {
             scene.mNavigator->update(scene.mActor->mPosition, nullptr);
             scene.mNavigator->wait(DetourNavigator::WaitConditionType::allJobsDone, nullptr);
+            scene.mNavigatorOrigin = scene.mActor->mPosition;
+            scene.mNavigatorOriginValid = true;
         }
         if (mNeighbor) mNeighbor->replaceWorld(world);
-        for (const auto& scene : mScenery) scene->replaceWorld(world);
+        for (const auto& scenery : mScenery) scenery->replaceWorld(world);
     }
     size_t InteriorActorScene::terrainCount() const noexcept
     {
@@ -1386,7 +1572,7 @@ namespace TES3MP::Native
 
     void InteriorActorScene::retainGeometry(std::span<const ESM::RefId> demanded)
     {
-        if (!mImpl || demanded.size() > MaxActorProcessingCells)
+        if (!mImpl || demanded.size() > MaxActiveProcessingCells)
             throw std::invalid_argument("Geometry demand capacity exceeded");
         std::vector<Impl*> scenes;
         for (auto* scene = this; scene; scene = scene->mNeighbor.get()) scenes.push_back(scene->mImpl.get());
@@ -1405,13 +1591,18 @@ namespace TES3MP::Native
             auto& pinned = witnesses[scene->mCollision.get()];
             pinned.insert(scene->mContacts.begin(), scene->mContacts.end());
             if (scene->mTravel.door) pinned.insert(scene->mTravel.door);
-            if (scene->mActor->mStandingOn)
+            if (scene->mActor->mStandingOn && scene->mActor->mStandingOn != scene->mWaterObject.get())
                 pinned.insert(scene->mIdentities.at(scene->mActor->mStandingOn));
         }
         for (auto* scene : scenes)
         {
-            const bool ownsNavigator
-                = scene->mNavigator && (!scene->mSharedParent || scene->mNavigator != scene->mSharedParent->mNavigator);
+            if (scene->mSharedParent)
+            {
+                scene->mNavigationValid = false;
+                scene->mNavigationDoors.clear();
+                continue;
+            }
+            const bool ownsNavigator = bool(scene->mNavigator);
             const auto& pinned = witnesses[scene->mCollision.get()];
             for (size_t i = scene->mBodies.size(); i-- > 0;)
             {
@@ -1437,26 +1628,162 @@ namespace TES3MP::Native
                 scene->mIdentities.erase(terrain->object.get());
                 return true;
             });
+            scene->mLoadedGeometryCells = unique;
+            scene->mPinnedIds = pinned;
             scene->mNavigationValid = false;
             scene->mNavigationDoors.clear();
             if (ownsNavigator)
             {
                 scene->mNavigator->update(scene->mActor->mPosition, nullptr);
                 scene->mNavigator->wait(DetourNavigator::WaitConditionType::allJobsDone, nullptr);
+                scene->mNavigatorOrigin = scene->mActor->mPosition;
+                scene->mNavigatorOriginValid = true;
             }
-            if (!scene->mSharedParent)
+            scene->mReferences.clear();
+            if (!scene->mAssets->mPersistentCache)
             {
-                scene->mReferences.clear();
-                if (!scene->mAssets->mPersistentCache)
-                {
-                    scene->mShapes->clearCache();
-                    scene->mResources.clearCache();
-                }
+                scene->mShapes->clearCache();
+                scene->mResources.clearCache();
             }
         }
         for (auto* scene : scenes) if (scene->mSharedParent)
+        {
             scene->mIdentities = scene->mSharedParent->mIdentities;
+            scene->mLoadedGeometryCells = scene->mSharedParent->mLoadedGeometryCells;
+            scene->mPinnedIds = scene->mSharedParent->mPinnedIds;
+            std::erase_if(scene->mDoors, [&](const auto& door) {
+                return !scene->mSharedParent->mOrdinaryDoors.contains(door.mId);
+            });
+        }
         mGeometryDemand.assign(demanded.begin(), demanded.end());
+    }
+
+    ActorGeometryDemand InteriorActorScene::demandFor(std::span<const ESM::RefId> activeCells,
+        const std::map<uint64_t, ESM::RefId>& actorCells) const
+    {
+        ActorGeometryDemand result;
+        result.filtered = true;
+        result.activeCells.assign(activeCells.begin(), activeCells.end());
+        result.actorCells = actorCells;
+        std::set<uint64_t> pinnedIds;
+        std::set<ESM::RefId> pinnedCells;
+        if (mImpl)
+        {
+            std::vector<const Impl*> scenes;
+            for (const auto* s = this; s; s = s->mNeighbor.get()) if (s->mImpl) scenes.push_back(s->mImpl.get());
+            for (const auto& s : mScenery) if (s->mImpl) scenes.push_back(s->mImpl.get());
+            for (const auto& s : mPlayers) if (s->mImpl) scenes.push_back(s->mImpl.get());
+            const auto pinObject = [&](const Impl& owner, uint64_t id) {
+                if (!id || id == UINT64_MAX) return;
+                pinnedIds.insert(id);
+                for (const auto& body : owner.mBodies)
+                    if (body->mId == id) { pinnedCells.insert(body->mCell); return; }
+                for (const auto& terrain : owner.mTerrain)
+                    if (terrain->identity == id)
+                    { pinnedCells.insert(ESM::RefId::esm3ExteriorCell(terrain->cell.x(), terrain->cell.y())); return; }
+            };
+            for (const auto* s : scenes) if (s->mActor)
+            {
+                const auto& owner = s->geometryOwner();
+                for (auto c : s->mContacts) pinObject(owner, c);
+                if (s->mTravel.door) pinObject(owner, s->mTravel.door);
+                if (s->mActor->mStandingOn && s->mActor->mStandingOn != s->mWaterObject.get())
+                {
+                    if (const auto found = s->mIdentities.find(s->mActor->mStandingOn); found != s->mIdentities.end())
+                        pinObject(owner, found->second);
+                }
+            }
+        }
+        else if (mDormant)
+        {
+            pinnedIds.insert(mDormant->pinnedIds.begin(), mDormant->pinnedIds.end());
+            pinnedCells.insert(mDormant->pinnedCells.begin(), mDormant->pinnedCells.end());
+        }
+        result.pinnedIds.assign(pinnedIds.begin(), pinnedIds.end());
+        result.pinnedCells.assign(pinnedCells.begin(), pinnedCells.end());
+        return result;
+    }
+
+    ActorGeometryDemand InteriorActorScene::currentDemand(const std::map<uint64_t, ESM::RefId>& actorCells) const
+    {
+        return demandFor(mGeometryDemand, actorCells);
+    }
+
+    ActorGeometryDemand InteriorActorScene::savedWitnessDemand(std::span<const char> actorImage,
+        std::span<const ESM::RefId> activeCells, std::span<const ESM::RefId> boundCells,
+        const std::map<uint64_t, ESM::RefId>& actorCells)
+    {
+        ActorGeometryDemand result;
+        result.filtered = true;
+        result.activeCells.assign(activeCells.begin(), activeCells.end());
+        result.actorCells = actorCells;
+        std::set<uint64_t> pinnedIds;
+        std::set<ESM::RefId> pinnedCells;
+        std::set<ESM::RefId> boundSet(boundCells.begin(), boundCells.end());
+
+        std::function<void(std::span<const char>)> inspect = [&](std::span<const char> bytes) {
+            if (bytes.size() < 24) return;
+            size_t probe = 0;
+            if (getAreaWord(bytes, probe) == NeighborImageMagic)
+            {
+                const auto [first, second] = splitActorImages(bytes);
+                inspect(first);
+                inspect(second);
+                return;
+            }
+            if (bytes.size() < 20 * 8) return;
+            size_t offset = 0;
+            const auto word = [&]() { return getAreaWord(bytes, offset); };
+            const auto real = [&]() { return std::bit_cast<float>(uint32_t(word())); };
+            const auto version = word();
+            const auto actorId = word();
+            if (version < 1 || version > 7) return;
+            const float px = real(), py = real(), pz = real();
+            (void)pz;
+            for (int i = 0; i < 12; ++i) (void)word(); // inertia(3), lastStuck(3), rot(2), oldHeight, stuck, onGround, onSlope
+            const auto standing = word();
+            const auto completed = word();
+            (void)completed;
+            const auto pathCount = word();
+            if (pathCount > 2048 || pathCount > (bytes.size() - offset) / 24) return;
+            offset += size_t(pathCount) * 24;
+            if (bytes.size() - offset < 8) return;
+            const auto contactCount = word();
+            if (contactCount > MaxContacts || contactCount > (bytes.size() - offset) / 8) return;
+            bool hasWitness = false;
+            if (standing && standing != UINT64_MAX) { pinnedIds.insert(standing); hasWitness = true; }
+            for (uint64_t i = 0; i < contactCount; ++i)
+            {
+                const auto c = word();
+                if (c) { pinnedIds.insert(c); hasWitness = true; }
+            }
+            if (version >= 2 && version != 4 && bytes.size() - offset >= 5 * 8)
+            {
+                (void)word(); (void)word(); (void)word(); (void)word(); // hasDest + dest(3)
+                const auto door = word();
+                if (door) { pinnedIds.insert(door); hasWitness = true; }
+            }
+            if (!hasWitness) return;
+            if (const auto found = actorCells.find(actorId); found != actorCells.end())
+            {
+                pinnedCells.insert(found->second);
+                if (found->second.is<ESM::ESM3ExteriorCellRefId>() && std::isfinite(px) && std::isfinite(py))
+                {
+                    const int gx = int(std::floor(double(px) / ESM::Land::REAL_SIZE));
+                    const int gy = int(std::floor(double(py) / ESM::Land::REAL_SIZE));
+                    for (int dy = -1; dy <= 1; ++dy)
+                        for (int dx = -1; dx <= 1; ++dx)
+                        {
+                            const auto neighbor = ESM::RefId::esm3ExteriorCell(gx + dx, gy + dy);
+                            if (boundSet.contains(neighbor)) pinnedCells.insert(neighbor);
+                        }
+                }
+            }
+        };
+        if (!actorImage.empty()) inspect(actorImage);
+        result.pinnedIds.assign(pinnedIds.begin(), pinnedIds.end());
+        result.pinnedCells.assign(pinnedCells.begin(), pinnedCells.end());
+        return result;
     }
 
     void InteriorActorScene::rebuildTravel()
@@ -1526,7 +1853,7 @@ namespace TES3MP::Native
             throw std::invalid_argument("Flee target hull outside bounds");
         return halfExtent;
     }
-    size_t InteriorActorScene::bodyCount() const { return mImpl ? mImpl->mBodies.size() : 0; }
+    size_t InteriorActorScene::bodyCount() const { return mImpl ? mImpl->geometryOwner().mBodies.size() : 0; }
     bool InteriorActorScene::sharesCollisionWorld(const InteriorActorScene& other) const noexcept
     { return mImpl && other.mImpl && mImpl->mCollision == other.mImpl->mCollision; }
     bool InteriorActorScene::lineOfSight(const std::array<float, 3>& from, const std::array<float, 3>& to) const
@@ -1576,8 +1903,9 @@ namespace TES3MP::Native
         const std::array<float, 3>& to, uint64_t door) const
     {
         if (!mImpl) throw std::invalid_argument("Door contact scene is unloaded");
-        const auto found = mImpl->mOrdinaryDoors.find(door);
-        if (found == mImpl->mOrdinaryDoors.end()) return false;
+        const auto& owner = mImpl->geometryOwner();
+        const auto found = owner.mOrdinaryDoors.find(door);
+        if (found == owner.mOrdinaryDoors.end()) return false;
         for (const auto& point : {from, to}) for (float value : point)
             if (!std::isfinite(value) || std::abs(value) > 1e7f)
                 throw std::invalid_argument("Door contact endpoint invalid");
@@ -1587,7 +1915,7 @@ namespace TES3MP::Native
         hit.m_collisionFilterMask = MWPhysics::CollisionType_World
             | MWPhysics::CollisionType_HeightMap | MWPhysics::CollisionType_Door;
         mImpl->mWorld.rayTest(start, end, hit);
-        return hit.hasHit() && hit.m_collisionObject == mImpl->mBodies[found->second]->mObject.get();
+        return hit.hasHit() && hit.m_collisionObject == owner.mBodies[found->second]->mObject.get();
     }
     std::optional<ActorProjectileContact> InteriorActorScene::projectileContact(const std::array<float, 3>& from,
         const std::array<float, 3>& to, uint64_t casterActor) const
@@ -1851,6 +2179,7 @@ namespace TES3MP::Native
     void InteriorActorScene::unload()
     {
         if (!mImpl) return;
+        auto savedDemand = demandFor({});
         auto doors = mImpl->mDoors;
         if (mImpl->mMultipleDomains)
         {
@@ -1867,7 +2196,8 @@ namespace TES3MP::Native
         auto dormant = std::make_unique<Dormant>(Dormant{
             snapshot(), transform(), fingerprint(),
             mImpl->encode(*mImpl->mActor, mImpl->mPath, mImpl->mContacts, mImpl->mTravel),
-            std::move(doors), arrived()});
+            std::move(doors), arrived(),
+            std::move(savedDemand.pinnedIds), std::move(savedDemand.pinnedCells)});
         mDormant.swap(dormant);
         mUnloadedPlayerImages.clear();
         for (size_t i = 0; i < mPlayers.size(); ++i)
@@ -2071,7 +2401,7 @@ namespace TES3MP::Native
         if (mImpl->mNavigator) throw std::logic_error("Interior navigation already initialized");
         if (mImpl->mInteriorWater && !mImpl->mWaterNavigation)
             throw std::invalid_argument("Interior NPC slice requires a dry interior");
-        if (mImpl->mSharedParent && !mImpl->mExpandedExterior && mImpl->mCells == mImpl->mSharedParent->mCells
+        if (mImpl->mSharedParent && mImpl->mCells == mImpl->mSharedParent->mCells
             && mImpl->mSharedParent->mNavigator)
         {
             const auto& parent = *mImpl->mSharedParent;
@@ -2167,6 +2497,8 @@ namespace TES3MP::Native
         }
         navigator->update(mImpl->mActor->mPosition, nullptr);
         navigator->wait(DetourNavigator::WaitConditionType::allJobsDone, nullptr);
+        mImpl->mNavigatorOrigin = mImpl->mActor->mPosition;
+        mImpl->mNavigatorOriginValid = true;
         std::ifstream input(settingsFile, std::ios::binary);
         const auto hash = Files::getHash(settingsFile, input);
         mImpl->mSettingsHash = hash;
@@ -2300,19 +2632,26 @@ namespace TES3MP::Native
     {
         if (!mImpl) throw std::logic_error("Actor scene is unloaded");
         if (mImpl->mNavigator || !mImpl->mDoors.empty() || (doors.empty() && !avoidance)
-            || doors.size() > (mImpl->mMultipleDomains ? 4096 : 128))
+            || doors.size() > (mImpl->mMultipleDomains ? 16384 : 128))
             throw std::invalid_argument("Actor door binding outside startup bounds");
+        const auto& owner = mImpl->geometryOwner();
         std::vector<ActorSceneDoor> bound;
         auto fingerprint = mImpl->mFingerprint + (avoidance ? "npc-door-avoidance-1\n" : "npc-door-contact-1\n");
+        uint64_t previousDoor = 0;
         for (auto id : doors)
         {
-            const auto found = mImpl->mOrdinaryDoors.find(id);
-            if (mImpl->mMultipleDomains && found == mImpl->mOrdinaryDoors.end()) continue;
-            if (found == mImpl->mOrdinaryDoors.end() || (!bound.empty() && bound.back().mId >= id))
+            if (previousDoor >= id)
                 throw std::invalid_argument("Actor door collision identity absent or unordered");
-            bound.push_back({id, mImpl->mTransforms[found->second].mPosition.rot[2]});
-            if (bound.size() > 128) throw std::invalid_argument("Local actor door capacity exceeded");
-            fingerprint += std::to_string(id) + '\n';
+            previousDoor = id;
+            const auto found = owner.mOrdinaryDoors.find(id);
+            if (mImpl->mStreamedGeometry) fingerprint += std::to_string(id) + '\n';
+            if (mImpl->mMultipleDomains && found == owner.mOrdinaryDoors.end()) continue;
+            if (found == owner.mOrdinaryDoors.end())
+                throw std::invalid_argument("Actor door collision identity absent or unordered");
+            bound.push_back({id, owner.mTransforms[found->second].mPosition.rot[2]});
+            if (bound.size() > (mImpl->mMultipleDomains ? 4096 : 128))
+                throw std::invalid_argument("Local actor door capacity exceeded");
+            if (!mImpl->mStreamedGeometry) fingerprint += std::to_string(id) + '\n';
         }
         mImpl->mDoors.swap(bound);
         mImpl->mFingerprint.swap(fingerprint);
@@ -2327,24 +2666,25 @@ namespace TES3MP::Native
         const auto bound = std::ranges::find(mImpl->mDoors, door, &ActorSceneDoor::mId);
         if (mImpl->mMultipleDomains && bound == mImpl->mDoors.end())
             for (const auto& scene : mScenery)
-                if (scene->mImpl->mOrdinaryDoors.contains(door)) return scene->doorContact(door, proposedAngle, delta);
+                if (scene->mImpl->geometryOwner().mOrdinaryDoors.contains(door)) return scene->doorContact(door, proposedAngle, delta);
         if (mImpl->mMultipleDomains && bound == mImpl->mDoors.end() && mNeighbor)
             return mNeighbor->doorContact(door, proposedAngle, delta);
         if (bound == mImpl->mDoors.end() || !std::isfinite(delta) || std::abs(delta) > osg::PIf / 2)
             throw std::invalid_argument("Actor door query outside domain");
-        const auto index = mImpl->mOrdinaryDoors.at(door);
-        auto position = mImpl->mTransforms[index].mPosition;
+        const auto& owner = mImpl->geometryOwner();
+        const auto index = owner.mOrdinaryDoors.at(door);
+        auto position = owner.mTransforms[index].mPosition;
         const auto opened = MWWorld::doorMotion(MWWorld::DoorState::Opening, position.rot[2], position.rot[2], 1).mTargetAngle;
         if (!std::isfinite(proposedAngle) || proposedAngle < position.rot[2] || proposedAngle > opened)
             throw std::invalid_argument("Actor door query angle outside authored swing");
         position.rot[2] = proposedAngle;
         btCollisionObject query;
-        query.setCollisionShape(mImpl->mBodies[index]->mObject->getCollisionShape());
+        query.setCollisionShape(owner.mBodies[index]->mObject->getCollisionShape());
         query.setWorldTransform(btTransform(Misc::Convert::toBullet(Misc::Convert::makeOsgQuat(position)),
             Misc::Convert::toBullet(position.asVec3())));
         // All retained NPC hulls obstruct doors, including frozen background NPCs.
         ActorDoorContact result;
-        for (const auto& body : mImpl->mBodies)
+        for (const auto& body : owner.mBodies)
         {
             if (!body->mHull) continue;
             MWPhysics::DoorContactResult contact(&query, body->mObject.get(), position.asVec3(), delta);

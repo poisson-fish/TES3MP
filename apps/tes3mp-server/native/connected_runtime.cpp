@@ -17,19 +17,30 @@
 
 namespace TES3MP::Native
 {
+    std::vector<PlainEquipmentValues> EquipmentRuntime::installedPlayerValues() const
+    {
+        std::vector<PlainEquipmentValues> result;
+        result.reserve(mActors.size());
+        for (size_t i = 0; i < mActors.size(); ++i) result.push_back(installedValues(i));
+        return result;
+    }
+
     ContainerStore& EquipmentRuntime::storage(size_t owner)
     {
-        if (owner >= 2) return *mContainers.at(owner - 2)->mStore;
+        const size_t players = playerCount();
+        if (owner >= players) return *mContainers.at(owner - players)->mStore;
         return mInventories.at(owner);
     }
     const ContainerStore& EquipmentRuntime::storage(size_t owner) const
     {
-        if (owner >= 2) return *mContainers.at(owner - 2)->mStore;
+        const size_t players = playerCount();
+        if (owner >= players) return *mContainers.at(owner - players)->mStore;
         return mInventories.at(owner);
     }
     Ptr EquipmentRuntime::ownerPtr(size_t owner) const
     {
-        if (owner >= 2) return mContainers.at(owner - 2)->mReference->getPtr();
+        const size_t players = playerCount();
+        if (owner >= players) return mContainers.at(owner - players)->mReference->getPtr();
         return mActors.at(owner)->getPtr();
     }
     InventoryStore* EquipmentRuntime::inventoryStorage(size_t owner)
@@ -42,11 +53,13 @@ namespace TES3MP::Native
     }
     EquipmentRuntime::ActorEffects& EquipmentRuntime::effects(size_t owner)
     {
-        return owner >= 2 ? mContainers.at(owner - 2)->mEffects : mActorEffects.at(owner);
+        const size_t players = playerCount();
+        return owner >= players ? mContainers.at(owner - players)->mEffects : mActorEffects.at(owner);
     }
     const EquipmentRuntime::ActorEffects& EquipmentRuntime::effects(size_t owner) const
     {
-        return owner >= 2 ? mContainers.at(owner - 2)->mEffects : mActorEffects.at(owner);
+        const size_t players = playerCount();
+        return owner >= players ? mContainers.at(owner - players)->mEffects : mActorEffects.at(owner);
     }
 
     void EquipmentRuntime::installStorage(ContainerStore& live, ContainerStore& candidate, bool replaceStorage) noexcept
@@ -78,7 +91,7 @@ namespace TES3MP::Native
 
     void EquipmentRuntime::installPrepared(size_t actor, Installation& staged, ContainerStore& candidate) noexcept
     {
-        if (actor >= 2)
+        if (actor >= playerCount())
         {
             installStorage(storage(actor), candidate, false);
             if (auto* inventory = inventoryStorage(actor))
@@ -109,24 +122,30 @@ namespace TES3MP::Native
     void EquipmentRuntime::encodeSession(EquipmentSessionValues values, EquipmentBytes& bytes,
         std::span<const EquipmentContainerBinding> membership) const
     {
-        // Equipment may generate one split in either actor. The other actor's
-        // image keeps its own fields and shares the resulting registry counter.
-        const size_t count = membership.empty() ? ownerCount() : membership.size() + 2;
+        // Equipment may generate one split in any actor. Other actors keep
+        // their own fields and share the resulting registry counter.
+        const size_t players = playerCount();
+        if (values.mActors.size() != players)
+            throw std::invalid_argument("Session player count changed");
+        const size_t count = membership.empty() ? ownerCount() : membership.size() + players;
         const auto reference = [&](size_t owner) {
-            return owner < 2 || membership.empty() ? ownerPtr(owner).getCellRef().getRefNum()
-                : membership[owner - 2].mPlacement->mRefNum;
+            return owner < players || membership.empty() ? ownerPtr(owner).getCellRef().getRefNum()
+                : membership[owner - players].mPlacement->mRefNum;
         };
         if (values.mContainers.empty())
-            for (size_t i = 2; i < count; ++i) values.mContainers.push_back(installedValues(i));
-        if (values.mContainers.size() != count - 2)
+            for (size_t i = players; i < count; ++i) values.mContainers.push_back(installedValues(i));
+        if (values.mContainers.size() != count - players)
             throw std::invalid_argument("Session container count changed");
         if (!values.mWorldItems) values.mWorldItems = mWorldItems;
         if (!values.mWorldCells) values.mWorldCells = mWorldCells;
         if (!values.mDoor) values.mDoor = mDoorState;
         auto counter = values.mActors[0].mLastGenerated;
-        const auto other = values.mActors[1].mLastGenerated;
-        if (other.mContentFile < counter.mContentFile
-            || (other.mContentFile == counter.mContentFile && other.mIndex > counter.mIndex)) counter = other;
+        for (size_t i = 1; i < players; ++i)
+        {
+            const auto other = values.mActors[i].mLastGenerated;
+            if (other.mContentFile < counter.mContentFile
+                || (other.mContentFile == counter.mContentFile && other.mIndex > counter.mIndex)) counter = other;
+        }
         for (const auto& container : values.mContainers)
         {
             const auto shared = container.mLastGenerated;
@@ -136,7 +155,7 @@ namespace TES3MP::Native
         std::vector<ESM::RefId> ids;
         for (size_t i = 0; i < count; ++i)
         {
-            auto& actor = i >= 2 ? values.mContainers[i - 2] : values.mActors[i];
+            auto& actor = i >= players ? values.mContainers[i - players] : values.mActors[i];
             actor.mLastGenerated = counter;
             actor.validate(mStore, reference(i), mScriptLocals.get());
             if (actor.mNpcStats)
@@ -158,35 +177,44 @@ namespace TES3MP::Native
                     if (!id.empty()) ids.push_back(id);
         }
         validateWorldItems(values);
-        const std::array envelopes{ expectedEnvelope(values.mActors[0].mActor), expectedEnvelope(values.mActors[1].mActor) };
-        const std::array<EquipmentBindings, 2> bindings{{
-            { envelopes[0], mStore, ids, mScriptLocals }, { envelopes[1], mStore, ids, mScriptLocals } }};
+        std::vector<EquipmentEnvelope> envelopes;
+        envelopes.reserve(players);
+        for (size_t i = 0; i < players; ++i) envelopes.push_back(expectedEnvelope(values.mActors[i].mActor));
+        std::vector<EquipmentBindings> bindings;
+        bindings.reserve(players);
+        for (size_t i = 0; i < players; ++i) bindings.push_back({ envelopes[i], mStore, ids, mScriptLocals });
         std::vector<EquipmentEnvelope> containerEnvelopes;
-        for (size_t i = 2; i < count; ++i)
+        for (size_t i = players; i < count; ++i)
             containerEnvelopes.push_back(expectedEnvelope(reference(i)));
         std::vector<EquipmentBindings> containerBindings;
         for (size_t i = 0; i < containerEnvelopes.size(); ++i)
-            containerBindings.push_back({containerEnvelopes[i], mStore, ids, mScriptLocals, membership.empty() ? inventoryStorage(i + 2) != nullptr
+            containerBindings.push_back({containerEnvelopes[i], mStore, ids, mScriptLocals, membership.empty() ? inventoryStorage(i + players) != nullptr
                 : mStore.find(membership[i].mBase) != ESM::Container::sRecordId});
         auto worldBinding = bindings[0]; worldBinding.mMaximumItems = mWorldCapacity;
         encodeEquipmentSession(values, bindings, bytes, containerBindings, mWorldItems ? &worldBinding : nullptr,
             mDoorBinding ? &*mDoorBinding : nullptr, mWorldCells.has_value(), mCellCount);
     }
 
-    InventoryTransferCommand EquipmentRuntime::transferCommand(size_t source, InventoryInstanceId item, int quantity) const
+    InventoryTransferCommand EquipmentRuntime::transferCommand(size_t source, InventoryInstanceId item, int quantity,
+        size_t destination) const
     {
-        if (source >= 2) throw std::invalid_argument("Transfer actor index out of range");
+        const size_t players = playerCount();
+        if (destination == SIZE_MAX) destination = players > 1 ? (source + 1) % players : SIZE_MAX;
+        if (source >= players || destination >= players || source == destination)
+            throw std::invalid_argument("Transfer actor index out of range");
         const auto from = ownedId(mActors[source]->getPtr().getCellRef().getRefNum());
-        return { from, ownedId(mActors[1 - source]->getPtr().getCellRef().getRefNum()), from, item,
+        return { from, ownedId(mActors[destination]->getPtr().getCellRef().getRefNum()), from, item,
             quantity, mWorld.getPtrRegistryRevision() };
     }
 
     InventoryTransferCommand EquipmentRuntime::containerCommand(size_t actor, bool drop,
         InventoryInstanceId item, int quantity, size_t shared) const
     {
-        if (actor >= 2 || shared >= mContainers.size()) throw std::invalid_argument("Container command requires a bound actor and container");
+        const size_t players = playerCount();
+        if (actor >= players || shared >= mContainers.size())
+            throw std::invalid_argument("Container command requires a bound actor and container");
         const auto player = ownedId(ownerPtr(actor).getCellRef().getRefNum());
-        const auto container = ownedId(ownerPtr(2 + shared).getCellRef().getRefNum());
+        const auto container = ownedId(ownerPtr(players + shared).getCellRef().getRefNum());
         return { drop ? player : container, drop ? container : player, player, item,
             quantity, mWorld.getPtrRegistryRevision() };
     }
@@ -272,18 +300,19 @@ namespace TES3MP::Native
                 if (ownedId(ownerPtr(i).getCellRef().getRefNum()) == value) return i;
             throw std::invalid_argument("Transfer owner is not bound to this runtime");
         };
+        const size_t players = playerCount();
         const size_t source = index(command.mSourceOwner), destination = index(command.mDestinationOwner);
         const size_t initiator = index(caller.mInitiator);
-        if (command.mTakeAll && (source < 2 || destination != initiator || command.mQuantity != 1))
+        if (command.mTakeAll && (source < players || destination != initiator || command.mQuantity != 1))
             throw std::invalid_argument("Take All requires a shared source and participating player");
-        if (initiator >= 2 || (source >= 2 && destination != initiator)
-            || (destination >= 2 && source != initiator))
+        if (initiator >= players || (source >= players && destination != initiator)
+            || (destination >= players && source != initiator))
             throw std::invalid_argument("Container intent requires its participating actor as trusted caller");
         const auto corpse = [&](size_t owner) {
             return initialCorpse(ownerPtr(owner)) || newlyDeadOwner == owner;
         };
         for (const auto owner : {source, destination})
-            if (owner >= 2 && actorInventory(ownerPtr(owner)) && !corpse(owner))
+            if (owner >= players && actorInventory(ownerPtr(owner)) && !corpse(owner))
                 throw std::invalid_argument("Living actor inventory access requires gameplay services");
         validateInventoryTransferIntent(caller, command, { command.mSourceOwner, command.mDestinationOwner },
             mWorld.getPtrRegistryRevision(), ownedId(mWorld.getLastGeneratedRefNum()));
@@ -299,11 +328,11 @@ namespace TES3MP::Native
             { ContainerStoreResolution(storage(source), ownerPtr(source)),
                 ContainerStoreResolution(storage(destination), ownerPtr(destination)) },
             item, id(command.mItem), command.mExpectedRevision, command.mQuantity, contexts,
-            source >= 2 && corpse(source), command.mTakeAll);
+            source >= players && corpse(source), command.mTakeAll);
         std::array<std::unique_ptr<Installation>, 2> staged;
         auto registry = mWorld.mPtrRegistry.mIndex;
-        EquipmentSessionValues values{ { installedValues(0), installedValues(1) } };
-        for (size_t i = 2; i < ownerCount(); ++i) values.mContainers.push_back(installedValues(i));
+        EquipmentSessionValues values{ installedPlayerValues() };
+        for (size_t i = players; i < ownerCount(); ++i) values.mContainers.push_back(installedValues(i));
         for (size_t i = 0; i < 2; ++i)
         {
             const auto owner = owners[i];
@@ -312,7 +341,7 @@ namespace TES3MP::Native
             storage(owner).forEachStored([&](const auto& ref, auto) { registry.erase(ref.mRef.getRefNum()); });
             for (const auto& object : staged[i]->mSaved.mObjects)
                 registry.insert_or_assign(object.mRef.mRefNum, staged[i]->mRegistry.at(object.mRef.mRefNum));
-            if (owner >= 2) values.mContainers[owner - 2] = staged[i]->mSaved;
+            if (owner >= players) values.mContainers[owner - players] = staged[i]->mSaved;
             else values.mActors[owner] = staged[i]->mSaved;
         }
         const auto revision = staged[1]->mRevision;
@@ -446,7 +475,7 @@ namespace TES3MP::Native
 
     EquipmentRuntime::PreparedEquipment EquipmentRuntime::prepareNpcEquipment(size_t owner, ESM::RefNum item, int slot)
     {
-        if (owner < 2 || owner >= ownerCount() || !inventoryStorage(owner))
+        if (owner < playerCount() || owner >= ownerCount() || !inventoryStorage(owner))
             throw std::invalid_argument("Native AI equipment owner invalid");
         if (slot != InventoryStore::Slot_CarriedRight && slot != InventoryStore::Slot_Ammunition)
             throw std::invalid_argument("Native AI equipment slot invalid");
@@ -470,21 +499,22 @@ namespace TES3MP::Native
             || command.mExpectedRevision >= std::numeric_limits<size_t>::max() - 1)
             throw std::invalid_argument("Equipment persistence, recovery or revision mode invalid");
         for (size_t i = 0; i < ownerCount(); ++i) validateCaller(i, ownerPtr(i));
+        const size_t players = playerCount();
         const ESM::RefNum item{command.mItem.mIndex, command.mItem.mContentFile};
         phase.set(Phase::Preparation);
         auto input = PreparedPlainEquipment::prepare(ContainerStoreResolution(storage(actor), ownerPtr(actor)),
             mWorld.getPtr(item), item, command.mExpectedRevision,
             command.mState == EquipmentRequestedState::Equipped, preparationContext(actor), command.mSlot);
-        auto staged = stageInstallation(actor, ownerPtr(actor), std::move(input), actor < 2 ? actor : 0);
+        auto staged = stageInstallation(actor, ownerPtr(actor), std::move(input), actor < players ? actor : 0);
         // Slot changes invalidate stale commands even when no stack was split.
         staged->mRevision = std::max(staged->mRevision, size_t(command.mExpectedRevision) + 1);
         const auto& result = staged->mPrepared.result();
         auto success = std::make_unique<const EquipmentSuccess>(EquipmentSuccess{command,
             ownedId(result.mSlots[InventoryStore::Slot_Shirt]), ownedId(result.mSelected),
             ownedId(result.mLastGenerated), staged->mRevision, result.mLuck, result.mSkipped});
-        EquipmentSessionValues values{{installedValues(0), installedValues(1)}, staged->mRevision};
-        if (actor < 2) values.mActors[actor] = staged->mSaved;
-        for (size_t i = 2; i < ownerCount(); ++i)
+        EquipmentSessionValues values{installedPlayerValues(), staged->mRevision};
+        if (actor < players) values.mActors[actor] = staged->mSaved;
+        for (size_t i = players; i < ownerCount(); ++i)
             values.mContainers.push_back(i == actor ? staged->mSaved : installedValues(i));
         EquipmentBytes image;
         encodeSession(std::move(values), image);
@@ -509,7 +539,7 @@ namespace TES3MP::Native
             throw std::invalid_argument("Equipment preparation does not belong to this live runtime");
         auto& state = *prepared.mState;
         const auto& command = state.mSuccess->mCommand;
-        if (state.mActor < 2 ? validateCommand({command.mActor}, command) != state.mActor
+        if (state.mActor < playerCount() ? validateCommand({command.mActor}, command) != state.mActor
             : command.mActor != ownedId(ownerPtr(state.mActor).getCellRef().getRefNum())
                 || command.mExpectedRevision != mWorld.getPtrRegistryRevision())
             throw std::invalid_argument("Equipment preparation actor changed");
@@ -557,24 +587,29 @@ namespace TES3MP::Native
     {
         using namespace Allocations;
         InPhase phase(Phase::Validation);
-        if (!mConnected || !mRestartActor || *mRestartActor != 2 || mFailedClosed)
+        const size_t players = playerCount();
+        if (!mConnected || !mRestartActor || *mRestartActor != players || mFailedClosed)
             throw std::invalid_argument("Session recovery requires a fresh connected runtime");
-        const std::array envelopes{ expectedEnvelope(mActors[0]->getPtr().getCellRef().getRefNum()),
-            expectedEnvelope(mActors[1]->getPtr().getCellRef().getRefNum()) };
-        const std::array<EquipmentBindings, 2> bindings{{ { envelopes[0], mStore, referenceIds, mScriptLocals },
-            { envelopes[1], mStore, referenceIds, mScriptLocals } }};
+        std::vector<EquipmentEnvelope> envelopes;
+        envelopes.reserve(players);
+        for (size_t i = 0; i < players; ++i)
+            envelopes.push_back(expectedEnvelope(mActors[i]->getPtr().getCellRef().getRefNum()));
+        std::vector<EquipmentBindings> bindings;
+        bindings.reserve(players);
+        for (size_t i = 0; i < players; ++i)
+            bindings.push_back({ envelopes[i], mStore, referenceIds, mScriptLocals });
         auto fresh = restartBindings(mWorld.getLastGeneratedRefNum());
-        for (size_t i = 0; i < 2; ++i) validateRestart(i, mActors[i]->getPtr(), bindings[i], fresh);
+        for (size_t i = 0; i < players; ++i) validateRestart(i, mActors[i]->getPtr(), bindings[i], fresh);
         if (fresh.mRegistry.size() != ownerCount())
             throw std::invalid_argument("Session recovery requires exactly its registered owners");
         phase.set(Phase::Preparation);
         EquipmentSessionValues values;
         std::vector<EquipmentEnvelope> containerEnvelopes;
-        for (size_t i = 2; i < ownerCount(); ++i)
+        for (size_t i = players; i < ownerCount(); ++i)
             containerEnvelopes.push_back(expectedEnvelope(ownerPtr(i).getCellRef().getRefNum()));
         std::vector<EquipmentBindings> containerBindings;
         for (size_t i = 0; i < containerEnvelopes.size(); ++i)
-            containerBindings.push_back({containerEnvelopes[i], mStore, referenceIds, mScriptLocals, inventoryStorage(i + 2) != nullptr});
+            containerBindings.push_back({containerEnvelopes[i], mStore, referenceIds, mScriptLocals, inventoryStorage(i + players) != nullptr});
         auto worldBinding = bindings[0]; worldBinding.mMaximumItems = mWorldCapacity;
         decodeEquipmentSession(accepted, bindings, values, containerBindings, mWorldItems ? &worldBinding : nullptr,
             mDoorBinding ? &*mDoorBinding : nullptr, mWorldCells.has_value(), mCellCount);
@@ -585,10 +620,10 @@ namespace TES3MP::Native
         if (canonical != accepted) throw std::invalid_argument("Noncanonical equipment session image");
         if (validate) validate(values); // Cross-subsystem invariants precede all installation.
         fresh.mSavedCounter = values.mActors[0].mLastGenerated;
-        std::array<std::unique_ptr<RestartInstallation>, 2> staged;
-        std::array<InventoryStore*, 2> candidates;
+        std::vector<std::unique_ptr<RestartInstallation>> staged(players);
+        std::vector<InventoryStore*> candidates(players);
         auto registry = fresh.mRegistry;
-        for (size_t i = 0; i < 2; ++i)
+        for (size_t i = 0; i < players; ++i)
         {
             std::unique_ptr<const RestoredPlainEquipment> restored = std::make_unique<RestoredPlainEquipment>(
                 RestoredPlainEquipment::restore(values.mActors[i], mStore, envelopes[i].mActor, mScriptLocals));
@@ -605,12 +640,12 @@ namespace TES3MP::Native
         for (size_t i = 0; i < values.mContainers.size(); ++i)
         {
             containers.push_back(std::make_unique<RestoredPlainEquipment>(RestoredPlainEquipment::restore(
-                values.mContainers[i], mStore, ownerPtr(i + 2).getCellRef().getRefNum(), mScriptLocals,
-                inventoryStorage(i + 2) == nullptr)));
+                values.mContainers[i], mStore, ownerPtr(i + players).getCellRef().getRefNum(), mScriptLocals,
+                inventoryStorage(i + players) == nullptr)));
             auto& candidate = containers.back()->installationStorage(
-                mStore, ownerPtr(i + 2).getCellRef().getRefNum(), fresh.mSavedCounter);
+                mStore, ownerPtr(i + players).getCellRef().getRefNum(), fresh.mSavedCounter);
             sharedCandidates.push_back(&candidate);
-            auto& live = storage(i + 2);
+            auto& live = storage(i + players);
             sharedSlots.emplace_back(InventoryStore::Slots, live.end());
             sharedSelected.push_back(live.end());
             candidate.forEachStored([&](auto& node, auto it) {
@@ -630,16 +665,16 @@ namespace TES3MP::Native
         auto restoredDoor = values.mDoor;
         auto saved = std::make_unique<const EquipmentSessionValues>(std::move(values));
         phase.set(Phase::Revalidation);
-        for (size_t i = 0; i < 2; ++i) validateRestart(i, mActors[i]->getPtr(), bindings[i], fresh);
+        for (size_t i = 0; i < players; ++i) validateRestart(i, mActors[i]->getPtr(), bindings[i], fresh);
         const auto install = [&]() noexcept {
             phase.set(Phase::Installation);
-            for (size_t i = 0; i < 2; ++i)
+            for (size_t i = 0; i < players; ++i)
                 installInventory(i, *candidates[i], staged[i]->mSlots, staged[i]->mSelected, staged[i]->mItem, staged[i]->mNpcStats, true);
             mWorld.mPtrRegistry.mIndex.swap(registry);
             for (size_t i = 0; i < sharedCandidates.size(); ++i)
             {
-                installStorage(storage(i + 2), *sharedCandidates[i], true);
-                if (auto* inventory = inventoryStorage(i + 2))
+                installStorage(storage(i + players), *sharedCandidates[i], true);
+                if (auto* inventory = inventoryStorage(i + players))
                 {
                     std::copy(sharedSlots[i].begin(), sharedSlots[i].end(), inventory->mSlots.begin());
                     inventory->mSelectedEnchantItem = sharedSelected[i];
@@ -714,11 +749,12 @@ namespace TES3MP::Native
             if (slot.isSet()) slot = identities.at(slot);
         if (replacement.mSelected.isSet()) replacement.mSelected = identities.at(replacement.mSelected);
         replacement.mLastGenerated = counter;
-        EquipmentSessionValues values{{installedValues(0), installedValues(1)},
+        const size_t players = playerCount();
+        EquipmentSessionValues values{installedPlayerValues(),
             mWorld.getPtrRegistryRevision() + 1};
-        for (size_t i = 2; i < ownerCount(); ++i)
+        for (size_t i = players; i < ownerCount(); ++i)
             values.mContainers.push_back(i == owner ? replacement : installedValues(i));
-        if (owner < 2) values.mActors[owner] = replacement;
+        if (owner < players) values.mActors[owner] = replacement;
         auto& live = storage(owner);
         auto staged = std::make_unique<PreparedRespawn::State>(*this, owner, live);
         staged->counter = counter;
@@ -750,14 +786,14 @@ namespace TES3MP::Native
     std::unique_ptr<EquipmentRuntime::PreparedRespawn> EquipmentRuntime::prepareRespawn(
         size_t owner, const PlainEquipmentValues& baseline, ESM::RefNum candidateCounter)
     {
-        if (owner < 2) throw std::invalid_argument("NPC respawn cannot replace a player inventory");
+        if (owner < playerCount()) throw std::invalid_argument("NPC respawn cannot replace a player inventory");
         return prepareInventoryReplacement(owner, baseline, candidateCounter);
     }
 
     std::unique_ptr<EquipmentRuntime::PreparedRespawn> EquipmentRuntime::prepareCharacterInventory(
         size_t owner, const PlainEquipmentValues& baseline)
     {
-        if (owner >= 2 || mNpcStats[owner] || baseline.mNpcStats)
+        if (owner >= playerCount() || mNpcStats[owner] || baseline.mNpcStats)
             throw std::invalid_argument("Character inventory requires the actor campaign stat owner");
         return prepareInventoryReplacement(owner, baseline, {});
     }
@@ -765,7 +801,8 @@ namespace TES3MP::Native
     std::unique_ptr<EquipmentRuntime::PreparedRespawn> EquipmentRuntime::prepareWerewolfEquipment(
         size_t owner, bool transformed)
     {
-        if (!mConnected || mRestartActor || mFailedClosed || owner >= 2
+        const size_t players = playerCount();
+        if (!mConnected || mRestartActor || mFailedClosed || owner >= players
             || mWorld.getPtrRegistryRevision() >= std::numeric_limits<size_t>::max() - 1)
             throw std::invalid_argument("Werewolf equipment owner or runtime invalid");
         const auto robeId = ESM::RefId::stringRefId("werewolfrobe");
@@ -802,10 +839,10 @@ namespace TES3MP::Native
         }
         replacement.mLastGenerated = counter;
         replacement.validate(mStore, actorId, mScriptLocals.get());
-        EquipmentSessionValues values{{installedValues(0), installedValues(1)},
+        EquipmentSessionValues values{installedPlayerValues(),
             mWorld.getPtrRegistryRevision() + 1};
         values.mActors[owner] = replacement;
-        for (size_t i = 2; i < ownerCount(); ++i) values.mContainers.push_back(installedValues(i));
+        for (size_t i = players; i < ownerCount(); ++i) values.mContainers.push_back(installedValues(i));
         auto& live = storage(owner);
         auto staged = std::make_unique<PreparedRespawn::State>(*this, owner, live);
         staged->counter = counter;
@@ -847,7 +884,7 @@ namespace TES3MP::Native
             std::copy(staged.slots.begin(), staged.slots.end(), equipped->mSlots.begin());
             equipped->mSelectedEnchantItem = staged.selected;
         }
-        if (staged.owner < 2) mItems[staged.owner] = staged.playerItem;
+        if (staged.owner < playerCount()) mItems[staged.owner] = staged.playerItem;
         mWorld.mPtrRegistry.mIndex.swap(staged.registry);
         mWorld.mPtrRegistry.mRevision = staged.beforeRevision + 1;
         mWorld.mPtrRegistry.mLastGenerated = staged.counter;
@@ -907,12 +944,13 @@ namespace TES3MP::Native
         const EquipmentSessionValues& values, std::span<const size_t> owners,
         std::optional<size_t> staticContainers, std::span<const EquipmentContainerBinding> dynamic)
     {
-        const size_t count = staticContainers ? 2 + *staticContainers + dynamic.size() : ownerCount();
+        const size_t players = playerCount();
+        const size_t count = staticContainers ? players + *staticContainers + dynamic.size() : ownerCount();
         if (staticContainers && (*staticContainers > mContainers.size() || dynamic.size() > 32))
             throw std::invalid_argument("Dynamic inventory membership capacity invalid");
         if (!mConnected || mRestartActor || mFailedClosed || owners.empty()
             || owners.size() > count || values.mRevision <= mWorld.getPtrRegistryRevision()
-            || values.mContainers.size() != count - 2)
+            || values.mActors.size() != players || values.mContainers.size() != count - players)
             throw std::invalid_argument("Projectile loot replacement boundary invalid");
         auto staged = std::make_unique<PreparedProjectileLoot::State>(*this, values);
         staged->replacements.reserve(owners.size());
@@ -953,12 +991,12 @@ namespace TES3MP::Native
             }
         }
         const auto target = [&](size_t owner) -> ContainerStore& {
-            return staticContainers && owner >= 2 + *staticContainers
-                ? *staged->dynamic.at(owner - 2 - *staticContainers)->mStore : storage(owner);
+            return staticContainers && owner >= players + *staticContainers
+                ? *staged->dynamic.at(owner - players - *staticContainers)->mStore : storage(owner);
         };
         const auto reference = [&](size_t owner) {
-            return staticContainers && owner >= 2 + *staticContainers
-                ? staged->dynamic.at(owner - 2 - *staticContainers)->mReference->getPtr() : ownerPtr(owner);
+            return staticContainers && owner >= players + *staticContainers
+                ? staged->dynamic.at(owner - players - *staticContainers)->mReference->getPtr() : ownerPtr(owner);
         };
         for (size_t owner : owners)
         {
@@ -966,7 +1004,7 @@ namespace TES3MP::Native
                     [owner](const auto& entry) { return entry.owner == owner; }))
                 throw std::invalid_argument("Projectile loot replacement owner invalid");
             auto& live = target(owner);
-            const auto& replacement = owner < 2 ? values.mActors[owner] : values.mContainers[owner - 2];
+            const auto& replacement = owner < players ? values.mActors[owner] : values.mContainers[owner - players];
             replacement.validate(mStore, reference(owner).getCellRef().getRefNum(), mScriptLocals.get());
             live.forEachStored([&](const auto& item, auto) { staged->registry.erase(item.mRef.getRefNum()); });
             staged->replacements.emplace_back(owner, live);
@@ -976,7 +1014,7 @@ namespace TES3MP::Native
             auto& candidate = entry.restored->installationStorage(mStore,
                 reference(owner).getCellRef().getRefNum(), staged->counter);
             entry.candidate = &candidate;
-            const auto playerItem = owner < 2 && !mItems[owner].isEmpty()
+            const auto playerItem = owner < players && !mItems[owner].isEmpty()
                 ? mItems[owner].getCellRef().getRefNum() : ESM::RefNum{};
             candidate.forEachStored([&](auto& node, auto iterator) {
                 iterator.mContainer = &live;
@@ -986,7 +1024,7 @@ namespace TES3MP::Native
                 for (int slot = 0; slot < InventoryStore::Slots; ++slot)
                     if (id == replacement.mSlots[slot]) entry.slots[slot] = iterator;
                 if (id == replacement.mSelected) entry.selected = iterator;
-                if (owner < 2 && id == playerItem) entry.playerItem = ptr;
+                if (owner < players && id == playerItem) entry.playerItem = ptr;
                 if (!staged->registry.emplace(id, ptr).second)
                     throw std::invalid_argument("Projectile loot identity collision");
             });
@@ -1001,8 +1039,9 @@ namespace TES3MP::Native
         bool alive, bool werewolf, const MWMechanics::NpcStats& stats,
         const std::function<void()>& drawWeapon, bool extraSpellRemains)
     {
+        const size_t players = playerCount();
         if (owner >= ownerCount() || !inventoryStorage(owner)) return false;
-        auto& saved = owner < 2 ? values.mActors[owner] : values.mContainers.at(owner - 2);
+        auto& saved = owner < players ? values.mActors[owner] : values.mContainers.at(owner - players);
         auto counter = values.mActors[0].mLastGenerated;
         const auto settings = MWMechanics::boundEquipmentSettings(effect);
         std::array<ESM::RefId, 2> records;
@@ -1056,7 +1095,7 @@ namespace TES3MP::Native
             [](ESM::RefNum) { return true; }};
         // Preserve identities throughout effect-owned operations, including
         // displaced items which later become another source's restoration link.
-        InventoryStoreEquipmentContext equipContext{split, actor, owner < 2 ? actor : Ptr{},
+        InventoryStoreEquipmentContext equipContext{split, actor, owner < players ? actor : Ptr{},
             [](const Ptr&, const ESM::RefId& script) {
                 if (!script.empty()) throw std::invalid_argument("Bound equipment scripted unequip unavailable");
             }, [](const Ptr&) {}};
@@ -1085,7 +1124,7 @@ namespace TES3MP::Native
                 }, [] {}});
         };
         size_t addedIndex = 0;
-        MWMechanics::BoundEquipmentContext context{inventory, owner < 2, !alive, werewolf,
+        MWMechanics::BoundEquipmentContext context{inventory, owner < players, !alive, werewolf,
             [&](ESM::RefId record) {
                 const auto it = find(items.at(addedIndex++).item);
                 if (it != inventory.end() && it->getCellRef().getRefId() == record) return *it;
@@ -1106,9 +1145,9 @@ namespace TES3MP::Native
         bool equipped = true;
         if (effect == ESM::MagicEffect::ExtraSpell)
         {
-            if (!removing) MWMechanics::applyExtraSpell(inventory, owner < 2,
+            if (!removing) MWMechanics::applyExtraSpell(inventory, owner < players,
                 [&](int slot) { inventory.unequipSlot(slot, equipContext); });
-            else if (owner >= 2 && !extraSpellRemains) autoEquip();
+            else if (owner >= players && !extraSpellRemains) autoEquip();
         }
         else for (size_t i = 0; i < settings.size(); ++i)
         {
@@ -1131,8 +1170,9 @@ namespace TES3MP::Native
     bool EquipmentRuntime::stageEquipmentSelection(EquipmentSessionValues& values, size_t owner,
         ESM::RefNum selected, int slot)
     {
+        const size_t players = playerCount();
         if (owner >= ownerCount() || !inventoryStorage(owner)) return false;
-        auto& saved = owner < 2 ? values.mActors[owner] : values.mContainers.at(owner - 2);
+        auto& saved = owner < players ? values.mActors[owner] : values.mContainers.at(owner - players);
         auto counter = values.mActors[0].mLastGenerated;
         auto restored = RestoredPlainEquipment::restore(saved, mStore, saved.mActor, mScriptLocals);
         auto& inventory = restored.installationCandidate(mStore, saved.mActor, saved.mLastGenerated);
@@ -1162,7 +1202,7 @@ namespace TES3MP::Native
                 value.getCellRef() = value.getCellRef().copyWithCount(value.getCellRef().getCount() - count);
             }, [](const Ptr& value) { value.getCellRef() = value.getCellRef().copyWithCount(0); },
             [](ESM::RefNum) { return true; }};
-        inventory.equip(slot, item, {split, actor, owner < 2 ? actor : Ptr{},
+        inventory.equip(slot, item, {split, actor, owner < players ? actor : Ptr{},
             [](const Ptr&, ESM::RefId script) {
                 if (!script.empty()) throw std::invalid_argument("Equipment selection scripted unequip unavailable");
             }, [](const Ptr&) {}});
@@ -1175,8 +1215,9 @@ namespace TES3MP::Native
 
     bool EquipmentRuntime::stageSoulCapture(EquipmentSessionValues& values, size_t owner, ESM::RefId soul, int value)
     {
+        const size_t players = playerCount();
         if (owner >= ownerCount() || value <= 0) return false;
-        auto& inventory = owner < 2 ? values.mActors[owner] : values.mContainers.at(owner - 2);
+        auto& inventory = owner < players ? values.mActors[owner] : values.mContainers.at(owner - players);
         auto counter = values.mActors[0].mLastGenerated;
         auto restored = RestoredPlainEquipment::restore(inventory, mStore, inventory.mActor, mScriptLocals,
             !inventoryStorage(owner));
@@ -1224,7 +1265,7 @@ namespace TES3MP::Native
                 std::copy(entry.slots.begin(), entry.slots.end(), equipped->mSlots.begin());
                 equipped->mSelectedEnchantItem = entry.selected;
             }
-            if (entry.owner < 2) mItems[entry.owner] = entry.playerItem;
+            if (entry.owner < playerCount()) mItems[entry.owner] = entry.playerItem;
         }
         auto& registry = mWorld.mPtrRegistry;
         registry.mIndex.swap(staged.registry);

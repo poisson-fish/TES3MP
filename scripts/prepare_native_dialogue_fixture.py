@@ -257,7 +257,7 @@ config.mkdir()
     + f'\ndata="{content.as_posix()}"\ncontent=NpcDoors.esp\n')
 binary = args.binary
 subprocess.run([str(binary / 'tes3mp_native_bootstrap.exe'), str(config), str(runtime), 'NPC Door Contact Test',
-    *(['player'] * 2 if args.quest_acquisition else ['npc_door_actor'] * 2 if args.encounter else ['npc_hit_female', 'npc_hit_beast']), '1', '60:-100:1', str(args.settings),
+    'player' if args.quest_acquisition else 'npc_door_actor' if args.encounter else 'npc_hit_female', '1', '60:-100:1', str(args.settings),
     'player-physics', 'shared_script', shared, 'globals', '0'], check=True, cwd=binary)
 native = (runtime / 'native.txt').read_text()
 if not native.startswith('native-runtime-1\n'):

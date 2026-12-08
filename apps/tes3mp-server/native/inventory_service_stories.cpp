@@ -1,0 +1,849 @@
+#include "inventory_service_internal.hpp"
+
+namespace TES3MP::Native
+{
+    using namespace InventoryDetail;
+
+    bool InventoryService::appendScriptedActivation(const CanonicalServerState& players,
+        const ServerCommandProposal& proposal, std::unique_ptr<PreparedNativeInventory>& candidate,
+        const CanonicalWorldState* world)
+    {
+        const auto* input = std::get_if<InteractiveObjectCommandProposal>(&proposal.payload());
+        if (!input || mBinding.mScriptedActivations.empty())
+            return false;
+        const auto source = std::ranges::find(mBinding.mScriptedActivations, input->objectId().value(),
+            [](const auto& binding) { return binding.mId.value(); });
+        if (source == mBinding.mScriptedActivations.end() || !hasPersonalDialogue() || !mCombat || inventoryImage().empty())
+            return false;
+        const auto* session = players.findActiveSession(proposal.sessionId());
+        const auto* player = session ? players.findPlayer(session->playerId()) : nullptr;
+        if (!player || session->sessionGeneration() != proposal.sessionGeneration()
+            || proposal.entityPrecondition().entityId() != player->entityId()
+            || proposal.entityPrecondition().expectedAuthorityEpoch() != player->authorityEpoch()
+            || input->kind() != ObjectInteractionKind::Activate || input->requestedKey() || input->requestedTool()
+            || input->expectedInventoryRevision() || input->expectedCombatRevision()
+            || input->expectedRevision() != ObjectRevision::initial()
+            || !world || !world->time().daysPassed || *world->time().daysPassed > INT32_MAX)
+            return false;
+        auto* prior = dynamic_cast<DialogueTransaction*>(candidate.get());
+        if (candidate && (!prior || &prior->service != this || prior->before != mActorImage))
+            return false;
+        try
+        {
+            const auto self = actor(player->playerId());
+            if (!mBinding.mCharacters[self] || mCombat->actors[self][8][2] <= 0
+                || (prior && (prior->containerActivations[self] || prior->invocations >= 4)))
+                return false;
+            // Legacy campaigns can also project this placement as an inventory owner.
+            const auto inventoryOwner = std::ranges::find(mBinding.mContainers, source->mId, &InventoryContainerBinding::mId);
+            if (inventoryOwner != mBinding.mContainers.end()
+                && areaContainerLock(size_t(inventoryOwner - mBinding.mContainers.begin())).level)
+                return false;
+            const auto& transform = player->transform();
+            const auto reach = interactionReach(player->playerId(), true);
+            if (transform.cell() != source->mCell || input->cell() != source->mCell
+                || !positionsWithinReach(transform.position(), source->mPosition, reach)
+                || !positionsWithinReach(input->interactionOrigin(), source->mPosition, reach)
+                || !positionsWithinReach(transform.position(), input->interactionOrigin(),
+                    interactionReach(player->playerId(), false))
+                || !interactionVisible(transform, source->mId.value()))
+                return false;
+            const auto& state = prior ? prior->state : *mPersonalScriptState;
+            const MWScript::DialogueState::Stamp stamp{int(*world->time().daysPassed),
+                int(world->time().month), int(world->time().day)};
+            auto prepared = mBinding.mPersonalScripts->prepareContainerActivation(state, player->playerId().value(),
+                source->mId.value(), mRuntime.mStore, 4 - (prior ? prior->invocations : 0), stamp);
+            if (!prepared.result.executed || prepared.result.outcome != SharedWorldScript::Outcome::Committed)
+                return false;
+            if (!prior)
+            {
+                auto fresh = std::make_unique<DialogueTransaction>(*this);
+                prior = fresh.get();
+                candidate = std::move(fresh);
+            }
+            prior->state = std::move(prepared.state);
+            prior->invocations += prepared.invocations;
+            prior->containerActivations[self] = true;
+            return true;
+        }
+        catch (const std::invalid_argument&)
+        {
+            return false;
+        }
+    }
+
+    bool InventoryService::appendDialogueIntent(const CanonicalServerState& players,
+        const ServerCommandProposal& proposal, std::unique_ptr<PreparedNativeInventory>& candidate,
+        const CanonicalWorldState* world)
+    {
+        const auto reject = [&](const char* reason) {
+            std::fprintf(stderr, "native dialogue rejected: command=%llu reason=%.256s\n",
+                static_cast<unsigned long long>(proposal.commandId().value()), reason);
+            return false;
+        };
+        if (!hasPersonalDialogue() || inventoryImage().empty())
+            return reject("authority unavailable");
+        if (!world || !world->time().daysPassed || *world->time().daysPassed > INT32_MAX)
+            return reject("journal calendar unavailable");
+        const MWScript::DialogueState::Stamp journalStamp{int(*world->time().daysPassed),
+            int(world->time().month), int(world->time().day)};
+        if (!journalStamp.valid()) return reject("journal calendar invalid");
+        auto* prior = dynamic_cast<DialogueTransaction*>(candidate.get());
+        if (candidate && (!prior || &prior->service != this || prior->before != mActorImage))
+            return reject("transaction unavailable");
+        const auto* payload = std::get_if<DialogueIntentCommandProposal>(&proposal.payload());
+        const auto* session = players.findActiveSession(proposal.sessionId());
+        if (!payload || !session || session->sessionGeneration() != proposal.sessionGeneration())
+            return reject("authentication");
+        const auto& request = payload->command.intent;
+        const auto& currentState = prior ? prior->state : *mPersonalScriptState;
+        const auto receipt = std::ranges::find_if(currentState, [&](const auto& story) {
+            return story.last.character == session->playerId().value() && story.last.story == request.story;
+        });
+        if (receipt == currentState.end()) return reject("unowned story");
+        if (receipt->dialogueCommand == proposal.commandId().value() && request.revision != receipt->dialogueRevision)
+        {
+            if (receipt->dialogueRequest != request) return reject("changed replay");
+            if (!prior) candidate = std::make_unique<DialogueTransaction>(*this);
+            return true; // Terminal disabled sources can acknowledge exact receipts silently.
+        }
+        const uint64_t callerScope = PersonalScripts::physicalScope(currentState, session->playerId().value());
+        const bool activeRelocatedSpeaker = true && receipt->encounterLife
+            && receipt->relocation && !receipt->encounterReturned && callerScope != 1
+            && receipt->last.sourceReference == request.speaker && receipt->encounterLife == request.life;
+        if ((receipt->encounterLife || callerScope != 1) && !activeRelocatedSpeaker)
+            return reject("story encounter source disabled");
+        if (hasStoryEncounters() && (!mCombat || mNpcCast || !mProjectiles.empty()
+            || std::ranges::any_of(mTimedEffects, [](const auto& effect) { return effect.sourceKind != 3 && effect.sourceKind != 5; })
+            || mMeleeTarget || std::ranges::any_of(mCombat->swings, [](const auto& swing) { return swing && swing->pending(); })
+            || std::ranges::any_of(mCombat->playerCasts, [](const auto& cast) { return bool(cast); })
+            || std::ranges::any_of(mCombat->arrows, [](const auto& arrow) { return !arrow.terminal; })))
+            return reject("encounter dependency busy");
+        if (!validDialogueIntent(request) || !mCombat || !mLife || !mBinding.mNavigatingActor)
+            return reject("request or physics unavailable");
+        const size_t self = actor(session->playerId());
+        if (!mBinding.mCharacters[self] || mCombat->actors[self][8][2] <= 0)
+            return reject("character unavailable");
+        const auto placement = std::ranges::find(mCombat->npcPlacements, request.speaker);
+        if (placement == mCombat->npcPlacements.end())
+            return reject("speaker placement");
+        const size_t playersCount = playerCount();
+        const size_t npc = playersCount + size_t(placement - mCombat->npcPlacements.begin());
+        const auto& life = npc == playersCount ? *mLife : mNeighborLives.at(npc - (playersCount + 1));
+        if (life.generation != request.life || life.respawnTick || mCombat->actors[npc][8][2] <= 0)
+            return reject("speaker life");
+        const auto owner
+            = std::ranges::find(mBinding.mContainers, request.speaker, [](const auto& v) { return v.mId.value(); });
+        if (owner == mBinding.mContainers.end())
+            return reject("speaker inventory");
+        const auto* player = players.findPlayer(session->playerId());
+        auto frame = npc == playersCount ? mBinding.mNavigatingActor->snapshot()
+                              : mBinding.mNavigatingActor->neighborSnapshots().at(npc - (playersCount + 1));
+        if (activeRelocatedSpeaker)
+        {
+            frame.mPosition = receipt->relocation->position;
+            frame.mYaw = receipt->relocation->yaw;
+        }
+        if (!player || player->transform().cell() != actorCell(frame))
+            return reject("speaker cell");
+        const auto position = player->transform().position();
+        const double dx = double(position.x()) / 1024 - frame.mPosition[0],
+                     dy = double(position.y()) / 1024 - frame.mPosition[1],
+                     dz = double(position.z()) / 1024 - frame.mPosition[2];
+        // Stock activation distance is content-owned; client coordinates never authorize access.
+        const double reach = double(interactionReach(session->playerId(), false)) / 1024;
+        if (dx * dx + dy * dy + dz * dz > reach * reach
+            || !collisionScene(player->transform().cell())
+                .lineOfSight({ float(double(position.x()) / 1024), float(double(position.y()) / 1024),
+                                 float(double(position.z()) / 1024) + 64.f },
+                    { frame.mPosition[0], frame.mPosition[1], frame.mPosition[2] + 64.f }))
+            return reject("speaker reach or sight");
+        const auto ptr = mRuntime.mContainers.at(size_t(owner - mBinding.mContainers.begin()))->mReference->getPtr();
+        if (!ptr.hasLiveReference() || ptr.getType() != ESM::NPC::sRecordId
+            || (!ptr.getClass().getScript(ptr).empty()
+                && !mRuntime.mStore.get<ESM::Script>().search(ptr.getClass().getScript(ptr))))
+            return reject("speaker content");
+        struct Resolver final : MWScript::ReferenceResolver
+        {
+            MWScript::ExecutionContext expected;
+            MWWorld::Ptr ptr, player;
+            MWWorld::Ptr resolve(const MWScript::ExecutionContext& execution, const ESM::RefId& id, bool) const override
+            {
+                if (execution != expected || (!id.empty() && id != ptr.getCellRef().getRefId() && id != ESM::RefId::stringRefId("player")))
+                    throw std::invalid_argument("Unadmitted dialogue reference");
+                return id == ESM::RefId::stringRefId("player") ? player : ptr;
+            }
+        } resolver;
+        MWWorld::ManualRef source(mRuntime.mStore, ptr.getCellRef().getRefId());
+        source.getPtr().getCellRef() = ptr.getCellRef();
+        auto sourcePose = ptr.getRefData().getPosition();
+        std::copy(frame.mPosition.begin(), frame.mPosition.end(), sourcePose.pos);
+        sourcePose.rot[2] = frame.mYaw;
+        source.getPtr().getRefData().setPosition(sourcePose);
+        auto playerPose = mRuntime.mActors[self]->getPtr().getRefData().getPosition();
+        playerPose.pos[0] = float(double(position.x()) / 1024);
+        playerPose.pos[1] = float(double(position.y()) / 1024);
+        playerPose.pos[2] = float(double(position.z()) / 1024);
+        mRuntime.mActors[self]->getPtr().getRefData().setPosition(playerPose);
+        resolver.ptr = source.getPtr();
+        resolver.player = mRuntime.mActors[self]->getPtr();
+        const auto& current = prior ? prior->state : *mPersonalScriptState;
+        const auto owned = std::ranges::find_if(current, [&](const auto& state) {
+            return state.last.character == session->playerId().value() && state.last.story == request.story;
+        });
+        if (owned == current.end())
+            return reject("unowned story");
+        std::unique_ptr<DialogueTransaction> fresh;
+        if (!prior)
+        {
+            fresh = std::make_unique<DialogueTransaction>(*this);
+            prior = fresh.get();
+        }
+        const bool replay = std::ranges::any_of(prior->state, [&](const auto& state) {
+            return state.last.character == session->playerId().value() && state.last.story == request.story
+                && state.dialogueCommand == proposal.commandId().value();
+        });
+        if (!replay && (prior->invocations >= (hasStoryEncounters() ? 4u : 2u) || std::ranges::any_of(prior->outputs, [&](const auto& output) {
+                return output.targetSessionId == proposal.sessionId();
+            })))
+            return reject("transaction budget");
+        const auto instance = std::ranges::find_if(prior->state, [&](const auto& state) {
+            return state.last.character == session->playerId().value() && state.last.story == request.story;
+        });
+        if (instance == prior->state.end())
+            return reject("unowned story");
+        if (instance->last.invocation == UINT64_MAX || instance->eventCursor == UINT64_MAX)
+            return reject("invocation capacity");
+        resolver.expected = instance->last;
+        ++resolver.expected.invocation;
+        resolver.expected.causalEvent = instance->eventCursor + 1;
+        resolver.expected.sourceReference = request.speaker;
+        resolver.expected.sourceLife = request.life;
+        auto stats = loadCombatStats(mRuntime.mStore, mCombat->actors[self], mTimedEffects, self,
+            CombatPlayerCount{playersCount});
+        const auto& playerBody = *resolver.player.get<ESM::NPC>()->mBase;
+        stats.setLevel(playerBody.mNpdt.mLevel);
+        stats.setReputation(playerBody.mNpdt.mReputation);
+        stats.setBounty(mCombat->players[self].bounty);
+        stats.setDrawState(static_cast<MWMechanics::DrawState>(mCombat->players[self].drawState));
+        for (const auto& condition : mCombat->conditions)
+            if (condition.actor == self)
+            {
+                const auto* spell = spellBySource(mRuntime.mStore, condition.source);
+                if (!spell) return reject("character condition content");
+                stats.getSpells().add(spell, false);
+            }
+        for (const auto& faction : mCombat->players[self].factions)
+        {
+            stats.joinFaction(faction.id);
+            stats.setFactionRank(faction.id, faction.rank, mRuntime.mStore);
+            if (faction.expelled) stats.expell(faction.id, false);
+        }
+        const auto engineCell = mBinding.mEngineCells.find(player->transform().cell());
+        if (engineCell == mBinding.mEngineCells.end())
+            return reject("speaker cell content");
+        const MWWorld::Cell cell(*mRuntime.mStore.get<ESM::Cell>().find(engineCell->second));
+        std::optional<std::string_view> customClassName;
+        if (const auto* custom = std::get_if<CustomClassDefinition>(&*mBinding.mCharacters[self]->characterClass()))
+            customClassName = custom->name;
+        auto speakerStats = loadCombatStats(mRuntime.mStore, mCombat->actors[npc], mTimedEffects, npc);
+        speakerStats.setReputation(ptr.get<ESM::NPC>()->mBase->mNpdt.mReputation);
+        // PersonalScripts restores the story-owned base into this detached
+        // snapshot. Public combat/Charm and NPC crime reactions keep their writer.
+        speakerStats.setBaseDisposition(ptr.get<ESM::NPC>()->mBase->mNpdt.mDisposition);
+        speakerStats.getMagicEffects().add(MWMechanics::EffectKey(ESM::MagicEffect::Charm),
+            MWMechanics::EffectParam(committedDisposition(mRuntime.mStore,
+                ptr.getCellRef().getRefId(), mTimedEffects, npc).charm));
+        std::vector<PersonalScripts::ItemBalance> playerInventory;
+        std::optional<std::span<const PersonalScripts::ItemBalance>> stagedPlayerInventory;
+        std::vector<std::vector<PersonalScripts::ItemBalance>> partyPlayerInventories(playersCount);
+        std::vector<std::optional<MWMechanics::NpcStats>> partyPlayerStats(playersCount);
+        std::vector<std::optional<std::string_view>> partyCustomClasses(playersCount);
+        std::vector<PersonalScripts::ParticipantContext> partyParticipants;
+        if (true)
+        {
+            for (size_t i = 0; i < prior->state.size(); ++i)
+            {
+                const auto& s = prior->state[i];
+                if (s.last.story != request.story || !s.party.partyId || s.party.suspended) continue;
+                const bool online = std::ranges::any_of(players.activeSessions(), [&](const auto& sess) {
+                    return sess.playerId().value() == s.last.character;
+                });
+                if (!online)
+                {
+                    auto disconnected = mBinding.mPersonalScripts->preparePartyDisconnect(
+                        prior->state, request.story, s.last.character);
+                    if (disconnected.result.outcome != SharedWorldScript::Outcome::Committed
+                        || !disconnected.result.executed)
+                        return reject(disconnected.result.diagnostic.c_str());
+                    prior->state = std::move(disconnected.state);
+                }
+            }
+        }
+        if (true)
+        {
+            try
+            {
+                playerInventory = extractPersonalPlayerItems(mRuntime.installedValues(self), mRuntime.mStore,
+                    prior->itemTransfers, session->playerId().value());
+                stagedPlayerInventory = std::span<const PersonalScripts::ItemBalance>(playerInventory);
+                if (true)
+                {
+                    for (size_t pIdx = 0; pIdx < playersCount; ++pIdx)
+                    {
+                        if (!mBinding.mCharacters[pIdx]) continue;
+                        partyPlayerInventories[pIdx] = extractPersonalPlayerItems(mRuntime.installedValues(pIdx),
+                            mRuntime.mStore, prior->itemTransfers, mBinding.mPlayers[pIdx].value());
+                        auto pStats = loadCombatStats(mRuntime.mStore, mCombat->actors[pIdx], mTimedEffects, pIdx,
+                            CombatPlayerCount{playersCount});
+                        pStats.setBounty(mCombat->players[pIdx].bounty);
+                        pStats.setDrawState(static_cast<MWMechanics::DrawState>(mCombat->players[pIdx].drawState));
+                        for (const auto& condition : mCombat->conditions)
+                            if (condition.actor == pIdx)
+                                if (const auto* spell = spellBySource(mRuntime.mStore, condition.source))
+                                    pStats.getSpells().add(spell, false);
+                        for (const auto& faction : mCombat->players[pIdx].factions)
+                        {
+                            pStats.joinFaction(faction.id);
+                            pStats.setFactionRank(faction.id, faction.rank, mRuntime.mStore);
+                            if (faction.expelled) pStats.expell(faction.id, false);
+                        }
+                        partyPlayerStats[pIdx].emplace(std::move(pStats));
+                        if (const auto* custom = std::get_if<CustomClassDefinition>(&*mBinding.mCharacters[pIdx]->characterClass()))
+                            partyCustomClasses[pIdx] = custom->name;
+                        partyParticipants.push_back({mBinding.mPlayers[pIdx].value(), &*partyPlayerStats[pIdx],
+                            partyCustomClasses[pIdx],
+                            std::span<const PersonalScripts::ItemBalance>(partyPlayerInventories[pIdx]),
+                            mRuntime.mActors[pIdx]->getPtr()});
+                    }
+                }
+            }
+            catch (const std::exception& error)
+            {
+                return reject(error.what());
+            }
+        }
+        std::optional<int> clothingModifier;
+        std::vector<ESM::Global> readOnlyGlobals;
+        if (mBinding.mPersonalScripts->stockDialogue(request.story))
+        {
+            if (mBinding.mSharedScript || !world->globals().empty())
+                return reject("town global writer unavailable");
+            const auto* inventory = mRuntime.inventoryStorage(self);
+            if (!inventory) return reject("character equipment unavailable");
+            clothingModifier = MWDialogue::Filter::clothingModifier(*inventory);
+            const auto& definitions = mBinding.mPersonalScripts->definitions();
+            const auto definition = std::ranges::find_if(definitions, [&](const auto& value) {
+                return value.character == session->playerId().value() && value.story == request.story;
+            });
+            if (definition == definitions.end()) return reject("town definition unavailable");
+            for (const auto& record : definition->dialogues)
+            {
+                if (request.topic == StockDialogueGreeting ? record.mType != ESM::Dialogue::Greeting
+                    : record.mId != ESM::RefId::stringRefId(request.topic)) continue;
+                for (const auto& info : record.mInfo)
+                {
+                    if (!MWDialogue::Filter::matchesActor(resolver.ptr, info)) continue;
+                    for (const auto& select : info.mSelects)
+                    {
+                        if (select.mFunction != ESM::DialogueCondition::Function_Global) continue;
+                        const auto id = ESM::RefId::stringRefId(select.mVariable);
+                        if (std::ranges::find(readOnlyGlobals, id, &ESM::Global::mId) != readOnlyGlobals.end()) continue;
+                        const auto* global = mRuntime.mStore.get<ESM::Global>().search(id);
+                        if (!global) return reject("town global absent from content");
+                        if (readOnlyGlobals.size() == 128) return reject("town global read budget");
+                        auto value = *global;
+                        // No script/global writer is admitted in this policy.
+                        // Keep winning defaults frozen; calendar aliases read
+                        // the canonical clock, never a parallel script clock.
+                        const auto& time = world->time();
+                        if (id == "gamehour") value.mValue.setFloat(float(time.hour()));
+                        else if (id == "timescale") value.mValue.setFloat(float(time.timeScale()));
+                        else if (id == "day") value.mValue.setInteger(time.day);
+                        else if (id == "month") value.mValue.setInteger(time.month);
+                        else if (id == "year") value.mValue.setInteger(time.year);
+                        else if (id == "dayspassed") value.mValue.setInteger(*time.daysPassed);
+                        else if (id == "pchascrimegold" || id == "pchasgolddiscount" || id == "crimegolddiscount"
+                            || id == "crimegoldturnin" || id == "pchasturnin")
+                            return reject("town crime dialogue globals unavailable");
+                        if (value.mValue.getType() == ESM::VT_Float && !std::isfinite(value.mValue.getFloat()))
+                            return reject("town global is nonfinite");
+                        readOnlyGlobals.push_back(std::move(value));
+                    }
+                }
+            }
+        }
+        std::vector<PersonalScripts::ForeignTarget> foreignTargets;
+        std::vector<std::vector<PersonalScripts::ItemBalance>> foreignItemStorage;
+        {
+            const auto& definitions = mBinding.mPersonalScripts->definitions();
+            const auto defIt = std::ranges::find_if(definitions, [&](const auto& d) {
+                return d.character == session->playerId().value() && d.story == request.story;
+            });
+            const auto& admittedForeign = (defIt != definitions.end() && defIt->script)
+                ? defIt->script->foreignTargets() : std::vector<ESM::RefId>{};
+            const auto neighborFrames = mBinding.mNavigatingActor->neighborSnapshots();
+            std::vector<ESM::RefId> seenRecords;
+            for (size_t ci = 0; ci < mBinding.mContainers.size()
+                && foreignTargets.size() < PersonalScripts::MaximumForeignTargetsPerStory; ++ci)
+            {
+                const auto& c = mBinding.mContainers[ci];
+                if (c.mId.value() == request.speaker) continue;
+                const bool isCont = mRuntime.mStore.get<ESM::Container>().search(c.mBase) != nullptr;
+                const bool isNpc = !isCont && mRuntime.mStore.get<ESM::NPC>().search(c.mBase) != nullptr;
+                if (!isCont && !isNpc) continue;
+                const bool explicitlyAdmitted = std::ranges::find(admittedForeign, c.mBase) != admittedForeign.end();
+                if (!explicitlyAdmitted && c.mCell != player->transform().cell()) continue;
+                if (std::ranges::find(seenRecords, c.mBase) != seenRecords.end()) continue;
+                seenRecords.push_back(c.mBase);
+                PersonalScripts::ForeignTarget ft;
+                ft.reference = c.mId.value();
+                ft.record = c.mBase;
+                ft.isContainer = isCont;
+                ft.position.pos[0] = float(double(c.mPosition.x()) / 1024);
+                ft.position.pos[1] = float(double(c.mPosition.y()) / 1024);
+                ft.position.pos[2] = float(double(c.mPosition.z()) / 1024);
+                if (isNpc)
+                {
+                    const auto placeIt = std::ranges::find(mCombat->npcPlacements, c.mId.value());
+                    if (placeIt != mCombat->npcPlacements.end())
+                    {
+                        const size_t k = size_t(placeIt - mCombat->npcPlacements.begin());
+                        const auto& nLife = k == 0 ? *mLife : mNeighborLives.at(k - 1);
+                        ft.life = nLife.generation;
+                        ft.living = !nLife.respawnTick && mCombat->actors.at(playersCount + k)[8][2] > 0;
+                        const auto nFrame = k == 0 ? mBinding.mNavigatingActor->snapshot() : neighborFrames.at(k - 1);
+                        std::copy(nFrame.mPosition.begin(), nFrame.mPosition.end(), ft.position.pos);
+                        ft.position.rot[2] = nFrame.mYaw;
+                    }
+                }
+                std::vector<PersonalScripts::ItemBalance> items;
+                const auto vals = mRuntime.installedValues(playersCount + ci);
+                for (const auto& obj : vals.mObjects)
+                {
+                    if (obj.mRef.mCount <= 0) continue;
+                    auto it = std::ranges::find(items, obj.mRef.mRefID, &PersonalScripts::ItemBalance::item);
+                    if (it != items.end()) it->count = std::min(PersonalScripts::MaximumItemTransferCount, it->count + obj.mRef.mCount);
+                    else if (items.size() < PersonalScripts::MaximumTrackedItemsPerStory)
+                        items.push_back({obj.mRef.mRefID, std::min(PersonalScripts::MaximumItemTransferCount, obj.mRef.mCount)});
+                }
+                foreignItemStorage.push_back(std::move(items));
+                foreignTargets.push_back(ft);
+            }
+            for (size_t fi = 0; fi < foreignTargets.size(); ++fi)
+                foreignTargets[fi].initialItems = foreignItemStorage[fi];
+        }
+        auto prepared = mBinding.mPersonalScripts->prepareIntent(prior->state, session->playerId().value(),
+            proposal.commandId().value(), request, cell.getCellName(mRuntime.mStore), mRuntime.mStore, resolver,
+            PersonalScripts::MaximumInvocationsPerTransaction - prior->invocations, &stats, customClassName, &speakerStats,
+            journalStamp, stagedPlayerInventory, partyParticipants, clothingModifier, readOnlyGlobals, foreignTargets);
+        if (prepared.result.outcome != SharedWorldScript::Outcome::Committed)
+            return reject(prepared.result.diagnostic.c_str());
+        if (prepared.result.executed && !prepared.itemTransfers.empty())
+        {
+            try
+            {
+                EquipmentSessionValues testValues;
+                std::ignore = stagedWeaponCore({}, nullptr, {}, nullptr, {}, &testValues);
+                auto combined = prior->itemTransfers;
+                combined.insert(combined.end(), prepared.itemTransfers.begin(), prepared.itemTransfers.end());
+                const auto owners = stagePersonalItemTransfers(
+                    testValues, mRuntime.mStore, mBinding.mPlayers, combined, mRuntime.mScriptLocals);
+                for (const size_t idx : owners)
+                    testValues.mActors[idx].validate(
+                        mRuntime.mStore, testValues.mActors[idx].mActor, mRuntime.mScriptLocals.get());
+            }
+            catch (const std::exception& error)
+            {
+                return reject(error.what());
+            }
+        }
+        if (prepared.result.executed && true)
+        {
+            auto& story = *std::ranges::find_if(prepared.state, [&](const auto& value) {
+                return value.last.character == session->playerId().value() && value.last.story == request.story;
+            });
+            if (story.activity && story.activity->actorImage.empty())
+            {
+                if (mCombat->knockedDown[npc] || mCombat->hitRecoveryTicks[npc]
+                    || hasParalysis(mTimedEffects, npc)
+                    || std::ranges::any_of(mTimedEffects, [&](const auto& effect) {
+                        return effect.actor == npc && effect.effectIndex == uint64_t(ESM::MagicEffect::refIdToIndex(ESM::MagicEffect::Levitate))
+                            && effect.magnitude > 0;
+                    }))
+                    return reject("activity source effects/recovery unavailable");
+                const auto& settings = mRuntime.mStore.get<ESM::GameSetting>();
+                const auto setting = [&](const char* name) { return settings.find(name)->mValue.getFloat(); };
+                const auto magnitude = [&](ESM::RefId effect) {
+                    const auto value = speakerStats.getMagicEffects().get(MWMechanics::EffectKey(effect));
+                    return value ? value->getMagnitude() : 0.f;
+                };
+                const float weight = std::max(0.f, mRuntime.storage(playersCount + size_t(owner - mBinding.mContainers.begin())).getWeight()
+                    - magnitude(ESM::MagicEffect::Feather) + magnitude(ESM::MagicEffect::Burden));
+                const float encumbrance = MWClass::normalizedEncumbrance(weight,
+                    speakerStats.getAttribute(ESM::Attribute::Strength).getModified() * setting("fEncumbranceStrMult"));
+                if (encumbrance > 1.f) return reject("activity source overencumbered");
+                story.activity->walkSpeed = MWClass::npcWalkSpeed(speakerStats.getAttribute(ESM::Attribute::Speed).getModified(),
+                    encumbrance, setting("fMinWalkSpeed"), setting("fMaxWalkSpeed"), setting("fEncumberedMoveEffect"));
+                story.activity->actorImage = mBinding.mNavigatingActor->forActor(request.speaker).selectedImage();
+                story.activity->validate();
+                for (auto& other : prepared.state)
+                    if (other.last.story == request.story && other.activity && other.activity->actorImage.empty())
+                    {
+                        other.activity->walkSpeed = story.activity->walkSpeed;
+                        other.activity->actorImage = story.activity->actorImage;
+                        other.activity->validate();
+                    }
+            }
+        }
+        if (prepared.result.executed)
+            if (const auto* pose = PersonalScripts::relocation(prepared.state, session->playerId().value()))
+            {
+                bool clear = false;
+                std::vector<uint64_t> hidden;
+                const uint64_t selfScope = PersonalScripts::physicalScope(prepared.state, session->playerId().value());
+                for (size_t i = 0; i < playersCount; ++i)
+                    if (i != self && mBinding.mNavigatingActor->hasPlayer(PlayerHullBase + i)
+                        && (!true
+                            || PersonalScripts::physicalScope(prepared.state, mBinding.mPlayers[i].value()) != selfScope))
+                        hidden.push_back(PlayerHullBase + i);
+                mBinding.mNavigatingActor->withHiddenActors(hidden, [&] {
+                    clear = mBinding.mNavigatingActor->actorPoseClear(request.speaker, pose->position, pose->yaw);
+                });
+                if (!clear) return reject("relocated source overlaps scoped geometry/body");
+            }
+        if (prepared.result.executed)
+        {
+            const auto priorState = prior->state;
+            prior->state = std::move(prepared.state);
+            prior->invocations += prepared.invocations;
+            prior->itemTransfers.insert(prior->itemTransfers.end(),
+                prepared.itemTransfers.begin(), prepared.itemTransfers.end());
+            ReliablePersonalDialogue output{ proposal.sessionId(), proposal.sessionGeneration(), ServerTick::initial(),
+                CanonicalRevision::initial() };
+            output.story = request.story;
+            output.revision = request.revision + 1;
+            output.response = std::move(prepared.response);
+            output.messages = std::move(prepared.result.presentation);
+            prior->outputs.push_back(std::move(output));
+            if (true)
+            {
+                for (size_t i = 0; i < prior->state.size(); ++i)
+                {
+                    if (prior->state[i].last.character == session->playerId().value()
+                        || prior->state[i].last.story != request.story
+                        || prior->state[i].dialogueRevision == priorState[i].dialogueRevision)
+                        continue;
+                    const auto peerSession = std::ranges::find_if(players.activeSessions(), [&](const auto& s) {
+                        return s.playerId().value() == prior->state[i].last.character;
+                    });
+                    if (peerSession != players.activeSessions().end())
+                    {
+                        ReliablePersonalDialogue peerOutput{peerSession->sessionId(), peerSession->sessionGeneration(),
+                            ServerTick::initial(), CanonicalRevision::initial()};
+                        peerOutput.story = request.story;
+                        peerOutput.revision = prior->state[i].dialogueRevision;
+                        peerOutput.response = prior->outputs.back().response;
+                        peerOutput.messages = prior->outputs.back().messages;
+                        prior->outputs.push_back(std::move(peerOutput));
+                    }
+                }
+            }
+        }
+        if (fresh)
+            candidate = std::move(fresh);
+        return true;
+    }
+
+
+    uint64_t InventoryService::physicalScope(PlayerId player, const PreparedNativeInventory* candidate) const
+    {
+        const auto* state = personalState(candidate);
+        return state ? PersonalScripts::physicalScope(*state, player.value()) : 1;
+    }
+
+    bool InventoryService::hasTownDeparture(PlayerId player, const PreparedNativeInventory* candidate) const
+    {
+        if (!mBinding.mStreamExteriors || !mBinding.mPersonalScripts || !mBinding.mPersonalScripts->stockDialogue())
+            return false;
+        const auto* stories = personalState(candidate);
+        return stories && std::ranges::any_of(*stories, [&](const auto& story) {
+            return story.last.character == player.value() && story.encounterLife
+                && !story.encounterReturned && !story.relocation;
+        });
+    }
+
+    uint64_t InventoryService::sourceOpportunityOwner() const
+    {
+        if (!mBinding.mPersonalScripts || !true || !mLife) return 0;
+        const auto* state = personalState(nullptr);
+        return state ? PersonalScripts::reservationOwner(*state, mLife->generation + bool(mLife->respawnTick)) : 0;
+    }
+
+    bool InventoryService::sourceOpportunityAllows(uint64_t player) const
+    {
+        if (!mBinding.mPersonalScripts || !true || !mLife) return true;
+        const auto* state = personalState(nullptr);
+        if (!state) return true;
+        const uint64_t life = mLife->generation + bool(mLife->respawnTick);
+        if (true)
+            return PersonalScripts::reservationAllows(*state, life, player);
+        const uint64_t owner = PersonalScripts::reservationOwner(*state, life);
+        return !owner || owner == player;
+    }
+
+
+    bool InventoryService::applyPartyEnrollment(uint64_t story, uint64_t partyId, PlayerId controller,
+        PlayerId character, bool helper, const NativeInventoryCommit& persist)
+    {
+        if (!mBinding.mPersonalScripts || !true || !mPersonalScriptState
+            || mRuntime.mFailedClosed || inventoryImage().empty())
+            return false;
+        const auto prepared = mBinding.mPersonalScripts->preparePartyEnroll(
+            *mPersonalScriptState, story, partyId, controller.value(), character.value(), helper);
+        return commitPersonalPartyChange(prepared, mBinding, mPersonalScriptState, mPersonalScriptImage, mActorImage,
+            mRuntime.mFailedClosed, persist);
+    }
+
+    bool InventoryService::applyPartyLeave(uint64_t story, PlayerId actorPlayer, PlayerId targetPlayer, bool dissolve,
+        const NativeInventoryCommit& persist)
+    {
+        if (!mBinding.mPersonalScripts || !true || !mPersonalScriptState
+            || mRuntime.mFailedClosed || inventoryImage().empty())
+            return false;
+        const auto prepared = mBinding.mPersonalScripts->preparePartyLeave(
+            *mPersonalScriptState, story, actorPlayer.value(), targetPlayer.value(), dissolve);
+        return commitPersonalPartyChange(prepared, mBinding, mPersonalScriptState, mPersonalScriptImage, mActorImage,
+            mRuntime.mFailedClosed, persist);
+    }
+
+    bool InventoryService::applyPartyDisconnect(uint64_t story, PlayerId player, const NativeInventoryCommit& persist)
+    {
+        if (!mBinding.mPersonalScripts || !true || !mPersonalScriptState
+            || mRuntime.mFailedClosed || inventoryImage().empty())
+            return false;
+        const auto prepared
+            = mBinding.mPersonalScripts->preparePartyDisconnect(*mPersonalScriptState, story, player.value());
+        return commitPersonalPartyChange(prepared, mBinding, mPersonalScriptState, mPersonalScriptImage, mActorImage,
+            mRuntime.mFailedClosed, persist);
+    }
+
+    bool InventoryService::applyPartyResume(uint64_t story, PlayerId player, bool asHelper,
+        const NativeInventoryCommit& persist)
+    {
+        if (!mBinding.mPersonalScripts || !true || !mPersonalScriptState
+            || mRuntime.mFailedClosed || inventoryImage().empty())
+            return false;
+        const auto prepared
+            = mBinding.mPersonalScripts->preparePartyResume(*mPersonalScriptState, story, player.value(), asHelper);
+        return commitPersonalPartyChange(prepared, mBinding, mPersonalScriptState, mPersonalScriptImage, mActorImage,
+            mRuntime.mFailedClosed, persist);
+    }
+
+    bool InventoryService::applyPartyController(uint64_t story, PlayerId newController,
+        const NativeInventoryCommit& persist)
+    {
+        if (!mBinding.mPersonalScripts || !true || !mPersonalScriptState
+            || mRuntime.mFailedClosed || inventoryImage().empty())
+            return false;
+        const auto prepared
+            = mBinding.mPersonalScripts->preparePartyController(*mPersonalScriptState, story, newController.value());
+        return commitPersonalPartyChange(prepared, mBinding, mPersonalScriptState, mPersonalScriptImage, mActorImage,
+            mRuntime.mFailedClosed, persist);
+    }
+
+    bool InventoryService::hasLockedQuestProvenance(PlayerId player, const ESM::RefId& item) const
+    {
+        if (!mBinding.mPersonalScripts || !true || item.empty()) return false;
+        const auto* state = personalState(nullptr);
+        if (!state) return false;
+        for (const auto& inst : *state)
+        {
+            if (inst.last.character != player.value()) continue;
+            for (const auto& r : inst.itemReceipts)
+                if (r.playerTarget && r.addition && r.item == item) return true;
+            for (const auto& r : inst.rewardReceipts)
+                if (r.item == item) return true;
+        }
+        return false;
+    }
+
+    std::unique_ptr<PreparedNativeInventory> InventoryService::prepareQuestItemPickup(
+        const CanonicalServerState& players, const ServerApp::InventoryCommandBinding& bound)
+    {
+        validate(players, bound);
+        if (!mBinding.mPersonalScripts || !true || !mPersonalScriptState
+            || !true || mRuntime.mFailedClosed || inventoryImage().empty())
+            return {};
+        const auto& input = bound.transaction();
+        if (input.kind != InventoryTransactionKind::TakeFromContainer || !input.containerId || !input.stackId)
+            return {};
+        const auto source = container(input.containerId) + playerCount();
+        const auto identity = nativeId(*input.stackId);
+        const auto item = mWorld.getPtr({identity.mIndex, identity.mContentFile});
+        if (item.isEmpty() || item.getContainerStore() != &mRuntime.storage(source))
+            throw std::invalid_argument("Quest acquisition stack does not belong to source");
+        const auto route = std::ranges::find_if(mBinding.mQuestItemSources, [&](const auto& value) {
+            return value.container == input.containerId->value() && value.item == item.getCellRef().getRefId();
+        });
+        if (route == mBinding.mQuestItemSources.end() || input.count != uint32_t(route->count)
+            || item.getCellRef().getCount() != route->count || physicalScope(bound.player()) != 1
+            || !mBinding.mCharacters[actor(bound.player())] || !mCombat
+            || mCombat->actors[actor(bound.player())][8][2] <= 0)
+            throw std::invalid_argument("Quest acquisition source/count or character right invalid");
+        auto prepared = mBinding.mPersonalScripts->prepareQuestItemAcquisition(*mPersonalScriptState,
+            route->story, bound.player().value(), route->container, route->item, route->count, mRuntime.mStore);
+        if (prepared.result.outcome != SharedWorldScript::Outcome::Committed || !prepared.result.executed
+            || prepared.itemTransfers.size() != 1)
+            return {};
+        const auto values = mRuntime.installedValues(source);
+        const auto object = std::ranges::find(values.mObjects, item.getCellRef().getRefNum(),
+            [](const auto& value) { return value.mRef.mRefNum; });
+        if (object == values.mObjects.end())
+            throw std::invalid_argument("Quest acquisition source state unavailable");
+        prepared.itemTransfers.front().acquiredItem = *object;
+        auto transaction = std::make_unique<DialogueTransaction>(*this);
+        transaction->state = std::move(prepared.state);
+        transaction->itemTransfers = std::move(prepared.itemTransfers);
+        // The normal actor/player tick owns the only durable grant and receipt.
+        return transaction;
+    }
+
+    SharedWorldScript::Result InventoryService::stagePersonalScript(PreparedNativeInventory& candidate,
+        const MWScript::ExecutionContext& execution)
+    {
+        PersonalReferenceResolver resolver;
+        return stagePersonalInvocation(candidate, execution, resolver, nullptr);
+    }
+
+    SharedWorldScript::Result InventoryService::stagePersonalDialogue(PreparedNativeInventory& candidate,
+        const MWScript::ExecutionContext& execution, const PersonalScripts::DialogueCall& call,
+        const MWScript::ReferenceResolver& resolver)
+    { return stagePersonalInvocation(candidate, execution, resolver, &call); }
+
+    SharedWorldScript::Result InventoryService::stagePersonalInvocation(PreparedNativeInventory& candidate,
+        const MWScript::ExecutionContext& execution, const MWScript::ReferenceResolver& resolver,
+        const PersonalScripts::DialogueCall* dialogue)
+    {
+        auto* transaction = dynamic_cast<ActorTransaction*>(&candidate);
+        if (auto* physics = dynamic_cast<PlayerPhysicsTransaction*>(&candidate))
+            transaction = dynamic_cast<ActorTransaction*>(physics->native.get());
+        SharedWorldScript::Result rejected;
+        rejected.invocationTick = execution.invocation;
+        rejected.diagnostic = "Personal invocation lacks a current admitted host transaction";
+        if (!transaction || &transaction->service != this) return rejected;
+        if (transaction->consumed || transaction->personalInvalid || transaction->before != mActorImage
+            || inventoryImage().empty() || !mBinding.mPersonalScripts
+            || (dialogue && true))
+        { transaction->personalInvalid = true; return rejected; }
+        const auto& binding = transaction->membership ? *transaction->membership : mBinding;
+        const auto player = std::ranges::find_if(binding.mPlayers,
+            [&](PlayerId value) { return value.value() == execution.character; });
+        if (player == binding.mPlayers.end() || !binding.mCharacters[size_t(player - binding.mPlayers.begin())])
+        { transaction->personalInvalid = true; return rejected; }
+        struct RejectUnfinished
+        {
+            bool& invalid;
+            bool finished = false;
+            ~RejectUnfinished() { if (!finished) invalid = true; }
+        } guard{transaction->personalInvalid};
+        const auto& before = transaction->personalScripts ? transaction->personalScripts->state : *mPersonalScriptState;
+        if (transaction->personalInvocations >= PersonalScripts::MaximumInvocationsPerTransaction
+            && std::ranges::none_of(before, [&](const auto& entry) { return entry.last == execution; })) return rejected;
+        const auto budget = PersonalScripts::MaximumInvocationsPerTransaction - transaction->personalInvocations;
+        std::optional<MWMechanics::NpcStats> dialogueStats;
+        if (dialogue && transaction->combat)
+        {
+            const size_t self = size_t(player - binding.mPlayers.begin());
+            dialogueStats.emplace(loadCombatStats(mRuntime.mStore, transaction->combat->actors[self],
+                transaction->timedEffects, self, CombatPlayerCount{playerCount()}));
+        }
+        auto prepared = dialogue ? mBinding.mPersonalScripts->prepareDialogue(before, execution, dialogue->topic,
+            dialogue->choice, dialogue->disposition, dialogue->talkedToPlayer, dialogue->cellName,
+            mRuntime.mStore, resolver, budget, dialogueStats ? &*dialogueStats : nullptr)
+            : mBinding.mPersonalScripts->prepare(before, execution, mRuntime.mStore, resolver, budget);
+        auto result = prepared.result;
+        if (result.outcome != SharedWorldScript::Outcome::Committed)
+            transaction->personalInvalid = true;
+        else if (result.executed)
+        {
+            transaction->personalInvocations += prepared.invocations;
+            if (transaction->personalInvocations > PersonalScripts::MaximumInvocationsPerTransaction)
+            { transaction->personalInvalid = true; return rejected; }
+            transaction->personalScripts = std::move(prepared);
+        }
+        guard.finished = true;
+        return result;
+    }
+
+    std::optional<SharedWorldScript::Result> InventoryService::projectSharedScript(
+        const PreparedNativeInventory* candidate) const
+    {
+        const auto* transaction = dynamic_cast<const ActorTransaction*>(unwrapPlayerPhysics(candidate));
+        if (!transaction || &transaction->service != this || transaction->consumed || transaction->personalInvalid
+            || transaction->before != mActorImage || !transaction->sharedScript) return {};
+        return transaction->sharedScript->result;
+    }
+
+    std::optional<ReliableAmbientBatch> InventoryService::projectAmbient(const CanonicalServerState& players,
+        SessionId target, ServerTick tick, CanonicalRevision revision, const PreparedNativeInventory* candidate) const
+    {
+        const auto output = projectSharedScript(candidate);
+        const auto sessions = players.activeSessions();
+        const auto session = std::ranges::find_if(sessions, [&](const auto& entry) { return entry.sessionId() == target; });
+        if (session == sessions.end() || !output || output->outcome != SharedWorldScript::Outcome::Committed
+            || !output->executed || output->presentation.empty()) return {};
+        static_assert(MWScript::WorldScript::MaximumMessages == ReliableAmbientBatch::MaximumMessages);
+        static_assert(MWScript::WorldScript::MaximumMessageBytes == ReliableAmbientBatch::MaximumMessageBytes);
+        ReliableAmbientBatch batch{target, session->sessionGeneration(), tick, revision,
+            output->invocationTick, output->script.toString(), output->presentation};
+        if (!validAmbientBatch(batch)) throw std::invalid_argument("Invalid staged ambient output");
+        return batch;
+    }
+
+    std::vector<ReliablePersonalDialogue> InventoryService::projectPersonalDialogue(const CanonicalServerState& players,
+        SessionId target, ServerTick tick, CanonicalRevision revision, const PreparedNativeInventory* candidate) const
+    {
+        std::vector<ReliablePersonalDialogue> result;
+        if (!hasPersonalDialogue())
+            return result;
+        const auto* session = players.findActiveSession(target);
+        if (!session)
+            return result;
+        const auto* staged = dynamic_cast<const ActorTransaction*>(unwrapPlayerPhysics(candidate));
+        if (candidate
+            && (!staged || &staged->service != this || staged->consumed || staged->personalInvalid
+                || staged->before != mActorImage))
+            return result;
+        const auto& state = staged && staged->personalScripts ? staged->personalScripts->state : *mPersonalScriptState;
+        for (const auto& instance : state)
+            if (instance.last.character == session->playerId().value())
+            {
+                auto view = PersonalScripts::view(instance, target, session->sessionGeneration(), tick, revision);
+                if (view.encounter)
+                {
+                    const auto containerIt = std::ranges::find(mBinding.mContainers, view.encounter->reference,
+                        [](const auto& c) { return c.mId.value(); });
+                    const auto& base = containerIt != mBinding.mContainers.end() ? containerIt->mBase
+                                                                                 : mBinding.mContainers.front().mBase;
+                    const auto* source = mRuntime.mStore.get<ESM::NPC>().search(base);
+                    if (!source || source->mName.size() > 128) throw std::invalid_argument("Story source display name invalid");
+                    view.encounter->sourceName = source->mName;
+                }
+                if (staged)
+                    for (const auto& output : staged->dialogueOutputs)
+                        if (output.targetSessionId == target && output.story == view.story
+                            && output.revision == view.revision)
+                        {
+                            view.response = output.response;
+                            view.messages = output.messages;
+                        }
+                if (encodeReliablePersonalDialogue(view).empty())
+                    throw std::invalid_argument("Invalid personal dialogue projection");
+                result.push_back(std::move(view));
+            }
+        return result;
+    }
+
+
+}

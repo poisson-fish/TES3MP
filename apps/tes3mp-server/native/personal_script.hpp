@@ -20,22 +20,36 @@ namespace TES3MP::Native
     class PersonalScripts
     {
     public:
-        static constexpr size_t MaximumInstances = 16;
-        static constexpr size_t MaximumScriptsPerBank = 4;
-        static constexpr size_t MaximumInvocationsPerTransaction = 16;
-        static constexpr size_t MaximumImageBytes = 1048576;
+        static constexpr size_t MaximumActiveCharacters = 256;
+        static constexpr size_t MaximumStories = 512;
+        static constexpr size_t MaximumInstances = 4096;
+        static constexpr size_t MaximumScriptsPerBank = 8;
+        static constexpr size_t MaximumBankScripts = 8192;
+        static constexpr size_t MaximumInvocationsPerTransaction = 4096;
+        static constexpr size_t MaximumImageBytes = 8 * 1024 * 1024;
         static constexpr size_t MaximumNpcsPerStory = 64;
         static constexpr size_t MaximumLifeEvents = 256;
         static constexpr size_t MaximumTrackedItemsPerStory = 64;
         static constexpr size_t MaximumItemReceiptsPerStory = 64;
         static constexpr size_t MaximumPartyMembers = 4;
         static constexpr size_t MaximumRewardReceiptsPerStory = 64;
+        static constexpr size_t MaximumForeignTargetsPerStory = 62;
         static constexpr int MaximumItemTransferCount = 100000;
         struct ItemBalance
         {
             ESM::RefId item;
             int count = 0;
             bool operator==(const ItemBalance&) const = default;
+        };
+        struct ForeignTarget
+        {
+            uint64_t reference = 0;
+            uint64_t life = 0; // 0 for containers; living generation for actors.
+            ESM::RefId record;
+            bool isContainer = false;
+            bool living = true;
+            ESM::Position position{};
+            std::span<const ItemBalance> initialItems;
         };
         struct ItemReceipt
         {
@@ -167,6 +181,18 @@ namespace TES3MP::Native
             std::vector<ItemReceipt> itemReceipts;
             PartyState party;
             std::vector<RewardReceipt> rewardReceipts;
+            struct ForeignState
+            {
+                uint64_t reference = 0;
+                ESM::RefId record;
+                bool isContainer = false;
+                bool disabled = false;
+                std::vector<ItemBalance> items;
+                std::optional<Relocation> relocation;
+                std::optional<Activity> activity;
+                bool operator==(const ForeignState&) const = default;
+            };
+            std::vector<ForeignState> foreignStates;
         };
         struct LifeEvent
         {
@@ -204,6 +230,7 @@ namespace TES3MP::Native
             uint64_t activatedCharacter = 0;
             std::span<const PlayerInventory> playerInventories = {};
             std::span<const PlayerLocation> playerLocations = {};
+            std::span<const ForeignTarget> foreignTargets = {};
         };
         using State = std::vector<Instance>;
         struct Prepared
@@ -270,7 +297,8 @@ namespace TES3MP::Native
             const MWMechanics::NpcStats* speakerStats = nullptr,
             std::optional<MWScript::DialogueState::Stamp> journalStamp = {}, bool encounterPrepared = false,
             std::optional<std::span<const ItemBalance>> playerInventory = {}, std::optional<int> clothingModifier = {},
-            std::span<const ESM::Global> readOnlyGlobals = {}) const;
+            std::span<const ESM::Global> readOnlyGlobals = {},
+            std::span<const ForeignTarget> foreignTargets = {}) const;
         Prepared prepareIntent(const State&, uint64_t character, uint64_t command, const DialogueIntent&,
             std::string_view cellName, const MWWorld::ESMStore&, const MWScript::ReferenceResolver&,
             size_t budget = MaximumInvocationsPerTransaction, const MWMechanics::NpcStats* playerStats = nullptr,
@@ -279,7 +307,8 @@ namespace TES3MP::Native
             std::optional<MWScript::DialogueState::Stamp> journalStamp = {},
             std::optional<std::span<const ItemBalance>> playerInventory = {},
             std::span<const ParticipantContext> partyParticipants = {}, std::optional<int> clothingModifier = {},
-            std::span<const ESM::Global> readOnlyGlobals = {}) const;
+            std::span<const ESM::Global> readOnlyGlobals = {},
+            std::span<const ForeignTarget> foreignTargets = {}) const;
 
     private:
         uint64_t mCampaign;
@@ -298,7 +327,8 @@ namespace TES3MP::Native
             const MWMechanics::NpcStats* playerStats, std::optional<std::string_view> customClassName,
             const MWMechanics::NpcStats* speakerStats, std::optional<MWScript::DialogueState::Stamp> journalStamp,
             bool encounterPrepared, std::optional<std::span<const ItemBalance>> playerInventory,
-            std::optional<int> clothingModifier, std::span<const ESM::Global> readOnlyGlobals, bool sealImage) const;
+            std::optional<int> clothingModifier, std::span<const ESM::Global> readOnlyGlobals, bool sealImage,
+            std::span<const ForeignTarget> foreignTargets = {}) const;
         Prepared prepareBank(const State&, size_t, const MWScript::ExecutionContext&, const MWWorld::ESMStore&,
             const MWScript::ReferenceResolver&, size_t budget, MWScript::ReferenceState*,
             MWScript::DialogueState::Stamp = {0, 7, 16}) const;

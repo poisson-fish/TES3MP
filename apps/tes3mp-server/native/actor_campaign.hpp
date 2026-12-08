@@ -24,10 +24,13 @@
 namespace TES3MP::Native
 {
     inline constexpr uint64_t CanonicalActorCampaignMagic = 0x5243415433535354;
+    inline constexpr size_t MaximumCampaignActors = 2048;
+    inline constexpr size_t MaximumActorSceneImageBytes = 4 * 1024 * 1024;
     inline constexpr size_t MaximumWorldScriptImageBytes = 32768;
-    inline constexpr size_t MaximumPersonalScriptImageBytes = 1048576;
-    inline constexpr size_t MaximumActorProjectiles = 8;
-    inline constexpr size_t MaximumActorTimedEffects = 512;
+    inline constexpr size_t MaximumPersonalScriptImageBytes = 8 * 1024 * 1024;
+    inline constexpr size_t MaximumLuaRuntimeImageBytes = 4 * 1024 * 1024;
+    inline constexpr size_t MaximumActorProjectiles = 64;
+    inline constexpr size_t MaximumActorTimedEffects = 2048;
 
     // Kind 1 is a durable player identity and life; kind 2 is a content placement and life.
     struct ActorCasterIdentity
@@ -142,7 +145,7 @@ namespace TES3MP::Native
             std::optional<Transform> mark;
             bool operator==(const PlayerAi&) const = default;
         };
-        std::array<PlayerAi, 2> players;
+        std::vector<PlayerAi> players;
         struct PowerUse
         {
             uint64_t actor = 0, source = 0, expiresMs = 0;
@@ -183,25 +186,25 @@ namespace TES3MP::Native
             std::vector<ActorDeathEvent> deaths;
             bool operator==(const PlayerLife&) const = default;
         };
-        std::array<PlayerLife, 2> playerLives;
+        std::vector<PlayerLife> playerLives;
         std::vector<uint64_t> npcPlacements;
         std::vector<NeighborAttack> neighborAttacks;
-        std::vector<Stats> actors = std::vector<Stats>(3);
+        std::vector<Stats> actors;
         uint32_t rng = 1;
         bool levitationEnabled = true;
         bool teleportingEnabled = true;
-        std::vector<bool> knockedDown = std::vector<bool>(3);
-        std::vector<uint32_t> knockoutFrame = std::vector<uint32_t>(3);
-        std::vector<bool> hitKnockdown = std::vector<bool>(3);
-        std::vector<uint32_t> hitRecoveryTicks = std::vector<uint32_t>(3);
-        std::array<std::optional<PlayerSwing>, 2> swings;
+        std::vector<bool> knockedDown;
+        std::vector<uint32_t> knockoutFrame;
+        std::vector<bool> hitKnockdown;
+        std::vector<uint32_t> hitRecoveryTicks;
+        std::vector<std::optional<PlayerSwing>> swings;
         std::vector<BowProjectile> arrows;
-        std::array<std::optional<ActorCampaignCast>, 2> playerCasts;
-        std::array<std::string, 2> playerCastResources;
+        std::vector<std::optional<ActorCampaignCast>> playerCasts;
+        std::vector<std::string> playerCastResources;
         uint64_t npcAction = 0, npcTargetLife = 0;
         uint64_t fleeTarget = 0, fleeUntil = 0;
         std::array<float, 3> fleeDestination{};
-        std::vector<uint64_t> bodyAction = std::vector<uint64_t>(3), hitGroup = std::vector<uint64_t>(3);
+        std::vector<uint64_t> bodyAction, hitGroup;
         struct DeathBody
         {
             uint64_t action = 0;
@@ -209,6 +212,7 @@ namespace TES3MP::Native
             bool operator==(const DeathBody&) const = default;
         };
         std::vector<DeathBody> deathBodies;
+        size_t playerCount() const noexcept { return playerLives.size(); }
         bool operator==(const ActorCampaignCombat&) const = default;
     };
 
@@ -275,24 +279,25 @@ namespace TES3MP::Native
         std::string castResource;
         std::optional<ActorCampaignCast> casting;
         std::span<const char> dynamicActors;
-        std::array<uint64_t, 2> characterPlayers{};
-        std::array<std::span<const char>, 2> characterProfiles, characterResources;
-        std::array<PlayerPhysicsState, 2> playerFrames;
+        std::vector<uint64_t> characterPlayers;
+        std::vector<std::span<const char>> characterProfiles, characterResources;
+        std::vector<PlayerPhysicsState> playerFrames;
         std::span<const char> sharedScript;
+        std::span<const char> luaRuntime;
         std::span<const char> personalScripts;
     };
 
-    inline constexpr size_t CanonicalActorCampaignHeaderBytes = 11 * 8;
+    inline constexpr size_t CanonicalActorCampaignHeaderBytes = 12 * 8;
 
     inline std::vector<char> replaceActorCampaignPlayerPhysics(std::span<const char> bytes,
-        const std::array<PlayerPhysicsState, 2>& states)
+        std::span<const PlayerPhysicsState> states)
     {
         if (bytes.size() < CanonicalActorCampaignHeaderBytes || bytes.size() > MaximumNativeInventoryImageBytes)
             throw std::invalid_argument("Actor campaign size invalid");
         size_t offset = 0;
         if (getAreaWord(bytes, offset) != CanonicalActorCampaignMagic)
             throw std::invalid_argument("Actor campaign version mismatch");
-        offset = 10 * 8;
+        offset = 11 * 8;
         const auto oldSize = getAreaWord(bytes, offset);
         if (oldSize > bytes.size() - offset)
             throw std::invalid_argument("Actor campaign player physics slice invalid");
@@ -304,7 +309,7 @@ namespace TES3MP::Native
             throw std::invalid_argument("Actor campaign exceeds budget");
         std::vector<char> result;
         result.reserve(CanonicalActorCampaignHeaderBytes + encoded.size() + tailSize);
-        result.insert(result.end(), bytes.begin(), bytes.begin() + 10 * 8);
+        result.insert(result.end(), bytes.begin(), bytes.begin() + 11 * 8);
         putAreaWord(result, encoded.size());
         result.insert(result.end(), encoded.begin(), encoded.end());
         result.insert(result.end(), bytes.begin() + offset + size_t(oldSize), bytes.end());
@@ -362,11 +367,13 @@ namespace TES3MP::Native
         const auto dynamicActorsSize = getAreaWord(bytes, offset);
         const auto sharedScriptSize = getAreaWord(bytes, offset);
         const auto personalScriptsSize = getAreaWord(bytes, offset);
+        const auto luaRuntimeSize = getAreaWord(bytes, offset);
         const auto playerPhysicsSize = getAreaWord(bytes, offset);
-        if (!inventorySize || !actorSize || actorSize > 65536
-            || dynamicActorsSize > 256 * 1024
+        if (!inventorySize || !actorSize || actorSize > MaximumActorSceneImageBytes
+            || dynamicActorsSize > 1024 * 1024
             || sharedScriptSize > MaximumWorldScriptImageBytes
             || personalScriptsSize > MaximumPersonalScriptImageBytes
+            || luaRuntimeSize > MaximumLuaRuntimeImageBytes
             || playerPhysicsSize > bytes.size() - offset)
             throw std::invalid_argument("Native actor campaign header bounds invalid");
 
@@ -375,17 +382,22 @@ namespace TES3MP::Native
         auto playerFrames = getPlayerPhysicsStates(bytes.subspan(0, physicsEnd), offset);
         if (offset != physicsEnd)
             throw std::invalid_argument("Native player physics slice length mismatch");
+        const size_t playerCount = playerFrames.size();
         for (const auto& state : playerFrames)
             if (state.root && state.inputTick > tick)
                 throw std::invalid_argument("Player physics command clock invalid");
 
         // 2. Character profiles & resources.
-        std::array<uint64_t, 2> characterPlayers{};
-        std::array<std::span<const char>, 2> characterProfiles, characterResources;
-        for (size_t i = 0; i < 2; ++i)
+        const auto characterCount = getAreaWord(bytes, offset);
+        if (characterCount != playerCount)
+            throw std::invalid_argument("Character player count mismatch");
+        std::vector<uint64_t> characterPlayers(playerCount);
+        std::vector<std::span<const char>> characterProfiles(playerCount), characterResources(playerCount);
+        std::set<uint64_t> seenPlayers;
+        for (size_t i = 0; i < playerCount; ++i)
         {
             characterPlayers[i] = getAreaWord(bytes, offset);
-            if (!characterPlayers[i] || (i && characterPlayers[i] == characterPlayers[0]))
+            if (!characterPlayers[i] || !seenPlayers.insert(characterPlayers[i]).second)
                 throw std::invalid_argument("Character player domain invalid");
             for (auto* field : {&characterProfiles[i], &characterResources[i]})
             {
@@ -401,14 +413,19 @@ namespace TES3MP::Native
 
         // 3. Player lives (decoded early so caster/target player generations are available in one pass).
         ActorCampaignCombat state;
-        for (auto& value : state.playerLives)
+        const auto lifeCount = getAreaWord(bytes, offset);
+        if (lifeCount != playerCount)
+            throw std::invalid_argument("Player life count mismatch");
+        state.playerLives.resize(playerCount);
+        for (size_t idx = 0; idx < playerCount; ++idx)
         {
+            auto& value = state.playerLives[idx];
             value.player = getAreaWord(bytes, offset);
             value.generation = getAreaWord(bytes, offset);
             value.bornTick = getAreaWord(bytes, offset);
             value.respawnTick = getAreaWord(bytes, offset);
             const auto present = getAreaWord(bytes, offset);
-            if (!value.player || !value.generation || value.generation > UINT32_MAX || present > 1)
+            if (value.player != characterPlayers[idx] || !value.generation || value.generation > UINT32_MAX || present > 1)
                 throw std::invalid_argument("Player life identity invalid");
             if (present)
             {
@@ -448,8 +465,6 @@ namespace TES3MP::Native
                 value.deaths.push_back(event);
             }
         }
-        if (state.playerLives[0].player == state.playerLives[1].player)
-            throw std::invalid_argument("Player lives require distinct players");
         const auto playerGeneration = [&](uint64_t id) -> uint64_t {
             for (const auto& value : state.playerLives) if (value.player == id) return value.generation;
             return 0;
@@ -499,7 +514,7 @@ namespace TES3MP::Native
         state.teleportingEnabled = teleporting != 0;
         {
             const auto count = getAreaWord(bytes, offset);
-            if (count < 1 || count > 37u || count > (bytes.size() - offset) / 8)
+            if (count < 1 || count > MaximumCampaignActors || count > (bytes.size() - offset) / 8)
                 throw std::invalid_argument("Native NPC placement count invalid");
             state.npcPlacements.reserve(size_t(count));
             for (uint64_t i = 0; i < count; ++i)
@@ -509,7 +524,7 @@ namespace TES3MP::Native
                     throw std::invalid_argument("Native NPC placement identity invalid");
                 state.npcPlacements.push_back(placement);
             }
-            const size_t slots = 2 + size_t(count);
+            const size_t slots = playerCount + size_t(count);
             state.actors.resize(slots);
             state.knockedDown.resize(slots);
             state.knockoutFrame.resize(slots);
@@ -526,7 +541,7 @@ namespace TES3MP::Native
                     if (std::abs(value) > 1'000'000) throw std::invalid_argument("Native combat stat invalid");
                 }
         // Validate player life chronology now that player health is decoded.
-        for (size_t i = 0; i < 2; ++i)
+        for (size_t i = 0; i < playerCount; ++i)
         {
             const auto& value = state.playerLives[i];
             if (value.bornTick > tick || (!value.spawn && (value.generation != 1 || value.respawnTick))
@@ -642,7 +657,7 @@ namespace TES3MP::Native
         // Neighbor casts.
         {
             const auto count = getAreaWord(bytes, offset);
-            if (count > 36 || count > state.npcPlacements.size() - 1 || count > (bytes.size() - offset) / 8)
+            if (count > MaximumCampaignActors || count > state.npcPlacements.size() - 1 || count > (bytes.size() - offset) / 8)
                 throw std::invalid_argument("Cell actor cast count invalid");
             state.neighborCasts.reserve(size_t(count));
             for (size_t i = 0; i < count; ++i)
@@ -675,6 +690,7 @@ namespace TES3MP::Native
             || (state.fleeTarget && (!state.fleeUntil || (state.fleeUntil > tick && state.fleeUntil - tick > 30))))
             throw std::invalid_argument("Native flee state invalid");
         // Player AI state.
+        state.players.resize(playerCount);
         for (auto& player : state.players)
         {
             const auto count = getAreaWord(bytes, offset);
@@ -1037,7 +1053,9 @@ namespace TES3MP::Native
         }
 
         // 10. Player cast lifecycles.
-        for (size_t i = 0; i < 2; ++i)
+        state.playerCastResources.resize(playerCount);
+        state.playerCasts.resize(playerCount);
+        for (size_t i = 0; i < playerCount; ++i)
         {
             const auto size = getAreaWord(bytes, offset);
             if (!size || size > 1024 || size > bytes.size() - offset)
@@ -1065,6 +1083,7 @@ namespace TES3MP::Native
         }
 
         // 11. Player swings.
+        state.swings.resize(playerCount);
         for (auto& swing : state.swings)
         {
             const auto present = getAreaWord(bytes, offset);
@@ -1175,7 +1194,7 @@ namespace TES3MP::Native
             }
         }
 
-        // 13. Trailing byte slices: dynamicActors, sharedScript, inventory, actor, personalScripts.
+        // 13. Trailing byte slices: dynamicActors, sharedScript, luaRuntime, inventory, actor, personalScripts.
         const auto takeSlice = [&](uint64_t length, const char* error) {
             if (length > bytes.size() - offset) throw std::invalid_argument(error);
             const auto slice = bytes.subspan(offset, size_t(length));
@@ -1184,6 +1203,7 @@ namespace TES3MP::Native
         };
         const auto dynamicActors = takeSlice(dynamicActorsSize, "Dynamic actor slice length invalid");
         const auto sharedScript = takeSlice(sharedScriptSize, "Shared script slice length invalid");
+        const auto luaRuntime = takeSlice(luaRuntimeSize, "Lua runtime slice length invalid");
         const auto inventory = takeSlice(inventorySize, "Inventory slice length invalid");
         const auto actor = takeSlice(actorSize, "Actor slice length invalid");
         const auto personalScripts = takeSlice(personalScriptsSize, "Personal script slice length invalid");
@@ -1204,11 +1224,12 @@ namespace TES3MP::Native
         result.castResource = std::move(castResource);
         result.casting = casting;
         result.dynamicActors = dynamicActors;
-        result.characterPlayers = characterPlayers;
-        result.characterProfiles = characterProfiles;
-        result.characterResources = characterResources;
+        result.characterPlayers = std::move(characterPlayers);
+        result.characterProfiles = std::move(characterProfiles);
+        result.characterResources = std::move(characterResources);
         result.playerFrames = std::move(playerFrames);
         result.sharedScript = sharedScript;
+        result.luaRuntime = luaRuntime;
         result.personalScripts = personalScripts;
         return result;
     }

@@ -11,6 +11,7 @@
 
 namespace TES3MP::Native
 {
+    class NativeLuaRuntime;
     // Owns loaded OpenMW content, placement/collision scenes, environment and the
     // canonical native-runtime-1 inventory/simulation service.
     //
@@ -18,8 +19,8 @@ namespace TES3MP::Native
     //   native-runtime-1
     //   manifest HEX
     //   config "OPENMW_CONFIG_DIR"
-    //   players PLAYER_A PLAYER_B
-    //   actors "NPC_BASE_A" "NPC_BASE_B"
+    //   players auto | players COUNT ID_1 ... ID_N
+    //   actors "NPC_BASE" | actors COUNT "NPC_BASE_1" ... "NPC_BASE_N"
     //   loot LEVEL SEED
     //   interior "CELL_NAME" | exterior X Y
     //   doors auto
@@ -31,6 +32,7 @@ namespace TES3MP::Native
     // Optional trailing sections (composable in any order):
     //   levitation 0|1
     //   authored_ai 0|1
+    //   stories auto|none
     //   starting_items COUNT ("RECORD" QUANTITY SLOT)...
     //   shared_script "RECORD" globals COUNT ("GLOBAL")...
     //   personal_scripts COUNT (story ID scripts S (script "RECORD" running 0|1)... globals G ("GLOBAL")... dialogues D ("DIALOGUE")...)...
@@ -48,6 +50,7 @@ namespace TES3MP::Native
             Transform creation, Transform completion) const;
         ServerApp::NativeInventoryService& service() noexcept;
         ServerApp::NativeEnvironmentService* environment() noexcept;
+        const NativeLuaRuntime* luaRuntime() const noexcept;
     };
 }
 #endif

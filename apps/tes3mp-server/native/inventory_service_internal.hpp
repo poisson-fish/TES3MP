@@ -1,0 +1,698 @@
+#ifndef TES3MP_NATIVE_INVENTORY_SERVICE_INTERNAL_HPP
+#define TES3MP_NATIVE_INVENTORY_SERVICE_INTERNAL_HPP
+
+#include <apps/openmw/mwmechanics/jump.hpp>
+#include <apps/openmw/mwmechanics/deathanimation.hpp>
+#include "stock_actor_script.hpp"
+#include <apps/openmw/mwmechanics/aifollow.hpp>
+#include <apps/openmw/mwmechanics/aitravel.hpp>
+#include <apps/openmw/mwmechanics/aiescort.hpp>
+#include <apps/openmw/mwmechanics/objectmagic.hpp>
+#include <numbers>
+#include "inventory_service.hpp"
+#include <apps/openmw/mwdialogue/filter.hpp>
+#include "character_construction.hpp"
+#include "actor_inventory.hpp"
+#include "actor_campaign.hpp"
+#include "magic_runtime.hpp"
+#include "ai_magic.hpp"
+#include <apps/openmw/mwmechanics/combat.hpp>
+#include <apps/openmw/mwmechanics/crimeresult.hpp>
+#include <apps/openmw/mwmechanics/werewolfstats.hpp>
+#include "faction_scripts.hpp"
+#include <apps/openmw/mwmechanics/airating.hpp>
+#include <apps/openmw/mwmechanics/aitimer.hpp>
+#include <apps/openmw/mwworld/esmstore.hpp>
+#include <apps/openmw/mwworld/cell.hpp>
+#include <apps/openmw/mwworld/inventoryrecordid.hpp>
+#include <apps/openmw/mwworld/manualref.hpp>
+#include <apps/openmw/mwworld/inventoryitem.hpp>
+#include <apps/openmw/mwworld/class.hpp>
+#include <apps/openmw/mwworld/containeradd.hpp>
+#include <apps/openmw/mwclass/armor.hpp>
+#include <apps/openmw/mwclass/clothing.hpp>
+#include <apps/openmw/mwclass/creature.hpp>
+#include <apps/openmw/mwclass/npcmovement.hpp>
+#include <apps/openmw/mwmechanics/meleestate.hpp>
+#include <apps/openmw/mwmechanics/npcstats.hpp>
+#include <apps/openmw/mwmechanics/drawstate.hpp>
+#include <apps/openmw/mwmechanics/weapontype.hpp>
+#include <apps/openmw/mwmechanics/spellutil.hpp>
+#include <apps/openmw/mwmechanics/autocalcspell.hpp>
+#include <apps/openmw/mwmechanics/spellresistance.hpp>
+#include <apps/openmw/mwmechanics/spelleffects.hpp>
+#include <apps/openmw/mwmechanics/spells.hpp>
+#include <apps/openmw/mwmechanics/activespells.hpp>
+#include <components/esm3/loadweap.hpp>
+#include <components/esm3/loadspel.hpp>
+#include <components/esm3/loadench.hpp>
+#include <components/esm3/loadmgef.hpp>
+#include <components/esm3/loadrace.hpp>
+#include <components/esm3/loadfact.hpp>
+#include <components/esm3/statstate.hpp>
+#include <components/misc/rng.hpp>
+#include <components/misc/constants.hpp>
+#include <tes3mp/melee_combat.hpp>
+#include <algorithm>
+#include <bit>
+#include <climits>
+#include <cstdlib>
+#include <cmath>
+#include <limits>
+#include <set>
+#include <cstdio>
+#include <stdexcept>
+
+
+namespace TES3MP::Native
+{
+    void bindCharacterResources(InventoryServiceBinding& binding, size_t index,
+        std::shared_ptr<const ESM::NPC> body);
+
+    namespace InventoryDetail
+    {
+        // Core personal scripts never borrow a live NPC/player writer.
+        struct PersonalReferenceResolver final : MWScript::ReferenceResolver
+        {
+            MWWorld::Ptr resolve(const MWScript::ExecutionContext&, const ESM::RefId&, bool) const override
+            { throw std::invalid_argument("Personal physical reference services not admitted"); }
+        };
+
+        constexpr uint64_t PhysicalAttackRetryTicks = 64;
+
+        class SealedCommitter final : public EquipmentSessionCommitter
+        {
+            EquipmentSessionCommitter& mSink;
+            const EquipmentBytes& mImage;
+        public:
+            SealedCommitter(EquipmentSessionCommitter& sink, const EquipmentBytes& image) : mSink(sink), mImage(image) {}
+            PersistenceResult commit(std::span<const char>) noexcept override { return mSink.commit(mImage); }
+        };
+
+        struct ActorDisposition
+        {
+            int fight = 0;
+            int flee = 0;
+            float charm = 0;
+            bool calm = false;
+            bool commanded = false;
+            bool fightModified = false;
+        };
+
+        struct CombatPlayerCount { size_t count = 0; };
+
+        struct CandidateCondition
+        {
+            EquipmentRuntime::EquippedWeaponCondition item;
+            float remainder;
+        };
+
+        struct ExpandedEffectResult
+        {
+            InstantSpellResult target;
+            std::vector<std::optional<ActorCasterIdentity>> deaths;
+        };
+
+        ESM::SpellList actorSpells(const MWWorld::Ptr& actor, const MWWorld::ESMStore* content = nullptr);
+        bool rangedWeapon(const ESM::Weapon* weapon, bool extended);
+        bool rangedSources(const ESM::Weapon& weapon, const ESM::Weapon& ammunition,
+            const MWWorld::ESMStore& store, const InventoryServiceBinding& binding);
+        const ESM::ObjectState* equippedAmmunition(const PlainEquipmentValues& values,
+            const MWWorld::ESMStore& store, const ESM::Weapon& weapon, const InventoryServiceBinding& binding);
+        uint64_t spellRecordId(ESM::RefId id);
+        const ESM::Enchantment* enchantmentBySource(const MWWorld::ESMStore& content, uint64_t source);
+        const ESM::Spell* spellBySource(const MWWorld::ESMStore& content, uint64_t source);
+        bool fatigueKnockout(const MWMechanics::CreatureStats& stats, bool stockBase);
+        ActorCampaignCombat initialCombat(std::span<const ESM::RefId> actors, size_t playerCount,
+            const MWWorld::ESMStore& content, uint32_t seed, bool stockBase,
+            std::span<const uint64_t> placements = {});
+        std::pair<bool, bool> aiActorKind(const MWWorld::Ptr& actor);
+        ActorDisposition committedDisposition(const MWWorld::ESMStore& content, ESM::RefId base,
+            std::span<const ActorCampaignTimedEffect> effects, size_t actor);
+        ESM::StatState<float> combatStat(const std::array<float, 5>& fields);
+        bool absorbStat(ESM::RefId id);
+        int drainDynamic(ESM::RefId id);
+        int absorbDynamic(ESM::RefId id);
+        bool hasParalysis(std::span<const ActorCampaignTimedEffect> effects, size_t actor);
+        void applyEffectStats(MWMechanics::NpcStats& stats, const MWWorld::ESMStore& content,
+            std::span<const ActorCampaignTimedEffect> effects, size_t actor, float direction,
+            CombatPlayerCount players = {});
+        MWMechanics::NpcStats loadCombatStats(const MWWorld::ESMStore& content,
+            const std::array<std::array<float, 5>, ActorCampaignCombat::StatCount>& fields,
+            std::span<const ActorCampaignTimedEffect> effects = {}, size_t actor = 0,
+            CombatPlayerCount players = {});
+        bool timedDamage(ESM::RefId id);
+        bool timedRestore(ESM::RefId id);
+        std::optional<CandidateCondition> equippedCandidateCondition(const PlainEquipmentValues& values,
+            int slot, const MWWorld::ESMStore& store);
+        uint64_t gameTimeMilliseconds(const CanonicalWorldState* world);
+        bool sameCondition(const ActorCampaignCombat::ConditionSource& condition,
+            size_t actor, uint64_t source);
+        bool corprusStatOverlay(ESM::RefId id);
+        void applyCorprusOnce(MWMechanics::NpcStats& target, const ActorCampaignTimedEffect& effect,
+            const MWWorld::ESMStore& content, bool uncappedFatigue);
+        bool supportedTimedStatus(ESM::RefId id);
+        void addTimedResistance(MWMechanics::NpcStats& stats,
+            std::span<const ActorCampaignTimedEffect> effects, size_t actor);
+        void stageTimedResistance(const PreparedInstantEffects& plan, int range, size_t actor,
+            uint64_t tick, std::vector<ActorCampaignTimedEffect>& effects);
+        void stageActorEffects(const PreparedInstantEffects& plan, int range, size_t actor,
+            MWMechanics::NpcStats& target, uint64_t tick, ActorCasterIdentity caster, uint64_t source,
+            uint64_t sourceKind, Misc::Rng::Generator& rng, const MWWorld::ESMStore& content,
+            std::vector<ActorCampaignTimedEffect>& effects, bool lifecycle, uint64_t ordinal = 0);
+        InstantSpellResult resolveActorEffects(const PreparedInstantEffects& plan, int range, size_t actor,
+            MWMechanics::NpcStats& target, uint64_t tick, ActorCasterIdentity caster, uint64_t source,
+            uint64_t sourceKind, Misc::Rng::Generator& rng, const MWWorld::ESMStore& content,
+            std::vector<ActorCampaignTimedEffect>& effects, bool lifecycle, bool uncappedDamageFatigue,
+            std::span<const uint64_t> ordinals = {});
+        void saveCombatStats(std::array<std::array<float, 5>, ActorCampaignCombat::StatCount>& fields,
+            const MWMechanics::NpcStats& stats,
+            std::span<const ActorCampaignTimedEffect> effects = {}, size_t actor = 0);
+        bool reconcileConstants(const MWWorld::PlainEquipmentValues& values, size_t actor, ActorCasterIdentity caster,
+            uint64_t tick, const MWWorld::ESMStore& content, bool general,
+            std::vector<ActorCampaignTimedEffect>& effects, Misc::Rng::Generator* rng,
+            bool expanded, bool specialConditions, bool movementEffects, bool aiDecisions,
+            bool npcActor, bool undeadActor, bool levitationEnabled = true, bool objectEffects = false,
+            bool equipmentEffects = false, bool summonEffects = false, bool passiveSelf = false,
+            const std::function<float(size_t, ESM::RefId, bool, Misc::Rng::Generator&)>& resistance = {});
+        bool reconcilePassiveActorEffects(const MWWorld::Ptr& ptr, size_t actor, ActorCasterIdentity caster,
+            uint64_t tick, const MWWorld::ESMStore& content,
+            std::vector<ActorCampaignTimedEffect>& effects, Misc::Rng::Generator* rng,
+            bool movementEffects, bool aiEffects, bool npcActor, bool undeadActor,
+            bool levitationEnabled = true, bool objectEffects = false, bool equipmentEffects = false,
+            bool summonEffects = false, bool nativeSources = false, bool passiveSelf = false);
+        std::optional<ActorCasterIdentity> updateEffectResources(ActorCampaignCombat& combat, size_t actor,
+            const MWWorld::ESMStore& content, std::span<const ActorCampaignTimedEffect> previous,
+            std::span<const ActorCampaignTimedEffect> current, bool retainKnockout);
+        ExpandedEffectResult resolveExpandedEffects(const PreparedInstantEffects& plan, int range, size_t targetIndex,
+            MWMechanics::NpcStats& target, ActorCasterIdentity caster, uint64_t source, uint64_t sourceKind,
+            uint64_t tick, ActorCampaignCombat& combat, std::vector<ActorCampaignTimedEffect>& effects,
+            std::span<const ActorCasterIdentity> identities, const MWWorld::ESMStore& content,
+            Misc::Rng::Generator& rng, bool uncappedFatigue, bool classicReflect,
+            std::span<const std::pair<bool, bool>> actorKinds,
+            std::span<const uint64_t> ordinals, MWMechanics::NpcStats* externalCaster = nullptr,
+            bool ignoreResistance = false, const std::function<float(size_t)>& sunExposure = {},
+            const std::function<void(size_t, ESM::RefId, float)>& disintegrate = {},
+            const std::function<bool(size_t, ESM::RefId)>& castable = {},
+            const std::function<bool(ActorCampaignTimedEffect&, bool)>& equipmentMagic = {},
+            const std::function<void(size_t, ESM::RefId)>& travelMagic = {},
+            const std::function<void(size_t, uint64_t, uint8_t)>& presentation = {});
+        std::string identity(const InventoryServiceBinding& binding, const MWWorld::ESMStore& content);
+        std::vector<EquipmentContainerBinding> containers(const InventoryServiceBinding& binding);
+        std::optional<std::vector<ESM::CellRef>> worldItems(const InventoryServiceBinding& binding);
+        std::optional<EquipmentSessionValues::WorldCells> worldCells(const InventoryServiceBinding& binding);
+        Position3 worldPosition(const ESM::CellRef& ref);
+        ItemStackId wireId(ESM::RefNum id);
+        ItemStackId worldId(ESM::RefNum ref, const InventoryServiceBinding::WorldItems& domain);
+        InventoryInstanceId nativeId(ItemStackId id);
+        std::vector<CanonicalItemStack> stacks(const MWWorld::PlainEquipmentValues& values,
+            const std::map<ESM::RefId, ItemPrototypeId>& items, const MWWorld::ESMStore& content,
+            const InventoryServiceBinding::WorldItems* world = nullptr);
+        std::variant<PlayerId, ActorId> wireCaster(ActorCasterIdentity caster);
+        bool playerTravelEffects(const PreparedInstantEffects& effects);
+        std::vector<PersonalScripts::ItemBalance> extractPersonalPlayerItems(const PlainEquipmentValues& values,
+            const MWWorld::ESMStore& store,
+            std::span<const PersonalScripts::Prepared::StagedItemTransfer> pending = {}, uint64_t character = 0);
+        std::vector<size_t> stagePersonalItemTransfers(EquipmentSessionValues& values, const MWWorld::ESMStore& store,
+            std::span<const PlayerId> players,
+            std::span<const PersonalScripts::Prepared::StagedItemTransfer> transfers,
+            std::shared_ptr<const MWWorld::EquipmentScriptLocals> scriptLocals = nullptr);
+        bool commitPersonalPartyChange(const PersonalScripts::Prepared& prepared, InventoryServiceBinding& binding,
+            std::optional<PersonalScripts::State>& currentState, EquipmentBytes& currentPersonalImage,
+            EquipmentBytes& currentActorImage, bool& failedClosed, const NativeInventoryCommit& persist);
+    }
+
+    class InventoryService::Transaction final : public PreparedNativeInventory
+    {
+    public:
+        InventoryService& service;
+        CanonicalServerState players;
+        PreparedCommand prepared;
+        Transaction(InventoryService& owner, const CanonicalServerState& state, PreparedCommand command)
+            : service(owner), players(state), prepared(std::move(command)) {}
+        CanonicalDurabilityResult commit(const NativeInventoryCommit& persist) noexcept override
+        try
+        {
+            struct Sink final : EquipmentSessionCommitter
+            {
+                const NativeInventoryCommit& persist;
+                explicit Sink(const NativeInventoryCommit& value) : persist(value) {}
+                PersistenceResult commit(std::span<const char> image) noexcept override
+                {
+                    const auto result = persist(std::as_bytes(image));
+                    return result == CanonicalDurabilityResult::Committed ? PersistenceResult::Accepted
+                        : result == CanonicalDurabilityResult::Rejected ? PersistenceResult::Rejected
+                        : PersistenceResult::Uncertain;
+                }
+            } sink(persist);
+            std::unique_ptr<const InventoryTransferSuccess> success;
+            EquipmentBytes bytes;
+            const auto result = service.commit(players, prepared, sink, success, bytes);
+            return result == PersistenceResult::Accepted ? CanonicalDurabilityResult::Committed
+                : result == PersistenceResult::Rejected ? CanonicalDurabilityResult::Rejected
+                : CanonicalDurabilityResult::Failed;
+        }
+        catch (...) { return CanonicalDurabilityResult::Rejected; }
+    };
+
+    class InventoryService::EquipmentTransaction final : public PreparedNativeInventory
+    {
+    public:
+        InventoryService& service;
+        CanonicalServerState players;
+        std::optional<ServerApp::InventoryCommandBinding> binding;
+        EquipmentRuntime::PreparedEquipment prepared;
+        EquipmentTransaction(InventoryService& owner, const CanonicalServerState& state,
+            std::optional<ServerApp::InventoryCommandBinding> bound, EquipmentRuntime::PreparedEquipment candidate)
+            : service(owner), players(state), binding(std::move(bound)), prepared(std::move(candidate)) {}
+        CanonicalDurabilityResult commit(const NativeInventoryCommit& persist) noexcept override
+        try
+        {
+            if (binding) service.validate(players, *binding);
+            auto retained = service.sealInventory(prepared.image());
+            EquipmentBytes core(prepared.image().begin(), prepared.image().end());
+            struct Sink final : EquipmentSessionCommitter
+            {
+                const NativeInventoryCommit& persist;
+                explicit Sink(const NativeInventoryCommit& value) : persist(value) {}
+                PersistenceResult commit(std::span<const char> image) noexcept override
+                {
+                    const auto result = persist(std::as_bytes(image));
+                    return result == CanonicalDurabilityResult::Committed ? PersistenceResult::Accepted
+                        : result == CanonicalDurabilityResult::Rejected ? PersistenceResult::Rejected : PersistenceResult::Uncertain;
+                }
+            } sink(persist);
+            std::unique_ptr<const EquipmentSuccess> success;
+            EquipmentBytes bytes;
+            InventoryDetail::SealedCommitter sealed(sink, retained);
+            const auto result = service.mRuntime.commit(prepared, sealed, success, bytes);
+            if (result == PersistenceResult::Accepted)
+            {
+                service.mImage.swap(retained);
+                service.mCoreImage.swap(core);
+                service.retireCommittedEffects();
+            }
+            return result == PersistenceResult::Accepted ? CanonicalDurabilityResult::Committed
+                : result == PersistenceResult::Rejected ? CanonicalDurabilityResult::Rejected : CanonicalDurabilityResult::Failed;
+        }
+        catch (...) { return CanonicalDurabilityResult::Rejected; }
+    };
+
+    class InventoryService::WorldTransaction final : public PreparedNativeInventory
+    {
+    public:
+        InventoryService& service;
+        CanonicalServerState players;
+        ServerApp::InventoryCommandBinding binding;
+        EquipmentRuntime::PreparedWorldTransfer prepared;
+        WorldTransaction(InventoryService& owner, const CanonicalServerState& state,
+            ServerApp::InventoryCommandBinding bound, EquipmentRuntime::PreparedWorldTransfer candidate)
+            : service(owner), players(state), binding(std::move(bound)), prepared(std::move(candidate)) {}
+        CanonicalDurabilityResult commit(const NativeInventoryCommit& persist) noexcept override
+        try
+        {
+            service.validate(players, binding);
+            auto retained = service.sealInventory(prepared.image());
+            EquipmentBytes core(prepared.image().begin(), prepared.image().end());
+            struct Sink final : EquipmentSessionCommitter
+            {
+                const NativeInventoryCommit& persist;
+                explicit Sink(const NativeInventoryCommit& value) : persist(value) {}
+                PersistenceResult commit(std::span<const char> image) noexcept override
+                {
+                    const auto result = persist(std::as_bytes(image));
+                    return result == CanonicalDurabilityResult::Committed ? PersistenceResult::Accepted
+                        : result == CanonicalDurabilityResult::Rejected ? PersistenceResult::Rejected : PersistenceResult::Uncertain;
+                }
+            } sink(persist);
+            EquipmentBytes bytes;
+            InventoryDetail::SealedCommitter sealed(sink, retained);
+            const auto result = service.mRuntime.commit(prepared, sealed, bytes);
+            if (result == PersistenceResult::Accepted)
+            {
+                service.mImage.swap(retained);
+                service.mCoreImage.swap(core);
+                service.retireCommittedEffects();
+            }
+            return result == PersistenceResult::Accepted ? CanonicalDurabilityResult::Committed
+                : result == PersistenceResult::Rejected ? CanonicalDurabilityResult::Rejected : CanonicalDurabilityResult::Failed;
+        }
+        catch (...) { return CanonicalDurabilityResult::Rejected; }
+    };
+
+    class InventoryService::TeleportTransaction final : public PreparedNativeInventory
+    {
+        Transform mDestination;
+        EquipmentBytes mBefore;
+        bool mConsumed = false;
+    public:
+        InventoryService& service;
+        TeleportTransaction(InventoryService& owner, Transform destination)
+            : mDestination(destination), mBefore(owner.mImage), service(owner) {}
+        std::optional<Transform> playerDestination() const override { return mDestination; }
+        CanonicalDurabilityResult commit(const NativeInventoryCommit& persist) noexcept override
+        {
+            if (mConsumed || service.inventoryImage().empty() || service.mImage != mBefore)
+                return CanonicalDurabilityResult::Rejected;
+            try
+            {
+                // ActorTransaction composes this inventory image with the staged
+                // simulation image. Passing inventoryImage() would nest an actor
+                // campaign inside another actor campaign in navigation runtimes.
+                const auto result = persist(std::as_bytes(std::span(service.mImage)));
+                if (result != CanonicalDurabilityResult::Rejected) mConsumed = true;
+                if (result == CanonicalDurabilityResult::Failed) service.mRuntime.mFailedClosed = true;
+                return result;
+            }
+            catch (...) { service.mRuntime.mFailedClosed = true; return CanonicalDurabilityResult::Failed; }
+        }
+    };
+
+    class InventoryService::AttackTransaction final : public PreparedNativeInventory
+    {
+    public:
+        ClientMeleeAttackCommand attack;
+        PlayerId attacker;
+        uint64_t life;
+        AttackTransaction(ClientMeleeAttackCommand input, PlayerId player, uint64_t generation)
+            : attack(std::move(input)), attacker(player), life(generation) {}
+        bool changesInventory() const noexcept override { return false; }
+        // The actor tick owns persistence. A bare attack is never a durability candidate.
+        CanonicalDurabilityResult commit(const NativeInventoryCommit&) noexcept override
+        { return CanonicalDurabilityResult::Rejected; }
+    };
+
+    class InventoryService::SpellTransaction final : public PreparedNativeInventory
+    {
+    public:
+        ClientMagicUseCommand use;
+        PlayerId caster;
+        PreparedInstantSpell spell;
+        std::optional<ItemCharge> charge;
+        uint64_t effectSource = 0, life = 1;
+        std::unique_ptr<SpellTransaction> concurrent;
+        SpellTransaction(ClientMagicUseCommand input, PlayerId player, PreparedInstantSpell record,
+            std::optional<ItemCharge> spent = {}, uint64_t effect = 0, uint64_t generation = 1)
+            : use(std::move(input)), caster(player), spell(std::move(record)),
+              charge(std::move(spent)), effectSource(effect), life(generation) {}
+        bool changesInventory() const noexcept override { return false; }
+        CanonicalDurabilityResult commit(const NativeInventoryCommit&) noexcept override
+        { return CanonicalDurabilityResult::Rejected; }
+    };
+
+    class InventoryService::DialogueTransaction final : public PreparedNativeInventory
+    {
+    public:
+        InventoryService& service;
+        EquipmentBytes before;
+        PersonalScripts::State state;
+        std::vector<ReliablePersonalDialogue> outputs;
+        std::vector<PersonalScripts::Prepared::StagedItemTransfer> itemTransfers;
+        std::vector<bool> containerActivations;
+        size_t invocations = 0;
+        DialogueTransaction(InventoryService& owner)
+            : service(owner)
+            , before(owner.mActorImage)
+            , state(*owner.mPersonalScriptState)
+            , containerActivations(owner.playerCount())
+        {
+        }
+        bool changesInventory() const noexcept override { return false; }
+        CanonicalDurabilityResult commit(const NativeInventoryCommit&) noexcept override
+        {
+            return CanonicalDurabilityResult::Rejected;
+        }
+    };
+
+    class InventoryService::ActorTransaction final : public PreparedNativeInventory
+    {
+    public:
+        InventoryService& service;
+        std::unique_ptr<PreparedNativeInventory> command;
+        std::unique_ptr<InteriorActorScene::Prepared> actor;
+        std::optional<MeleeAnimation> melee;
+        std::optional<ActorCampaignCombat> combat;
+        std::optional<ActorCampaignLife> life;
+        std::vector<ActorCampaignLife> neighborLives;
+        std::unique_ptr<InventoryServiceBinding> membership;
+        std::shared_ptr<InteriorActorScene> memberScene;
+        std::vector<PlainEquipmentValues> memberBaselines;
+        std::vector<ActorCampaignProjectile> projectiles;
+        std::vector<ActorCampaignTimedEffect> timedEffects;
+        std::optional<ActorCampaignCast> casting;
+        std::unique_ptr<EquipmentRuntime::PreparedRespawn> respawn;
+        std::unique_ptr<EquipmentRuntime::PreparedProjectileLoot> loot;
+        std::vector<MeleeCombatEvent> playerHits;
+        std::vector<ActorMeleeCombatEvent> actorHits;
+        std::vector<MagicUseCombatEvent> spellCasts;
+        std::vector<MagicImpactCue> magicImpactCues;
+        std::vector<WeaponWear> wear;
+        std::vector<ItemCharge> charges;
+        std::vector<std::pair<PlayerId, Transform>> relocations;
+        EquipmentBytes wornCore, wornInventory, respawnCore;
+        std::optional<SharedWorldScript::Prepared> sharedScript;
+        std::optional<PersonalScripts::Prepared> personalScripts;
+        std::optional<NativeLuaRuntime::Prepared> luaRuntime;
+        size_t personalInvocations = 0;
+        bool personalInvalid = false;
+        std::vector<ReliablePersonalDialogue> dialogueOutputs;
+        uint64_t target;
+        bool contact;
+        EquipmentBytes before;
+        uint64_t tick;
+        std::array<float, 3> velocity;
+        bool consumed = false;
+        bool skippedTime = false;
+        bool waitRestApplied() const noexcept override { return skippedTime; }
+        ServerApp::NativeTravelDiagnostics diagnostics;
+        ActorTransaction(InventoryService& owner, std::unique_ptr<PreparedNativeInventory> input,
+            std::unique_ptr<InteriorActorScene::Prepared> step, std::optional<MeleeAnimation> swing,
+            uint64_t selected, bool contacted, std::optional<ActorCampaignCombat> stagedCombat,
+            std::optional<ActorCampaignLife> stagedLife,
+            std::vector<ActorCampaignLife> stagedNeighborLives,
+            std::vector<ActorCampaignProjectile> stagedProjectiles,
+            std::vector<ActorCampaignTimedEffect> stagedTimedEffects,
+            std::optional<ActorCampaignCast> stagedCasting,
+            std::unique_ptr<EquipmentRuntime::PreparedRespawn> stagedRespawn,
+            std::unique_ptr<EquipmentRuntime::PreparedProjectileLoot> stagedLoot,
+            std::vector<MeleeCombatEvent> stagedPlayerHits,
+            std::vector<ActorMeleeCombatEvent> stagedActorHits,
+            std::vector<MagicUseCombatEvent> stagedSpellCasts,
+            std::vector<MagicImpactCue> stagedMagicImpactCues,
+            std::vector<WeaponWear> stagedWear, std::vector<ItemCharge> stagedCharges, EquipmentBytes core,
+            std::vector<std::pair<PlayerId, Transform>> stagedRelocations,
+            uint64_t time, std::array<float,3> motion,
+            ServerApp::NativeTravelDiagnostics report)
+            : service(owner), command(std::move(input)), actor(std::move(step)), melee(std::move(swing)),
+              combat(std::move(stagedCombat)), life(std::move(stagedLife)),
+              neighborLives(std::move(stagedNeighborLives)),
+              projectiles(std::move(stagedProjectiles)), timedEffects(std::move(stagedTimedEffects)), casting(stagedCasting),
+              respawn(std::move(stagedRespawn)), loot(std::move(stagedLoot)),
+              playerHits(std::move(stagedPlayerHits)),
+              actorHits(std::move(stagedActorHits)), spellCasts(std::move(stagedSpellCasts)),
+              magicImpactCues(std::move(stagedMagicImpactCues)),
+              wear(std::move(stagedWear)), charges(std::move(stagedCharges)),
+              relocations(std::move(stagedRelocations)),
+              wornCore(std::move(core)), target(selected), contact(contacted), before(owner.mActorImage),
+              tick(time), velocity(motion), diagnostics(report)
+        { if (respawn) respawnCore.assign(respawn->image().begin(), respawn->image().end()); }
+        bool changesInventory() const noexcept override
+        { return bool(command) || !wear.empty() || !charges.empty() || bool(respawn) || bool(loot); }
+        ActorSceneSnapshot snapshot() const
+        {
+            return actor && (!memberScene || memberScene->canInstall(*actor)) ? actor->snapshot()
+                : (memberScene ? memberScene : service.mBinding.mNavigatingActor)->snapshot();
+        }
+        std::vector<ActorSceneSnapshot> neighborSnapshots() const
+        {
+            return actor && (!memberScene || memberScene->canInstall(*actor)) ? actor->neighborSnapshots()
+                : (memberScene ? memberScene : service.mBinding.mNavigatingActor)->neighborSnapshots();
+        }
+        std::span<const std::pair<PlayerId, Transform>> playerRelocations() const override
+        { return relocations; }
+        CanonicalDurabilityResult commit(const NativeInventoryCommit& persist) noexcept override
+        {
+            if (consumed || personalInvalid || service.inventoryImage().empty() || before != service.mActorImage
+                || (actor && !membership && !(memberScene ? memberScene : service.mBinding.mNavigatingActor)->canInstall(*actor))
+                || (loot && loot->beforeRevision() != service.mWorld.getPtrRegistryRevision())
+                || (respawn && respawn->revision() != service.mWorld.getPtrRegistryRevision() + 1))
+                return CanonicalDurabilityResult::Rejected;
+            try
+            {
+                for (const auto& change : wear)
+                    if (!loot) if (const auto current = InventoryDetail::equippedCandidateCondition(
+                            service.combatEquipmentValues(change.owner, command.get()), change.slot,
+                            service.mRuntime.mStore); !current || current->item != change.before)
+                        return CanonicalDurabilityResult::Rejected;
+                for (const auto& charge : charges)
+                {
+                    const auto source = service.mWorld.getPtr(charge.item);
+                    if (!source.hasLiveReference() || source.mContainerStore != &service.mRuntime.storage(charge.owner)
+                        || source.getCellRef().getEnchantmentCharge() != charge.before
+                        || (charge.consume && source.getCellRef().getCount() <= 0))
+                        return CanonicalDurabilityResult::Rejected;
+                }
+                EquipmentBytes sealed;
+                const auto compose = [&](std::span<const std::byte> inventory) {
+                    // A prepared frame or replacement scene already owns the
+                    // actor image; only the fallback needs the retained decode.
+                    const auto retained = !actor && !memberScene
+                        ? readActorCampaign(before).actor : std::span<const char>{};
+                    const std::span<const char> candidate(reinterpret_cast<const char*>(inventory.data()), inventory.size());
+                    if (!wornCore.empty()) wornInventory = service.replaceAreaCore(candidate, wornCore);
+                    else if (respawn) wornInventory = service.replaceAreaCore(candidate, respawn->image());
+                    const auto selected = !wornInventory.empty() ? std::span<const char>(wornInventory) : candidate;
+                    const auto memberImage = memberScene ? memberScene->image() : EquipmentBytes{};
+                    const auto frameImage = actor && (!memberScene || memberScene->canInstall(*actor))
+                        ? actor->image() : memberScene ? std::span<const char>(memberImage) : retained;
+                    sealed = service.sealActor(selected,
+                        frameImage, tick, velocity, melee, target, contact, combat, life, neighborLives, projectiles,
+                        timedEffects, casting, membership ? &membership->mDynamicActors : nullptr, membership.get(),
+                        sharedScript ? std::span(sharedScript->image) : std::span<const char>{},
+                        personalScripts ? std::span(personalScripts->image) : std::span<const char>{},
+                        luaRuntime ? std::span(luaRuntime->image) : std::span<const char>{});
+                    return persist(std::as_bytes(std::span(sealed)));
+                };
+                const auto result = command ? command->commit(compose) : compose(std::as_bytes(std::span(service.mImage)));
+                if (result == CanonicalDurabilityResult::Rejected) return result;
+                consumed = true;
+                if (result == CanonicalDurabilityResult::Failed) service.mRuntime.mFailedClosed = true;
+                else
+                {
+                    if (loot) service.mRuntime.installProjectileLoot(*loot);
+                    else if (respawn) service.mRuntime.installRespawn(*respawn);
+                    if (!loot && (!wear.empty() || !charges.empty()))
+                    {
+                        for (const auto& change : wear)
+                            if (change.slot == MWWorld::InventoryStore::Slot_CarriedRight)
+                                service.mRuntime.installWeaponWear(change.owner, change.before.mItem, change.condition,
+                                    change.remainder);
+                            else service.mRuntime.installArmorWear(change.owner, change.slot, change.before.mItem,
+                                change.condition, change.remainder);
+                        for (const auto& charge : charges)
+                        {
+                            if (charge.consume) service.mRuntime.installConsumedMagicItem(charge.owner, charge.item);
+                            else service.mRuntime.installEnchantmentCharge(charge.owner, charge.item, charge.after);
+                        }
+                    }
+                    if (respawn || !wear.empty() || !charges.empty() || loot)
+                    {
+                        if (wornCore.empty()) service.mCoreImage.swap(respawnCore);
+                        else service.mCoreImage.swap(wornCore);
+                        service.mImage.swap(wornInventory);
+                    }
+                    if (actor && (!memberScene || memberScene->canInstall(*actor)))
+                        (memberScene ? memberScene : service.mBinding.mNavigatingActor)->install(*actor);
+                    if (memberScene) service.mBinding.mNavigatingActor->installActorSet(*memberScene);
+                    if (membership)
+                    {
+                        for (size_t i = 0; i < service.playerCount(); ++i)
+                            if (membership->mActors[i].mCharacterBody)
+                            {
+                                service.mRuntime.mCharacterBodies[i] = membership->mActors[i].mCharacterBody;
+                                service.mRuntime.ownerPtr(i).get<ESM::NPC>()->mBase = service.mRuntime.mCharacterBodies[i].get();
+                            }
+                        service.mBinding = std::move(*membership);
+                        service.mNeighborRespawnInventory.swap(memberBaselines);
+                    }
+                    service.mMelee = std::move(melee);
+                    service.mMeleeTarget = target; service.mMeleeContacted = contact;
+                    if (true && combat)
+                        for (size_t index = 0; index < service.playerCount(); ++index)
+                            if (combat->playerLives[index].generation != service.mCombat->playerLives[index].generation
+                                || combat->playerLives[index].respawnTick != service.mCombat->playerLives[index].respawnTick)
+                            {
+                                for (auto& door : service.mAreaDoors) door.reports.erase(service.mBinding.mPlayers[index]);
+                            }
+                    service.mCombat = std::move(combat);
+                    service.mLife = std::move(life);
+                    service.mNeighborLives = std::move(neighborLives);
+                    service.mProjectiles = std::move(projectiles);
+                    service.mTimedEffects = std::move(timedEffects);
+                    service.mNpcCast = casting;
+                    service.mActorTick = tick; service.mActorVelocity = velocity;
+                    if (sharedScript)
+                    {
+                        using std::swap;
+                        swap(*service.mSharedScriptState, sharedScript->state);
+                        service.mSharedScriptImage.swap(sharedScript->image);
+                    }
+                    if (personalScripts)
+                    {
+                        service.mPersonalScriptState->swap(personalScripts->state);
+                        service.mPersonalScriptImage.swap(personalScripts->image);
+                    }
+                    if (luaRuntime)
+                    {
+                        service.mBinding.mLuaRuntime->install(*luaRuntime);
+                        service.mLuaRuntimeImage.swap(luaRuntime->image);
+                    }
+                    service.mActorImage.swap(sealed);
+                    service.installActorPosition();
+                    service.mTravelDiagnostics = diagnostics;
+                }
+                return result;
+            }
+            catch (const std::exception& error)
+            {
+                std::fprintf(stderr, "Native actor commit failed: %.240s\n", error.what());
+                service.mRuntime.mFailedClosed = true;
+                return CanonicalDurabilityResult::Failed;
+            }
+            catch (...) { service.mRuntime.mFailedClosed = true; return CanonicalDurabilityResult::Failed; }
+        }
+    };
+
+    class InventoryService::PlayerPhysicsTransaction final : public PreparedNativeInventory
+    {
+    public:
+        InventoryService& service;
+        std::unique_ptr<PreparedNativeInventory> native;
+        std::shared_ptr<InteriorActorScene> scene;
+        std::vector<std::unique_ptr<InteriorActorScene::Prepared>> steps;
+        std::vector<PlayerPhysicsState> states;
+        std::map<PlayerId, std::pair<uint64_t, uint64_t>> bindings;
+        std::vector<NativePlayerMotion> motions;
+        EquipmentBytes before;
+        PlayerPhysicsTransaction(InventoryService& owner)
+            : service(owner), steps(owner.playerCount()), states(owner.playerCount()), before(owner.mActorImage) {}
+        bool changesInventory() const noexcept override { return native->changesInventory(); }
+        bool waitRestApplied() const noexcept override { return native->waitRestApplied(); }
+        std::span<const NativePlayerMotion> playerMotions() const override { return motions; }
+        std::span<const std::pair<PlayerId, Transform>> playerRelocations() const override
+        { return native->playerRelocations(); }
+        CanonicalDurabilityResult commit(const NativeInventoryCommit& persist) noexcept override
+        {
+            if (before != service.mActorImage || !native || !scene) return CanonicalDurabilityResult::Rejected;
+            try
+            {
+                for (size_t i = 0; i < steps.size(); ++i)
+                    if (steps[i] && (!scene->hasPlayer(PlayerHullBase + i)
+                            || !scene->forPlayer(PlayerHullBase + i).canInstall(*steps[i])))
+                        return CanonicalDurabilityResult::Rejected;
+                EquipmentBytes sealed;
+                const auto result = native->commit([&](std::span<const std::byte> image) {
+                    const auto bytes = std::span(reinterpret_cast<const char*>(image.data()), image.size());
+                    sealed = replaceActorCampaignPlayerPhysics(bytes, states);
+                    const auto outcome = persist(std::as_bytes(std::span(sealed)));
+                    if (outcome == CanonicalDurabilityResult::Committed)
+                        for (size_t i = 0; i < steps.size(); ++i) if (steps[i])
+                            scene->forPlayer(PlayerHullBase + i).install(*steps[i]);
+                    return outcome;
+                });
+                if (result == CanonicalDurabilityResult::Committed)
+                {
+                    service.mPlayerFrames.swap(states);
+                    service.mPlayerControlBindings = bindings;
+                    service.mActorImage.swap(sealed);
+                }
+                return result;
+            }
+            catch (...) { service.mRuntime.mFailedClosed = true; return CanonicalDurabilityResult::Failed; }
+        }
+    };
+
+
+}
+
+#endif

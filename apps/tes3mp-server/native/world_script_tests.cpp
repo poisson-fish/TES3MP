@@ -1,5 +1,6 @@
 #include "world_script.hpp"
 #include "personal_script.hpp"
+#include "content_admission.hpp"
 #include "loadout.hpp"
 
 #include <apps/openmw/mwclass/classes.hpp>
@@ -7,6 +8,8 @@
 #include <apps/openmw/mwworld/manualref.hpp>
 #include <components/esm3/loadcont.hpp>
 #include <components/esm3/loadscpt.hpp>
+#include <components/esm3/loadmisc.hpp>
+#include <components/esm3/loadrace.hpp>
 #include <components/esm3/loadnpc.hpp>
 
 #include <algorithm>
@@ -174,7 +177,7 @@ namespace
         require(continued.state[0].runtime.tick == 3 && continued.state[0].eventCursor == 41
             && continued.state[0].last.causalEvent == 0, "Scheduled call forgot a trusted event receipt");
         for (const std::vector<uint64_t> invalid : {std::vector<uint64_t>{11, 11}, {99},
-                std::vector<uint64_t>(PersonalScripts::MaximumInstances + 1, 11)})
+                std::vector<uint64_t>(PersonalScripts::MaximumActiveCharacters + 1, 11)})
             require(runtime.prepareScheduled(state, 21, invalid, content, resolver).result.outcome
                 == SharedWorldScript::Outcome::Rejected, "Invalid active-character set admitted");
         require(runtime.prepareScheduled(state, 2, alice, content, resolver).result.outcome
@@ -194,12 +197,14 @@ namespace
             && rejected.result.diagnostic.starts_with("character=11 story=32 scope=1 source=0 life=0 ")
             && rejected.result.diagnostic.size() <= SharedWorldScript::MaximumDiagnosticBytes,
             "Late scheduled failure retained an earlier instance's effects");
+        // Exceed old 16-instance ceiling cleanly with 64 concurrent personal stories.
+        constexpr uint64_t dynamicStories = 64;
         std::vector<PersonalScripts::Definition> maximum;
-        for (uint64_t story = 1; story <= PersonalScripts::MaximumInstances; ++story) maximum.push_back({11, story, core});
+        for (uint64_t story = 1; story <= dynamicStories; ++story) maximum.push_back({11, story, core});
         PersonalScripts full(7, maximum, crypto);
         const auto bounded = full.prepareScheduled(full.initial(), 1, alice, content, resolver);
-        require(bounded.invocations == PersonalScripts::MaximumInvocationsPerTransaction
-            && bounded.image.size() <= PersonalScripts::MaximumImageBytes, "Full scheduled policy exceeded its budget");
+        require(bounded.invocations == dynamicStories
+            && bounded.image.size() <= PersonalScripts::MaximumImageBytes, "Dynamic personal-script schedule exceeded its budget");
         std::cout << "personal scheduling: active ownership, silent replay, offline/skipped ticks, event cursors, "
             "late failure rollback, bounded policy and exact/version-bound recovery\n";
     }
@@ -314,14 +319,33 @@ namespace
         ESM::Script meter; meter.blank(); meter.mId = id("meter_l93");
         meter.mScriptText = "begin meter_l93\nlong calls\nset calls to calls + 1\nend meter_l93";
         maximumRecords.push_back(std::move(meter));
-        auto full = policy(maximumRecords); full.push_back(full[0]); full.back().story = 33;
+        auto full = policy(maximumRecords);
+        for (uint64_t story = 33; story < 33 + 30; ++story)
+        {
+            full.push_back(full[0]);
+            full.back().story = story;
+        }
+        // 33 instances x 4 scripts per tick = 132 invocations (> old 16-instance prototype ceiling).
         PersonalScripts bounded(7, full, crypto);
         const auto maximum = bounded.prepareScheduled(bounded.initial(), 1, std::array<uint64_t, 2>{11, 22}, content, resolver);
-        require(maximum.invocations == PersonalScripts::MaximumInvocationsPerTransaction
+        require(maximum.invocations == full.size() * 4
             && maximum.image.size() <= PersonalScripts::MaximumImageBytes,
-            "Maximum admitted bank exceeded transaction/image bounds");
-        full.push_back(full[0]); full.back().story = 35;
-        rejects([&] { PersonalScripts invalid(7, full, crypto); }, "Campaign bank budget exceeded");
+            "Scaled admitted bank exceeded transaction/image bounds");
+        auto overPerBank = definitions;
+        for (size_t extra = overPerBank[0].members.size(); extra < PersonalScripts::MaximumScriptsPerBank; ++extra)
+        {
+            ESM::Script s; s.blank(); s.mId = id("extra_bank_" + std::to_string(extra));
+            s.mScriptText = "begin extra_bank_" + std::to_string(extra) + "\nend";
+            overPerBank[0].members.push_back({std::make_shared<const SharedWorldScript>(s, globals(), "campaign-one", crypto), false});
+        }
+        rejects([&] { PersonalScripts invalid(7, overPerBank, crypto); }, "Per-bank script budget exceeded");
+        auto overTotal = policy(maximumRecords);
+        for (size_t i = overTotal.size(); i <= PersonalScripts::MaximumInstances; ++i)
+        {
+            overTotal.push_back(overTotal[0]);
+            overTotal.back().story = 1000 + i;
+        }
+        rejects([&] { PersonalScripts invalid(7, overTotal, crypto); }, "Campaign bank budget exceeded");
         std::cout << "script banks: typed/self locals, lifecycle/order, isolated globals, offline/skipped/replayed ticks, "
             "late rejection/wait rollback, stopped markers, stock/version-bound recovery and budgets\n";
     }
@@ -1191,6 +1215,248 @@ namespace
             "ModDisposition/foreign-ModDisposition/Disable/Enable/Position/PositionCell/AiTravel/AiEscort/GetItemCount/"
             "AddItem/RemoveItem/GetSpell/AddSpell/RemoveSpell/SetFight\n";
     }
+
+    void contentAdmission(CredentialCrypto& crypto, const char* config)
+    {
+        const char* args[]{"content-admission-test", "--config", config};
+        Loadout loadout(readLoadoutOptions(3, args));
+        const auto seyda = ESM::RefId::esm3ExteriorCell(-2, -9);
+        std::vector<BoundNpcPlacement> npcs;
+        for (const auto& actor : loadout.placedActors(seyda))
+            if (!actor.mLeveled && loadout.store().get<ESM::NPC>().search(actor.mRef.mRefID))
+                npcs.push_back({actor.mIdentity, actor.mRef.mRefID, seyda});
+        std::vector<BoundContainerPlacement> containers;
+        for (const auto& c : loadout.placedContainers(seyda))
+            containers.push_back({c.mIdentity, c.mRef.mRefID, seyda,
+                c.mRef.mIsLocked, !c.mRef.mTrap.empty(), !c.mRef.mKey.empty(), c.mLeveled});
+
+        const auto admitted = discoverAdmittedStories(
+            loadout.store(), loadout.contentFingerprint(), npcs, containers, {}, crypto,
+            [&loadout](ESM::RefId cell, uint64_t refId) {
+                try { loadout.validateDisableEncounter(cell, refId); return true; }
+                catch (const std::exception&) { return false; }
+            });
+        const auto hasStory = [&](std::string_view script, bool isContainer) {
+            return std::ranges::any_of(admitted.stories, [&](const auto& s) {
+                return s.containerActivation == isContainer
+                    && s.primary->initial().runtime.script.mId == ESM::RefId::stringRefId(script);
+            });
+        };
+        const auto hasAcquisition = [&](std::string_view item) {
+            return std::ranges::any_of(admitted.acquisitions, [&](const auto& a) {
+                return a.item == ESM::RefId::stringRefId(item) && a.count == 1;
+            });
+        };
+        require(hasStory("LocalState", false), "Content admission missed Seyda Neen LocalState (Fargoth)");
+        require(hasStory("voduniusScript", false), "Content admission missed Seyda Neen voduniusScript");
+        require(hasStory("treestumpScript", true), "Content admission missed Seyda Neen treestumpScript container activation");
+        require(hasAcquisition("ring_keley"), "Content admission missed Seyda Neen ring_keley unique container acquisition");
+        require(admitted.scriptedContainerPlacements.size() >= 1,
+            "Content admission did not expose admitted scripted container placement");
+
+        // Verify admitted stories construct a real PersonalScripts runtime without error.
+        std::vector<PersonalScripts::Definition> defs;
+        for (const auto& s : admitted.stories)
+        {
+            PersonalScripts::Definition d{11, s.story, s.primary};
+            d.members = s.members;
+            d.running = true;
+            d.dialogues = s.dialogues;
+            d.encounter = PersonalScripts::EncounterBinding{s.placement, s.sourceBase, s.sourceCell};
+            d.containerActivation = s.containerActivation;
+            defs.push_back(d);
+            d.character = 22;
+            defs.push_back(std::move(d));
+        }
+        PersonalScripts policy(99, std::move(defs), crypto);
+        const auto initBytes = policy.encode(policy.initial());
+        require(policy.encode(policy.restore(initBytes)) == initBytes,
+            "Auto-admitted PersonalScripts failed initial round-trip");
+        std::cout << "content admission: seyda neen auto-admitted stories=" << admitted.stories.size()
+                  << " acquisitions=" << admitted.acquisitions.size()
+                  << " scripted-containers=" << admitted.scriptedContainerPlacements.size()
+                  << " scanned=" << admitted.scannedScripts
+                  << " skipped=" << admitted.rejectedScripts << '\n';
+    }
+
+    void foreignRouter(CredentialCrypto& crypto)
+    {
+        const auto id = [](std::string_view name) { return ESM::RefId::stringRefId(name); };
+        MWWorld::ESMStore content;
+        ESM::Race race; race.blank(); race.mId = id("imperial"); content.insertStatic(race);
+        ESM::Class cls; cls.blank(); cls.mId = id("warrior"); content.insertStatic(cls);
+        ESM::Miscellaneous token; token.blank(); token.mId = id("quest_token_x");
+        token.mData.mWeight = 1.f; token.mData.mValue = 5; content.insertStatic(token);
+        ESM::Miscellaneous relic; relic.blank(); relic.mId = id("quest_relic_y");
+        relic.mData.mWeight = 2.f; relic.mData.mValue = 50; content.insertStatic(relic);
+        ESM::Cell cell; cell.blank(); cell.mName = "router_hall"; cell.mData.mFlags = ESM::Cell::Interior;
+        cell.updateId(); content.insert(cell);
+        ESM::NPC playerRec; playerRec.blank(); playerRec.mId = id("player");
+        playerRec.mRace = race.mId; playerRec.mClass = cls.mId; content.insertStatic(playerRec);
+        ESM::NPC sourceNpc; sourceNpc.blank(); sourceNpc.mId = id("quest_giver");
+        sourceNpc.mRace = race.mId; sourceNpc.mClass = cls.mId; sourceNpc.mScript = id("router_story_sc");
+        content.insertStatic(sourceNpc);
+        ESM::NPC foreignNpc; foreignNpc.blank(); foreignNpc.mId = id("foreign_ally");
+        foreignNpc.mRace = race.mId; foreignNpc.mClass = cls.mId; content.insertStatic(foreignNpc);
+        ESM::Container foreignChest; foreignChest.blank(); foreignChest.mId = id("foreign_chest");
+        content.insertStatic(foreignChest);
+
+        ESM::Script storyScript; storyScript.blank(); storyScript.mId = id("router_story_sc");
+        storyScript.mScriptText =
+            "begin router_story_sc\n"
+            "short step\n"
+            "if ( step == 0 )\n"
+            "  if ( foreign_chest->GetItemCount \"quest_token_x\" >= 2 )\n"
+            "    foreign_chest->RemoveItem \"quest_token_x\" 1\n"
+            "    foreign_chest->AddItem \"quest_relic_y\" 1\n"
+            "    foreign_ally->AddItem \"quest_relic_y\" 3\n"
+            "    foreign_ally->Disable\n"
+            "    if ( foreign_ally->GetDisabled == 1 )\n"
+            "      set step to 1\n"
+            "    endif\n"
+            "  endif\n"
+            "elseif ( step == 1 )\n"
+            "  foreign_ally->Enable\n"
+            "  foreign_ally->AiTravel 120 240 0\n"
+            "  if ( foreign_ally->GetDisabled == 0 )\n"
+            "    set step to 2\n"
+            "  endif\n"
+            "endif\n"
+            "end router_story_sc\n";
+        content.insertStatic(storyScript);
+
+        const std::array bank{storyScript};
+        const std::array admittedForeign{foreignNpc.mId, foreignChest.mId};
+        // Unadmitted foreign target must still fail closed at compile time.
+        rejects([&] {
+            SharedWorldScript unadmitted(storyScript, {}, "router-campaign", crypto, bank, sourceNpc.mId, true);
+        }, "Unadmitted foreign reference compiled without admission");
+
+        auto program = std::make_shared<const SharedWorldScript>(
+            storyScript, std::vector<ESM::Global>{}, "router-campaign", crypto, bank, sourceNpc.mId, true, admittedForeign);
+
+        // Also test a dialogue topic result script mutating foreign actor & container via ReferenceStateRouter.
+        ESM::Dialogue topic; topic.blank(); topic.mId = id("router_topic"); topic.mStringId = "router_topic";
+        topic.mType = ESM::Dialogue::Topic;
+        ESM::DialInfo info; info.blank(); info.mId = id("router_info_1"); info.mActor = sourceNpc.mId;
+        info.mResponse = "Transferring to chest and ally.";
+        info.mResultScript =
+            "foreign_chest->AddItem \"quest_token_x\" 4\n"
+            "foreign_ally->Disable\n";
+        topic.mInfo.push_back(info);
+
+        std::vector<PersonalScripts::Definition> defs;
+        for (uint64_t ch : {11u, 22u})
+        {
+            PersonalScripts::Definition d{ch, 701, program};
+            d.dialogues = {topic};
+            d.encounter = PersonalScripts::EncounterBinding{501, sourceNpc.mId, cell.mId};
+            defs.push_back(std::move(d));
+        }
+        PersonalScripts policy(77, std::move(defs), crypto);
+        auto state = policy.initial();
+        const auto initialBytes = policy.encode(state);
+
+        MWMechanics::NpcStats stats(content);
+        stats.setHealth(MWMechanics::DynamicStat<float>(50, 50, 50), MWWorld::TimeStamp{});
+        const std::array<PersonalScripts::ItemBalance, 1> chestItems{{{token.mId, 2}}};
+        const std::array<PersonalScripts::ForeignTarget, 2> foreignTargets{{
+            {601, 1, foreignNpc.mId, false, true, {{10.f, 20.f, 0.f}, {}}, {}},
+            {602, 0, foreignChest.mId, true, true, {{30.f, 40.f, 0.f}, {}}, chestItems}
+        }};
+        std::vector<PersonalScripts::LifeEvent> events;
+        const std::array<PersonalScripts::PlayerInventory, 2> invs{{{11, {}}, {22, {}}}};
+        PersonalScripts::Source src{501, 1, 0, sourceNpc.mId, true, 0, 0, events, &stats, {}, &stats,
+            false, false, 0, 0, false, 0, invs, {}, foreignTargets};
+        struct NoFallback final : MWScript::ReferenceResolver
+        {
+            MWWorld::Ptr resolve(const MWScript::ExecutionContext&, const ESM::RefId&, bool) const override
+            { throw std::runtime_error("Unexpected fallback"); }
+        } noFallback;
+
+        // Tick 1 (Alice only): mutates foreign chest (2->1 token, +1 relic) & foreign ally (+3 relic, disabled=true).
+        // Bob stays completely isolated under Option B!
+        const std::array<uint64_t, 1> alice{11};
+        auto t1 = policy.prepareScheduled(state, 1, alice, content, noFallback, &src);
+        if (t1.result.outcome != SharedWorldScript::Outcome::Committed || !t1.result.executed)
+            throw std::runtime_error("Foreign router scheduled tick 1 failed: " + t1.result.diagnostic);
+        require(t1.state[0].foreignStates.size() == 2 && t1.state[1].foreignStates.empty(),
+            "Option B isolation violated across characters for foreign router state");
+        const auto findForeign = [](const PersonalScripts::Instance& inst, uint64_t refId) -> const PersonalScripts::Instance::ForeignState& {
+            const auto it = std::ranges::find(inst.foreignStates, refId, &PersonalScripts::Instance::ForeignState::reference);
+            require(it != inst.foreignStates.end(), "Missing expected foreign state");
+            return *it;
+        };
+        const auto& ally1 = findForeign(t1.state[0], 601);
+        const auto& chest1 = findForeign(t1.state[0], 602);
+        require(ally1.disabled && ally1.items.size() == 1 && ally1.items[0].item == relic.mId && ally1.items[0].count == 3,
+            "Foreign NPC state did not commit Disable + AddItem via ReferenceStateRouter");
+        require(!chest1.disabled && chest1.items.size() == 2 && chest1.items[0].count == 1 && chest1.items[1].count == 1,
+            "Foreign container state did not commit RemoveItem + AddItem via ReferenceStateRouter");
+
+        // Save & restart round-trip must preserve exact foreign actor/container state.
+        const auto restored = policy.restore(t1.image);
+        require(policy.encode(restored) == t1.image && restored[0].foreignStates == t1.state[0].foreignStates,
+            "Foreign router state did not round-trip cleanly through encode/restore");
+
+        // Tick 2 (Alice): enables foreign ally and issues AiTravel!
+        auto t2 = policy.prepareScheduled(restored, 2, alice, content, noFallback, &src);
+        require(t2.result.outcome == SharedWorldScript::Outcome::Committed && t2.result.executed,
+            "Foreign router scheduled tick 2 (Enable + AiTravel) failed");
+        const auto& ally2 = findForeign(t2.state[0], 601);
+        require(!ally2.disabled && ally2.activity.has_value()
+                && ally2.activity->destination[0] == 120.f && ally2.activity->destination[1] == 240.f,
+            "Foreign NPC Enable + AiTravel did not commit via ReferenceStateRouter");
+
+        // Dialogue result script mutating foreign chest & ally for Bob (leaving Alice untouched!).
+        MWWorld::ManualRef bobPlayer(content, playerRec.mId), giverRef(content, sourceNpc.mId);
+        struct DialResolver final : MWScript::ReferenceResolver
+        {
+            MWWorld::Ptr giver, player;
+            DialResolver(MWWorld::Ptr g, MWWorld::Ptr p) : giver(g), player(p) {}
+            MWWorld::Ptr resolve(const MWScript::ExecutionContext&, const ESM::RefId& ref, bool) const override
+            {
+                if (ref == "player") return player;
+                if (ref.empty() || ref == giver.getCellRef().getRefId()) return giver;
+                throw std::runtime_error("Unadmitted reference");
+            }
+        } dialResolver(giverRef.getPtr(), bobPlayer.getPtr());
+        auto bobDial = policy.prepareIntent(t2.state, 22, 10, {701, 501, 1, 0, "router_topic", -1},
+            "router_hall", content, dialResolver, 4, &stats, {}, &stats,
+            MWScript::DialogueState::Stamp{1, 7, 16}, {}, {}, {}, {}, foreignTargets);
+        require(bobDial.result.outcome == SharedWorldScript::Outcome::Committed && bobDial.result.executed,
+            "Dialogue foreign router mutation failed");
+        const auto& bobChest = findForeign(bobDial.state[1], 602);
+        const auto& bobAlly = findForeign(bobDial.state[1], 601);
+        require(bobAlly.disabled && bobChest.items.size() == 1 && bobChest.items[0].count == 6,
+            "Dialogue foreign container/actor mutation did not commit cleanly");
+        require(bobDial.state[0].foreignStates == t2.state[0].foreignStates,
+            "Bob's dialogue foreign mutation leaked into Alice");
+
+        // Container capability gate + atomic rollback: calling actor-only AiTravel on a container must reject & roll back!
+        ESM::Script badScript; badScript.blank(); badScript.mId = id("bad_router_sc");
+        badScript.mScriptText =
+            "begin bad_router_sc\n"
+            "foreign_chest->AddItem \"quest_relic_y\" 5\n"
+            "foreign_chest->AiTravel 10 20 0\n"
+            "end bad_router_sc\n";
+        const std::array badBank{badScript};
+        auto badProg = std::make_shared<const SharedWorldScript>(
+            badScript, std::vector<ESM::Global>{}, "router-campaign", crypto, badBank, sourceNpc.mId, true, admittedForeign);
+        PersonalScripts::Definition badDef{11, 702, badProg};
+        badDef.dialogues = {topic};
+        badDef.encounter = PersonalScripts::EncounterBinding{501, sourceNpc.mId, cell.mId};
+        PersonalScripts badPolicy(78, {badDef}, crypto);
+        const auto badBefore = badPolicy.initial();
+        const auto badRes = badPolicy.prepareScheduled(badBefore, 1, alice, content, noFallback, &src);
+        require(badRes.result.outcome == SharedWorldScript::Outcome::Rejected && badRes.state.empty()
+                && badRes.image.empty() && badBefore[0].foreignStates.empty(),
+            "Actor-only AiTravel on foreign container was not rejected atomically");
+
+        std::cout << "foreign router: ReferenceStateRouter Option B foreign NPC (AddItem/Disable/Enable/AiTravel) "
+                  << "+ foreign container (GetItemCount/RemoveItem/AddItem), dialogue routing, character isolation, "
+                  << "capability gate, rollback & encode/restore verified\n";
+    }
 }
 
 int main(int argc, char** argv)
@@ -1202,6 +1468,8 @@ int main(int argc, char** argv)
         auto crypto = TES3MP::makeProductionCredentialCrypto(); require(bool(crypto), "Crypto unavailable");
         const std::string_view filter = argv[1];
         if (filter == "content" && argc == 3) content(*crypto, argv[2]);
+        else if (filter == "content-admission" && argc == 3) contentAdmission(*crypto, argv[2]);
+        else if (filter == "foreign-router" && argc == 2) foreignRouter(*crypto);
         else if (filter == "quest-content" && argc == 3) questContent(*crypto, argv[2], false);
         else if (filter == "tr-quest-content" && argc == 3) questContent(*crypto, argv[2], true);
         else if (filter == "quest-audit" && argc == 2) questAudit(*crypto);

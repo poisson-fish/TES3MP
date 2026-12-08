@@ -15,8 +15,8 @@
 namespace TES3MP
 {
     inline constexpr std::size_t ContentManifestIdBytes = 32;
-    inline constexpr std::size_t MaximumContentCellSpaces = 256;
-    inline constexpr std::size_t MaximumContentCells = 4096;
+    inline constexpr std::size_t MaximumContentCellSpaces = 16384;
+    inline constexpr std::size_t MaximumContentCells = 65536;
 
     enum class CellSpaceKind : std::uint8_t
     {

@@ -17,14 +17,10 @@ parser.add_argument("--port", type=int, default=25943)
 parser.add_argument("--no-select", action="store_true", help="Prepare a separate campaign without changing the current launcher selection")
 parser.add_argument("--starting-clothes", action="store_true", help="Grant and equip a basic stock shirt and pants once at character completion")
 parser.add_argument("--starting-gold", type=int, default=0, help="Grant this many stock drakes once at character completion")
-parser.add_argument("--fargoth-ring", action="store_true", help="Explicitly admit stock LocalState, ring dialogue and its authored container route in a fresh V98 town")
-parser.add_argument("--nuccius", action="store_true", help="Explicitly admit stock voduniusScript and MS_Nuccius dialogue in a fresh V98 town")
-parser.add_argument("--lookout-stump", action="store_true",
-                    help="Start both characters at the post-lookout stump activation checkpoint in a fresh V98 town")
 parser.add_argument("--connection-timeout-ms", type=int, default=60000, help="Allow cold connected-cell resource loading (1,000..120,000 ms)")
 parser.add_argument("--spawn", default="-11450:-71000:300", help="Stock town street, outside the tutorial courtyard (X:Y:Z)")
 parser.add_argument("--radius", choices=("single", "0", "1", "2", "3", "4", "5", "6", "7"), default="0",
-    help="Default binds the town exterior and connected interiors; NPC script interactions require explicit story admission.")
+    help="Default binds the town exterior and connected interiors; town mode admits supported quests automatically from ESM content.")
 args = parser.parse_args()
 if not 1 <= args.port <= 65535: parser.error("port outside 1..65535")
 if not 1000 <= args.connection_timeout_ms <= 120000: parser.error("connection timeout outside 1,000..120,000 ms")
@@ -38,53 +34,10 @@ environment = os.environ.copy()
 environment["PATH"] = os.pathsep.join((str(binary), str(root / "deps/installed/x64-windows/bin"), environment.get("PATH", "")))
 with (out / "bootstrap.log").open("wb") as log:
     subprocess.run([str(binary / "tes3mp_native_bootstrap.exe"), str(args.config.resolve()), str(source),
-        "exterior:-2:-9", "player", "player", args.radius, args.spawn,
+        "exterior:-2:-9", "player", args.radius, args.spawn,
         str(root / "files/settings-default.cfg"), "town"], env=environment, stdout=log, stderr=subprocess.STDOUT, check=True)
 for name in ("native.txt", "manifest.txt", "client-content.cfg", "server-content.cfg"):
     (out / name).write_bytes((source / name).read_bytes())
-stories = []
-acquisitions = ""
-container_activation = ""
-if args.fargoth_ring or args.lookout_stump:
-    # OpenMW resolves winning placements and authored stacks.
-    inspected = subprocess.run([str(binary / "tes3mp_native_bootstrap.exe"), "--inspect-containers",
-        str(args.config.resolve()), "exterior:-2:-9"], env=environment, capture_output=True, text=True, check=True)
-    (out / "containers.log").write_text(inspected.stdout)
-    containers = []
-    for line in inspected.stdout.splitlines():
-        if not line.startswith("container="):
-            continue
-        fields = [field.split("=", 1) for field in shlex.split(line)]
-        containers.append((dict(fields[:3]), [(fields[i][1], fields[i + 1][1])
-            for i in range(len(fields) - 1) if fields[i][0] == "item"]))
-if args.fargoth_ring:
-    sources = [placement for placement, items in containers if ("ring_keley", "1") in items]
-    if len(sources) != 1:
-        raise ValueError("Expected exactly one authored Seyda Neen ring container")
-    stories.append('story 91 scripts 1 script "LocalState" running 1 globals 0 dialogues 2 "ring" "MS_FargothRing"')
-    acquisitions = f'acquisitions 1 story 91 container {sources[0]["container"]} item "ring_keley" count 1\n'
-if args.nuccius:
-    stories.append('story 92 scripts 1 script "voduniusScript" running 1 globals 0 dialogues 2 "vodunius nuccius" "MS_Nuccius"')
-if args.lookout_stump:
-    stumps = [placement for placement, _ in containers if placement["record"] == "flora_treestump_unique"]
-    if len(stumps) != 1:
-        raise ValueError("Expected exactly one authored Seyda Neen lookout stump")
-    stump = int(stumps[0]["container"])
-    stories.append('story 93 scripts 1 script "treestumpScript" running 1 globals 1 "fargothwalk" dialogues 1 "MS_Lookout"')
-    container_activation = f"container_activation 93 {stump} 20 2\n"
-    with (out / "client-content.cfg").open("a", newline="\n") as client:
-        client.write(f"tes3mp-content-interactive-object-map={stump}={stump & 0xffffffff}\n")
-if stories:
-    native = (out / "native.txt").read_text()
-    if not native.startswith("native-runtime-1\n"):
-        raise ValueError("Expected canonical native-runtime-1 descriptor")
-    native += f'personal_scripts {len(stories)} {" ".join(stories)}\n' + acquisitions + container_activation
-    prior = (out / "manifest.txt").read_text().strip()
-    manifest = hashlib.sha256((prior + native).encode()).hexdigest()
-    for name in ("native.txt", "server-content.cfg", "client-content.cfg"):
-        text = native if name == "native.txt" else (out / name).read_text()
-        (out / name).write_text(text.replace(prior, manifest), newline="\n")
-    (out / "manifest.txt").write_text(manifest + "\n", newline="\n")
 starting_items = []
 if args.starting_clothes:
     starting_items.extend(('"common_shirt_01" 1 8', '"common_pants_01" 1 9'))

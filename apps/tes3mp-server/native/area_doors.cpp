@@ -329,16 +329,15 @@ namespace TES3MP::Native
             const auto cell = mBinding.mDoors[i].mCell;
             if (!activation && (mActiveAreas.empty() || !mActiveAreas[worldIndex(cell)])) continue;
             bool blocked = false;
-            for (const auto& report : door.reports)
+            for (const auto& [reportPlayer, report] : door.reports)
             {
-                if (!report) continue;
-                const auto* session = players.findActiveSession(report->session);
+                const auto* session = players.findActiveSession(report.session);
                 const auto* player = session ? players.findPlayer(session->playerId()) : nullptr;
-                if (!player || session->sessionGeneration() != report->generation
-                    || player->transform().cell() != cell || report->motion != result->motions[i]
-                    || report->observedTick > tick || tick.value() - report->observedTick.value() >= DoorObstructionLifetimeTicks)
+                if (!player || session->sessionGeneration() != report.generation
+                    || player->transform().cell() != cell || report.motion != result->motions[i]
+                    || report.observedTick > tick || tick.value() - report.observedTick.value() >= DoorObstructionLifetimeTicks)
                     continue;
-                blocked |= report->blocked;
+                blocked |= report.blocked;
             }
             if (activation && door.motion == std::numeric_limits<uint64_t>::max())
                 throw std::invalid_argument("Native door motion exhausted");

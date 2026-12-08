@@ -1,5 +1,6 @@
 #include "loadout.hpp"
 #include "ordinary_door.hpp"
+#include "actor_processing_regions.hpp"
 
 #include <apps/openmw/mwclass/classes.hpp>
 #include <apps/openmw/mwworld/cellstore.hpp>
@@ -11,26 +12,27 @@
 #include <optional>
 #include <algorithm>
 #include <cmath>
+#include <set>
 #include <stdexcept>
 
 namespace TES3MP::Native
 {
     ESM::Position Loadout::playerSpawn(ESM::RefId start, std::span<const ESM::RefId> cells,
-        std::optional<ESM::Position> position)
+        std::optional<ESM::Position> position, bool allowAdmittedLua)
     {
         validateCell(start);
-        if (cells.empty() || cells.size() > 256 || std::ranges::find(cells, start) == cells.end())
+        if (cells.empty() || cells.size() > MaxBoundWorldCells || std::ranges::find(cells, start) == cells.end())
             throw std::invalid_argument("Spawn area does not contain the starting cell");
         if (!position)
         {
             std::vector<ESM::RefId> sources(cells.begin(), cells.end());
             if (sources.size() == 1)
-                for (const auto& door : teleportDoors(start, std::span<const ESM::RefId>{}))
+                for (const auto& door : teleportDoors(start, std::span<const ESM::RefId>{}, allowAdmittedLua))
                     if (std::ranges::find(sources, door.mDestination) == sources.end()) sources.push_back(door.mDestination);
             for (const auto& cell : sources)
             {
                 if (cell == start) continue;
-                const auto entrances = teleportDoors(cell, start);
+                const auto entrances = teleportDoors(cell, start, allowAdmittedLua);
                 if (!entrances.empty()) { position = entrances.front().mRef.mDoorDest; break; }
             }
         }
@@ -47,18 +49,21 @@ namespace TES3MP::Native
         return *position;
     }
 
-    std::vector<ESM::RefId> Loadout::playerAreas(ESM::RefId start, unsigned exteriorRadius, size_t limit, bool interventionDestinations)
+    std::vector<ESM::RefId> Loadout::playerAreas(ESM::RefId start, unsigned exteriorRadius, size_t limit,
+        bool interventionDestinations, bool allowAdmittedLua)
     {
         validateCell(start);
-        if (!limit || limit > 256 || exteriorRadius > 7)
+        if (!limit || limit > MaxBoundWorldCells || exteriorRadius > 64)
             throw std::invalid_argument("Native player-area discovery budget invalid");
         const auto& cells = mStore.get<ESM::Cell>();
-        if (cells.getSize() > 65536) throw std::invalid_argument("Native cell catalog budget exceeded");
+        if (cells.getSize() > MaxBoundWorldCells) throw std::invalid_argument("Native cell catalog budget exceeded");
         std::vector<ESM::RefId> result{start};
+        std::set<ESM::RefId> seen{start};
         const auto add = [&](ESM::RefId cell) {
             validateCell(cell);
-            if (std::ranges::find(result, cell) != result.end()) return;
+            if (seen.contains(cell)) return;
             if (result.size() == limit) throw std::invalid_argument("Native player-area discovery exhausted its cell budget");
+            seen.insert(cell);
             result.push_back(cell);
         };
         std::vector<ESM::ESM3ExteriorCellRefId> anchors;
@@ -82,7 +87,7 @@ namespace TES3MP::Native
         // OpenMW resolves the winning door graph. Discovery never reloads loot,
         // executes scripts, or fabricates placements for the chosen area.
         for (size_t i = 0; i < result.size(); ++i)
-            for (const auto& door : teleportDoors(result[i], std::span<const ESM::RefId>{}))
+            for (const auto& door : teleportDoors(result[i], std::span<const ESM::RefId>{}, allowAdmittedLua))
             {
                 addExteriorArea(door.mDestination);
                 add(door.mDestination);
@@ -110,10 +115,10 @@ namespace TES3MP::Native
         return result;
     }
 
-    std::vector<Loadout::PlacedDoor> Loadout::ordinaryDoors(ESM::RefId cell, size_t limit)
+    std::vector<Loadout::PlacedDoor> Loadout::ordinaryDoors(ESM::RefId cell, size_t limit, bool allowAdmittedLua)
     {
         validateCell(cell);
-        if (!limit || limit > 128 || !mStore.getLuaScriptsCfg().mScripts.empty())
+        if (!limit || limit > 128 || (!allowAdmittedLua && !mStore.getLuaScriptsCfg().mScripts.empty()))
             throw std::invalid_argument("Native ordinary door discovery bounds or Lua services invalid");
         MWClass::registerClasses();
         MWWorld::WorldModel world(mStore, mReaders, 1);
@@ -137,18 +142,18 @@ namespace TES3MP::Native
         return result;
     }
 
-    std::vector<Loadout::PlacedDoor> Loadout::teleportDoors(ESM::RefId cell, ESM::RefId destination)
+    std::vector<Loadout::PlacedDoor> Loadout::teleportDoors(ESM::RefId cell, ESM::RefId destination, bool allowAdmittedLua)
     {
         if (cell == destination) throw std::invalid_argument("Native teleport cells must be distinct");
         const std::array destinations{destination};
-        return teleportDoors(cell, destinations);
+        return teleportDoors(cell, destinations, allowAdmittedLua);
     }
 
-    std::vector<Loadout::PlacedDoor> Loadout::teleportDoors(ESM::RefId cell, std::span<const ESM::RefId> destinations)
+    std::vector<Loadout::PlacedDoor> Loadout::teleportDoors(ESM::RefId cell, std::span<const ESM::RefId> destinations, bool allowAdmittedLua)
     {
         validateCell(cell);
         for (const auto& destination : destinations) validateCell(destination);
-        if (!mStore.getLuaScriptsCfg().mScripts.empty())
+        if (!allowAdmittedLua && !mStore.getLuaScriptsCfg().mScripts.empty())
             throw std::invalid_argument("Native teleport cell bounds or Lua services invalid");
         MWClass::registerClasses();
         MWWorld::WorldModel world(mStore, mReaders, 1);

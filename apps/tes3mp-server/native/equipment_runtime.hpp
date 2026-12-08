@@ -6,6 +6,7 @@
 #include "inventory_transfer_command.hpp"
 #include "equipment_file.hpp"
 #include "session_commit.hpp"
+#include <deque>
 #include <functional>
 #include <apps/openmw/mwworld/inventorystore.hpp>
 #include <apps/openmw/mwworld/manualref.hpp>
@@ -62,13 +63,14 @@ namespace TES3MP::Native
         LocalScripts& mScripts;
         const std::string mRuntime;
         const std::array<unsigned char, 32> mContent;
-        std::array<std::shared_ptr<const ESM::NPC>, 2> mCharacterBodies;
-        std::array<std::unique_ptr<ManualRef>, 2> mActors;
-        std::array<InventoryStore, 2> mInventories;
-        std::array<Ptr, 2> mItems;
+        std::vector<std::shared_ptr<const ESM::NPC>> mCharacterBodies;
+        std::vector<std::unique_ptr<ManualRef>> mActors;
+        // Stable addresses keep registry pointers and listener bindings valid.
+        std::deque<InventoryStore> mInventories;
+        std::vector<Ptr> mItems;
         // The runtime is the sole writer of each bound stock NPC stat context.
         // No NPC custom-data or global player is installed alongside it.
-        std::array<std::shared_ptr<EquipmentNpcStats>, 2> mNpcStats;
+        std::vector<std::shared_ptr<EquipmentNpcStats>> mNpcStats;
         std::shared_ptr<const EquipmentScriptLocals> mScriptLocals;
 
         struct ActorEffects
@@ -79,7 +81,7 @@ namespace TES3MP::Native
             size_t mInventoryUpdates = 0;
             std::vector<ESM::RefNum> mNotifications;
         };
-        std::array<ActorEffects, 2> mActorEffects;
+        std::deque<ActorEffects> mActorEffects;
         struct SharedInventory
         {
             std::unique_ptr<ManualRef> mReference;
@@ -103,10 +105,11 @@ namespace TES3MP::Native
         const bool mConnected;
         const bool mConstantEffects;
         const std::shared_ptr<const void> mLifetime = std::make_shared<const char>(0);
-        // Actor diagnostics recover 0 or 1; a connected session uses 2 to
-        // authorize only recovery of the complete pair. Never a command field.
-        // Only construction can authorize restart. Consumption closes this mode;
-        // an ordinary or uncertain runtime can never opt back into it.
+        // Actor diagnostics recover 0..playerCount()-1; a connected session uses
+        // playerCount() to authorize only recovery of the complete actor set.
+        // Never a command field. Only construction can authorize restart.
+        // Consumption closes this mode; an ordinary or uncertain runtime can
+        // never opt back into it.
         std::optional<size_t> mRestartActor;
 
         // Private borrowed relocation data never leaves this runtime.
@@ -134,15 +137,15 @@ namespace TES3MP::Native
         struct RestartBindings
         {
             const EquipmentRuntime* mOwner;
-            std::array<const InventoryStore*, 2> mStores;
-            std::array<std::weak_ptr<const void>, 2> mLifetimes;
-            std::array<std::shared_ptr<const void>, 2> mStorage;
+            std::vector<const InventoryStore*> mStores;
+            std::vector<std::weak_ptr<const void>> mLifetimes;
+            std::vector<std::shared_ptr<const void>> mStorage;
             std::weak_ptr<const void> mScripts;
             PtrRegistry::Index mRegistry;
             size_t mRevision;
             ESM::RefNum mCounter, mSavedCounter;
-            std::array<std::shared_ptr<const EquipmentNpcStats>, 2> mNpcStats;
-            std::array<std::optional<EquipmentNpcStatsValues>, 2> mStatValues;
+            std::vector<std::shared_ptr<const EquipmentNpcStats>> mNpcStats;
+            std::vector<std::optional<EquipmentNpcStatsValues>> mStatValues;
             std::shared_ptr<const EquipmentScriptLocals> mScriptLocals;
             std::vector<ContainerStoreResolution> mContainers;
         };
@@ -178,8 +181,10 @@ namespace TES3MP::Native
         Ptr ownerPtr(size_t owner) const;
         ActorEffects& effects(size_t owner);
         const ActorEffects& effects(size_t owner) const;
-        size_t ownerCount() const { return 2 + mContainers.size(); }
+        size_t playerCount() const noexcept { return mActors.size(); }
+        size_t ownerCount() const noexcept { return mActors.size() + mContainers.size(); }
         size_t registryBound() const { return ownerCount() * (PlainEquipmentValues::MaxItems + 1); }
+        std::vector<PlainEquipmentValues> installedPlayerValues() const;
         PersistenceResult persistSession(EquipmentSessionValues values, EquipmentFileSink& file,
             EquipmentBytes& bytes, FileFaults& faults) const;
         void encodeSession(EquipmentSessionValues values, EquipmentBytes& bytes,
@@ -326,7 +331,7 @@ namespace TES3MP::Native
         };
         PreparedWorldTransfer prepareWorldTransfer(size_t actor, InventoryInstanceId item, int count,
             bool pickup, ESM::Position dropPosition, uint64_t expectedRevision,
-            const std::function<ESM::Position(const ESM::ObjectState&)>& placement = {}, uint8_t cell = 0);
+            const std::function<ESM::Position(const ESM::ObjectState&)>& placement = {}, uint32_t cell = 0);
         PersistenceResult commit(PreparedWorldTransfer& prepared, EquipmentSessionCommitter& durability,
             EquipmentBytes& bytes);
         // Detached preparation is not a published success. Content/services must
@@ -374,14 +379,14 @@ namespace TES3MP::Native
             std::unique_ptr<const EquipmentSuccess>& output, EquipmentBytes& bytes);
 
         // connected fixes this owner's persistence mode for its lifetime. Both
-        // transfer and equipment then require a session sink; restartActor=2 means
-        // fresh coherent recovery, with commands blocked until all owners install.
+        // transfer and equipment then require a session sink; restartActor == actors.size()
+        // means fresh coherent recovery, with commands blocked until all owners install.
         // Shared inventories include placed actors with their stock storage type.
         // They load stock loot once, in binding order. Recovery
         // constructs empty storage and retains placed reference identity/state.
         EquipmentRuntime(const ESMStore& content, WorldModel& world, LocalScripts& scripts,
             std::string runtime, std::array<unsigned char, 32> contentIdentity,
-            const std::array<EquipmentActorBinding, 2>& actors,
+            std::span<const EquipmentActorBinding> actors,
             std::shared_ptr<const EquipmentScriptLocals> locals = {},
             MWBase::ScriptManager* declarations = nullptr,
             std::optional<size_t> restartActor = {}, bool connected = false,
@@ -392,7 +397,7 @@ namespace TES3MP::Native
         // Diagnostic convenience; delegates to the same multi-owner runtime.
         EquipmentRuntime(const ESMStore& content, WorldModel& world, LocalScripts& scripts,
             std::string runtime, std::array<unsigned char, 32> contentIdentity,
-            const std::array<EquipmentActorBinding, 2>& actors,
+            std::span<const EquipmentActorBinding> actors,
             std::shared_ptr<const EquipmentScriptLocals> locals, MWBase::ScriptManager* declarations,
             std::optional<size_t> restartActor, bool connected, ESM::RefId container);
         EquipmentRuntime(const EquipmentRuntime&) = delete;
@@ -403,7 +408,8 @@ namespace TES3MP::Native
         PersistenceResult execute(EquipmentCaller caller, EquipmentCommand command,
             EquipmentFileSink& file, std::unique_ptr<const EquipmentSuccess>& output,
             EquipmentBytes& bytes, FileFaults& faults);
-        InventoryTransferCommand transferCommand(size_t source, InventoryInstanceId item, int quantity) const;
+        InventoryTransferCommand transferCommand(size_t source, InventoryInstanceId item, int quantity,
+            size_t destination = SIZE_MAX) const;
         InventoryTransferCommand containerCommand(size_t actor, bool drop, InventoryInstanceId item, int quantity,
             size_t container = 0) const;
         PersistenceResult execute(InventoryTransferCaller caller, InventoryTransferCommand command,
@@ -421,7 +427,7 @@ namespace TES3MP::Native
         PlainEquipmentValues preparedValues(const PreparedWorldTransfer& prepared, size_t owner) const;
         std::optional<EquipmentSessionValues::WorldCells> preparedWorldCells(const PreparedWorldTransfer& prepared) const;
         const PlainEquipmentValues& worldValues(const PreparedWorldTransfer* prepared = nullptr) const;
-        uint8_t worldCell(ESM::RefNum ref, const PreparedWorldTransfer* prepared = nullptr) const;
+        uint32_t worldCell(ESM::RefNum ref, const PreparedWorldTransfer* prepared = nullptr) const;
         PlainEquipmentValues preparedValues(const PreparedTransfer& prepared, size_t owner) const;
         PlainEquipmentValues preparedValues(const PreparedEquipment& prepared, size_t owner) const;
         float preparedWeight(const PreparedTransfer&, size_t owner) const;

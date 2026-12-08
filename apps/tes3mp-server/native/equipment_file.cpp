@@ -53,7 +53,7 @@ namespace TES3MP::Native
         return result;
     }
     PersistenceResult EquipmentFileSink::writeSession(const EquipmentSessionValues& values,
-        const std::array<EquipmentBindings, 2>& bindings, EquipmentBytes& output, FileFaults& faults,
+        std::span<const EquipmentBindings> bindings, EquipmentBytes& output, FileFaults& faults,
         std::span<const EquipmentBindings> containers)
     {
         if (mFile.failedClosed()) return PersistenceResult::Uncertain;

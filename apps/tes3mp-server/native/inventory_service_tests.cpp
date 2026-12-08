@@ -2949,8 +2949,8 @@ namespace TES3MP::Native::Testing
             std::ofstream out(descriptor);
             out << "native-runtime-1\nmanifest ";
             for (auto byte : testContentManifestId().bytes()) out << std::hex << std::setw(2) << std::setfill('0') << std::to_integer<unsigned>(byte);
-            out << "\nconfig \"openmw\"\nplayers 1 2\nactors "
-                << (participantHits ? "\"npc_hit_female\" \"npc_hit_beast\"" : "\"npc_door_actor\" \"npc_door_actor\"")
+            out << "\nconfig \"openmw\"\nplayers auto\nactors "
+                << (participantHits ? "2 \"npc_hit_female\" \"npc_hit_beast\"" : "\"npc_door_actor\"")
                 << "\nloot 1 0\n"
                 << "interior \"NPC Door Contact Test\"\ndoors auto\ncell interior:7\n"
                 << (effectFamily == "player-travel"
@@ -3119,7 +3119,7 @@ namespace TES3MP::Native::Testing
                     const auto manifestId = testContentManifestId();
                     for (auto byte : manifestId.bytes())
                         out << std::hex << std::setw(2) << std::setfill('0') << std::to_integer<unsigned>(byte);
-                    out << std::dec << "\nconfig \"openmw\"\nplayers 1 2\nactors \"npc_door_actor\" \"npc_door_actor\"\nloot 1 0\n"
+                    out << std::dec << "\nconfig \"openmw\"\nplayers auto\nactors \"npc_door_actor\"\nloot 1 0\n"
                         << "interior \"NPC Empty Interior Test\"\ndoors auto\ncell interior:9\n"
                         << "areas 2\ninterior \"NPCDoorRecallMulti\"\ncell interior:8\n"
                         << "actors auto " << std::quoted(actorSettings.string()) << "\nrespawn 20\n"

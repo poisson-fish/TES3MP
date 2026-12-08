@@ -672,6 +672,9 @@ namespace MWWorld
             else mStorage = std::make_unique<ContainerStore>();
             auto& mCandidate = candidate();
             int64_t total = 0;
+            // RefData's stock copy constructor clears activation flags; keep
+            // witness storage stable instead of copying on vector growth.
+            mBefore.reserve(source.storedSize());
             source.forEachStored([&](const auto& ref, auto) {
                 plain(ref, source, mContext);
                 total += std::abs(static_cast<int64_t>(ref.mRef.getCount(false)));

@@ -792,8 +792,8 @@ def run(args):
     password.write_text(secrets.token_hex(24), encoding="ascii")
     port, relay_port = free_port(), free_port()
     output.joinpath("native.txt").write_text(
-        f'native-runtime-1\nmanifest {manifest}\nconfig "{config.as_posix()}"\nplayers 1 2\n'
-        f'actors "{player_actors[0]}" "{player_actors[1]}"\nloot 1 0\ninterior "{cell}"\ndoors auto\ncell interior:1\n'
+        f'native-runtime-1\nmanifest {manifest}\nconfig "{config.as_posix()}"\nplayers 2 1 2\n'
+        f'actors 2 "{player_actors[0]}" "{player_actors[1]}"\nloot 1 0\ninterior "{cell}"\ndoors auto\ncell interior:1\n'
         + (presentation_content["area_lines"] if args.target_collision else 'areas 3\ninterior "NPC Door Recall Test"\ncell interior:2\ninterior "NPC Door Path Test"\ncell interior:3\n' if args.player_travel else 'areas 1\n')
         + f'npc "{npc}" "{settings.as_posix()}"\ndestination {destination}\n'
         + ('processing 1 2\n' if args.traveler or args.combat or args.life_encounter or args.unarmed_effect or spell_capture else '')

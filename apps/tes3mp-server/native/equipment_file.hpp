@@ -36,8 +36,8 @@ namespace TES3MP::Native
         // Trusted runtime-encoded session only; no validation/installation here.
         PersistenceResult writeSessionImage(std::span<const char> image, FileFaults& faults) noexcept;
         PersistenceResult writeSession(const EquipmentSessionValues& values,
-            const std::array<EquipmentBindings, 2>& bindings, EquipmentBytes& output, FileFaults& faults,
-        std::span<const EquipmentBindings> containers = {});
+            std::span<const EquipmentBindings> bindings, EquipmentBytes& output, FileFaults& faults,
+            std::span<const EquipmentBindings> containers = {});
         // Encode and validate before any I/O. Accepted publishes complete owned
         // bytes by nonthrowing swap. Rejection/exception/uncertainty preserves
         // prior output storage/value. Uncertainty blocks further writes, even

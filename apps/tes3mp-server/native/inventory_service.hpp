@@ -11,6 +11,7 @@
 #include "dynamic_actor_set.hpp"
 #include "world_script.hpp"
 #include "personal_script.hpp"
+#include "lua_runtime.hpp"
 #include "../inventory_command_binding.hpp"
 #include "../inventory_interest_projection.hpp"
 #include "../native_inventory_service.hpp"
@@ -81,8 +82,8 @@ namespace TES3MP::Native
             float yaw = 0;
         };
 
-        std::array<PlayerId, 2> mPlayers;
-        std::array<EquipmentActorBinding, 2> mActors;
+        std::vector<PlayerId> mPlayers;
+        std::vector<EquipmentActorBinding> mActors;
         std::array<unsigned char, 32> mContent{};
         std::vector<InventoryContainerBinding> mContainers;
         int mLootLevel = 1;
@@ -107,15 +108,15 @@ namespace TES3MP::Native
         std::function<void(InteriorActorScene&, std::span<const DynamicActorBody>)> mBindPhysicsPlayers;
         std::vector<CellId> mCollisionCells;
         std::function<std::optional<Transform>(const Transform&, ESM::RefId)> mIntervention;
-        uint8_t mNeighborLimit = 36;
+        size_t mNeighborLimit = MaximumCampaignActors;
         std::vector<CrimeWitness> mCrimeWitnesses;
-        std::array<BoundCastAnimations, 2> mPlayerCasts;
+        std::vector<BoundCastAnimations> mPlayerCasts;
         std::optional<BoundCastAnimations> mBoundCasts;
         // Combat slots follow the bounded placement domain, never inventory-owner indices.
         std::optional<std::vector<BoundHitAnimations>> mBoundHits;
         std::function<MeleeAnimation(const ESM::Weapon*, std::string_view)> mWeaponMelee;
         std::vector<std::function<MeleeAnimation(const ESM::Weapon*, std::string_view)>> mNeighborMeleeSet;
-        std::array<std::function<MeleeAnimation(const ESM::Weapon*, std::string_view)>, 2> mPlayerMelee;
+        std::vector<std::function<MeleeAnimation(const ESM::Weapon*, std::string_view)>> mPlayerMelee;
         bool mOnlyAppropriateAmmunitionBypassesResistance = false;
         bool mEnchantedWeaponsAreMagical = false;
         bool mUncappedDamageFatigue = false;
@@ -126,12 +127,13 @@ namespace TES3MP::Native
             const ActorSceneWorld&, std::span<const ActorSceneDoor>)> mGeometryActivity;
         std::shared_ptr<const SharedWorldScript> mSharedScript;
         std::shared_ptr<const PersonalScripts> mPersonalScripts;
+        std::shared_ptr<NativeLuaRuntime> mLuaRuntime;
         // Explicit content-bound acquisition routes; never supplied by a client.
         std::vector<QuestItemSource> mQuestItemSources;
         std::vector<InventoryContainerBinding> mScriptedActivations;
         std::vector<StartingItem> mStartingInventory;
-        std::array<std::optional<CharacterProfile>, 2> mCharacters;
-        std::array<std::string, 2> mCharacterResources;
+        std::vector<std::optional<CharacterProfile>> mCharacters;
+        std::vector<std::string> mCharacterResources;
 
         std::vector<const WorldItems*> worldDomains() const
         {
@@ -155,6 +157,7 @@ namespace TES3MP::Native
     class InventoryService final : public ServerApp::NativeInventoryService
     {
         InventoryServiceBinding mBinding;
+        std::map<PlayerId, size_t> mPlayerIndices;
         std::map<ESM::RefId, ItemPrototypeId> mItemIds;
         MWWorld::WorldModel mWorld;
         MWWorld::LocalScripts mScripts;
@@ -171,9 +174,10 @@ namespace TES3MP::Native
         const PersonalScripts::State* mPreparingPersonalState = nullptr;
         bool mPreparingSharedCollision = false;
         EquipmentBytes mPersonalScriptImage;
-        std::array<PlayerPhysicsState, 2> mPlayerFrames;
-        std::array<std::pair<uint64_t, uint64_t>, 2> mPlayerControlBindings{};
-        void bindPhysicsPlayers(InteriorActorScene&, const std::array<PlayerPhysicsState, 2>&,
+        EquipmentBytes mLuaRuntimeImage;
+        std::vector<PlayerPhysicsState> mPlayerFrames;
+        std::map<PlayerId, std::pair<uint64_t, uint64_t>> mPlayerControlBindings;
+        void bindPhysicsPlayers(InteriorActorScene&, std::span<const PlayerPhysicsState>,
             std::span<const uint64_t> removed = {}) const;
         class PlayerPhysicsTransaction;
         class DialogueTransaction;
@@ -254,7 +258,8 @@ namespace TES3MP::Native
             const std::optional<ActorCampaignCast>& casting = {},
             const DynamicActorSet* dynamicActors = nullptr,
             const InventoryServiceBinding* characterBinding = nullptr,
-            std::span<const char> sharedScript = {}, std::span<const char> personalScripts = {}) const;
+            std::span<const char> sharedScript = {}, std::span<const char> personalScripts = {},
+            std::span<const char> luaRuntime = {}) const;
         void installActorPosition() noexcept;
         CellId actorCell(const ActorSceneSnapshot& state) const;
         bool sharesGameplayArea(CellId first, CellId second) const noexcept;
@@ -276,7 +281,7 @@ namespace TES3MP::Native
             std::shared_ptr<const ESM::DoorState> state;
             uint64_t motion = 1;
             bool blocked = false;
-            std::array<std::optional<ClientDoorObstruction>, 2> reports;
+            std::map<PlayerId, ClientDoorObstruction> reports;
         };
         std::vector<AreaDoor> mAreaDoors;
         struct ContainerLock
@@ -309,7 +314,7 @@ namespace TES3MP::Native
         float mDoorStepSeconds = 1.f / 30.f;
         std::vector<bool> mActiveAreas;
         const InventoryServiceBinding::WorldItems* worldDomain(CellId cell) const;
-        uint8_t worldIndex(CellId cell) const;
+        uint32_t worldIndex(CellId cell) const;
         PlainEquipmentValues cellWorldValues(CellId cell,
             const EquipmentRuntime::PreparedWorldTransfer* prepared = nullptr) const;
         ActorSceneWorld collisionWorld(const PlainEquipmentValues& values,
@@ -317,6 +322,8 @@ namespace TES3MP::Native
         ActorSceneWorld collisionWorld(const EquipmentRuntime::PreparedWorldTransfer* prepared = nullptr) const;
         std::shared_ptr<InteriorActorScene> prepareCollisionWorld(const ActorSceneWorld& world,
             std::span<const char> image, std::span<const ActorSceneDoor> doors, bool replan = false) const;
+        size_t playerCount() const noexcept { return mBinding.mPlayers.size(); }
+        std::optional<size_t> findPlayerIndex(PlayerId player) const noexcept;
         size_t actor(PlayerId player) const;
         size_t container(std::optional<ContainerId> id) const;
         uint32_t interactionReach(PlayerId player, bool telekinesisAllowed) const;
@@ -372,6 +379,7 @@ namespace TES3MP::Native
         std::optional<SharedWorldScript::Result> projectSharedScript(const PreparedNativeInventory*) const;
         bool hasSharedScript() const override { return bool(mBinding.mSharedScript); }
         bool hasPersonalDialogue() const override { return bool(mBinding.mPersonalScripts); }
+        const NativeLuaRuntime* luaRuntime() const noexcept { return mBinding.mLuaRuntime.get(); }
         bool appendDialogueIntent(const CanonicalServerState&, const ServerCommandProposal&,
             std::unique_ptr<PreparedNativeInventory>&, const CanonicalWorldState* = nullptr) override;
         bool appendScriptedActivation(const CanonicalServerState&, const ServerCommandProposal&,

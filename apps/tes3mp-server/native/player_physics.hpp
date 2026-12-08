@@ -1,11 +1,13 @@
 #ifndef TES3MP_NATIVE_PLAYER_PHYSICS_HPP
 #define TES3MP_NATIVE_PLAYER_PHYSICS_HPP
 #include "actor_spawns.hpp"
+#include <tes3mp/canonical_state.hpp>
 #include <tes3mp/movement_policy.hpp>
 #include <tes3mp/canonical_persistence.hpp>
 #include <array>
 #include <bit>
 #include <optional>
+#include <set>
 #include <vector>
 
 namespace TES3MP::Native
@@ -49,10 +51,15 @@ namespace TES3MP::Native
     };
 
     inline void putPlayerPhysicsStates(std::vector<char>& bytes,
-        const std::array<PlayerPhysicsState, 2>& states)
+        std::span<const PlayerPhysicsState> states)
     {
-        if (states[0].player && states[0].player == states[1].player)
-            throw std::invalid_argument("Player physics duplicate identity");
+        if (states.empty() || states.size() > MaximumCanonicalPlayerEntities)
+            throw std::invalid_argument("Player physics count outside bounds");
+        std::set<uint64_t> seen;
+        for (const auto& state : states)
+            if (state.player && !seen.insert(state.player).second)
+                throw std::invalid_argument("Player physics duplicate identity");
+        putAreaWord(bytes, states.size());
         for (const auto& state : states)
         {
             putAreaWord(bytes, state.root.has_value());
@@ -76,10 +83,14 @@ namespace TES3MP::Native
         }
     }
 
-    inline std::array<PlayerPhysicsState, 2> getPlayerPhysicsStates(
+    inline std::vector<PlayerPhysicsState> getPlayerPhysicsStates(
         std::span<const char> bytes, size_t& offset)
     {
-        std::array<PlayerPhysicsState, 2> states;
+        const auto count = getAreaWord(bytes, offset);
+        if (!count || count > MaximumCanonicalPlayerEntities || count > (bytes.size() - offset) / 8)
+            throw std::invalid_argument("Player physics count invalid");
+        std::vector<PlayerPhysicsState> states(static_cast<size_t>(count));
+        std::set<uint64_t> seen;
         for (auto& state : states)
         {
             const auto present = getAreaWord(bytes, offset);
@@ -121,9 +132,9 @@ namespace TES3MP::Native
             state.mode = LocomotionMode(mode);
             state.image.assign(bytes.begin() + offset, bytes.begin() + offset + size_t(length));
             offset += size_t(length);
+            if (!seen.insert(state.player).second)
+                throw std::invalid_argument("Player physics duplicate identity");
         }
-        if (states[0].player && states[0].player == states[1].player)
-            throw std::invalid_argument("Player physics duplicate identity");
         return states;
     }
 }

@@ -1,0 +1,931 @@
+#include "inventory_service_internal.hpp"
+
+namespace TES3MP::Native
+{
+    using namespace InventoryDetail;
+
+    const PreparedNativeInventory* InventoryService::unwrapPlayerPhysics(const PreparedNativeInventory* candidate) const
+    {
+        const auto* physics = dynamic_cast<const PlayerPhysicsTransaction*>(candidate);
+        return physics ? physics->native.get() : candidate;
+    }
+
+    const PersonalScripts::State* InventoryService::personalState(const PreparedNativeInventory* candidate) const
+    {
+        candidate = unwrapPlayerPhysics(candidate);
+        if (const auto* dialogue = dynamic_cast<const DialogueTransaction*>(candidate))
+        {
+            if (&dialogue->service != this || dialogue->before != mActorImage)
+                throw std::invalid_argument("Stale encounter candidate");
+            return &dialogue->state;
+        }
+        if (const auto* transaction = dynamic_cast<const ActorTransaction*>(candidate))
+        {
+            if (&transaction->service != this || transaction->consumed || transaction->before != mActorImage)
+                throw std::invalid_argument("Stale encounter candidate");
+            if (transaction->personalScripts) return &transaction->personalScripts->state;
+        }
+        return mPreparingPersonalState ? mPreparingPersonalState : mPersonalScriptState ? &*mPersonalScriptState : nullptr;
+    }
+
+
+    std::optional<PlayerPhysicsBaseline> InventoryService::projectPlayerPhysics(
+        const CanonicalServerState& players, PlayerId player, const PreparedNativeInventory* candidate) const
+    {
+        if (!true) return {};
+        if (candidate)
+        {
+            for (const auto& motion : candidate->playerMotions())
+                if (motion.player == player) return motion.physics;
+            const auto* prepared = dynamic_cast<const PlayerPhysicsTransaction*>(candidate);
+            const size_t index = actor(player);
+            if (!prepared || !prepared->states[index].root || !prepared->scene
+                || !prepared->scene->hasPlayer(PlayerHullBase + index)) return {};
+            const auto frame = prepared->steps[index] ? prepared->steps[index]->snapshot()
+                : prepared->scene->forPlayer(PlayerHullBase + index).snapshot();
+            const auto* native = dynamic_cast<const ActorTransaction*>(prepared->native.get());
+            const bool blocked = native && native->combat
+                && (native->combat->actors[index][8][2] <= 0 || native->combat->knockedDown[index]
+                    || native->combat->hitRecoveryTicks[index] || hasParalysis(native->timedEffects, index));
+            return PlayerPhysicsBaseline{frame.mInertia, frame.mLastStuckPosition, frame.mFallHeight, frame.mBreath,
+                frame.mStuckFrames, frame.mGrounded, frame.mSlope, frame.mWalkingOnWater, prepared->states[index].sequence,
+                prepared->states[index].controls.jump, blocked};
+        }
+        const size_t index = actor(player);
+        const auto& state = mPlayerFrames[index];
+        const auto* canonical = players.findPlayer(player);
+        if (!state.root || !canonical || state.root != canonical->transform() || state.epoch != canonical->authorityEpoch().value()
+            || !mBinding.mNavigatingActor->hasPlayer(PlayerHullBase + index)) return {};
+        const auto frame = mBinding.mNavigatingActor->forPlayer(PlayerHullBase + index).snapshot();
+        const auto session = std::ranges::find_if(players.activeSessions(),
+            [&](const auto& entry) { return entry.playerId() == player; });
+        const uint64_t sequence = session != players.activeSessions().end()
+            && session->sessionId().value() == state.session && session->sessionGeneration().value() == state.generation
+            ? state.sequence : 0;
+        return PlayerPhysicsBaseline{frame.mInertia, frame.mLastStuckPosition, frame.mFallHeight, frame.mBreath,
+            frame.mStuckFrames, frame.mGrounded, frame.mSlope, frame.mWalkingOnWater, sequence, state.controls.jump,
+            mCombat && (mCombat->actors[index][8][2] <= 0 || mCombat->knockedDown[index]
+                || mCombat->hitRecoveryTicks[index] || hasParalysis(mTimedEffects, index))};
+    }
+
+    std::unique_ptr<PreparedNativeInventory> InventoryService::prepareNativePlayerTick(
+        const CanonicalServerState& inputPlayers, ServerTick tick, float seconds,
+        std::unique_ptr<PreparedNativeInventory> command, const CanonicalWorldState* world,
+        std::optional<WaitRestRequest> waitRest, std::span<const ServerCommandProposal> controls)
+    {
+        if (!ownsPlayerPhysics())
+            return prepareNativeScheduledTick(inputPlayers, tick, seconds, std::move(command), world, waitRest);
+        std::unique_ptr<DialogueTransaction> dialogue;
+        if (auto* value = dynamic_cast<DialogueTransaction*>(command.get()))
+        {
+            if (&value->service != this || value->before != mActorImage || inventoryImage().empty())
+                return {};
+            command.release();
+            dialogue.reset(value);
+        }
+        struct ScopeRestore
+        {
+            InventoryService& service;
+            const PersonalScripts::State* previous;
+            ~ScopeRestore() { service.mPreparingPersonalState = previous; }
+        } scopeRestore{*this, mPreparingPersonalState};
+        mPreparingPersonalState = dialogue ? &dialogue->state : mPersonalScriptState ? &*mPersonalScriptState : nullptr;
+        if (!mBinding.mNavigatingActor || !mCombat || controls.size() > MaximumServerCommandsPerTick
+            || !std::isfinite(seconds) || std::abs(seconds - 1.f / 30.f) > 1e-6f)
+            throw std::invalid_argument("Player physics authority unavailable");
+        const size_t playersCount = playerCount();
+        auto transaction = std::make_unique<PlayerPhysicsTransaction>(*this);
+        transaction->states = mPlayerFrames;
+        transaction->bindings = mPlayerControlBindings;
+        auto players = std::vector(inputPlayers.players().begin(), inputPlayers.players().end());
+        bool rebuild = false;
+        std::vector<uint64_t> removedPlayers;
+        for (size_t i = 0; i < playersCount; ++i)
+        {
+            const auto* player = inputPlayers.findPlayer(mBinding.mPlayers[i]);
+            auto& state = transaction->states[i];
+            if (!player || !mBinding.mCharacters[i])
+            {
+                if (state.root)
+                {
+                    state = {};
+                    transaction->bindings.erase(mBinding.mPlayers[i]);
+                    removedPlayers.push_back(PlayerHullBase + i);
+                    rebuild = true;
+                }
+                continue;
+            }
+            if (!state.root || state.epoch != player->authorityEpoch().value()
+                || state.root->cell() != player->transform().cell()
+                || !mBinding.mNavigatingActor->hasPlayer(PlayerHullBase + i))
+            {
+                state = PlayerPhysicsState{};
+                state.player = player->playerId().value(); state.epoch = player->authorityEpoch().value();
+                state.root = player->transform(); rebuild = true;
+            }
+        }
+        // Factories and temporary candidates see the same staged player frame
+        // domain. Neither this scope nor preparation installs live gameplay.
+        struct Restore
+        {
+            InventoryService& owner;
+            std::shared_ptr<InteriorActorScene> scene;
+            std::vector<PlayerPhysicsState> frames;
+            ~Restore() { owner.mBinding.mNavigatingActor = std::move(scene); owner.mPlayerFrames.swap(frames); }
+        } restore{*this, mBinding.mNavigatingActor, mPlayerFrames};
+        mPlayerFrames = transaction->states;
+        auto scene = mBinding.mNavigatingActor;
+        if (rebuild)
+        {
+            std::vector<DynamicActorBody> bodies;
+            for (const auto& body : mBinding.mDynamicActors.bodies) bodies.push_back(body.collision);
+            scene = mBinding.mCreateActorSet(bodies);
+            scene->replaceWorld(collisionWorld());
+            bindPhysicsPlayers(*scene, transaction->states, removedPlayers);
+            auto actors = scene->prepareRestore(mBinding.mNavigatingActor->image(), actorDoorFrames(), removedPlayers);
+            scene->install(*actors);
+            mBinding.mNavigatingActor = scene;
+        }
+        if (const auto* transfer = dynamic_cast<const WorldTransaction*>(areaDoorCommand(command.get())))
+        {
+            scene = prepareCollisionWorld(collisionWorld(&transfer->prepared), scene->image(),
+                actorDoorFrames(command.get()));
+            mBinding.mNavigatingActor = scene;
+            rebuild = true;
+        }
+        std::vector<std::pair<uint64_t, const InteriorActorScene::Prepared*>> hulls;
+        std::vector<std::pair<size_t, ActorSceneSnapshot>> controlledFrames;
+        for (size_t i = 0; i < playersCount; ++i)
+        {
+            const auto* player = inputPlayers.findPlayer(mBinding.mPlayers[i]);
+            auto& state = transaction->states[i];
+            if (!state.root || !player) continue;
+            const auto session = std::ranges::find_if(inputPlayers.activeSessions(),
+                [&](const auto& value) { return value.playerId() == player->playerId(); });
+            if (session == inputPlayers.activeSessions().end())
+            { state.controls = {}; state.image = scene->forPlayer(PlayerHullBase + i).image(); continue; }
+            const auto binding = std::pair{session->sessionId().value(), session->sessionGeneration().value()};
+            const auto boundIt = transaction->bindings.find(player->playerId());
+            if (state.session != binding.first || state.generation != binding.second
+                || boundIt == transaction->bindings.end() || boundIt->second != binding)
+            {
+                state.session = session->sessionId().value(); state.generation = session->sessionGeneration().value();
+                state.controls = {}; state.inputTick = 0; state.sequence = 0;
+            }
+            bool jump = false;
+            for (const auto& proposal : controls) if (proposal.sessionId() == session->sessionId())
+            {
+                if (proposal.sessionGeneration() != session->sessionGeneration()
+                    || proposal.entityPrecondition().entityId() != player->entityId()
+                    || proposal.entityPrecondition().expectedAuthorityEpoch() != player->authorityEpoch()) continue;
+                const auto* input = std::get_if<PlayerLocomotionCommandProposal>(&proposal.payload());
+                if (!input || !input->intent().controls()) throw std::invalid_argument("Player control shape invalid");
+                jump |= input->intent().controls()->jump && !state.controls.jump;
+                state.controls = *input->intent().controls(); state.facing = input->intent().rootFacing();
+                state.mode = input->intent().mode(); state.inputTick = tick.value();
+                state.sequence = proposal.commandSequence().value();
+                transaction->bindings[player->playerId()] = binding;
+            }
+            const auto activeBound = transaction->bindings.find(player->playerId());
+            if (activeBound == transaction->bindings.end() || activeBound->second != binding)
+            { state.image = scene->forPlayer(PlayerHullBase + i).image(); continue; }
+            if (mCombat->actors[i][8][2] <= 0)
+            { state.controls = {}; state.image = scene->forPlayer(PlayerHullBase + i).image(); continue; }
+            if (tick.value() < state.inputTick) throw std::invalid_argument("Player input clock reversed");
+            if (!state.sequence || tick.value() - state.inputTick >= PlayerControlExpiryTicks)
+            { state.controls.right = state.controls.forward = state.controls.vertical = 0; state.controls.jump = false; jump = false; }
+            const auto stats = loadCombatStats(mRuntime.mStore, mCombat->actors[i], mTimedEffects, i, CombatPlayerCount{playersCount});
+            const auto magnitude = [&](ESM::RefId id) {
+                if (id == ESM::MagicEffect::Levitate && !mCombat->levitationEnabled) return 0.f;
+                const auto index = uint64_t(ESM::MagicEffect::refIdToIndex(id));
+                float result = 0.f;
+                for (const auto& effect : mTimedEffects)
+                    if (effect.actor == i && effect.effectIndex == index) result += effect.magnitude;
+                return result;
+            };
+            const auto setting = [&](const char* id) { return mRuntime.mStore.get<ESM::GameSetting>().find(id)->mValue.getFloat(); };
+            const float strength = stats.getAttribute(ESM::Attribute::Strength).getModified();
+            const float speed = stats.getAttribute(ESM::Attribute::Speed).getModified();
+            const float athletics = stats.getSkill(ESM::Skill::Athletics).getModified();
+            const float acrobatics = stats.getSkill(ESM::Skill::Acrobatics).getModified();
+            const auto* equipmentCommand = areaDoorCommand(command.get());
+            const auto inventoryWeight = [&] {
+                if (const auto* transfer = dynamic_cast<const Transaction*>(equipmentCommand))
+                    return mRuntime.preparedWeight(transfer->prepared.mTransfer, i);
+                if (const auto* equipment = dynamic_cast<const EquipmentTransaction*>(equipmentCommand))
+                    return mRuntime.preparedWeight(equipment->prepared, i);
+                if (const auto* ground = dynamic_cast<const WorldTransaction*>(equipmentCommand))
+                    return mRuntime.preparedWeight(ground->prepared, i);
+                return mRuntime.storage(i).getWeight();
+            };
+            const float weight = std::max(0.f, inventoryWeight()
+                - magnitude(ESM::MagicEffect::Feather) + magnitude(ESM::MagicEffect::Burden));
+            const float encumbrance = MWClass::normalizedEncumbrance(weight, strength * setting("fEncumbranceStrMult"));
+            const bool inert = encumbrance > 1.f || hasParalysis(mTimedEffects, i)
+                || mCombat->knockedDown[i] || mCombat->hitRecoveryTicks[i] != 0;
+            const bool running = state.mode == LocomotionMode::Run;
+            const auto profile = MWClass::npcMovementProfile(speed, athletics, acrobatics, encumbrance,
+                stats.getFatigueTerm(mRuntime.mStore), magnitude(ESM::MagicEffect::SwiftSwim),
+                magnitude(ESM::MagicEffect::Levitate), magnitude(ESM::MagicEffect::Jump), running,
+                state.mode == LocomotionMode::Sneak, mCombat->players[i].werewolf && running
+                    && mCombat->players[i].drawState == uint64_t(MWMechanics::DrawState::Nothing), inert, setting,
+                Constants::GravityConst * Constants::UnitsPerMeter);
+            ActorMovement movement{.enabled = true, .walkSpeed = profile.walk, .swimSpeed = profile.swim,
+                .flySpeed = profile.fly, .jumpSpeed = profile.jump,
+                .slowFall = MWClass::npcSlowFall(magnitude(ESM::MagicEffect::SlowFall)),
+                .levitating = magnitude(ESM::MagicEffect::Levitate) > 0,
+                .waterWalking = magnitude(ESM::MagicEffect::WaterWalking) > 0,
+                .waterBreathing = magnitude(ESM::MagicEffect::WaterBreathing) > 0,
+                // A retained short-press pulse fires once; a held up/jump axis
+                // preserves stock held-button jumping.
+                .unconscious = mCombat->knockedDown[i],
+                .jumpRequested = (jump || (state.controls.jump && state.controls.vertical > 0)) && !inert,
+                .airControl = profile.airControl, .xyScale = scene->playerMovementScale(PlayerHullBase + i)};
+            const auto radians = [](Turn32 turn) { return float(-double(std::bit_cast<int32_t>(turn.value()))
+                / 4294967296.0 * 6.283185307179586); };
+            auto& body = scene->forPlayer(PlayerHullBase + i);
+            const auto previous = body.snapshot();
+            std::unique_ptr<InteriorActorScene::Prepared> step;
+            if (dialogue)
+            {
+                if (command)
+                    throw std::invalid_argument("Dialogue command composition");
+                command = std::move(dialogue);
+            }
+            std::vector<uint64_t> hidden;
+            const auto scope = physicalScope(player->playerId());
+            const auto* stories = personalState();
+            const auto* pose = stories ? PersonalScripts::relocation(*stories, player->playerId().value()) : nullptr;
+            uint64_t encounterRef = scene->snapshot().mActor;
+            if (stories)
+                if (const auto activeStory = std::ranges::find_if(*stories, [&](const auto& s) {
+                        return s.last.character == player->playerId().value() && s.encounterLife && !s.encounterReturned;
+                    }); activeStory != stories->end() && activeStory->last.sourceReference)
+                    encounterRef = activeStory->last.sourceReference;
+            if (scope != 1 && !pose) hidden.push_back(encounterRef);
+            for (size_t peer = 0; peer < playersCount; ++peer)
+                if (peer != i && scene->hasPlayer(PlayerHullBase + peer)
+                    && physicalScope(mBinding.mPlayers[peer]) != scope) hidden.push_back(PlayerHullBase + peer);
+            scene->withPlayerHulls(hulls, [&] {
+                scene->withHiddenActors(hidden, [&] {
+                    const auto prepare = [&] { step = body.prepareControlled(movement,
+                        {float(state.controls.right) / 1024, float(state.controls.forward) / 1024, float(state.controls.vertical) / 1024},
+                        radians(state.controls.pitch), radians(state.facing), actorDoorFrames(command.get())); };
+                    if (pose) scene->withActorPose(encounterRef, pose->position, pose->yaw, prepare);
+                    else prepare();
+                });
+            });
+            auto after = step->snapshot();
+            const bool swimming = body.isSwimming(PlayerHullBase + i);
+            const float vertical = swimming || movement.levitating ? float(state.controls.vertical) : 0.f;
+            const float speedFactor = std::min(1.f, std::sqrt(float(state.controls.right) * state.controls.right
+                + float(state.controls.forward) * state.controls.forward + vertical * vertical) / 1024.f);
+            after.mFatigueCost = inert ? 0.f : MWClass::movementFatigueCost(encumbrance,
+                state.mode == LocomotionMode::Sneak, swimming, running,
+                speedFactor, seconds, setting);
+            if (movement.jumpRequested && previous.mGrounded && !movement.levitating
+                && !swimming && movement.jumpSpeed > 0.f)
+                after.mFatigueCost += MWClass::jumpFatigueCost(encumbrance, setting);
+            controlledFrames.emplace_back(i, after);
+            const auto quanta = [](float value) { return int64_t(std::llround(double(value) * 1024)); };
+            const Position3 position(quanta(after.mPosition[0]), quanta(after.mPosition[1]), quanta(after.mPosition[2]));
+            const auto cell = movementCell(state.root->cell(), position);
+            if (!cell) throw std::invalid_argument("Player moved outside bound exploration domain");
+            state.root = Transform(*cell, position, Orientation3(state.controls.pitch, Turn32::fromValue(0), state.facing));
+            if (*cell != player->transform().cell()) ++state.epoch;
+            state.image.assign(step->image().begin(), step->image().end());
+            const LinearVelocity3 velocity(quanta(after.mPosition[0] - previous.mPosition[0]),
+                quanta(after.mPosition[1] - previous.mPosition[1]), quanta(after.mPosition[2] - previous.mPosition[2]));
+            const auto physicalMode = !after.mGrounded && !movement.levitating && !swimming
+                ? LocomotionMode::Jump : state.mode;
+            transaction->motions.push_back({player->playerId(), *state.root, velocity, physicalMode,
+                {after.mInertia, after.mLastStuckPosition, after.mFallHeight, after.mBreath,
+                    after.mStuckFrames, after.mGrounded, after.mSlope, after.mWalkingOnWater, state.sequence, state.controls.jump, inert}});
+            auto found = std::ranges::find(players, player->playerId(), &CanonicalPlayerEntityState::playerId);
+            *found = CanonicalPlayerEntityState(player->playerId(), player->entityId(), player->appearanceId(),
+                *state.root, velocity, player->entityRevision(), player->authorityEpoch(), tick, physicalMode);
+            hulls.emplace_back(PlayerHullBase + i, step.get());
+            transaction->steps[i] = std::move(step);
+        }
+        mPlayerFrames = transaction->states;
+        const auto staged = createCanonicalServerState(players, inputPlayers.activeSessions());
+        if (!std::holds_alternative<CanonicalServerState>(staged)) throw std::invalid_argument("Player motion state invalid");
+        if (dialogue)
+        {
+            if (command)
+                throw std::invalid_argument("Dialogue command composition");
+            command = std::move(dialogue);
+        }
+        std::vector<uint64_t> hiddenShared;
+        for (size_t i = 0; i < playersCount; ++i)
+            if (scene->hasPlayer(PlayerHullBase + i) && physicalScope(mBinding.mPlayers[i]) != 1)
+                hiddenShared.push_back(PlayerHullBase + i);
+        scene->withPlayerHulls(hulls, [&] {
+            scene->withHiddenActors(hiddenShared, [&] {
+                transaction->native = prepareNativeTick(std::get<CanonicalServerState>(staged), tick, seconds,
+                    std::move(command), {}, world, {}, {}, {}, {}, waitRest, controlledFrames);
+            });
+        });
+        auto* native = dynamic_cast<ActorTransaction*>(transaction->native.get());
+        if (!native) throw std::invalid_argument("Player physics tick requires actor transaction");
+        if (native->combat)
+            for (auto& motion : transaction->motions)
+            {
+                const size_t index = actor(motion.player);
+                motion.physics.blocked |= native->combat->actors[index][8][2] <= 0
+                    || native->combat->knockedDown[index] || native->combat->hitRecoveryTicks[index]
+                    || hasParalysis(native->timedEffects, index);
+            }
+        if (!native->memberScene && rebuild) native->memberScene = scene;
+        transaction->scene = native->memberScene ? native->memberScene : scene;
+        // Resource swaps restore the candidate player images before durability.
+        if (transaction->scene != scene)
+            for (size_t i = 0; i < playersCount; ++i) if (transaction->steps[i])
+                transaction->steps[i] = transaction->scene->forPlayer(PlayerHullBase + i)
+                    .prepareRestore(transaction->states[i].image, actorDoorFrames());
+        for (const auto& relocation : native->relocations)
+        {
+            const size_t index = actor(relocation.first);
+            auto& state = transaction->states[index];
+            state = {};
+            state.player = relocation.first.value();
+            state.epoch = inputPlayers.findPlayer(relocation.first)->authorityEpoch().value() + 1;
+            state.root = relocation.second;
+            transaction->bindings.erase(relocation.first);
+            transaction->steps[index].reset();
+            std::erase_if(transaction->motions, [&](const auto& motion) { return motion.player == relocation.first; });
+        }
+        if (!native->relocations.empty())
+        {
+            // Teleports and death/respawn relocate physical hulls in the same
+            // durable transaction as their canonical epoch and life changes.
+            const auto priorScene = transaction->scene;
+            const auto& binding = native->membership ? *native->membership : mBinding;
+            std::vector<DynamicActorBody> bodies;
+            for (const auto& body : binding.mDynamicActors.bodies) bodies.push_back(body.collision);
+            auto fresh = binding.mCreateActorSet(bodies);
+            const auto* transfer = dynamic_cast<const WorldTransaction*>(areaDoorCommand(native->command.get()));
+            fresh->replaceWorld(collisionWorld(transfer ? &transfer->prepared : nullptr));
+            std::vector<uint64_t> removed;
+            for (const auto& relocation : native->relocations) removed.push_back(PlayerHullBase + actor(relocation.first));
+            bindPhysicsPlayers(*fresh, transaction->states, removed);
+            const auto image = native->actor && priorScene->canInstall(*native->actor)
+                ? EquipmentBytes(native->actor->image().begin(), native->actor->image().end()) : priorScene->image();
+            native->actor = fresh->prepareRestore(image, actorDoorFrames(native->command.get()), removed);
+            fresh->prepareSceneryDoors(*native->actor, actorDoorFrames(native->command.get()));
+            for (size_t i = 0; i < playersCount; ++i) if (transaction->states[i].root)
+            {
+                auto& player = fresh->forPlayer(PlayerHullBase + i);
+                transaction->states[i].image = player.image();
+                transaction->steps[i] = player.prepareRestore(transaction->states[i].image, actorDoorFrames());
+            }
+            native->memberScene = fresh;
+            transaction->scene = std::move(fresh);
+        }
+        if (mBinding.mPersonalScripts && true)
+        {
+            const auto* current = personalState(transaction.get());
+            auto stories = *current;
+            bool changed = false;
+            auto& room = *transaction->scene;
+            std::vector<std::pair<uint64_t, const InteriorActorScene::Prepared*>> activityHulls;
+            for (size_t i = 0; i < playersCount; ++i)
+                if (transaction->steps[i]) activityHulls.emplace_back(PlayerHullBase + i, transaction->steps[i].get());
+            for (size_t s = 0; s < stories.size(); ++s)
+            {
+                auto& story = stories[s];
+                if (!story.activity || story.encounterReturned || story.activity->completed || story.activity->tick >= tick.value()) continue;
+                if (true && story.party.partyId)
+                {
+                    if (story.party.suspended || story.party.helper || !story.party.controller) continue;
+                    if (story.party.sharedScope > 1 && story.party.controller != story.last.character) continue;
+                }
+                const auto owner = PlayerId::fromValue(story.last.character).value();
+                const size_t index = actor(owner);
+                const auto* player = inputPlayers.findPlayer(owner);
+                const auto& defs = mBinding.mPersonalScripts->definitions();
+                const uint64_t sourceRef = (s < defs.size() && defs[s].encounter)
+                    ? defs[s].encounter->reference : story.last.sourceReference;
+                const auto containerIt = std::ranges::find(mBinding.mContainers, sourceRef,
+                    [](const auto& c) { return c.mId.value(); });
+                if (!player || !transaction->states[index].root || !room.hasPlayer(PlayerHullBase + index)
+                    || std::ranges::none_of(inputPlayers.activeSessions(), [&](const auto& session) { return session.playerId() == owner; })
+                    || !native->combat || native->combat->actors[index][8][2] <= 0
+                    || containerIt == mBinding.mContainers.end())
+                    continue; // Offline/absent owners suspend; never catch up or reset.
+                auto& actorRoom = room.forActor(sourceRef);
+                if ((transaction->states[index].root->cell() != containerIt->mCell
+                        && !sharesGameplayArea(transaction->states[index].root->cell(), containerIt->mCell)
+                        && !actorRoom.sharesCollisionWorld(room.forPlayer(PlayerHullBase + index)))
+                    || !actorRoom.contains(story.relocation->position))
+                    continue;
+                auto& activity = *story.activity;
+                const auto& pose = *story.relocation;
+                const auto p = transaction->states[index].root->position();
+                const osg::Vec3f follower(float(double(p.x()) / 1024), float(double(p.y()) / 1024), float(double(p.z()) / 1024));
+                const osg::Vec3f leader(pose.position[0], pose.position[1], pose.position[2]);
+                const auto extents = actorRoom.selectedActorHalfExtents();
+                const float maxExtent = std::max({extents[0], extents[1], extents[2]});
+                const int pkgType = activity.effectivePackageType();
+                std::array<float, 3> navTarget = activity.destination;
+                bool moving = false;
+                if (pkgType == 0)
+                {
+                    moving = true;
+                    navTarget = pose.position;
+                }
+                else if (pkgType == 1)
+                    moving = true;
+                else if (pkgType == 2)
+                    moving = MWMechanics::AiEscort::followerInRange(leader, follower, activity.followDistance);
+                else if (pkgType == 3)
+                {
+                    constexpr float followDist = 186.f;
+                    moving = (follower - leader).length2() > followDist * followDist;
+                    const std::array<float, 3> followerPos{follower.x(), follower.y(), follower.z()};
+                    navTarget = actorRoom.contains(followerPos) ? followerPos : pose.position;
+                }
+                std::vector<uint64_t> hidden;
+                const uint64_t ownerScope = PersonalScripts::physicalScope(stories, owner.value());
+                for (size_t peer = 0; peer < playersCount; ++peer)
+                    if (peer != index && room.hasPlayer(PlayerHullBase + peer)
+                        && (!true
+                            || PersonalScripts::physicalScope(stories, mBinding.mPlayers[peer].value()) != ownerScope))
+                        hidden.push_back(PlayerHullBase + peer);
+                std::unique_ptr<InteriorActorScene::Prepared> step;
+                room.withPlayerHulls(activityHulls, [&] { room.withHiddenActors(hidden, [&] {
+                    step = actorRoom.prepareScopedNavigation(activity.actorImage,
+                        ActorMovement{.enabled = true,
+                            .timeScale = world ? float(world->time().timeScaleUnits) / WorldTimeScaleUnitsPerOne : 30.f,
+                            .wander = activity.wander, .resetRoutine = activity.steps == 0,
+                            .walkSpeed = moving ? activity.walkSpeed : 0.f}, navTarget);
+                }); });
+                const auto frame = step->snapshot();
+                const osg::Vec3f destination(activity.destination[0], activity.destination[1], activity.destination[2]);
+                bool inTargetCell = true;
+                if (!activity.destinationCell.empty())
+                {
+                    const auto frameCell = actorCell(frame);
+                    const auto engineCellIt = mBinding.mEngineCells.find(frameCell);
+                    if (engineCellIt == mBinding.mEngineCells.end())
+                        inTargetCell = false;
+                    else
+                    {
+                        const MWWorld::Cell c(*mRuntime.mStore.get<ESM::Cell>().find(engineCellIt->second));
+                        inTargetCell = Misc::StringUtils::ciEqual(
+                            c.getCellName(mRuntime.mStore), activity.destinationCell.getRefIdString());
+                    }
+                }
+                // Use stock package completion and escort distance hysteresis. No journal/reward effect follows arrival.
+                if (pkgType == 0)
+                    activity.completed = step->routineCompleted();
+                else if (pkgType == 2)
+                {
+                    activity.completed = inTargetCell && moving && (step->pathCompleted() || (osg::Vec3f(frame.mPosition[0], frame.mPosition[1], frame.mPosition[2]) - destination).length2() <= maxExtent * maxExtent);
+                    activity.followDistance = MWMechanics::AiEscort::followDistance(maxExtent, moving);
+                }
+                else if (pkgType == 3)
+                {
+                    constexpr float followDist = 186.f;
+                    activity.completed = inTargetCell
+                        && (osg::Vec3f(frame.mPosition[0], frame.mPosition[1], frame.mPosition[2]) - destination).length2()
+                            <= followDist * followDist;
+                }
+                else activity.completed = MWMechanics::AiTravel::destinationReached(
+                    {frame.mPosition[0], frame.mPosition[1], frame.mPosition[2]}, destination, extents[2], activity.walkSpeed,
+                    1.f/30, step->pathCompleted(), activity.destinationTimer);
+                story.relocation->position = frame.mPosition; story.relocation->yaw = frame.mYaw;
+                story.relocation->validate(true);
+                activity.actorImage.assign(step->image().begin(), step->image().end());
+                activity.tick = tick.value(); ++activity.steps; changed = true;
+                if (true && story.party.partyId && story.party.sharedScope > 1)
+                {
+                    for (size_t m = 0; m < stories.size(); ++m)
+                        if (m != s && stories[m].last.story == story.last.story
+                            && stories[m].party.partyId == story.party.partyId && !stories[m].party.suspended
+                            && !stories[m].party.helper && stories[m].party.sharedScope == story.party.sharedScope
+                            && stories[m].activity)
+                        {
+                            stories[m].relocation = story.relocation;
+                            stories[m].activity = story.activity;
+                        }
+                }
+            }
+            if (changed)
+            {
+                if (!native->personalScripts) native->personalScripts.emplace();
+                native->personalScripts->state = std::move(stories);
+                native->personalScripts->image = mBinding.mPersonalScripts->encode(native->personalScripts->state);
+            }
+            if (true)
+            {
+                std::vector<uint64_t> active;
+                active.reserve(playersCount);
+                for (size_t i = 0; i < playersCount; ++i)
+                    if (mBinding.mCharacters[i]
+                        && std::ranges::any_of(inputPlayers.activeSessions(),
+                            [&](const auto& session) { return session.playerId() == mBinding.mPlayers[i]; }))
+                        active.push_back(mBinding.mPlayers[i].value());
+                PersonalReferenceResolver resolver;
+                std::vector<PersonalScripts::Source> sources;
+                std::vector<MWMechanics::NpcStats> sourceStats, privateSourceStats;
+                std::vector<std::vector<PersonalScripts::LifeEvent>> lifeEvents;
+                std::vector<std::vector<PersonalScripts::ItemBalance>> playerItemStorage(playersCount);
+                std::vector<PersonalScripts::PlayerInventory> playerInventories;
+                std::vector<std::string> playerCellNameStorage(playersCount);
+                std::vector<PersonalScripts::PlayerLocation> playerLocations;
+                if (true)
+                {
+                    if (!native->life || !native->combat || native->combat->npcPlacements.empty())
+                        throw std::invalid_argument("Story wait source snapshot absent");
+                    if (true)
+                        for (size_t i = 0; i < playersCount; ++i)
+                        {
+                            const auto values = native->loot && native->loot->replaces(i)
+                                ? native->loot->values(i)
+                                : combatEquipmentValues(i, native->command.get());
+                            playerItemStorage[i] = extractPersonalPlayerItems(values, mRuntime.mStore);
+                            playerInventories.push_back({mBinding.mPlayers[i].value(), playerItemStorage[i]});
+                            const auto* plr = inputPlayers.findPlayer(mBinding.mPlayers[i]);
+                            const std::optional<Transform> rootTransform = transaction->states[i].root
+                                ? transaction->states[i].root
+                                : (plr ? std::optional(plr->transform()) : std::nullopt);
+                            std::array<float, 3> plrPos{};
+                            if (rootTransform)
+                            {
+                                const auto p = rootTransform->position();
+                                plrPos = {
+                                    float(double(p.x()) / 1024), float(double(p.y()) / 1024), float(double(p.z()) / 1024)};
+                                const auto engineCellIt = mBinding.mEngineCells.find(rootTransform->cell());
+                                if (engineCellIt != mBinding.mEngineCells.end())
+                                {
+                                    const MWWorld::Cell c(*mRuntime.mStore.get<ESM::Cell>().find(engineCellIt->second));
+                                    playerCellNameStorage[i] = c.getCellName(mRuntime.mStore);
+                                }
+                            }
+                            const auto& previousRoot = restore.frames[i].root;
+                            const bool cellChanged = previousRoot && rootTransform
+                                && previousRoot->cell() != rootTransform->cell();
+                            playerLocations.push_back({mBinding.mPlayers[i].value(), plrPos, playerCellNameStorage[i], cellChanged});
+                        }
+                    const size_t nPlacements = native->combat->npcPlacements.size();
+                    sources.reserve(nPlacements);
+                    sourceStats.reserve(nPlacements);
+                    privateSourceStats.reserve(nPlacements);
+                    lifeEvents.resize(nPlacements);
+                    const auto neighborFrames = native->actor
+                        ? native->actor->neighborSnapshots()
+                        : mBinding.mNavigatingActor->neighborSnapshots();
+                    for (size_t k = 0; k < nPlacements; ++k)
+                    {
+                        const uint64_t placementId = native->combat->npcPlacements[k];
+                        const auto ownerIt = std::ranges::find(mBinding.mContainers, placementId,
+                            [](const auto& c) { return c.mId.value(); });
+                        if (ownerIt == mBinding.mContainers.end())
+                            throw std::invalid_argument("Story wait source snapshot absent");
+                        const auto& life = k == 0 ? *native->life : native->neighborLives.at(k - 1);
+                        const auto death = life.respawnTick ? life.deaths.back() : ActorDeathEvent{};
+                        PersonalScripts::Source src{ownerIt->mId.value(), life.generation, life.respawnTick, ownerIt->mBase,
+                            !life.respawnTick && native->combat->actors.at(playersCount + k)[8][2] > 0, death.killer, death.killerKind};
+                        const auto frame = k == 0
+                            ? (native->actor ? native->actor->snapshot() : mBinding.mNavigatingActor->snapshot())
+                            : neighborFrames.at(k - 1);
+                        std::copy(frame.mPosition.begin(), frame.mPosition.end(), src.position.pos);
+                        src.position.rot[2] = frame.mYaw;
+                        sourceStats.push_back(loadCombatStats(mRuntime.mStore, native->combat->actors.at(playersCount + k), native->timedEffects, playersCount + k));
+                        privateSourceStats.push_back(loadCombatStats(mRuntime.mStore, life.spawnStats, {}, playersCount + k));
+                        src.stats = &sourceStats.back();
+                        src.privateStats = &privateSourceStats.back();
+                        if (true)
+                        {
+                            if (life.deaths.size() > PersonalScripts::MaximumLifeEvents)
+                                throw std::invalid_argument("Story life-event history capacity exhausted");
+                            lifeEvents[k].reserve(life.deaths.size());
+                            for (const auto& event : life.deaths)
+                                lifeEvents[k].push_back({event.life, event.tick, event.killer, event.killerKind, event.killerLife,
+                                    event.killerKind == 1 ? event.killer : 0, event.killerKind == 1 ? event.killerLife : 0});
+                            src.events = lifeEvents[k];
+                        }
+                        if (true)
+                        {
+                            src.playerInventories = playerInventories;
+                            src.playerLocations = playerLocations;
+                        }
+                        sources.push_back(src);
+                    }
+                }
+                auto scripts
+                    = mBinding.mPersonalScripts->prepareScheduled(*personalState(transaction.get()),
+                        tick.value(), std::span(active), mRuntime.mStore, resolver,
+                        sources.empty() ? nullptr : &sources.front(), sources);
+                if (scripts.result.outcome != SharedWorldScript::Outcome::Committed)
+                {
+                    const auto& result = scripts.result;
+                    std::fprintf(stderr, "personal schedule rejected: script=%.128s world-tick=%llu occurrence=%llu instruction=%d executed=%zu reason=%.256s\n",
+                        result.script.toDebugString().c_str(), static_cast<unsigned long long>(tick.value()),
+                        static_cast<unsigned long long>(result.invocationTick), result.trace.instruction,
+                        result.trace.executed, result.diagnostic.c_str());
+                    throw std::invalid_argument(result.diagnostic);
+                }
+                if (scripts.result.executed)
+                {
+                    if (true)
+                    {
+                        bool seededActivity = false;
+                        const auto& defs = mBinding.mPersonalScripts->definitions();
+                        for (size_t s = 0; s < scripts.state.size(); ++s)
+                        {
+                            auto& st = scripts.state[s];
+                            if (!st.activity || !st.activity->actorImage.empty()) continue;
+                            const uint64_t srcRef = (s < defs.size() && defs[s].encounter)
+                                ? defs[s].encounter->reference
+                                : st.last.sourceReference;
+                            const auto placementIt = std::ranges::find(native->combat->npcPlacements, srcRef);
+                            const size_t npcIdx = playersCount + (placementIt == native->combat->npcPlacements.end()
+                                ? 0 : size_t(placementIt - native->combat->npcPlacements.begin()));
+                            const auto ownerIt = std::ranges::find(mBinding.mContainers, srcRef,
+                                [](const auto& c) { return c.mId.value(); });
+                            if (ownerIt == mBinding.mContainers.end())
+                                throw std::invalid_argument("Scheduled activity source absent");
+                            const auto spkStats = loadCombatStats(mRuntime.mStore, native->combat->actors.at(npcIdx),
+                                native->timedEffects, npcIdx);
+                            const auto& settings = mRuntime.mStore.get<ESM::GameSetting>();
+                            const auto setting = [&](const char* name) { return settings.find(name)->mValue.getFloat(); };
+                            const float weight = std::max(0.f, mRuntime.storage(playersCount + size_t(ownerIt - mBinding.mContainers.begin())).getWeight());
+                            const float encumbrance = MWClass::normalizedEncumbrance(weight,
+                                spkStats.getAttribute(ESM::Attribute::Strength).getModified() * setting("fEncumbranceStrMult"));
+                            if (encumbrance > 1.f) throw std::invalid_argument("Scheduled activity source overencumbered");
+                            st.activity->walkSpeed = MWClass::npcWalkSpeed(
+                                spkStats.getAttribute(ESM::Attribute::Speed).getModified(),
+                                encumbrance, setting("fMinWalkSpeed"), setting("fMaxWalkSpeed"), setting("fEncumberedMoveEffect"));
+                            st.activity->actorImage = room.forActor(srcRef).selectedImage();
+                            st.activity->validate();
+                            seededActivity = true;
+                        }
+                        if (seededActivity)
+                            scripts.image = mBinding.mPersonalScripts->encode(scripts.state);
+                    }
+                    if (native->personalInvocations + scripts.invocations
+                        > PersonalScripts::MaximumInvocationsPerTransaction)
+                        throw std::invalid_argument("Dialogue and scheduled invocation budget exceeded");
+                    if (!scripts.itemTransfers.empty())
+                    {
+                        EquipmentSessionValues values;
+                        std::ignore = stagedWeaponCore(
+                            native->wear, native->command.get(), native->charges, native->respawn.get(), {}, &values, nullptr);
+                        if (native->loot)
+                            for (size_t i = 0; i < values.mContainers.size() + playersCount; ++i)
+                                if (native->loot->replaces(i))
+                                    (i < playersCount ? values.mActors[i] : values.mContainers[i - playersCount]) = native->loot->values(i);
+                        const auto modified
+                            = stagePersonalItemTransfers(values, mRuntime.mStore, mBinding.mPlayers, scripts.itemTransfers,
+                                mRuntime.mScriptLocals);
+                        if (!modified.empty())
+                        {
+                            if (values.mRevision <= mWorld.getPtrRegistryRevision())
+                                values.mRevision = mWorld.getPtrRegistryRevision() + 1;
+                            const auto& bound = native->membership ? *native->membership : mBinding;
+                            std::vector<EquipmentContainerBinding> all, dynamic;
+                            for (size_t i = 0; i < bound.mContainers.size(); ++i)
+                            {
+                                const auto& c = bound.mContainers[i];
+                                all.push_back({c.mBase, c.mPlacement});
+                                if (i >= mBinding.mStaticContainers) dynamic.push_back(all.back());
+                            }
+                            mRuntime.encodeSession(values, native->wornCore,
+                                native->membership ? std::span<const EquipmentContainerBinding>(all)
+                                                   : std::span<const EquipmentContainerBinding>{});
+                            std::vector<size_t> owners;
+                            for (size_t i = 0; i < values.mContainers.size() + playersCount; ++i)
+                                if (native->membership || (native->loot && native->loot->replaces(i))
+                                    || std::ranges::find(modified, i) != modified.end())
+                                    owners.push_back(i);
+                            native->loot = native->membership
+                                ? mRuntime.prepareProjectileLoot(values, owners, mBinding.mStaticContainers, dynamic)
+                                : mRuntime.prepareProjectileLoot(values, owners);
+                        }
+                    }
+                    if (native->personalScripts && !native->personalScripts->itemTransfers.empty())
+                        scripts.itemTransfers.insert(scripts.itemTransfers.begin(),
+                            native->personalScripts->itemTransfers.begin(),
+                            native->personalScripts->itemTransfers.end());
+                    native->personalInvocations += scripts.invocations;
+                    native->personalScripts = std::move(scripts);
+                }
+            }
+        }
+        // V87 returns a dormant terminal encounter to shared exploration only
+        // from a grounded, living, authenticated body clear of every shared hull.
+        // V88 additionally stages stock source Enable against the living original
+        // life. V90 also clears the private destination hull and retains its pose
+        // dormant, without Enable or a source move. Completed banks stay frozen.
+        if (mBinding.mPersonalScripts && true && native->combat
+            && !native->casting && native->projectiles.empty() && !native->target && native->relocations.empty()
+            && std::ranges::none_of(native->timedEffects, [](const auto& effect) { return effect.sourceKind != 3 && effect.sourceKind != 5; })
+            && std::ranges::none_of(native->combat->swings, [](const auto& swing) { return swing && swing->pending(); })
+            && std::ranges::none_of(native->combat->playerCasts, [](const auto& cast) { return bool(cast); })
+            && std::ranges::none_of(native->combat->arrows, [](const auto& arrow) { return !arrow.terminal; }))
+        {
+            for (size_t i = 0; i < playersCount; ++i)
+            {
+                const auto player = mBinding.mPlayers[i];
+                const auto& body = transaction->states[i];
+                if (physicalScope(player, transaction.get()) == 1 || !body.root || !transaction->steps[i]
+                    || !transaction->steps[i]->snapshot().mGrounded || native->combat->actors[i][8][2] <= 0
+                    || native->combat->knockedDown[i] || native->combat->hitRecoveryTicks[i]
+                    || std::ranges::none_of(inputPlayers.activeSessions(), [&](const auto& session) { return session.playerId() == player; }))
+                    continue;
+                if (hasTownDeparture(player, transaction.get())) continue;
+                const auto* stories = personalState(transaction.get());
+                const auto activeStory = std::ranges::find_if(*stories, [&](const auto& story) {
+                    return story.last.character == player.value() && story.encounterLife && !story.encounterReturned;
+                });
+                const uint64_t sourceRef = (activeStory != stories->end() && activeStory->last.sourceReference)
+                    ? activeStory->last.sourceReference : mBinding.mNavigatingActor->snapshot().mActor;
+                const auto placementIt = std::ranges::find(native->combat->npcPlacements, sourceRef);
+                const size_t npcIndex = placementIt == native->combat->npcPlacements.end()
+                    ? 0 : size_t(placementIt - native->combat->npcPlacements.begin());
+                const auto* storyLife = !native->life ? nullptr
+                    : (npcIndex == 0 ? &*native->life : &native->neighborLives.at(npcIndex - 1));
+                if ((true || true)
+                    && (!storyLife || native->combat->actors.at(playersCount + npcIndex)[8][2] <= 0))
+                    continue;
+                const auto source = mBinding.mNavigatingActor->forActor(sourceRef).snapshot();
+                const auto p = body.root->position();
+                const double x = double(p.x()) / 1024, y = double(p.y()) / 1024;
+                const double selfRadius = transaction->scene->forPlayer(PlayerHullBase + i).selectedActorHorizontalRadius();
+                const double npcDistance = std::max(256.,
+                    selfRadius + transaction->scene->forActor(sourceRef).selectedActorHorizontalRadius() + 32.);
+                if (std::hypot(x - source.mPosition[0], y - source.mPosition[1]) < npcDistance) continue;
+                const auto* pose = PersonalScripts::relocation(*stories, player.value());
+                if (pose && std::hypot(x - pose->position[0], y - pose->position[1]) < npcDistance) continue;
+                bool peerTooClose = false;
+                for (size_t peerIdx = 0; peerIdx < playersCount; ++peerIdx)
+                {
+                    if (peerIdx == i) continue;
+                    const auto& peer = transaction->states[peerIdx];
+                    if (peer.root && peer.root->cell() == body.root->cell()
+                        && physicalScope(mBinding.mPlayers[peerIdx], transaction.get()) == 1)
+                    {
+                        const auto q = peer.root->position();
+                        const double peerDistance = std::max(128., selfRadius
+                            + transaction->scene->forPlayer(PlayerHullBase + peerIdx).selectedActorHorizontalRadius() + 32.);
+                        if (std::hypot(x - double(q.x()) / 1024, y - double(q.y()) / 1024) < peerDistance)
+                        {
+                            peerTooClose = true;
+                            break;
+                        }
+                    }
+                }
+                if (peerTooClose) continue;
+                const auto invocations = native->personalScripts ? native->personalScripts->invocations : 0;
+                if (true
+                    && invocations >= PersonalScripts::MaximumInvocationsPerTransaction) continue;
+                if ((true || pose) && std::ranges::any_of(*stories, [&](const auto& story) {
+                    return story.last.character == player.value() && story.encounterLife
+                        && (story.activity || story.encounterLife != storyLife->generation);
+                })) continue;
+                auto returned = mBinding.mPersonalScripts->prepareReturn(*stories, player.value(),
+                    &mRuntime.mStore, storyLife ? storyLife->generation : 0);
+                if (returned.result.executed)
+                {
+                    returned.invocations += invocations;
+                    native->personalScripts = std::move(returned);
+                }
+            }
+        }
+        return transaction;
+    }
+
+    std::unique_ptr<PreparedNativeInventory> InventoryService::preparePlayerRespawn(
+        const CanonicalServerState& players, const ServerCommandProposal& proposal)
+    {
+        const auto* request = std::get_if<PlayerRespawnCommandProposal>(&proposal.payload());
+        const auto* session = players.findActiveSession(proposal.sessionId());
+        if (!request || !session || session->sessionGeneration() != proposal.sessionGeneration()
+            || !true || !mCombat || mRuntime.mFailedClosed) return {};
+        const auto index = actor(session->playerId());
+        const auto& life = mCombat->playerLives[index];
+        if (!request->request.life || request->request.life != life.generation || !life.respawnTick
+            || !life.spawn || mCombat->actors[index][8][2] > 0
+            || (true && !mBinding.mCharacters[index])) return {};
+        struct Request final : PreparedNativeInventory
+        {
+            std::pair<PlayerId, uint64_t> value;
+            explicit Request(PlayerId player, uint64_t life) : value(player, life) {}
+            std::optional<std::pair<PlayerId, uint64_t>> requestedPlayerRespawn() const override { return value; }
+            // Only the composed simulation candidate can commit this intent.
+            CanonicalDurabilityResult commit(const NativeInventoryCommit&) noexcept override
+            { return CanonicalDurabilityResult::Rejected; }
+        };
+        return std::make_unique<Request>(session->playerId(), life.generation);
+    }
+
+    std::unique_ptr<PreparedNativeInventory> InventoryService::prepareCharacterCompletion(
+        const CanonicalServerState& players, PlayerId player, const CharacterProfile& profile, ServerTick tick)
+    try
+    {
+        const auto index = actor(player);
+        if (!true || mBinding.mCharacters[index] || !players.findPlayer(player)
+            || !mCombat || mRuntime.mFailedClosed || tick.value() < mActorTick)
+            return {};
+        auto constructed = constructNativeCharacter(profile,
+            *mRuntime.mStore.get<ESM::NPC>().find(mBinding.mActors[index].mBase), mRuntime.mStore);
+        auto binding = std::make_unique<InventoryServiceBinding>(mBinding);
+        binding->mCharacters[index] = profile;
+        auto body = std::make_shared<const ESM::NPC>(std::move(constructed.body));
+        bindCharacterResources(*binding, index, body);
+        MWWorld::ManualRef candidate(mRuntime.mStore, body->mId);
+        candidate.getPtr().get<ESM::NPC>()->mBase = body.get();
+        MWWorld::InventoryStore emptyInventory;
+        auto inventory = mRuntime.installedValues(index);
+        inventory.mObjects.clear(); inventory.mSlots.fill({}); inventory.mSelected = {};
+        uint32_t identity = mWorld.getLastGeneratedRefNum().mIndex;
+        if (profile.startingInventory().size() > UINT32_MAX - identity)
+            throw std::invalid_argument("Character starting item identity counter exhausted");
+        for (const auto& item : profile.startingInventory())
+        {
+            const auto record = std::ranges::find_if(mItemIds, [&](const auto& entry) { return entry.second == item.prototype; });
+            if (record == mItemIds.end() || !item.count || item.count > MaximumTransferCount)
+                throw std::invalid_argument("Character starting item absent or outside count bound");
+            MWWorld::ManualRef reference(mRuntime.mStore, record->first);
+            const auto script = reference.getPtr().getClass().getScript(reference.getPtr());
+            if (!script.empty() && !MWWorld::passiveScriptedItem(reference.getPtr()))
+                throw std::invalid_argument("Character starting item script services unavailable");
+            ESM::ObjectState object; object.blank(); object.mHasCustomState = false;
+            object.mRef.mRefID = record->first; object.mRef.mCount = int(item.count);
+            object.mRef.mRefNum = {++identity, -1}; object.mEnabled = 1;
+            if (!script.empty())
+            {
+                if (!mRuntime.mScriptLocals)
+                    throw std::invalid_argument("Character starting item script services unavailable");
+                const auto& declarations = mRuntime.mScriptLocals->declarations(mRuntime.mStore, script);
+                object.mHasLocals = 1;
+                for (char type : { 's', 'l', 'f' })
+                    for (const auto& name : declarations.get(type))
+                    {
+                        ESM::Variant value;
+                        if (type == 'f') { value.setType(ESM::VT_Float); value.setFloat(0.f); }
+                        else { value.setType(ESM::VT_Int); value.setInteger(0); }
+                        object.mLocals.mVariables.emplace_back(name, value);
+                    }
+            }
+            if (item.equipmentSlot)
+            {
+                if (*item.equipmentSlot >= inventory.mSlots.size() || inventory.mSlots[*item.equipmentSlot].isSet())
+                    throw std::invalid_argument("Character starting equipment slot invalid");
+                const auto ptr = reference.getPtr();
+                const auto slots = ptr.getClass().getEquipmentSlots(ptr).first;
+                if (std::ranges::find(slots, int(*item.equipmentSlot)) == slots.end())
+                    throw std::invalid_argument("Character starting equipment incompatible with selected body");
+                const bool canEquipOnBody = (ptr.getType() != ESM::Clothing::sRecordId
+                        || static_cast<const MWClass::Clothing&>(ptr.getClass()).canBeEquipped(ptr, candidate.getPtr(), mRuntime.mStore).first)
+                    && (ptr.getType() != ESM::Armor::sRecordId
+                        || static_cast<const MWClass::Armor&>(ptr.getClass()).canBeEquipped(ptr, candidate.getPtr(), mRuntime.mStore, emptyInventory).first);
+                if (canEquipOnBody)
+                    inventory.mSlots[*item.equipmentSlot] = object.mRef.mRefNum;
+            }
+            inventory.mObjects.push_back(std::move(object));
+        }
+        inventory.mLastGenerated = {identity, -1};
+        auto replacement = mRuntime.prepareCharacterInventory(index, inventory);
+        auto combat = mCombat;
+        saveCombatStats(combat->actors[index], constructed.stats);
+        combat->playerLives[index].spawnStats = combat->actors[index];
+        combat->playerLives[index].spawn = players.findPlayer(player)->transform();
+        auto effects = mTimedEffects;
+        Misc::Rng::Generator rng{combat->rng};
+        const ActorCasterIdentity caster{player.value(), 1, combat->playerLives[index].generation};
+        // Completion installs a body between scheduler batches. Only the 30 Hz
+        // scheduler advances the actor clock; the next batch can have this same
+        // lifecycle tick. Source clocks belong to the last simulated image.
+        reconcilePassiveActorEffects(candidate.getPtr(), index, caster, mActorTick, mRuntime.mStore, effects, &rng,
+            true, true, true, false, combat->levitationEnabled,
+            true, true, !hasStoryEncounters(), true, true);
+        reconcileConstants(replacement->values(), index, caster, mActorTick, mRuntime.mStore,
+            true, effects, &rng, true, true,
+            true, true, true, false, combat->levitationEnabled,
+            true, true, !hasStoryEncounters(), true);
+        if (updateEffectResources(*combat, index, mRuntime.mStore, mTimedEffects, effects, true))
+            throw std::invalid_argument("Character starting sources produce a dead body");
+        // Chargen fills the resulting maxima after applying the selected sources.
+        for (size_t i = 8; i < 11; ++i) combat->actors[index][i][2] = combat->actors[index][i][0] + combat->actors[index][i][1];
+        combat->rng = uint32_t(std::stoul(Misc::Rng::serialize(rng)));
+        auto prepared = std::make_unique<ActorTransaction>(*this, nullptr, nullptr, mMelee,
+            mMeleeTarget, mMeleeContacted, std::move(combat), mLife, mNeighborLives, mProjectiles,
+            std::move(effects), mNpcCast, std::move(replacement), nullptr,
+            std::vector<MeleeCombatEvent>{}, std::vector<ActorMeleeCombatEvent>{}, std::vector<MagicUseCombatEvent>{},
+            std::vector<MagicImpactCue>{}, std::vector<WeaponWear>{}, std::vector<ItemCharge>{}, EquipmentBytes{},
+            std::vector<std::pair<PlayerId, Transform>>{}, mActorTick, mActorVelocity, mTravelDiagnostics);
+        prepared->membership = std::move(binding);
+        prepared->memberBaselines = mNeighborRespawnInventory;
+        return prepared;
+    }
+    catch (const std::exception& error)
+    {
+        std::fprintf(stderr, "Native character preparation rejected: %.240s\n", error.what());
+        return {};
+    }
+
+
+}

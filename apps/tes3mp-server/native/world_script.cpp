@@ -104,8 +104,8 @@ namespace TES3MP::Native
 
     SharedWorldScript::SharedWorldScript(const ESM::Script& script, std::vector<ESM::Global> globals,
         std::string_view campaignContent, CredentialCrypto& crypto, std::span<const ESM::Script> bank,
-        const ESM::RefId& source, bool lifeEvents)
-        : mRuntime(script, std::move(globals), bank, source, lifeEvents)
+        const ESM::RefId& source, bool lifeEvents, std::span<const ESM::RefId> foreignTargets)
+        : mRuntime(script, std::move(globals), bank, source, lifeEvents, foreignTargets)
     {
         require(!campaignContent.empty() && campaignContent.size() <= 4096);
         // Bind source, ownership/defaults, limits and the content/campaign identity.
@@ -119,6 +119,11 @@ namespace TES3MP::Native
         if (!source.empty()) { append("source-wait-query-1;30hz;getdisabled;no-death-credit"); append(source.getRefIdString()); }
         if (lifeEvents) append("attributed-ondeath-1;source-life;commit-only");
         if (!source.empty()) append("scoped-health-1;staged-current;stock-ratio;foreign-wait");
+        if (!foreignTargets.empty())
+        {
+            append("foreign-router-targets-1");
+            for (const auto& target : foreignTargets) append(target.getRefIdString());
+        }
         if (!bank.empty())
         {
             append("owned-script-bank-1;4");

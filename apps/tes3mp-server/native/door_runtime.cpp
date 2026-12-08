@@ -11,7 +11,7 @@ namespace TES3MP::Native
           mRegistryRevision(owner.mWorld.getPtrRegistryRevision()),
           mMotion(owner.mDoorMotion + uint64_t(activation)), mBlocked(blocked)
     {
-        EquipmentSessionValues values{{owner.installedValues(0), owner.installedValues(1)}, mRegistryRevision};
+        EquipmentSessionValues values{owner.installedPlayerValues(), mRegistryRevision};
         values.mDoor = mAfter;
         owner.encodeSession(std::move(values), mImage);
     }

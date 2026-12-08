@@ -193,7 +193,8 @@ namespace MWScript
     }
 
     WorldScript::WorldScript(const ESM::Script& script, std::vector<ESM::Global> ownedGlobals,
-        std::span<const ESM::Script> bank, const ESM::RefId& sourceRecord, bool lifeEvents)
+        std::span<const ESM::Script> bank, const ESM::RefId& sourceRecord, bool lifeEvents,
+        std::span<const ESM::RefId> foreignTargets)
         : mId(script.mId), mGlobals(std::move(ownedGlobals)), mBank(!bank.empty()), mSource(sourceRecord), mLifeEvents(lifeEvents)
     {
         require(mId.is<ESM::StringRefId>(), "World script ID must be a content string");
@@ -210,7 +211,18 @@ namespace MWScript
             for (std::size_t j = 0; j < i; ++j)
                 require(global.mId != mGlobals[j].mId, "Duplicate world global ownership");
         }
-        require(bank.size() <= 4, "Script bank exceeds bounds");
+        require(bank.size() <= 8, "Script bank exceeds bounds");
+        require(foreignTargets.size() <= MaximumForeignTargets, "Foreign target budget exceeded");
+        for (std::size_t i = 0; i < foreignTargets.size(); ++i)
+        {
+            require(foreignTargets[i].is<ESM::StringRefId>() && !foreignTargets[i].empty()
+                && foreignTargets[i] != "player" && foreignTargets[i] != mSource,
+                "Invalid foreign script target identity");
+            name(foreignTargets[i].getRefIdString());
+            for (std::size_t j = 0; j < i; ++j)
+                require(foreignTargets[i] != foreignTargets[j], "Duplicate foreign script target");
+        }
+        mForeignTargets.assign(foreignTargets.begin(), foreignTargets.end());
         std::vector<std::pair<ESM::RefId, Compiler::Locals>> members;
         require(mSource.empty() || (mBank && mSource.is<ESM::StringRefId>()), "Source query requires a script bank");
         if (!mSource.empty()) name(mSource.getRefIdString());
@@ -249,6 +261,7 @@ namespace MWScript
             {
                 Dialogue::registerSourceJournalOpcodes(extensions);
                 Misc::registerSourceWaitOpcodes(extensions);
+                if (!mForeignTargets.empty()) Misc::registerEnableOpcodes(extensions);
                 Cell::registerStateOpcodes(extensions);
                 Stats::registerHealthOpcodes(extensions);
                 Stats::registerSpellOpcodes(extensions);
@@ -282,6 +295,7 @@ namespace MWScript
             {
                 const auto instruction = mProgram.mInstructions[i];
                 for (const int op : {Compiler::Misc::opcodeGetDisabledExplicit, Compiler::Misc::opcodeDisableExplicit,
+                         Compiler::Misc::opcodeEnableExplicit,
                          Compiler::Misc::opcodeOnActivateExplicit, Compiler::Misc::opcodeActivateExplicit,
                          Compiler::Stats::opcodeGetDynamicExplicit, Compiler::Stats::opcodeGetDynamicGetRatioExplicit,
                          Compiler::Stats::opcodeOnDeathExplicit, Compiler::Transformation::opcodeGetPosExplicit,
@@ -295,8 +309,10 @@ namespace MWScript
                         const auto intIdx = std::size_t(mProgram.mInstructions[i - 2] & 0xffffffu);
                         require(intIdx < mProgram.mIntegers.size(), "Explicit source integer literal out of range");
                         const auto strIdx = std::size_t(mProgram.mIntegers[intIdx]);
-                        require(strIdx < mProgram.mStrings.size()
-                                && ESM::RefId::stringRefId(mProgram.mStrings[strIdx]) == mSource,
+                        require(strIdx < mProgram.mStrings.size(), "Explicit source string literal out of range");
+                        const auto targetId = ESM::RefId::stringRefId(mProgram.mStrings[strIdx]);
+                        require(targetId == mSource
+                                || std::ranges::find(mForeignTargets, targetId) != mForeignTargets.end(),
                             "Scheduled source bank explicit opcode targets foreign reference");
                     }
             }
@@ -385,7 +401,11 @@ namespace MWScript
         else if (dialogue && !mSource.empty()) Dialogue::installSourceJournalOpcodes(interpreter);
         else if (mBank) Dialogue::installJournalQueryOpcode(interpreter);
         if (sourceNpcStats) Stats::installDispositionResultOpcode(interpreter);
-        if (referenceState) Misc::installDisableOpcodes(interpreter);
+        if (referenceState)
+        {
+            Misc::installDisableOpcodes(interpreter);
+            Misc::installEnableOpcodes(interpreter);
+        }
         if (referenceState || !mSource.empty()) Transformation::installPositionOpcodes(interpreter);
         if (referenceState) Ai::installActivityOpcodes(interpreter);
         if (referenceState || !mSource.empty()) Ai::installCombatOpcodes(interpreter);
@@ -419,7 +439,7 @@ namespace MWScript
             Ai::registerCombatOpcodes(extensions);
         }
         require(!restoration || (physical && !reference.empty()), "Restoration lacks bounded source");
-        if (restoration) Misc::registerEnableOpcodes(extensions);
+        if (restoration || (physical && !mForeignTargets.empty())) Misc::registerEnableOpcodes(extensions);
         require(!relocation || (physical && !reference.empty()), "Relocation lacks bounded source");
         if (relocation) Transformation::registerPositionOpcodes(extensions);
         require(!activity || (physical && !reference.empty()), "Activity lacks bounded source");

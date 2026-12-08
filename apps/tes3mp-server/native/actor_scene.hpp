@@ -93,6 +93,14 @@ namespace TES3MP::Native
         std::vector<std::pair<uint64_t, ESM::ObjectState>> objects;
         std::map<uint64_t, ESM::RefId> cells;
     };
+    struct ActorGeometryDemand
+    {
+        bool filtered = false; // When true, only activeCells load full static/terrain geometry.
+        std::vector<ESM::RefId> activeCells;
+        std::vector<uint64_t> pinnedIds;
+        std::vector<ESM::RefId> pinnedCells;
+        std::map<uint64_t, ESM::RefId> actorCells;
+    };
     struct BoundMeleeAnimation
     {
         MeleeAnimation mAnimation;
@@ -109,6 +117,9 @@ namespace TES3MP::Native
     class InteriorActorScene
     {
     public:
+        static constexpr size_t MaximumPlayers = 256;
+        static constexpr size_t MaximumActors = 2048;
+        static constexpr size_t MaximumDynamicActors = 256;
         class Prepared;
     private:
         struct Impl;
@@ -125,7 +136,8 @@ namespace TES3MP::Native
         InteriorActorScene(Loadout& loadout, std::span<const ESM::RefId> cells, uint64_t actor,
             const std::string& baseAnimation, const std::string& beastAnimation,
             std::span<const uint64_t> neighbors, Impl* sharedParent,
-            std::span<const DynamicActorBody> dynamic = {}, bool scenery = false, bool regions = false);
+            std::span<const DynamicActorBody> dynamic = {}, bool scenery = false, bool regions = false,
+            const ActorGeometryDemand& demand = {});
         std::pair<std::vector<std::shared_ptr<const SceneUtil::TextKeyMap>>, std::string>
             bindAnimationSources(ESM::RefId actor, const ESM::NPC* playerBody = nullptr);
         void bindRoutineAnimations();
@@ -144,14 +156,22 @@ namespace TES3MP::Native
         InteriorActorScene(Loadout& loadout, std::span<const ESM::RefId> cells, uint64_t actor,
             const std::string& baseAnimation, const std::string& beastAnimation,
             std::span<const uint64_t> neighbors, std::span<const DynamicActorBody> dynamic);
-        // Up to 256 bound cells form connected exterior regions or separate
-        // interiors. Overlapping actor domains merge before collision allocation;
-        // every actor has one frame and each region owns one collision world.
-        // The linked image still commits as one transaction.
+        // Bound cells form connected exterior regions or separate interiors.
+        // Overlapping actor domains merge before collision allocation; every
+        // actor has one frame and each region owns one collision world.
+        // When demand.filtered is true, only activeCells load full static/terrain
+        // geometry on demand while inactive cells keep lightweight actor hulls.
         InteriorActorScene(Loadout& loadout,
             const std::vector<std::pair<uint64_t, std::vector<ESM::RefId>>>& actors,
             const std::string& baseAnimation, const std::string& beastAnimation,
-            std::span<const DynamicActorBody> dynamic = {}, std::span<const ESM::RefId> cells = {});
+            std::span<const DynamicActorBody> dynamic = {}, std::span<const ESM::RefId> cells = {},
+            const ActorGeometryDemand& demand = {});
+        ActorGeometryDemand demandFor(std::span<const ESM::RefId> activeCells,
+            const std::map<uint64_t, ESM::RefId>& actorCells = {}) const;
+        ActorGeometryDemand currentDemand(const std::map<uint64_t, ESM::RefId>& actorCells = {}) const;
+        static ActorGeometryDemand savedWitnessDemand(std::span<const char> actorImage,
+            std::span<const ESM::RefId> activeCells, std::span<const ESM::RefId> boundCells,
+            const std::map<uint64_t, ESM::RefId>& actorCells = {});
         InteriorActorScene& forActor(uint64_t actor);
         const InteriorActorScene& forActor(uint64_t actor) const;
         const InteriorActorScene& forCell(ESM::RefId cell) const;

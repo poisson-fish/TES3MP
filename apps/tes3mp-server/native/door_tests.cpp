@@ -190,6 +190,7 @@ namespace TES3MP::Native::Testing
             {"door-codec", {1, 2, 3}, {2, -1}}}};
         const std::array<EquipmentBindings, 2> bindings{{{envelopes[0], store, {}}, {envelopes[1], store, {}}}};
         EquipmentSessionValues values;
+        values.mActors.resize(2);
         values.mRevision = 7;
         for (size_t i = 0; i < 2; ++i)
         {
@@ -199,7 +200,7 @@ namespace TES3MP::Native::Testing
         values.mWorldItems = values.mActors[0];
         EquipmentBytes legacy;
         encodeEquipmentSession(values, bindings, legacy, {}, &bindings[0]);
-        require(legacy[7] == '4', "Legacy world session version changed");
+        require(std::string_view(legacy.data(), 8) == "TS3SESN1", "Canonical world session magic changed");
         const auto initial = door.door().initialState();
         const auto moving = door.door().advance(door.door().activate(initial).mState, .3f,
             [](const auto&, float) { return false; }).mState;
@@ -266,7 +267,7 @@ namespace TES3MP::Native::Testing
         };
         for (size_t end = 0; end < image.size(); ++end) reject(std::span(image).first(end));
         auto bad = image; bad.push_back(0); reject(bad);
-        for (size_t offset : {size_t(0), size_t(16), size_t(48)})
+        for (size_t offset : {size_t(0), size_t(8), size_t(24), size_t(32), size_t(40), size_t(64)})
         {
             bad = image; bad[offset] = char(255); reject(bad);
         }
@@ -311,7 +312,7 @@ namespace TES3MP::Native::Testing
             const auto raw = save(state);
             bad.assign(image.begin(), image.begin() + start);
             bad.insert(bad.end(), raw.begin(), raw.end());
-            put32(bad, 48, uint32_t(raw.size()));
+            put32(bad, 64, uint32_t(raw.size()));
             reject(bad);
         }
         auto changed = ref; changed.mRefNum.mIndex++;

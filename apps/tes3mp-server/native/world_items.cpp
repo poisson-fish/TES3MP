@@ -96,7 +96,7 @@ namespace TES3MP::Native
         (void)worldValues(&prepared);
         return prepared.mState->mCells;
     }
-    uint8_t EquipmentRuntime::worldCell(ESM::RefNum ref, const PreparedWorldTransfer* prepared) const
+    uint32_t EquipmentRuntime::worldCell(ESM::RefNum ref, const PreparedWorldTransfer* prepared) const
     {
         (void)worldValues(prepared);
         const auto& cells = prepared ? prepared->mState->mCells : mWorldCells;
@@ -104,9 +104,9 @@ namespace TES3MP::Native
     }
     EquipmentRuntime::PreparedWorldTransfer EquipmentRuntime::prepareWorldTransfer(size_t actor,
         InventoryInstanceId item, int count, bool pickup, ESM::Position position, uint64_t expected,
-        const std::function<ESM::Position(const ESM::ObjectState&)>& placement, uint8_t cell)
+        const std::function<ESM::Position(const ESM::ObjectState&)>& placement, uint32_t cell)
     {
-        if (actor >= 2 || !mConnected || mFailedClosed || mRestartActor || !mWorldItems
+        if (actor >= playerCount() || !mConnected || mFailedClosed || mRestartActor || !mWorldItems
             || expected != mWorld.getPtrRegistryRevision() || count <= 0 || count > 1000000
             || cell >= mCellCount)
             throw std::invalid_argument("World transfer unavailable, stale or invalid");
@@ -143,7 +143,7 @@ namespace TES3MP::Native
             state->mWorld.mObjects.push_back(std::move(world));
         }
         state->mWorld.mLastGenerated = state->mInventory->mSaved.mLastGenerated;
-        EquipmentSessionValues values{{installedValues(0), installedValues(1)}, state->mInventory->mRevision};
+        EquipmentSessionValues values{installedPlayerValues(), state->mInventory->mRevision};
         values.mActors[actor] = state->mInventory->mSaved;
         values.mWorldItems = state->mWorld;
         values.mWorldCells = state->mCells;

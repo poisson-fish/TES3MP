@@ -330,7 +330,7 @@ namespace TES3MP::Native::Testing
         {
             const auto actor = ESM::RefId::stringRefId("actor"), shirt = ESM::RefId::stringRefId("shirt");
             InventoryServiceBinding binding{{player(1), player(2)},
-                {{{actor, shirt, 3}, {actor, shirt, 5}}}, {1, 2, 3},
+                {{actor, shirt, 3}, {actor, shirt, 5}}, {1, 2, 3},
                 {{ContainerId::fromValue(placed.mIdentity).value(), CellId::interior(CellSpaceId::fromValue(7).value()),
                     Position3(int64_t(placed.mRef.mPos.pos[0] * 1024), 0, 0), placed.mRef.mRefID, placed.mRef}}};
             InventoryService original(loadout.store(), loadout.readers(), binding);

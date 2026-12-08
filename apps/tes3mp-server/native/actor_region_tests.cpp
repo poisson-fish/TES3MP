@@ -44,10 +44,12 @@ namespace
         rejects([&] { actorProcessingRegions(std::vector{cell(0), cell(0)}); });
         rejects([&] { actorProcessingRegions(std::vector{cell(32768)}); });
         std::vector<ESM::RefId> tooMany;
-        for (int x = 0; x <= 256; ++x) tooMany.push_back(cell(x));
+        tooMany.reserve(MaxBoundWorldCells + 1);
+        for (size_t i = 0; i <= MaxBoundWorldCells; ++i)
+            tooMany.push_back(ESM::RefId::esm3ExteriorCell(int(i % 256), 100 + int(i / 256)));
         rejects([&] { actorProcessingRegions(tooMany); });
-        require(actorProcessingRegions(std::span<const ESM::RefId>(tooMany).first(256))[0].size() == 256,
-            "Maximum bound region was rejected");
+        require(actorProcessingRegions(std::span<const ESM::RefId>(tooMany).first(512))[0].size() == 512,
+            "Scaled >256-cell region was rejected");
         const auto legacy = actorProcessingRegions(std::vector{cell(-1), cell(0), cell(1)});
         require(legacy[0] == std::vector{cell(0), cell(-1), cell(1)}, "Legacy neighborhood anchor changed");
 

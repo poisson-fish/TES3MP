@@ -28,7 +28,7 @@ namespace TES3MP::Native
     {
         static constexpr uint64_t IdentityTag = uint64_t(3) << 62;
         static constexpr uint64_t CounterLimit = (uint64_t(1) << 62) - 1;
-        static constexpr size_t MaximumActors = 32;
+        static constexpr size_t MaximumActors = 256;
         static constexpr size_t MaximumSources = MaximumActorTimedEffects;
         static constexpr uint64_t ImageMagic = 0x31594e4454335354; // TS3TDNY1
 

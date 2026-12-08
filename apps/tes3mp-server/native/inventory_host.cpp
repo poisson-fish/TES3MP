@@ -8,6 +8,8 @@
 #include "actor_campaign.hpp"
 #include "actor_processing_regions.hpp"
 #include "world_script_admission.hpp"
+#include "content_admission.hpp"
+#include "lua_runtime.hpp"
 #include <apps/openmw/mwworld/inventoryrecordid.hpp>
 #include <apps/openmw/mwworld/manualref.hpp>
 #include <apps/openmw/mwworld/class.hpp>
@@ -16,6 +18,7 @@
 #include <apps/openmw/mwclass/classes.hpp>
 #include <components/debug/debuglog.hpp>
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <fstream>
 #include <iomanip>
@@ -33,7 +36,7 @@ namespace TES3MP::Native
         {
             std::ifstream input(path, std::ios::binary | std::ios::ate);
             const auto size = input.tellg();
-            if (size <= 0 || size > 128 * 1024)
+            if (size <= 0 || size > 4 * 1024 * 1024)
                 throw std::invalid_argument("Native inventory descriptor unavailable or oversized");
             std::string text(static_cast<size_t>(size), '\0');
             input.seekg(0);
@@ -69,6 +72,7 @@ namespace TES3MP::Native
             std::vector<ESM::RefId> sharedGlobals;
             std::vector<PersonalRecord> personalScripts;
             std::vector<ContainerActivation> containerActivations;
+            bool autoStories = false;
         };
 
         Startup startup(const std::filesystem::path& path, const ContentManifest& manifest,
@@ -111,13 +115,43 @@ namespace TES3MP::Native
             auto options = readLoadoutOptions(3, arguments);
 
             key("players");
-            uint64_t a = 0, b = 0;
-            in >> a >> b;
-            const auto first = PlayerId::fromValue(a), second = PlayerId::fromValue(b);
-            if (!first || !second || first == second)
-                throw std::invalid_argument("Native runtime requires two distinct stable player IDs");
+            std::vector<PlayerId> playerIds;
+            {
+                std::string token;
+                if (!(in >> token))
+                    throw std::invalid_argument("Native runtime players declaration missing");
+                if (token == "auto")
+                {
+                    for (const auto& registered : players.records())
+                        if (registered.claim.contentManifest == manifest.id())
+                            playerIds.push_back(registered.claim.player);
+                    std::ranges::sort(playerIds);
+                    if (playerIds.empty() || playerIds.size() > MaximumCanonicalPlayerEntities)
+                        throw std::invalid_argument("Native runtime requires 1..256 registered players for manifest");
+                }
+                else
+                {
+                    size_t count = 0;
+                    const auto [end, ec] = std::from_chars(token.data(), token.data() + token.size(), count);
+                    if (ec != std::errc{} || end != token.data() + token.size()
+                        || !count || count > MaximumCanonicalPlayerEntities)
+                        throw std::invalid_argument("Native runtime player count outside bounds");
+                    playerIds.reserve(count);
+                    std::set<PlayerId> unique;
+                    for (size_t i = 0; i < count; ++i)
+                    {
+                        uint64_t raw = 0;
+                        in >> raw;
+                        const auto player = PlayerId::fromValue(raw);
+                        if (!in || !player || !unique.insert(*player).second)
+                            throw std::invalid_argument("Native runtime requires distinct stable player IDs");
+                        playerIds.push_back(*player);
+                    }
+                }
+            }
+            const size_t playerCount = playerIds.size();
             std::string registration;
-            for (auto player : {*first, *second})
+            for (auto player : playerIds)
             {
                 if (!players.characterProfile(player))
                     throw std::invalid_argument("Native actor binding requires registered players");
@@ -130,7 +164,22 @@ namespace TES3MP::Native
             }
 
             key("actors");
-            const auto actorA = record(), actorB = record();
+            std::vector<ESM::RefId> actorBases;
+            actorBases.reserve(playerCount);
+            in >> std::ws;
+            if (in.peek() == '"')
+            {
+                const auto base = record();
+                actorBases.assign(playerCount, base);
+            }
+            else
+            {
+                size_t actorCount = 0;
+                in >> actorCount;
+                if (!in || actorCount != playerCount)
+                    throw std::invalid_argument("Native runtime actor count must match player count");
+                for (size_t i = 0; i < actorCount; ++i) actorBases.push_back(record());
+            }
             key("loot");
             int lootLevel = 0;
             uint64_t lootSeed = 0;
@@ -219,6 +268,7 @@ namespace TES3MP::Native
 
             bool levitationEnabled = true, haveLevitation = false;
             bool authoredAi = false, haveAuthoredAi = false;
+            bool autoStories = false, haveStories = false;
             bool haveStartingItems = false, haveAcquisitions = false;
             std::vector<Startup::StartingRecord> startingItems;
             ESM::RefId sharedScript;
@@ -248,6 +298,15 @@ namespace TES3MP::Native
                         throw std::invalid_argument("Native authored_ai policy invalid");
                     authoredAi = enabled != 0;
                     haveAuthoredAi = true;
+                }
+                else if (field == "stories" && !haveStories)
+                {
+                    std::string mode;
+                    in >> mode;
+                    if (!in || (mode != "auto" && mode != "none"))
+                        throw std::invalid_argument("Native stories policy invalid (expected auto or none)");
+                    autoStories = mode == "auto";
+                    haveStories = true;
                 }
                 else if (field == "starting_items" && !haveStartingItems)
                 {
@@ -314,7 +373,7 @@ namespace TES3MP::Native
                     if (!in || !activation.story || !(activation.placement & MWWorld::PlacedRefTag)
                         || activation.journalIndex < 0 || (!activation.journalIndex && activation.globalValue)
                         || activation.globalValue < INT16_MIN || activation.globalValue > INT16_MAX
-                        || containerActivations.size() >= PersonalScripts::MaximumInstances / 2
+                        || containerActivations.size() >= PersonalScripts::MaximumStories
                         || std::ranges::any_of(containerActivations, [&](const auto& prior) {
                             return prior.story == activation.story || prior.placement == activation.placement;
                         }))
@@ -325,10 +384,11 @@ namespace TES3MP::Native
                 {
                     size_t count = 0;
                     in >> count;
-                    if (!in || !count || count > PersonalScripts::MaximumInstances / 2)
+                    if (!in || !count || count > PersonalScripts::MaximumStories
+                        || count * playerCount > PersonalScripts::MaximumInstances)
                         throw std::invalid_argument("Personal story budget exceeded");
                     std::set<uint64_t> stories;
-                    size_t instances = 0;
+                    size_t bankScripts = 0;
                     for (size_t i = 0; i < count; ++i)
                     {
                         key("story");
@@ -342,7 +402,7 @@ namespace TES3MP::Native
                         size_t scripts = 0;
                         in >> scripts;
                         if (!in || !scripts || scripts > PersonalScripts::MaximumScriptsPerBank
-                            || (instances += scripts * 2) > PersonalScripts::MaximumInstances)
+                            || (bankScripts += scripts * playerCount) > PersonalScripts::MaximumBankScripts)
                             throw std::invalid_argument("Personal script bank budget exceeded");
                         std::set<ESM::RefId> names;
                         for (size_t j = 0; j < scripts; ++j)
@@ -396,25 +456,33 @@ namespace TES3MP::Native
                 }))
                 throw std::invalid_argument("Native runtime descriptor trailing or unbound fields invalid");
 
-            InventoryServiceBinding binding{{*first, *second},
-                {{{actorA, {}, 0, false, true, {}, true}, {actorB, {}, 0, false, true, {}, true}}}};
+            InventoryServiceBinding binding;
+            binding.mPlayers = std::move(playerIds);
+            binding.mActors.reserve(playerCount);
+            for (const auto& base : actorBases)
+                binding.mActors.push_back({base, {}, 0, false, true, {}, true});
+            binding.mPlayerCasts.resize(playerCount);
+            binding.mPlayerMelee.resize(playerCount);
+            binding.mCharacters.resize(playerCount);
+            binding.mCharacterResources.resize(playerCount);
             binding.mLootLevel = lootLevel;
             binding.mLootSeed = uint32_t(lootSeed);
             binding.mStreamExteriors = true;
             binding.mLevitationEnabled = levitationEnabled;
             binding.mAuthoredAi = authoredAi;
             binding.mNpcRespawnDelayTicks = respawnDelayTicks;
-            binding.mNeighborLimit = 36;
+            binding.mNeighborLimit = MaximumCampaignActors;
             binding.mActorSelections.emplace();
             binding.mTeleportDoors.emplace();
             binding.mQuestItemSources = std::move(acquisitions);
 
             std::ostringstream semantic;
-            semantic << "native-runtime-1\n" << identity << registration << '\n'
-                << actorA << '\n' << actorB << '\n' << lootLevel << ':' << lootSeed << '\n'
+            semantic << "native-runtime-1\n" << identity << registration << '\n';
+            for (const auto& base : actorBases) semantic << base << '\n';
+            semantic << lootLevel << ':' << lootSeed << '\n'
                 << "areas:" << areaCount << '\n' << cellSemantic.str()
                 << "respawn:" << respawnDelayTicks << "\nlevitation:" << levitationEnabled
-                << "\nauthored-ai:" << authoredAi << '\n';
+                << "\nauthored-ai:" << authoredAi << "\nauto-stories:" << autoStories << '\n';
             for (const auto& item : startingItems)
                 semantic << "starting:" << item.record << ':' << item.count << ':'
                     << (item.slot ? int(*item.slot) : -1) << '\n';
@@ -439,7 +507,7 @@ namespace TES3MP::Native
 
             return {semantic.str(), std::move(options), std::move(binding), std::move(cells), navSettings,
                 std::move(startingItems), sharedScript, std::move(sharedGlobals),
-                std::move(personalScripts), std::move(containerActivations)};
+                std::move(personalScripts), std::move(containerActivations), autoStories};
         }
     }
 
@@ -481,11 +549,7 @@ namespace TES3MP::Native
                     if (!scriptedNpc) throw;
                     const auto* primary = loadout.store().get<ESM::Script>().search(start.sharedScript);
                     if (!primary) throw;
-                    std::vector<ESM::Script> sharedBank{*primary};
-                    for (const auto* companionId : {"TR_m0_TelvanniHortDeathSc", "TR_m1_HT_UnseatingDralSc"})
-                        if (const auto* companion = loadout.store().get<ESM::Script>().search(ESM::RefId::stringRefId(companionId)))
-                            if (companion->mId != primary->mId && primary->mScriptText.find(companionId) != std::string::npos)
-                                sharedBank.push_back(*companion);
+                    const auto sharedBank = discoverCompanionScripts(loadout.store(), *primary, PersonalScripts::MaximumScriptsPerBank);
                     start.binding.mSharedScript = admitSharedWorldScript(
                         loadout, start.sharedScript, start.sharedGlobals, crypto, sharedBank, scriptedNpc->mId, true);
                 }
@@ -561,9 +625,11 @@ namespace TES3MP::Native
             scenes.resize(names.size());
             start.binding.mAreas.reserve(names.size());
             std::vector<std::vector<ESM::CellRef>> domains(names.size());
-            std::vector<std::string> fingerprints(names.size());
-            std::vector<bool> placementAvailable(names.size(), true);
+            auto fingerprints = std::make_shared<std::vector<std::optional<std::string>>>(names.size());
+            auto placementAvailable = std::make_shared<std::vector<bool>>(names.size(), true);
             std::vector<size_t> actorCounts(names.size());
+            std::vector<BoundContainerPlacement> allBoundContainers;
+            std::map<uint64_t, InventoryContainerBinding> allContainerBindings;
             std::ostringstream placement;
 
             for (size_t cellIndex = 0; cellIndex < names.size(); ++cellIndex)
@@ -582,7 +648,7 @@ namespace TES3MP::Native
                 {
                     if (placed.mScripted || placed.mLeveled || !loadout.store().get<ESM::NPC>().search(placed.mRef.mRefID))
                         continue;
-                    if (start.binding.mCrimeWitnesses.size() >= 128)
+                    if (start.binding.mCrimeWitnesses.size() >= MaximumCampaignActors)
                         throw std::invalid_argument("Native crime witness capacity exceeded");
                     const auto& p = placed.mRef.mPos.pos;
                     start.binding.mCrimeWitnesses.push_back({placed.mIdentity, wireCell,
@@ -597,8 +663,8 @@ namespace TES3MP::Native
                     const auto* npc = loadout.store().get<ESM::NPC>().search(ref.mRef.mRefID);
                     if (!npc || npc->mScript.empty() || !loadout.store().get<ESM::Script>().search(npc->mScript))
                         return false;
-                    return start.binding.mAuthoredAi || !start.personalScripts.empty() || start.sharedScript == npc->mScript
-                        || MWWorld::passiveScriptedNpc(npc->mScript);
+                    return start.binding.mAuthoredAi || start.autoStories || !start.personalScripts.empty()
+                        || start.sharedScript == npc->mScript || MWWorld::passiveScriptedNpc(npc->mScript);
                 };
                 for (const auto& ref : references)
                 {
@@ -614,13 +680,16 @@ namespace TES3MP::Native
                         Log(Debug::Warning) << "Native NPC script unavailable; actor simulation retained: cell="
                             << cell << " actor=" << ref.mRef.mRefID;
                 }
-                if (references.size() + std::accumulate(actorCounts.begin(), actorCounts.end(), size_t{}) > 37)
+                if (references.size() + std::accumulate(actorCounts.begin(), actorCounts.end(), size_t{}) > MaximumCampaignActors)
                     throw std::invalid_argument("Cell actor campaign capacity exceeded");
                 actorCounts[cellIndex] = references.size();
 
                 for (const auto& container : loadout.placedContainers(cell))
                 {
                     const auto* cont = loadout.store().get<ESM::Container>().search(container.mRef.mRefID);
+                    allBoundContainers.push_back({container.mIdentity, container.mRef.mRefID, cell,
+                        container.mRef.mIsLocked, !container.mRef.mTrap.empty(), !container.mRef.mKey.empty(), container.mLeveled});
+                    allContainerBindings.emplace(container.mIdentity, placedBinding(container));
                     if (std::ranges::find(start.containerActivations, container.mIdentity,
                             &Startup::ContainerActivation::placement) != start.containerActivations.end())
                     {
@@ -671,30 +740,35 @@ namespace TES3MP::Native
                 start.binding.mEngineCells.emplace(wireCell, cell);
 
                 for (const auto& [id, ref] : world.mPlacements) domains[cellIndex].push_back(ref);
-                try
+                if (!start.binding.mStreamExteriors)
                 {
-                    scenes[cellIndex] = std::make_unique<PlacementScene>(loadout, cell, domains[cellIndex]);
-                    fingerprints[cellIndex] = scenes[cellIndex]->fingerprint();
+                    try
+                    {
+                        scenes[cellIndex] = std::make_unique<PlacementScene>(loadout, cell, domains[cellIndex]);
+                        (*fingerprints)[cellIndex] = scenes[cellIndex]->fingerprint();
+                    }
+                    catch (const PlacementSceneUnavailable& error)
+                    {
+                        if (!start.binding.mAuthoredAi) throw;
+                        (*placementAvailable)[cellIndex] = false;
+                        (*fingerprints)[cellIndex] = std::string("placement-unavailable-1:") + error.what() + '\n';
+                        Log(Debug::Warning) << "Native item placement unavailable: " << error.what();
+                    }
+                    placement << *(*fingerprints)[cellIndex];
+                    scenes[cellIndex].reset();
                 }
-                catch (const PlacementSceneUnavailable& error)
-                {
-                    if (!start.binding.mAuthoredAi) throw;
-                    placementAvailable[cellIndex] = false;
-                    fingerprints[cellIndex] = std::string("placement-unavailable-1:") + error.what() + '\n';
-                    Log(Debug::Warning) << "Native item placement unavailable: " << error.what();
-                }
-                placement << fingerprints[cellIndex];
-                scenes[cellIndex].reset();
-                world.mPlacement = [&scenes, cellIndex, available = placementAvailable[cellIndex]](const auto& actor, const auto& item,
+                world.mPlacement = [&scenes, cellIndex, placementAvailable](const auto& actor, const auto& item,
                     const auto& view, auto worldState) {
-                    if (!available) throw PlacementSceneUnavailable("Native item placement requires unavailable cell script services");
+                    if (!(*placementAvailable)[cellIndex])
+                        throw PlacementSceneUnavailable("Native item placement requires unavailable cell script services");
                     if (!scenes[cellIndex]) throw std::invalid_argument("Native cell is not active");
                     return scenes[cellIndex]->resolve(actor, item, view, worldState);
                 };
 
-                for (const auto& door : loadout.ordinaryDoors(cell, 128))
+                const bool allowAdmittedLua = !loadout.store().getLuaScriptsCfg().mScripts.empty();
+                for (const auto& door : loadout.ordinaryDoors(cell, 128, allowAdmittedLua))
                 {
-                    if (start.binding.mDoors.size() == 4096)
+                    if (start.binding.mDoors.size() == 16384)
                         throw std::invalid_argument("Native ordinary door campaign budget exceeded");
                     start.binding.mDoors.push_back({door.mIdentity, wireCell, door.mRef});
                     placement << "\nordinary:" << cellIndex << ":" << door.mIdentity << ":" << door.mRef.mRefID;
@@ -706,10 +780,10 @@ namespace TES3MP::Native
                     turns -= std::floor(turns);
                     return Turn32::fromValue(uint32_t(uint64_t(std::llround(turns * 4294967296.0))));
                 };
-                for (const auto& door : loadout.teleportDoors(cell, names))
+                for (const auto& door : loadout.teleportDoors(cell, names, allowAdmittedLua))
                 {
                     auto& doors = *start.binding.mTeleportDoors;
-                    if (doors.size() == 32 * names.size())
+                    if (doors.size() == std::min<size_t>(65536, 32 * names.size()))
                         throw std::invalid_argument("Native teleport campaign budget exceeded");
                     const auto& dest = door.mRef.mDoorDest;
                     const Position3 position(std::llround(double(door.mRef.mPos.pos[0]) * 1024),
@@ -723,26 +797,51 @@ namespace TES3MP::Native
                 }
             }
 
-            for (const auto& cell : wireCells)
             {
-                size_t visibleActors = 0;
+                std::map<std::tuple<uint32_t, int32_t, int32_t>, size_t> exteriorActorCounts;
                 for (size_t i = 0; i < wireCells.size(); ++i)
-                    if (sharesCellNeighborhood(cell, wireCells[i])) visibleActors += actorCounts[i];
-                if (visibleActors > MaximumEquipmentSnapshotActors)
-                    throw std::invalid_argument("Native player neighborhood exceeds actor appearance budget");
+                    if (const auto* ext = wireCells[i].asExterior())
+                        exteriorActorCounts.emplace(std::tuple{ext->worldspace().value(), ext->gridX(), ext->gridY()}, actorCounts[i]);
+                for (size_t i = 0; i < wireCells.size(); ++i)
+                {
+                    size_t visibleActors = 0;
+                    if (const auto* ext = wireCells[i].asExterior())
+                    {
+                        for (int dy = -1; dy <= 1; ++dy)
+                            for (int dx = -1; dx <= 1; ++dx)
+                                if (const auto found = exteriorActorCounts.find(
+                                        std::tuple{ext->worldspace().value(), ext->gridX() + dx, ext->gridY() + dy});
+                                    found != exteriorActorCounts.end())
+                                    visibleActors += found->second;
+                    }
+                    else visibleActors = actorCounts[i];
+                    if (visibleActors > MaximumEquipmentSnapshotActors)
+                        throw std::invalid_argument("Native player neighborhood exceeds actor appearance budget");
+                }
             }
             size_t itemCount = 0;
             for (const auto& domain : domains) itemCount += domain.size();
             if (itemCount > PlainEquipmentValues::MaxWorldItems)
                 throw std::invalid_argument("Native area world placement budget exceeded");
-            start.binding.mAreaActivity = [&loadout, &scenes, names, domains, fingerprints, placementAvailable](const auto& active) {
+            start.binding.mAreaActivity = [&loadout, &scenes, names, domains, fingerprints, placementAvailable,
+                authoredAi = start.binding.mAuthoredAi](const auto& active) {
                 std::vector<std::unique_ptr<PlacementScene>> staged(names.size());
                 for (size_t i = 0; i < names.size(); ++i)
-                    if (active[i] && !scenes[i] && placementAvailable[i])
+                    if (active[i] && !scenes[i] && (*placementAvailable)[i])
                     {
-                        staged[i] = std::make_unique<PlacementScene>(loadout, names[i], domains[i]);
-                        if (staged[i]->fingerprint() != fingerprints[i])
-                            throw std::invalid_argument("Native cell resources changed after binding");
+                        try
+                        {
+                            staged[i] = std::make_unique<PlacementScene>(loadout, names[i], domains[i]);
+                            if (!(*fingerprints)[i]) (*fingerprints)[i] = staged[i]->fingerprint();
+                            else if (staged[i]->fingerprint() != *(*fingerprints)[i])
+                                throw std::invalid_argument("Native cell resources changed after binding");
+                        }
+                        catch (const PlacementSceneUnavailable& error)
+                        {
+                            if (!authoredAi) throw;
+                            (*placementAvailable)[i] = false;
+                            Log(Debug::Warning) << "Native item placement unavailable: " << error.what();
+                        }
                     }
                 for (size_t i = 0; i < names.size(); ++i)
                 {
@@ -787,33 +886,39 @@ namespace TES3MP::Native
                 std::ranges::sort(neighborOwners, {}, [](const auto& value) { return value.mId.value(); });
 
                 const auto regions = actorProcessingRegions(names);
+                std::map<ESM::RefId, size_t> cellToRegion;
+                for (size_t r = 0; r < regions.size(); ++r)
+                    for (auto cell : regions[r]) cellToRegion.emplace(cell, r);
+                std::map<CellId, ESM::RefId> wireToEngine;
+                for (size_t i = 0; i < names.size(); ++i) wireToEngine.emplace(wireCells[i], names[i]);
                 std::vector<std::pair<uint64_t, std::vector<ESM::RefId>>> processing;
+                std::map<uint64_t, ESM::RefId> actorCells;
                 const auto addProcessing = [&](const InventoryContainerBinding& actor) {
-                    const auto cell = names[size_t(std::ranges::find(wireCells, actor.mCell) - wireCells.begin())];
-                    const auto region = std::ranges::find_if(regions, [&](const auto& cells) {
-                        return std::ranges::find(cells, cell) != cells.end();
-                    });
-                    processing.emplace_back(actor.mId.value(), *region);
+                    const auto cell = wireToEngine.at(actor.mCell);
+                    actorCells.emplace(actor.mId.value(), cell);
+                    processing.emplace_back(actor.mId.value(), regions.at(cellToRegion.at(cell)));
                 };
+                const size_t playerCount = start.binding.mPlayers.size();
                 addProcessing(owner);
                 for (const auto& adjacent : neighborOwners) addProcessing(adjacent);
-                start.binding.mBoundHits.emplace(processing.size() + 2);
+                start.binding.mBoundHits.emplace(processing.size() + playerCount);
 
                 const auto createScene = [&loadout, authoredAi = start.binding.mAuthoredAi,
-                    processing, names, navSettings = start.navSettings, homeDestination, doors](
-                    std::span<const DynamicActorBody> dynamic = {}) {
+                    processing, names, cellToRegion, regions, navSettings = start.navSettings, homeDestination, doors](
+                    std::span<const DynamicActorBody> dynamic = {}, const ActorGeometryDemand& demand = {}) {
                     auto domains = processing;
+                    ActorGeometryDemand effective = demand;
                     for (const auto& body : dynamic)
                     {
                         auto cells = std::vector{body.cell};
                         if (body.cell.is<ESM::ESM3ExteriorCellRefId>())
-                            for (const auto& domain : processing)
-                                if (std::ranges::find(domain.second, body.cell) != domain.second.end())
-                                { cells = domain.second; break; }
+                            if (const auto found = cellToRegion.find(body.cell); found != cellToRegion.end())
+                                cells = regions[found->second];
                         domains.emplace_back(body.actor, std::move(cells));
+                        effective.actorCells.emplace(body.actor, body.cell);
                     }
                     auto scene = std::make_shared<InteriorActorScene>(loadout, domains,
-                        "meshes/base_anim.nif", "meshes/base_animkna.nif", dynamic, names);
+                        "meshes/base_anim.nif", "meshes/base_animkna.nif", dynamic, names, effective);
                     scene->bindDoors(doors, true);
                     scene->enableMovementEffects();
                     scene->enableNavigation(navSettings);
@@ -821,8 +926,40 @@ namespace TES3MP::Native
                     else scene->travelTo(homeDestination, false);
                     return scene;
                 };
-                auto scene = createScene();
-                start.binding.mCreateActorSet = createScene;
+
+                ActorGeometryDemand startupDemand;
+                if (start.binding.mStreamExteriors)
+                {
+                    std::vector<ESM::RefId> initialActive;
+                    if (!start.binding.mAuthoredAi)
+                    {
+                        const auto ownerWire = owner.mCell;
+                        for (size_t i = 0; i < names.size(); ++i)
+                            if (sharesCellNeighborhood(ownerWire, wireCells[i]))
+                                initialActive.push_back(names[i]);
+                    }
+                    if (restoredCampaign && !restoredCampaign->actor.empty())
+                        startupDemand = InteriorActorScene::savedWitnessDemand(
+                            restoredCampaign->actor, initialActive, names, actorCells);
+                    else
+                    {
+                        startupDemand.filtered = true;
+                        startupDemand.activeCells = std::move(initialActive);
+                        startupDemand.actorCells = actorCells;
+                    }
+                }
+                auto scene = createScene({}, startupDemand);
+                auto liveDemand = std::make_shared<ActorGeometryDemand>(startupDemand);
+                auto hasStreamedOnce = std::make_shared<bool>(false);
+                start.binding.mCreateActorSet = [createScene, sceneWeak = std::weak_ptr<InteriorActorScene>(scene),
+                    actorCells, liveDemand, hasStreamedOnce, streamExteriors = start.binding.mStreamExteriors](
+                    std::span<const DynamicActorBody> dynamic) {
+                    if (!streamExteriors) return createScene(dynamic);
+                    if (*hasStreamedOnce)
+                        if (auto live = sceneWeak.lock(); live && live->loaded())
+                            return createScene(dynamic, live->currentDemand(actorCells));
+                    return createScene(dynamic, *liveDemand);
+                };
                 start.binding.mBindPhysicsPlayers = [&loadout](InteriorActorScene& target,
                     std::span<const DynamicActorBody> bodies) { target.bindPlayers(loadout, bodies); };
                 for (const auto& area : start.binding.mAreas)
@@ -840,15 +977,17 @@ namespace TES3MP::Native
 
                 start.binding.mBoundCasts = scene->bindCastAnimations();
                 placement << start.binding.mBoundCasts->resourceIdentity;
-                for (size_t i = 0; i < 2; ++i)
+                for (size_t i = 0; i < playerCount; ++i)
                 {
                     start.binding.mPlayerCasts[i] = scene->bindCastAnimations(start.binding.mActors[i].mBase);
                     placement << "\ncast-participant:" << i << ':' << start.binding.mPlayerCasts[i].resourceIdentity;
                 }
                 {
                     auto& hits = *start.binding.mBoundHits;
-                    std::vector<ESM::RefId> participants{start.binding.mActors[0].mBase,
-                        start.binding.mActors[1].mBase, owner.mBase};
+                    std::vector<ESM::RefId> participants;
+                    participants.reserve(playerCount + 1 + neighborOwners.size());
+                    for (const auto& playerActor : start.binding.mActors) participants.push_back(playerActor.mBase);
+                    participants.push_back(owner.mBase);
                     for (const auto& adjacent : neighborOwners) participants.push_back(adjacent.mBase);
                     if (hits.size() != participants.size())
                         throw std::invalid_argument("Native hit resource placement domain invalid");
@@ -910,8 +1049,10 @@ namespace TES3MP::Native
                 start.binding.mNavigationActivity = [scene, createScene, meleeIdentity, &loadout,
                     hits = *start.binding.mBoundHits,
                     participants = [&] {
-                        std::vector<ESM::RefId> actors{start.binding.mActors[0].mBase,
-                            start.binding.mActors[1].mBase, owner.mBase};
+                        std::vector<ESM::RefId> actors;
+                        actors.reserve(start.binding.mActors.size() + 1 + neighborOwners.size());
+                        for (const auto& playerActor : start.binding.mActors) actors.push_back(playerActor.mBase);
+                        actors.push_back(owner.mBase);
                         for (const auto& adjacent : neighborOwners) actors.push_back(adjacent.mBase);
                         return actors;
                     }()](bool active, const DynamicActorSet& actors, const ActorSceneWorld& world) {
@@ -956,7 +1097,7 @@ namespace TES3MP::Native
                     else if (!active) scene->unload();
                 };
 
-                start.binding.mGeometryActivity = [scene, createScene, names, &loadout,
+                start.binding.mGeometryActivity = [scene, createScene, names, actorCells, liveDemand, hasStreamedOnce, &loadout,
                     retained = std::vector<bool>{}](const std::vector<bool>& active,
                     const DynamicActorSet& actors, const ActorSceneWorld& world,
                     std::span<const ActorSceneDoor> activeDoors) mutable {
@@ -967,9 +1108,12 @@ namespace TES3MP::Native
                         scene->unload();
                     else
                     {
+                        if (demanded.size() > MaxActiveProcessingCells)
+                            throw std::invalid_argument("Active cell residency demand exceeds processing budget");
                         std::vector<DynamicActorBody> bodies;
                         for (const auto& body : actors.bodies) bodies.push_back(body.collision);
-                        auto fresh = createScene(bodies);
+                        auto demand = scene->demandFor(demanded, actorCells);
+                        auto fresh = createScene(bodies, demand);
                         if (fresh->fingerprint() != scene->fingerprint()
                             || (!bodies.empty() && DynamicActorSet::resources(*fresh) != actors.collisionResources))
                             throw std::invalid_argument("Streamed collision resources changed after binding");
@@ -977,8 +1121,9 @@ namespace TES3MP::Native
                         scene->copyPlayersTo(loadout, *fresh);
                         auto restoredStep = fresh->prepareRestore(scene->image(), activeDoors);
                         fresh->install(*restoredStep);
-                        fresh->retainGeometry(demanded);
                         scene->installActorSet(*fresh);
+                        *liveDemand = std::move(demand);
+                        *hasStreamedOnce = true;
                     }
                     retained = active;
                 };
@@ -990,6 +1135,89 @@ namespace TES3MP::Native
             if (start.binding.mScriptedActivations.size() != start.containerActivations.size())
                 throw std::invalid_argument("Scripted activation placements are absent or ambiguous");
 
+            AdmittedContentStories discoveredStories;
+            if (start.autoStories)
+            {
+                std::vector<BoundNpcPlacement> boundNpcs;
+                std::vector<uint64_t> reservedStories;
+                for (const auto& entry : start.personalScripts) reservedStories.push_back(entry.story);
+                for (const auto& container : start.binding.mContainers)
+                    if (loadout.store().get<ESM::NPC>().search(container.mBase))
+                        boundNpcs.push_back({container.mId.value(), container.mBase,
+                            start.binding.mEngineCells.at(container.mCell)});
+                discoveredStories = discoverAdmittedStories(
+                    loadout.store(), loadout.contentFingerprint(), boundNpcs, allBoundContainers,
+                    start.sharedScript, crypto,
+                    [&loadout](ESM::RefId cell, uint64_t refId) {
+                        try { loadout.validateDisableEncounter(cell, refId); return true; }
+                        catch (const std::exception&) { return false; }
+                    },
+                    AdmittedContentStories::AutoStoryIdBase, reservedStories);
+
+                for (const auto& story : discoveredStories.stories)
+                {
+                    placement << "\nauto-story:" << story.story << ':' << story.placement << ':' << story.sourceBase
+                              << ':' << (story.containerActivation ? 1 : 0);
+                    if (story.containerActivation)
+                    {
+                        const bool alreadyBound = std::ranges::any_of(start.binding.mScriptedActivations,
+                            [&](const auto& existing) { return existing.mId.value() == story.placement; });
+                        if (!alreadyBound)
+                            start.binding.mScriptedActivations.push_back(allContainerBindings.at(story.placement));
+                    }
+                }
+                for (const auto& route : discoveredStories.acquisitions)
+                {
+                    const bool alreadyBound = std::ranges::any_of(start.binding.mQuestItemSources,
+                        [&](const auto& existing) { return existing.container == route.container && existing.item == route.item; });
+                    if (!alreadyBound)
+                    {
+                        start.binding.mQuestItemSources.push_back({route.story, route.container, route.item, route.count});
+                        placement << "\nauto-acquisition:" << route.story << ':' << route.container
+                                  << ':' << route.item << ':' << route.count;
+                    }
+                }
+                Log(Debug::Info) << "Content-driven story admission: admitted=" << discoveredStories.stories.size()
+                                 << " acquisitions=" << discoveredStories.acquisitions.size()
+                                 << " scripted-containers=" << discoveredStories.scriptedContainerPlacements.size()
+                                 << " scanned=" << discoveredStories.scannedScripts
+                                 << " skipped=" << discoveredStories.rejectedScripts;
+            }
+
+            if (!loadout.store().getLuaScriptsCfg().mScripts.empty())
+            {
+                std::vector<LuaBoundObject> luaObjects;
+                for (const auto& container : start.binding.mContainers)
+                {
+                    if (!container.mPlacement) continue;
+                    const uint32_t recType = loadout.store().get<ESM::NPC>().search(container.mBase) ? ESM::REC_NPC_
+                        : loadout.store().get<ESM::Container>().search(container.mBase) ? ESM::REC_CONT : 0;
+                    if (!recType) continue;
+                    luaObjects.push_back({container.mId.value(), container.mPlacement->mRefNum, container.mBase, recType});
+                }
+                CredentialDigest luaSeed;
+                const auto seedInput = start.text + '\n' + loadout.contentFingerprint();
+                if (!crypto.sha256(std::as_bytes(std::span(seedInput)), luaSeed))
+                    throw std::runtime_error("Server Lua campaign digest unavailable");
+                uint64_t luaCampaignId = 0;
+                for (size_t i = 0; i < 8; ++i)
+                    luaCampaignId |= uint64_t(std::to_integer<unsigned char>(luaSeed.bytes[i])) << (8 * i);
+                if (!luaCampaignId) luaCampaignId = 1;
+                start.binding.mLuaRuntime = NativeLuaRuntime::admit(
+                    loadout.store(), loadout.options().mDataPaths, loadout.options().mArchives,
+                    loadout.encoder(), loadout.contentFingerprint(), luaCampaignId, luaObjects, crypto);
+                if (start.binding.mLuaRuntime)
+                {
+                    placement << "\nserver-lua:";
+                    static constexpr char hex[] = "0123456789abcdef";
+                    for (auto b : start.binding.mLuaRuntime->identity().bytes)
+                    {
+                        const unsigned v = std::to_integer<unsigned>(b);
+                        placement << hex[v >> 4] << hex[v & 0xfu];
+                    }
+                }
+            }
+
             auto material = start.text + placement.str() + '\n' + loadout.contentFingerprint();
             CredentialDigest digest;
             if (!crypto.sha256(std::as_bytes(std::span(material)), digest))
@@ -998,6 +1226,23 @@ namespace TES3MP::Native
                 start.binding.mContent[i] = std::to_integer<unsigned char>(digest.bytes[i]);
 
             std::vector<PersonalScripts::Definition> definitions;
+            if (!discoveredStories.stories.empty())
+            {
+                for (const auto& story : discoveredStories.stories)
+                {
+                    PersonalScripts::Definition definition{0, story.story, story.primary};
+                    definition.members = story.members;
+                    definition.running = true;
+                    definition.dialogues = story.dialogues;
+                    definition.encounter = PersonalScripts::EncounterBinding{story.placement, story.sourceBase, story.sourceCell};
+                    definition.containerActivation = story.containerActivation;
+                    for (auto player : start.binding.mPlayers)
+                    {
+                        definition.character = player.value();
+                        definitions.push_back(definition);
+                    }
+                }
+            }
             if (!start.personalScripts.empty())
             {
                 std::vector<const InventoryContainerBinding*> npcContainers;
@@ -1186,7 +1431,10 @@ namespace TES3MP::Native
                 start.binding.mNavigatingActor->installActorSet(*fresh);
                 bindDynamicActorSet(start.binding, actors);
 
-                for (size_t i = 0; i < 2; ++i)
+                const size_t playerCount = start.binding.mPlayers.size();
+                if (restoredCampaign->characterPlayers.size() != playerCount)
+                    throw std::invalid_argument("Character campaign player count changed");
+                for (size_t i = 0; i < playerCount; ++i)
                 {
                     if (restoredCampaign->characterPlayers[i] != start.binding.mPlayers[i].value())
                         throw std::invalid_argument("Character campaign player binding changed");
@@ -1213,7 +1461,8 @@ namespace TES3MP::Native
             });
             if (!restored.empty())
             {
-                std::vector<ESM::RefId> references{start.binding.mActors[0].mBase, start.binding.mActors[1].mBase};
+                std::vector<ESM::RefId> references;
+                for (const auto& playerActor : start.binding.mActors) references.push_back(playerActor.mBase);
                 for (const auto& shared : start.binding.mContainers) references.push_back(shared.mBase);
                 for (const auto& [id, record] : MWWorld::inventoryRecords(loadout.store())) references.push_back(record);
                 for (const auto& [id, record] : MWWorld::inventorySoulRecords(loadout.store())) references.push_back(record);
@@ -1230,9 +1479,9 @@ namespace TES3MP::Native
         const PlayerIdentityRegistry& players, CredentialCrypto& crypto, std::span<const std::byte> restored)
         : mImpl(std::make_unique<Impl>(startup(descriptor, manifest, players), manifest.id(), crypto, restored))
     {
-        for (size_t i = 0; i < 2; ++i)
+        const auto& binding = mImpl->inventory.characterBinding();
+        for (size_t i = 0; i < binding.mPlayers.size(); ++i)
         {
-            const auto& binding = mImpl->inventory.characterBinding();
             const auto* registered = players.characterProfile(binding.mPlayers[i]);
             if (!registered || (binding.mCharacters[i] ? *registered != *binding.mCharacters[i]
                 : registered->lifecycle() == CharacterLifecycle::EstablishedCharacter))
@@ -1257,4 +1506,5 @@ namespace TES3MP::Native
     InventoryHost::~InventoryHost() = default;
     ServerApp::NativeEnvironmentService* InventoryHost::environment() noexcept { return mImpl->environment.get(); }
     ServerApp::NativeInventoryService& InventoryHost::service() noexcept { return mImpl->inventory; }
+    const NativeLuaRuntime* InventoryHost::luaRuntime() const noexcept { return mImpl->inventory.luaRuntime(); }
 }

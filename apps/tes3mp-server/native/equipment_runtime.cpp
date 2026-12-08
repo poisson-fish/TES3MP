@@ -99,7 +99,7 @@ namespace TES3MP::Native
     }
     EquipmentRuntime::EquipmentRuntime(const ESMStore& content, WorldModel& world, LocalScripts& scripts,
         std::string runtime, std::array<unsigned char, 32> contentIdentity,
-        const std::array<EquipmentActorBinding, 2>& actors,
+        std::span<const EquipmentActorBinding> actors,
         std::shared_ptr<const EquipmentScriptLocals> locals, MWBase::ScriptManager* declarations,
         std::optional<size_t> restartActor, bool connected, std::vector<EquipmentContainerBinding> containers,
         int lootLevel, uint32_t lootSeed, std::optional<std::vector<ESM::CellRef>> worldItems, std::optional<ESM::CellRef> door,
@@ -110,8 +110,9 @@ namespace TES3MP::Native
     {
         if (&world.mStore != &content || !scripts.usesStore(content) || mRuntime.empty()
             || mRuntime.size() > 128 || mRuntime.find('\0') != std::string::npos
+            || actors.empty() || actors.size() > MaxEquipmentActors
             || std::none_of(mContent.begin(), mContent.end(), [](auto byte) { return byte != 0; })
-            || (restartActor && (connected ? *restartActor != 2 : *restartActor >= 2)))
+            || (restartActor && (connected ? *restartActor != actors.size() : *restartActor >= actors.size())))
             throw std::invalid_argument("Equipment runtime content/service/startup binding mismatch");
         if (connected && (!world.mPtrRegistry.mIndex.empty() || !scripts.snapshot().mEntries.empty()))
             throw std::invalid_argument("Connected runtime requires exclusive fresh registry and script services");
@@ -185,7 +186,14 @@ namespace TES3MP::Native
         // Bind lazy service identity during trusted startup, never during a
         // rejectable command/recovery allocation observation.
         scripts.lifetimeWitness();
-        for (size_t i = 0; i < actors.size(); ++i)
+        const size_t players = actors.size();
+        mCharacterBodies.resize(players);
+        mActors.resize(players);
+        mInventories.resize(players);
+        mItems.resize(players);
+        mNpcStats.resize(players);
+        mActorEffects.resize(players);
+        for (size_t i = 0; i < players; ++i)
         {
             mActors[i] = std::make_unique<ManualRef>(content, actors[i].mBase);
             const Ptr actor = mActors[i]->getPtr();
@@ -283,11 +291,11 @@ namespace TES3MP::Native
                 store.fill(items, actorInventory(ptr) ? binding.mBase : ESM::RefId{}, rng,
                     {content, world, lootLevel});
                 bindRangedLocals(store);
-                if (inventoryStorage(i + 2)) initializeStartingEquipment(i + 2);
+                if (inventoryStorage(i + players)) initializeStartingEquipment(i + players);
             }
             ContainerStoreResolution witness(store, ptr);
             store.setContListener(&shared.mEffects.mListener);
-            if (auto* inventory = inventoryStorage(i + 2)) inventory->setInvListener(&shared.mEffects.mListener);
+            if (auto* inventory = inventoryStorage(i + players)) inventory->setInvListener(&shared.mEffects.mListener);
         }
         if (worldItems)
         {
@@ -314,7 +322,7 @@ namespace TES3MP::Native
         }
         if (restartActor)
         {
-            for (size_t i = 0; i < 2; ++i)
+            for (size_t i = 0; i < players; ++i)
                 if (connected || i == *restartActor)
                 {
                     mItems[i] = Ptr();
@@ -392,7 +400,7 @@ namespace TES3MP::Native
 
     EquipmentRuntime::EquipmentRuntime(const ESMStore& content, WorldModel& world, LocalScripts& scripts,
         std::string runtime, std::array<unsigned char, 32> contentIdentity,
-        const std::array<EquipmentActorBinding, 2>& actors,
+        std::span<const EquipmentActorBinding> actors,
         std::shared_ptr<const EquipmentScriptLocals> locals, MWBase::ScriptManager* declarations,
         std::optional<size_t> restartActor, bool connected, ESM::RefId container)
         : EquipmentRuntime(content, world, scripts, std::move(runtime), contentIdentity, actors,
@@ -498,14 +506,23 @@ namespace TES3MP::Native
     {
         if (mFailedClosed || !mRestartActor || mWorld.mPtrRegistry.mIndex.size() > registryBound())
             throw std::invalid_argument("Equipment restart requires an explicit fresh bounded runtime");
-        RestartBindings result{ this, { &mInventories[0], &mInventories[1] },
-            { mInventories[0].mResolutionLifetime, mInventories[1].mResolutionLifetime },
-            { mInventories[0].mStorageIdentity, mInventories[1].mStorageIdentity },
+        const size_t players = playerCount();
+        RestartBindings result{ this, {}, {}, {},
             mScripts.lifetimeWitness(), mWorld.mPtrRegistry.mIndex, mWorld.getPtrRegistryRevision(),
-            mWorld.getLastGeneratedRefNum(), savedCounter, { mNpcStats[0], mNpcStats[1] },
-            { mNpcStats[0] ? std::optional{ mNpcStats[0]->values() } : std::nullopt,
-                mNpcStats[1] ? std::optional{ mNpcStats[1]->values() } : std::nullopt }, mScriptLocals,
-            {} };
+            mWorld.getLastGeneratedRefNum(), savedCounter, {}, {}, mScriptLocals, {} };
+        result.mStores.reserve(players);
+        result.mLifetimes.reserve(players);
+        result.mStorage.reserve(players);
+        result.mNpcStats.reserve(players);
+        result.mStatValues.reserve(players);
+        for (size_t i = 0; i < players; ++i)
+        {
+            result.mStores.push_back(&mInventories[i]);
+            result.mLifetimes.push_back(mInventories[i].mResolutionLifetime);
+            result.mStorage.push_back(mInventories[i].mStorageIdentity);
+            result.mNpcStats.push_back(mNpcStats[i]);
+            result.mStatValues.push_back(mNpcStats[i] ? std::optional{ mNpcStats[i]->values() } : std::nullopt);
+        }
         for (const auto& shared : mContainers)
             result.mContainers.emplace_back(*shared->mStore, shared->mReference->getPtr());
         return result;
@@ -525,7 +542,8 @@ namespace TES3MP::Native
                 throw std::invalid_argument("Equipment fresh restart binding, lifetime or registry changed at "
                     + std::to_string(location.line()));
         };
-        valid(!mFailedClosed && mRestartActor && (mConnected ? *mRestartActor == 2 : *mRestartActor == actor) && fresh.mOwner == this
+        const size_t players = playerCount();
+        valid(!mFailedClosed && mRestartActor && (mConnected ? *mRestartActor == players : *mRestartActor == actor) && fresh.mOwner == this
             && fresh.mScriptLocals == mScriptLocals && bindings.mScriptLocals == mScriptLocals);
         validateCaller(actor, caller);
         const auto trusted = expectedEnvelope(caller.getCellRef().getRefNum());
@@ -533,7 +551,10 @@ namespace TES3MP::Native
             && bindings.mEnvelope.mContent == trusted.mContent && bindings.mEnvelope.mActor == trusted.mActor);
         valid(!fresh.mScripts.expired() && fresh.mScripts.lock() == mScripts.lifetimeWitness().lock()
             && mScripts.usesStore(mStore) && mScripts.snapshot().mEntries.empty());
-        for (size_t i = 0; i < 2; ++i)
+        valid(fresh.mStores.size() == players && fresh.mLifetimes.size() == players
+            && fresh.mStorage.size() == players && fresh.mNpcStats.size() == players
+            && fresh.mStatValues.size() == players);
+        for (size_t i = 0; i < players; ++i)
         {
             const auto& store = mInventories[i];
             valid(fresh.mStores[i] == &store && !fresh.mLifetimes[i].expired()
@@ -758,7 +779,7 @@ namespace TES3MP::Native
         // or invoked after durable acceptance and are rejected visibly.
         if ((inventoryStorage(actor) && inventoryStorage(actor)->mInventoryListener != &pending.mListener) || live.mListener != &pending.mListener)
             throw std::invalid_argument("Unsupported equipment effect listener");
-        if (actor < 2 && !mItems[actor].isEmpty() && (!mItems[actor].hasLiveReference() || mItems[actor].mContainerStore != &live))
+        if (actor < playerCount() && !mItems[actor].isEmpty() && (!mItems[actor].hasLiveReference() || mItems[actor].mContainerStore != &live))
             throw std::invalid_argument("Equipment runtime item lifetime or binding changed");
 
         phase.set(Phase::Setup);
@@ -782,7 +803,7 @@ namespace TES3MP::Native
                 if (id == result.mSlots[slot]) staged->mSlots[slot] = it;
             if (id == result.mSelected)
                 staged->mSelected = it;
-            if (actor < 2 && (mItems[actor].isEmpty() ? staged->mItem.isEmpty()
+            if (actor < playerCount() && (mItems[actor].isEmpty() ? staged->mItem.isEmpty()
                 : node.getCellRef().getRefNum() == mItems[actor].getCellRef().getRefNum()))
                 staged->mItem = node;
         });
@@ -857,10 +878,13 @@ namespace TES3MP::Native
         auto& candidate = staged->mPrepared.installationCandidate(preparationContext(actor), live);
         EquipmentBytes encoded;
         phase.set(Phase::Persistence);
+        auto sessionValues = [&] {
+            EquipmentSessionValues values{ installedPlayerValues(), staged->mRevision };
+            values.mActors[actor] = staged->mSaved;
+            return values;
+        };
         const auto outcome = mConnected
-            ? persistSession({ actor == 0 ? std::array{ staged->mSaved, installedValues(1) }
-                                         : std::array{ installedValues(0), staged->mSaved }, staged->mRevision },
-                  file, encoded, faults)
+            ? persistSession(sessionValues(), file, encoded, faults)
             : file.write(staged->mSaved, bindings, encoded, faults);
         if (outcome != PersistenceResult::Accepted)
         {
@@ -944,16 +968,17 @@ namespace TES3MP::Native
             ref.mData.write(object, equipmentDeclarations(mStore, ref.mBase->mScript, mScriptLocals.get()));
             object.mHasCustomState = false;
         });
-        if (actor < 2 && mNpcStats[actor])
+        if (actor < playerCount() && mNpcStats[actor])
             result.mNpcStats = mNpcStats[actor]->values();
         return result;
     }
 
     PlainEquipmentContext EquipmentRuntime::preparationContext(size_t actor, size_t initiator) const
     {
-        const auto player = mActors.at(actor < 2 ? actor : initiator)->getPtr();
-        return { mStore, mWorld, mScripts, actor >= 2 && actorInventory(ownerPtr(actor)) ? ownerPtr(actor) : player,
-            player, actor < 2 ? mNpcStats[actor] : nullptr, mScriptLocals, mConstantEffects, mPreserveIdentity };
+        const size_t players = playerCount();
+        const auto player = mActors.at(actor < players ? actor : initiator)->getPtr();
+        return { mStore, mWorld, mScripts, actor >= players && actorInventory(ownerPtr(actor)) ? ownerPtr(actor) : player,
+            player, actor < players ? mNpcStats[actor] : nullptr, mScriptLocals, mConstantEffects, mPreserveIdentity };
     }
 
     auto EquipmentRuntime::cellValues(const ESM::CellRef& ref)
@@ -1017,7 +1042,7 @@ namespace TES3MP::Native
         for (; actor < mActors.size(); ++actor)
             if (mActors[actor] && sameReference(actorPtr, mActors[actor]->getPtr()))
                 break;
-        if (actor >= 2) throw std::invalid_argument("Equipment requires a current actor");
+        if (actor >= mActors.size()) throw std::invalid_argument("Equipment requires a current actor");
         validateCaller(actor, actorPtr);
         const auto item = mWorld.getPtr(id(command.mItem));
         if (!item.hasLiveReference() || item.getContainerStore() != &mInventories[actor])

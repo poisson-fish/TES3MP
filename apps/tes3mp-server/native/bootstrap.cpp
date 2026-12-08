@@ -1,5 +1,6 @@
 #include "loadout.hpp"
 #include "world_script_admission.hpp"
+#include "content_admission.hpp"
 #include <components/misc/strings/lower.hpp>
 #include <apps/openmw/mwclass/classes.hpp>
 #include <apps/openmw/mwworld/worldmodel.hpp>
@@ -178,8 +179,8 @@ try
         if (inspectArea)
         {
             const int radius = argc == 5 ? number(argv[4]) : 1;
-            if (radius < 0 || radius > 7) throw std::invalid_argument("Exterior radius outside bounds");
-            matches = loadout.playerAreas(startCell(argv[3]), unsigned(radius), 256);
+            if (radius < 0 || radius > 64) throw std::invalid_argument("Exterior radius outside bounds");
+            matches = loadout.playerAreas(startCell(argv[3]), unsigned(radius), 65536);
         }
         else
         {
@@ -238,9 +239,9 @@ try
         if (inspectArea) std::cout << "Read-only inspection at level 1, seed 0; runtime startup is still required.\n";
         return 0;
     }
-    if (argc < 9 || argc > 30)
+    if (argc < 8 || argc > 29)
     {
-        std::cout << "tes3mp_native_bootstrap OPENMW_CONFIG_DIR NEW_OUTPUT_DIR START NPC_A NPC_B RADIUS SPAWN_X:SPAWN_Y:SPAWN_Z NAV_SETTINGS [player-physics|town] [shared_script RECORD globals COUNT GLOBAL...]\n"
+        std::cout << "tes3mp_native_bootstrap OPENMW_CONFIG_DIR NEW_OUTPUT_DIR START PLAYER_ACTOR RADIUS SPAWN_X:SPAWN_Y:SPAWN_Z NAV_SETTINGS [player-physics|town] [shared_script RECORD globals COUNT GLOBAL...]\n"
             "tes3mp_native_bootstrap --list-cells OPENMW_CONFIG_DIR NAME_FILTER (at most 64 results)\n"
             "tes3mp_native_bootstrap --inspect-area OPENMW_CONFIG_DIR START [RADIUS] (all connected areas)\n"
             "tes3mp_native_bootstrap --inspect-actors OPENMW_CONFIG_DIR CELL (placements and supported exits)\n"
@@ -256,23 +257,22 @@ try
     const auto config = std::filesystem::absolute(std::filesystem::u8path(argv[1]));
     const auto output = std::filesystem::absolute(std::filesystem::u8path(argv[2]));
     if (std::filesystem::exists(output)) throw std::invalid_argument("Bootstrap output directory already exists");
-    const bool singleCell = std::string_view(argv[6]) == "single";
-    const int radius = singleCell ? 0 : number(argv[6]);
-    if (radius < 0 || radius > 7) throw std::invalid_argument("Exterior radius outside bounds");
+    const bool singleCell = std::string_view(argv[5]) == "single";
+    const int radius = singleCell ? 0 : number(argv[5]);
+    if (radius < 0 || radius > 64) throw std::invalid_argument("Exterior radius outside bounds");
     const auto start = startCell(argv[3]);
     TES3MP::Native::validateCell(start);
     const std::string configArgument = config.string();
     const char* arguments[]{"tes3mp_native_bootstrap", "--config", configArgument.c_str()};
     TES3MP::Native::Loadout loadout(TES3MP::Native::readLoadoutOptions(3, arguments));
-    const auto actorA = TES3MP::Native::interiorCell(argv[4]), actorB = TES3MP::Native::interiorCell(argv[5]);
-    loadout.store().get<ESM::NPC>().find(actorA);
-    loadout.store().get<ESM::NPC>().find(actorB);
+    const auto playerActor = TES3MP::Native::interiorCell(argv[4]);
+    loadout.store().get<ESM::NPC>().find(playerActor);
 
-    const auto navigationSettings = std::filesystem::absolute(std::filesystem::u8path(argv[8]));
+    const auto navigationSettings = std::filesystem::absolute(std::filesystem::u8path(argv[7]));
     if (!std::filesystem::is_regular_file(navigationSettings))
         throw std::invalid_argument("Canonical runtime requires existing NAV_SETTINGS");
 
-    int nextArg = 9;
+    int nextArg = 8;
     bool authoredAi = false;
     if (nextArg < argc && (std::string_view(argv[nextArg]) == "town"
             || std::string_view(argv[nextArg]) == "player-physics"))
@@ -299,10 +299,10 @@ try
         for (int i = 0; i < count; ++i) sharedGlobals.push_back(record(argv[nextArg + 4 + i]));
     }
 
-    const auto cells = singleCell ? std::vector{start} : loadout.playerAreas(start, unsigned(radius), 256, !authoredAi);
+    const auto cells = singleCell ? std::vector{start} : loadout.playerAreas(start, unsigned(radius), 65536, !authoredAi);
     std::optional<ESM::Position> spawnPosition;
     {
-        std::string point = argv[7];
+        std::string point = argv[6];
         std::ranges::replace(point, ':', ' ');
         std::istringstream input(point);
         ESM::Position position{};
@@ -314,7 +314,7 @@ try
 
     constexpr const char* version = "native-runtime-1";
     std::ostringstream material;
-    material << version << '\n' << loadout.contentFingerprint() << '\n' << actorA << '\n' << actorB << '\n';
+    material << version << '\n' << loadout.contentFingerprint() << '\n' << playerActor << '\n';
     if (authoredAi) material << "authored-ai\n";
     material << navigationSettings.string() << '\n';
     for (const auto& cell : cells) material << selector(cell) << '\n';
@@ -342,8 +342,7 @@ try
         mappings << "tes3mp-content-cell-space-map=1=" << ESM::Cell::sDefaultWorldspaceId.getValue() << '\n';
     }
     native << version << "\nmanifest " << manifest << "\nconfig " << std::quoted(config.string())
-        << "\nplayers 1 2\nactors " << std::quoted(std::string(actorA.getRefIdString())) << ' '
-        << std::quoted(std::string(actorB.getRefIdString())) << "\nloot 1 0\n";
+        << "\nplayers auto\nactors " << std::quoted(std::string(playerActor.getRefIdString())) << "\nloot 1 0\n";
     std::string spawn;
     for (size_t i = 0; i < cells.size(); ++i)
     {
@@ -366,7 +365,7 @@ try
         if (!i) native << "areas " << cells.size() << '\n';
     }
     native << "actors auto " << std::quoted(navigationSettings.string()) << "\nrespawn 27000\n";
-    if (authoredAi) native << "authored_ai 1\n";
+    if (authoredAi) native << "authored_ai 1\nstories auto\n";
     if (!sharedScript.empty())
     {
         native << "shared_script " << std::quoted(std::string(sharedScript.getRefIdString())) << " globals " << sharedGlobals.size();
@@ -383,7 +382,29 @@ try
     client << "tes3mp-content-manifest-id=" << manifest << "\ntes3mp-content-cell-spaces=" << spaces.str()
         << "\ntes3mp-content-allowed-cells=" << allowed.str() << '\n' << mappings.str()
         << "tes3mp-content-appearance-id=" << appearance << '\n'
-        << "tes3mp-content-appearance-record=" << actorA.getRefIdString() << '\n';
+        << "tes3mp-content-appearance-record=" << playerActor.getRefIdString() << '\n';
+    if (authoredAi)
+    {
+        std::vector<TES3MP::Native::BoundNpcPlacement> npcs;
+        std::vector<TES3MP::Native::BoundContainerPlacement> containers;
+        for (const auto& cell : cells)
+        {
+            for (const auto& actor : loadout.placedActors(cell))
+                if (!actor.mLeveled && loadout.store().get<ESM::NPC>().search(actor.mRef.mRefID))
+                    npcs.push_back({actor.mIdentity, actor.mRef.mRefID, cell});
+            for (const auto& container : loadout.placedContainers(cell))
+                containers.push_back({container.mIdentity, container.mRef.mRefID, cell,
+                    container.mRef.mIsLocked, !container.mRef.mTrap.empty(), !container.mRef.mKey.empty(), container.mLeveled});
+        }
+        const auto admitted = TES3MP::Native::discoverAdmittedStories(
+            loadout.store(), loadout.contentFingerprint(), npcs, containers, sharedScript, *crypto,
+            [&loadout](ESM::RefId cell, uint64_t refId) {
+                try { loadout.validateDisableEncounter(cell, refId); return true; }
+                catch (const std::exception&) { return false; }
+            });
+        for (uint64_t placement : admitted.scriptedContainerPlacements)
+            client << "tes3mp-content-interactive-object-map=" << placement << '=' << (placement & 0xffffffffu) << '\n';
+    }
     auto staging = output; staging += ".pending";
     if (!std::filesystem::create_directory(staging)) throw std::runtime_error("Bootstrap staging directory already exists");
     try

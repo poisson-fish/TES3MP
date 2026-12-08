@@ -538,6 +538,124 @@ namespace TES3MP::Native
                 if (state) state->rewardReceipts.push_back(std::move(r));
             }
         }
+        void foreignStates(std::vector<char>& bytes, const PersonalScripts::Instance& state)
+        {
+            word(bytes, state.foreignStates.size());
+            for (const auto& f : state.foreignStates)
+            {
+                word(bytes, f.reference);
+                ref(bytes, f.record);
+                word(bytes, f.isContainer);
+                word(bytes, f.disabled);
+                word(bytes, f.items.size());
+                for (const auto& item : f.items)
+                {
+                    ref(bytes, item.item);
+                    word(bytes, uint64_t(item.count));
+                }
+                word(bytes, bool(f.relocation));
+                if (f.relocation)
+                {
+                    for (float value : f.relocation->origin) word(bytes, std::bit_cast<uint32_t>(value));
+                    for (float value : f.relocation->position) word(bytes, std::bit_cast<uint32_t>(value));
+                    word(bytes, std::bit_cast<uint32_t>(f.relocation->yaw));
+                }
+                word(bytes, bool(f.activity));
+                if (f.activity)
+                {
+                    const auto& a = *f.activity;
+                    word(bytes, a.escort); word(bytes, a.completed);
+                    for (float value : a.destination) word(bytes, std::bit_cast<uint32_t>(value));
+                    word(bytes, std::bit_cast<uint32_t>(a.destinationTimer));
+                    word(bytes, std::bit_cast<uint32_t>(a.followDistance));
+                    word(bytes, std::bit_cast<uint32_t>(a.walkSpeed));
+                    word(bytes, a.tick); word(bytes, a.steps);
+                    word(bytes, uint64_t(a.packageType + 1));
+                    ref(bytes, a.destinationCell);
+                    word(bytes, bool(a.wander));
+                    if (a.wander)
+                    {
+                        word(bytes, uint64_t(a.wander->mDistance));
+                        word(bytes, uint64_t(a.wander->mDuration));
+                        word(bytes, uint64_t(a.wander->mTimeOfDay));
+                        word(bytes, uint64_t(a.wander->mShouldRepeat));
+                        for (auto idle : a.wander->mIdle) word(bytes, idle);
+                    }
+                }
+            }
+        }
+        void foreignStates(Cursor& input, PersonalScripts::Instance* state)
+        {
+            const auto count = input.word();
+            require(count <= PersonalScripts::MaximumForeignTargetsPerStory);
+            const auto real = [&] {
+                const auto bits = input.word();
+                require(bits <= UINT32_MAX);
+                return std::bit_cast<float>(uint32_t(bits));
+            };
+            for (size_t i = 0; i < count; ++i)
+            {
+                PersonalScripts::Instance::ForeignState f;
+                f.reference = input.word();
+                f.record = ref(input);
+                const auto isCont = input.word();
+                const auto isDis = input.word();
+                require(f.reference != 0 && !f.record.empty() && isCont <= 1 && isDis <= 1);
+                f.isContainer = isCont != 0;
+                f.disabled = isDis != 0;
+                const auto itemCount = input.word();
+                require(itemCount <= PersonalScripts::MaximumTrackedItemsPerStory);
+                for (size_t j = 0; j < itemCount; ++j)
+                {
+                    const auto item = ref(input);
+                    const auto rawCount = input.word();
+                    require(!item.empty() && rawCount <= uint64_t(PersonalScripts::MaximumItemTransferCount));
+                    if (state) f.items.push_back({item, int(rawCount)});
+                }
+                const auto hasReloc = input.word();
+                require(hasReloc <= 1 && (!f.isContainer || !hasReloc));
+                if (hasReloc)
+                {
+                    PersonalScripts::Instance::Relocation pose;
+                    for (auto& value : pose.origin) value = real();
+                    for (auto& value : pose.position) value = real();
+                    pose.yaw = real();
+                    pose.validate(true);
+                    if (state) f.relocation = pose;
+                }
+                const auto hasAct = input.word();
+                require(hasAct <= 1 && (!f.isContainer || !hasAct));
+                if (hasAct)
+                {
+                    PersonalScripts::Instance::Activity act;
+                    const auto escort = input.word(), completed = input.word();
+                    require(escort <= 1 && completed <= 1);
+                    act.escort = escort != 0; act.completed = completed != 0;
+                    for (auto& value : act.destination) value = real();
+                    act.destinationTimer = real();
+                    act.followDistance = real();
+                    act.walkSpeed = real();
+                    act.tick = input.word(); act.steps = input.word();
+                    const auto rawPkg = input.word();
+                    require(rawPkg <= 4);
+                    act.packageType = int(rawPkg) - 1;
+                    act.destinationCell = ref(input);
+                    const auto hasWander = input.word();
+                    require(hasWander <= 1);
+                    if (hasWander)
+                    {
+                        const auto dist = input.word(), dur = input.word(), tod = input.word(), rep = input.word();
+                        require(dist <= INT16_MAX && dur <= 720 && tod <= 23 && rep <= 1);
+                        ESM::AIWander w{int16_t(dist), int16_t(dur), uint8_t(tod), {}, uint8_t(rep)};
+                        for (auto& idle : w.mIdle) { const auto v = input.word(); require(v <= 255); idle = uint8_t(v); }
+                        act.wander = w;
+                    }
+                    act.validate();
+                    if (state) f.activity = std::move(act);
+                }
+                if (state) state->foreignStates.push_back(std::move(f));
+            }
+        }
         void recordRewardReceipts(PersonalScripts::Instance& state,
             std::span<const PersonalScripts::Prepared::StagedItemTransfer> transfers, uint64_t occurrence,
             uint64_t partyId, uint64_t sourceKind, uint64_t sourceId, const ESM::RefId& topic, const ESM::RefId& info)
@@ -568,6 +686,227 @@ namespace TES3MP::Native
                 if (Misc::StringUtils::ciEqual(it->mName, name)) return true;
             return false;
         }
+        void validateInventoryItem(const MWWorld::ESMStore& content, const ESM::RefId& item);
+        struct ForeignTargetAdapter final : MWScript::ReferenceState
+        {
+            MWScript::ExecutionContext expected;
+            MWWorld::Ptr targetPtr;
+            const MWScript::ReferenceResolver* resolver = nullptr;
+            const MWWorld::ESMStore* content = nullptr;
+            PersonalScripts::ForeignTarget binding;
+            std::vector<PersonalScripts::Instance::ForeignState>* staged = nullptr;
+
+            void validate(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr) const
+            {
+                require(execution == expected && ptr.hasLiveReference() && ptr == targetPtr);
+            }
+            const PersonalScripts::Instance::ForeignState* findStaged() const
+            {
+                if (!staged) return nullptr;
+                const auto it = std::ranges::find(*staged, binding.reference, &PersonalScripts::Instance::ForeignState::reference);
+                return it == staged->end() ? nullptr : &*it;
+            }
+            PersonalScripts::Instance::ForeignState& ensureStaged()
+            {
+                require(staged != nullptr);
+                auto it = std::ranges::find(*staged, binding.reference, &PersonalScripts::Instance::ForeignState::reference);
+                if (it != staged->end()) return *it;
+                require(staged->size() < PersonalScripts::MaximumForeignTargetsPerStory);
+                PersonalScripts::Instance::ForeignState fresh;
+                fresh.reference = binding.reference;
+                fresh.record = binding.record;
+                fresh.isContainer = binding.isContainer;
+                fresh.disabled = false;
+                for (const auto& entry : binding.initialItems)
+                {
+                    if (entry.count <= 0) continue;
+                    require(fresh.items.size() < PersonalScripts::MaximumTrackedItemsPerStory);
+                    fresh.items.push_back(entry);
+                }
+                staged->push_back(std::move(fresh));
+                return staged->back();
+            }
+            bool isDisabled() const
+            {
+                if (const auto* s = findStaged()) return s->disabled;
+                return false;
+            }
+            void disable(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr) override
+            {
+                validate(execution, ptr);
+                auto& s = ensureStaged();
+                s.disabled = true;
+                targetPtr.getRefData().disable();
+            }
+            void enable(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr) override
+            {
+                validate(execution, ptr);
+                auto& s = ensureStaged();
+                s.disabled = false;
+                targetPtr.getRefData().enable();
+            }
+            bool disabled(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr) const override
+            {
+                validate(execution, ptr);
+                return isDisabled();
+            }
+            int itemCount(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr,
+                const ESM::RefId& item) const override
+            {
+                validate(execution, ptr);
+                require(content != nullptr);
+                validateInventoryItem(*content, item);
+                if (const auto* s = findStaged())
+                {
+                    const auto it = std::ranges::find(s->items, item, &PersonalScripts::ItemBalance::item);
+                    return it == s->items.end() ? 0 : it->count;
+                }
+                const auto it = std::ranges::find(binding.initialItems, item, &PersonalScripts::ItemBalance::item);
+                return it == binding.initialItems.end() ? 0 : it->count;
+            }
+            void addItem(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr,
+                const ESM::RefId& item, int count) override
+            {
+                validate(execution, ptr);
+                require(content != nullptr && count > 0 && count <= PersonalScripts::MaximumItemTransferCount);
+                validateInventoryItem(*content, item);
+                auto& s = ensureStaged();
+                auto it = std::ranges::find(s.items, item, &PersonalScripts::ItemBalance::item);
+                if (it == s.items.end())
+                {
+                    require(s.items.size() < PersonalScripts::MaximumTrackedItemsPerStory);
+                    s.items.push_back({item, count});
+                }
+                else
+                {
+                    require(it->count <= PersonalScripts::MaximumItemTransferCount - count);
+                    it->count += count;
+                }
+            }
+            void removeItem(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr,
+                const ESM::RefId& item, int count) override
+            {
+                validate(execution, ptr);
+                require(content != nullptr && count > 0 && count <= PersonalScripts::MaximumItemTransferCount);
+                validateInventoryItem(*content, item);
+                auto& s = ensureStaged();
+                auto it = std::ranges::find(s.items, item, &PersonalScripts::ItemBalance::item);
+                require(it != s.items.end() && it->count >= count);
+                it->count -= count;
+            }
+            const ESM::Position& position(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr) const override
+            {
+                validate(execution, ptr);
+                return targetPtr.getRefData().getPosition();
+            }
+            void position(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr,
+                const std::array<float, 3>& xyz, float yaw, const ESM::RefId& destination) override
+            {
+                validate(execution, ptr);
+                require(!binding.isContainer && content != nullptr
+                    && (destination.empty() || cellExists(*content, destination.getRefIdString())));
+                std::array<float, 3> orig{binding.position.pos[0], binding.position.pos[1], binding.position.pos[2]};
+                PersonalScripts::Instance::Relocation pose{orig, xyz, yaw};
+                pose.validate(true);
+                auto& s = ensureStaged();
+                s.relocation = pose;
+                s.activity.reset();
+                auto p = targetPtr.getRefData().getPosition();
+                std::copy(xyz.begin(), xyz.end(), p.pos);
+                p.rot[2] = yaw;
+                targetPtr.getRefData().setPosition(p);
+            }
+            float distance(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& from,
+                const ESM::RefId& toId) const override
+            {
+                validate(execution, from);
+                require(resolver != nullptr);
+                const auto to = resolver->resolve(execution, toId, false);
+                require(!to.isEmpty() && to.hasLiveReference());
+                const auto& a = from.getRefData().getPosition().pos;
+                const auto& b = to.getRefData().getPosition().pos;
+                const double dx = double(a[0]) - b[0], dy = double(a[1]) - b[1], dz = double(a[2]) - b[2];
+                const float dist = static_cast<float>(std::sqrt(dx * dx + dy * dy + dz * dz));
+                require(std::isfinite(dist));
+                return dist;
+            }
+            void aiTravel(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr,
+                const std::array<float, 3>& destination, bool repeat, const ESM::RefId& actor, float duration) override
+            {
+                aiPackage(execution, ptr, actor.empty() ? 1 : 2, destination, repeat, actor, duration, {});
+            }
+            void aiPackage(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr, int packageType,
+                const std::array<float, 3>& destination, bool repeat, const ESM::RefId& follower, float duration,
+                std::string_view cellName, std::span<const unsigned char> idle = {}) override
+            {
+                validate(execution, ptr);
+                require(!binding.isContainer && content != nullptr
+                    && packageType >= 0 && packageType <= 3 && std::isfinite(duration) && duration >= 0 && duration <= 720);
+                ESM::RefId destCell;
+                if (!cellName.empty())
+                {
+                    require((packageType == 2 || packageType == 3) && cellExists(*content, cellName));
+                    destCell = ESM::RefId::stringRefId(cellName);
+                }
+                const auto& p = targetPtr.getRefData().getPosition();
+                const std::array<float, 3> curPos{p.pos[0], p.pos[1], p.pos[2]};
+                if (packageType == 0)
+                    require(follower.empty() && idle.size() <= 8
+                        && std::ranges::all_of(destination, [](float v) { return std::isfinite(v) && v == std::trunc(v) && v >= 0; })
+                        && destination[0] <= INT16_MAX && destination[1] <= 720 && destination[2] <= 23);
+                else if (!idle.empty()) require(false);
+                else if (packageType == 1) require(duration == 0 && follower.empty());
+                else require(follower == ESM::RefId::stringRefId("player"));
+                const std::array<float, 3> targetPos = packageType == 0 ? curPos : destination;
+                std::array<float, 3> orig{binding.position.pos[0], binding.position.pos[1], binding.position.pos[2]};
+                PersonalScripts::Instance::Relocation check{orig, targetPos, 0};
+                check.validate(true);
+                PersonalScripts::Instance::Activity next;
+                next.escort = (packageType == 2 || packageType == 3);
+                next.completed = false;
+                next.destination = targetPos;
+                next.destinationTimer = 2;
+                next.followDistance = 450;
+                next.steps = 0;
+                next.packageType = (packageType == 0 || packageType == 3 || !destCell.empty()) ? packageType : -1;
+                next.destinationCell = std::move(destCell);
+                if (packageType == 0)
+                {
+                    next.wander = ESM::AIWander{int16_t(destination[0]), int16_t(destination[1]),
+                        uint8_t(destination[2]), {}, uint8_t(repeat)};
+                    std::copy(idle.begin(), idle.end(), next.wander->mIdle);
+                }
+                next.validate();
+                ensureStaged().activity = std::move(next);
+            }
+            bool aiPackageDone(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr) const override
+            {
+                validate(execution, ptr);
+                require(!binding.isContainer);
+                const auto* s = findStaged();
+                return s && s->activity && s->activity->completed;
+            }
+            int currentAiPackage(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr) const override
+            {
+                validate(execution, ptr);
+                require(!binding.isContainer);
+                const auto* s = findStaged();
+                return s && s->activity ? s->activity->effectivePackageType() : -1;
+            }
+            bool onDeath(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr) override
+            {
+                validate(execution, ptr);
+                require(!binding.isContainer);
+                return !binding.living;
+            }
+            float health(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr, bool ratio) const override
+            {
+                validate(execution, ptr);
+                require(!binding.isContainer);
+                return binding.living ? (ratio ? 1.f : 100.f) : 0.f;
+            }
+        };
+
         void validateInventoryItem(const MWWorld::ESMStore& content, const ESM::RefId& item)
         {
             require(item.is<ESM::StringRefId>() && !item.empty()
@@ -724,7 +1063,7 @@ namespace TES3MP::Native
             require(!stockDialogue || (!entry.running && entry.members.empty()
                 && entry.script->initial().runtime.globals.empty()));
             if (entry.containerActivation)
-                require(mStockDialogue && !stockDialogue && entry.encounter && entry.running
+                require(!stockDialogue && entry.encounter && entry.running
                     && entry.members.empty() && std::ranges::all_of(entry.dialogues, [](const auto& dialogue) {
                         return dialogue.mType == ESM::Dialogue::Journal;
                     }));
@@ -756,7 +1095,7 @@ namespace TES3MP::Native
             }
             require(entry.members.size() < MaximumScriptsPerBank
                 && (entry.script->bankCapable() || (entry.members.empty() && entry.running)));
-            scripts += 1 + entry.members.size(); require(scripts <= MaximumInstances);
+            scripts += 1 + entry.members.size(); require(scripts <= MaximumBankScripts);
             std::vector<ESM::RefId> names{entry.script->initial().runtime.script.mId};
             for (const auto& member : entry.members)
             {
@@ -825,8 +1164,7 @@ namespace TES3MP::Native
                 }
             }
         }
-        // Reserve dialogue calls, including encounter discovery/retry.
-        require(!mDialogues || scripts <= MaximumInstances - (mEncounters ? 4 : 2));
+        require(!mDialogues || scripts <= MaximumBankScripts);
         // Includes every script's content/source/defaults/limits digest and the
         // complete ordered ownership policy. No session identities or pointers.
         auto binding = encode(initial());
@@ -1183,6 +1521,32 @@ namespace TES3MP::Native
                            && (r.sourceKind == 1 ? prev.info == r.info : prev.item == r.item);
                    }));
         }
+        require(state.foreignStates.size() <= MaximumForeignTargetsPerStory);
+        for (size_t i = 0; i < state.foreignStates.size(); ++i)
+        {
+            const auto& f = state.foreignStates[i];
+            require(f.reference != 0 && !f.record.empty() && f.record.is<ESM::StringRefId>()
+                && f.record.getRefIdString().size() <= MWScript::WorldScript::MaximumNameBytes
+                && f.record.getRefIdString().find('\0') == std::string_view::npos
+                && f.items.size() <= MaximumTrackedItemsPerStory
+                && (!f.isContainer || (!f.relocation && !f.activity))
+                && std::ranges::none_of(std::span(state.foreignStates).first(i), [&](const auto& prev) {
+                       return prev.reference == f.reference;
+                   }));
+            for (size_t j = 0; j < f.items.size(); ++j)
+            {
+                const auto& item = f.items[j];
+                require(!item.item.empty() && item.item.is<ESM::StringRefId>()
+                    && item.item.getRefIdString().size() <= MWScript::WorldScript::MaximumNameBytes
+                    && item.item.getRefIdString().find('\0') == std::string_view::npos
+                    && item.count >= 0 && item.count <= MaximumItemTransferCount
+                    && std::ranges::none_of(std::span(f.items).first(j), [&](const auto& prev) {
+                           return prev.item == item.item;
+                       }));
+            }
+            if (f.relocation) f.relocation->validate(true);
+            if (f.activity) f.activity->validate();
+        }
     }
 
     void PersonalScripts::Instance::Activity::validate() const
@@ -1258,6 +1622,7 @@ namespace TES3MP::Native
             activity(bytes, state[i], true);
             items(bytes, state[i]);
             party(bytes, state[i]);
+            foreignStates(bytes, state[i]);
         }
         require(bytes.size() <= MaximumImageBytes);
         return bytes;
@@ -1309,6 +1674,7 @@ namespace TES3MP::Native
             activity(preflight, nullptr, true);
             items(preflight, nullptr);
             party(preflight, nullptr);
+            foreignStates(preflight, nullptr);
         }
         require(preflight.bytes.empty());
         State state;
@@ -1344,6 +1710,7 @@ namespace TES3MP::Native
             activity(input, &entry, true);
             items(input, &entry);
             party(input, &entry);
+            foreignStates(input, &entry);
             validate(entry, i); state.push_back(std::move(entry));
         }
         require(encode(state) == std::vector<char>(bytes.begin(), bytes.end()));
@@ -2035,11 +2402,11 @@ namespace TES3MP::Native
         std::optional<std::string_view> customClassName, const MWMechanics::NpcStats* speakerStats,
         std::optional<MWScript::DialogueState::Stamp> journalStamp, bool encounterPrepared,
         std::optional<std::span<const ItemBalance>> playerInventory, std::optional<int> clothingModifier,
-        std::span<const ESM::Global> readOnlyGlobals) const
+        std::span<const ESM::Global> readOnlyGlobals, std::span<const ForeignTarget> foreignTargets) const
     {
         return prepareDialogueImpl(before, execution, topic, choice, disposition, talkedToPlayer, cellName,
             content, resolver, budget, playerStats, customClassName, speakerStats, journalStamp,
-            encounterPrepared, playerInventory, clothingModifier, readOnlyGlobals, true);
+            encounterPrepared, playerInventory, clothingModifier, readOnlyGlobals, true, foreignTargets);
     }
 
     PersonalScripts::Prepared PersonalScripts::prepareDialogueImpl(const State& before,
@@ -2049,7 +2416,8 @@ namespace TES3MP::Native
         std::optional<std::string_view> customClassName, const MWMechanics::NpcStats* speakerStats,
         std::optional<MWScript::DialogueState::Stamp> journalStamp, bool encounterPrepared,
         std::optional<std::span<const ItemBalance>> playerInventory, std::optional<int> clothingModifier,
-        std::span<const ESM::Global> readOnlyGlobals, bool sealImage) const
+        std::span<const ESM::Global> readOnlyGlobals, bool sealImage,
+        std::span<const ForeignTarget> foreignTargets) const
     {
         Prepared prepared; auto& result = prepared.result; result.invocationTick = execution.invocation;
         try
@@ -2265,24 +2633,34 @@ namespace TES3MP::Native
                 { validate(execution, ptr); return removed; }
             } scene;
             std::optional<MWWorld::ManualRef> privateSource;
+            std::vector<std::unique_ptr<MWWorld::ManualRef>> foreignRefs;
+            std::vector<std::unique_ptr<ForeignTargetAdapter>> foreignAdapters;
             struct Resolver final : MWScript::ReferenceResolver
             {
                 const MWScript::ReferenceResolver& upstream;
                 Scene& scene;
                 MWWorld::Ptr origin;
                 MWScript::ExecutionContext originExecution;
+                const std::vector<std::unique_ptr<ForeignTargetAdapter>>* foreign = nullptr;
                 Resolver(const MWScript::ReferenceResolver& resolver, Scene& state, MWWorld::Ptr ptr,
                     MWScript::ExecutionContext execution)
                     : upstream(resolver), scene(state), origin(ptr), originExecution(execution) {}
                 MWWorld::Ptr resolve(const MWScript::ExecutionContext& execution, const ESM::RefId& id, bool activeOnly) const override
                 {
                     require(execution == scene.expected);
+                    if (foreign && !id.empty() && id != "player")
+                    {
+                        for (const auto& adapter : *foreign)
+                            if (adapter->binding.record == id)
+                                return activeOnly && adapter->isDisabled() ? MWWorld::Ptr{} : adapter->targetPtr;
+                    }
                     auto ptr = upstream.resolve(originExecution, id, activeOnly);
                     if (id != "player" && ptr == origin)
                         return activeOnly && scene.removed ? MWWorld::Ptr{} : scene.source;
                     return ptr;
                 }
             } scopedResolver(resolver, scene, origin, execution);
+            scopedResolver.foreign = &foreignAdapters;
             if (encounters)
             {
                 require(execution.sourceReference == found->encounter->reference
@@ -2323,6 +2701,44 @@ namespace TES3MP::Native
                 if (auto player = runningResolver.resolve(runningExecution, ESM::RefId::stringRefId("player"), false);
                     player.hasLiveReference())
                     targets.push_back({player, &scene});
+                require(foreignTargets.size() <= MaximumForeignTargetsPerStory);
+                std::vector<ESM::RefId> boundForeignIds;
+                for (const auto& ft : foreignTargets)
+                {
+                    if (!ft.reference || ft.record.empty() || ft.record == "player"
+                        || ft.record == found->encounter->record
+                        || std::ranges::find(boundForeignIds, ft.record) != boundForeignIds.end())
+                        continue;
+                    if (ft.isContainer ? !content.get<ESM::Container>().search(ft.record)
+                                       : !content.get<ESM::NPC>().search(ft.record))
+                        continue;
+                    boundForeignIds.push_back(ft.record);
+                    auto ownedRef = std::make_unique<MWWorld::ManualRef>(content, ft.record);
+                    auto ptr = ownedRef->getPtr();
+                    ESM::Position fpose = ft.position;
+                    const auto existing = std::ranges::find(state.foreignStates, ft.reference,
+                        &Instance::ForeignState::reference);
+                    if (existing != state.foreignStates.end())
+                    {
+                        if (existing->disabled) ptr.getRefData().disable();
+                        if (existing->relocation)
+                        {
+                            std::copy(existing->relocation->position.begin(), existing->relocation->position.end(), fpose.pos);
+                            fpose.rot[2] = existing->relocation->yaw;
+                        }
+                    }
+                    ptr.getRefData().setPosition(fpose);
+                    auto adapter = std::make_unique<ForeignTargetAdapter>();
+                    adapter->expected = runningExecution;
+                    adapter->targetPtr = ptr;
+                    adapter->resolver = &runningResolver;
+                    adapter->content = &content;
+                    adapter->binding = ft;
+                    adapter->staged = &state.foreignStates;
+                    targets.push_back({ptr, adapter.get()});
+                    foreignRefs.push_back(std::move(ownedRef));
+                    foreignAdapters.push_back(std::move(adapter));
+                }
                 referenceEffects.emplace(runningExecution, scene, targets);
             }
             MWScript::DialogueState dialogue(runningExecution, state.dialogue, found->dialogues, true, stockDialogue);
@@ -2547,7 +2963,7 @@ namespace TES3MP::Native
             }
             auto retry = prepareDialogueImpl(before, execution, topic, choice, disposition, talkedToPlayer, cellName,
                 content, resolver, budget - 1, playerStats, customClassName, speakerStats, journalStamp, true,
-                playerInventory, clothingModifier, readOnlyGlobals, sealImage);
+                playerInventory, clothingModifier, readOnlyGlobals, sealImage, foreignTargets);
             retry.result.trace.executed += result.trace.executed;
             if (retry.result.executed) ++retry.invocations;
             return retry;
@@ -2575,7 +2991,7 @@ namespace TES3MP::Native
         std::optional<MWScript::DialogueState::Stamp> journalStamp,
         std::optional<std::span<const ItemBalance>> playerInventory,
         std::span<const ParticipantContext> partyParticipants, std::optional<int> clothingModifier,
-        std::span<const ESM::Global> readOnlyGlobals) const
+        std::span<const ESM::Global> readOnlyGlobals, std::span<const ForeignTarget> foreignTargets) const
     {
         Prepared rejected;
         try
@@ -2650,7 +3066,7 @@ namespace TES3MP::Native
             const ESM::RefId topicId = ESM::RefId::stringRefId(request.topic);
             auto prepared = prepareDialogueImpl(effectiveBefore, execution, topicId, request.choice,
                 0, talked, cellName, content, resolver, budget, playerStats, customClassName, speakerStats, journalStamp,
-                false, playerInventory, clothingModifier, readOnlyGlobals, false);
+                false, playerInventory, clothingModifier, readOnlyGlobals, false, foreignTargets);
             if (prepared.result.outcome != SharedWorldScript::Outcome::Committed || !prepared.result.executed)
                 return prepared;
             auto& state = prepared.state[callerIdx];
@@ -2933,7 +3349,7 @@ namespace TES3MP::Native
         try
         {
             require(worldTick && before.size() == mDefinitions.size()
-                && activeCharacters.size() <= MaximumInstances);
+                && activeCharacters.size() <= MaximumActiveCharacters);
             for (size_t i = 0; i < activeCharacters.size(); ++i)
             {
                 require(activeCharacters[i] && std::ranges::any_of(mDefinitions,
@@ -2965,7 +3381,7 @@ namespace TES3MP::Native
                     && (storySource->living ? !storySource->respawnTick : bool(storySource->respawnTick)));
                 require(std::ranges::all_of(storySource->position.pos, [](float v) { return std::isfinite(v); })
                     && std::ranges::all_of(storySource->position.rot, [](float v) { return std::isfinite(v); })
-                    && storySource->playerInventories.size() <= MaximumInstances);
+                    && storySource->playerInventories.size() <= MaximumActiveCharacters);
                 for (size_t p = 0; p < storySource->playerInventories.size(); ++p)
                     require(storySource->playerInventories[p].character
                         && std::ranges::none_of(std::span(storySource->playerInventories).first(p), [&](const auto& prev) {
@@ -3380,15 +3796,80 @@ namespace TES3MP::Native
                         }
                     }
                 }
+                std::vector<std::unique_ptr<MWWorld::ManualRef>> foreignRefs;
+                std::vector<std::unique_ptr<ForeignTargetAdapter>> foreignAdapters;
+                struct ForeignDelegatingResolver final : MWScript::ReferenceResolver
+                {
+                    const MWScript::ReferenceResolver& upstream;
+                    const std::vector<std::unique_ptr<ForeignTargetAdapter>>& foreign;
+                    ForeignDelegatingResolver(const MWScript::ReferenceResolver& up,
+                        const std::vector<std::unique_ptr<ForeignTargetAdapter>>& f) : upstream(up), foreign(f) {}
+                    MWWorld::Ptr resolve(const MWScript::ExecutionContext& exec, const ESM::RefId& id, bool activeOnly) const override
+                    {
+                        if (!id.empty() && id != "player")
+                            for (const auto& adapter : foreign)
+                                if (adapter->binding.record == id)
+                                    return activeOnly && adapter->isDisabled() ? MWWorld::Ptr{} : adapter->targetPtr;
+                        return upstream.resolve(exec, id, activeOnly);
+                    }
+                };
+                std::optional<ForeignDelegatingResolver> foreignResolver;
                 std::optional<MWScript::ReferenceStateRouter> referenceEffects;
                 if (sourceResolver)
                 {
-                    const std::array targets{
+                    std::vector<MWScript::ReferenceStateRouter::Binding> targets{
                         MWScript::ReferenceStateRouter::Binding{sourceResolver->reference.getPtr(), sourceResolver.get()},
                         MWScript::ReferenceStateRouter::Binding{sourceResolver->playerReference.getPtr(), sourceResolver.get()}};
+                    const auto& admittedForeign = mDefinitions[i].script->foreignTargets();
+                    if (!source->foreignTargets.empty() && !admittedForeign.empty())
+                    {
+                        require(source->foreignTargets.size() <= MaximumForeignTargetsPerStory);
+                        foreignResolver.emplace(*sourceResolver, foreignAdapters);
+                        std::vector<ESM::RefId> boundIds;
+                        for (const auto& ft : source->foreignTargets)
+                        {
+                            if (!ft.reference || ft.record.empty() || ft.record == "player"
+                                || ft.record == source->record
+                                || std::ranges::find(admittedForeign, ft.record) == admittedForeign.end()
+                                || std::ranges::find(boundIds, ft.record) != boundIds.end())
+                                continue;
+                            if (ft.isContainer ? !content.get<ESM::Container>().search(ft.record)
+                                               : !content.get<ESM::NPC>().search(ft.record))
+                                continue;
+                            boundIds.push_back(ft.record);
+                            auto ownedRef = std::make_unique<MWWorld::ManualRef>(content, ft.record);
+                            auto ptr = ownedRef->getPtr();
+                            ESM::Position fpose = ft.position;
+                            const auto existing = std::ranges::find(prepared.state[i].foreignStates, ft.reference,
+                                &Instance::ForeignState::reference);
+                            if (existing != prepared.state[i].foreignStates.end())
+                            {
+                                if (existing->disabled) ptr.getRefData().disable();
+                                if (existing->relocation)
+                                {
+                                    std::copy(existing->relocation->position.begin(), existing->relocation->position.end(), fpose.pos);
+                                    fpose.rot[2] = existing->relocation->yaw;
+                                }
+                            }
+                            ptr.getRefData().setPosition(fpose);
+                            auto adapter = std::make_unique<ForeignTargetAdapter>();
+                            adapter->expected = execution;
+                            adapter->targetPtr = ptr;
+                            adapter->resolver = &*foreignResolver;
+                            adapter->content = &content;
+                            adapter->binding = ft;
+                            adapter->staged = &prepared.state[i].foreignStates;
+                            targets.push_back({ptr, adapter.get()});
+                            foreignRefs.push_back(std::move(ownedRef));
+                            foreignAdapters.push_back(std::move(adapter));
+                        }
+                    }
                     referenceEffects.emplace(execution, *sourceResolver, targets);
                 }
-                auto invocation = prepare(prepared.state, execution, content, sourceResolver ? *sourceResolver : resolver,
+                const MWScript::ReferenceResolver& activeResolver = foreignResolver
+                    ? static_cast<const MWScript::ReferenceResolver&>(*foreignResolver)
+                    : (sourceResolver ? static_cast<const MWScript::ReferenceResolver&>(*sourceResolver) : resolver);
+                auto invocation = prepare(prepared.state, execution, content, activeResolver,
                     MaximumInvocationsPerTransaction - prepared.invocations, referenceEffects ? &*referenceEffects : nullptr);
                 result = std::move(invocation.result);
                 // Personal presentation remains closed; never send it as shared output.
@@ -3431,6 +3912,7 @@ namespace TES3MP::Native
                     prepared.state[i].playerItems = std::move(invocation.state[i].playerItems);
                     prepared.state[i].npcItems = std::move(invocation.state[i].npcItems);
                     prepared.state[i].itemReceipts = std::move(invocation.state[i].itemReceipts);
+                    prepared.state[i].foreignStates = std::move(invocation.state[i].foreignStates);
                     if (!sourceResolver->transfers.empty())
                     {
                         recordRewardReceipts(prepared.state[i], sourceResolver->transfers,

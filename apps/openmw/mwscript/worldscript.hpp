@@ -46,12 +46,16 @@ namespace MWScript
             std::vector<std::string> presentation;
         };
 
+        static constexpr std::size_t MaximumForeignTargets = 62;
+
         WorldScript(const ESM::Script& script, std::vector<ESM::Global> ownedGlobals,
-            std::span<const ESM::Script> bank = {}, const ESM::RefId& source = {}, bool lifeEvents = false);
+            std::span<const ESM::Script> bank = {}, const ESM::RefId& source = {}, bool lifeEvents = false,
+            std::span<const ESM::RefId> foreignTargets = {});
         const ESM::RefId& id() const { return mId; }
         const Compiler::Locals& declarations() const { return mDeclarations; }
         bool bankCapable() const { return mBank; }
         const ESM::RefId& sourceRecord() const { return mSource; }
+        const std::vector<ESM::RefId>& foreignTargets() const { return mForeignTargets; }
         Interpreter::Program compileResult(std::string_view source, bool physical = false,
             const ESM::RefId& reference = {}, bool restoration = false, bool relocation = false, bool activity = false) const;
         State initial() const;
@@ -75,6 +79,7 @@ namespace MWScript
         bool mBank = false;
         ESM::RefId mSource;
         bool mLifeEvents = false;
+        std::vector<ESM::RefId> mForeignTargets;
         std::vector<std::pair<ESM::RefId, Compiler::Locals>> mMembers;
     };
 }

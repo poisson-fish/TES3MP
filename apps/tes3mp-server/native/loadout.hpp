@@ -100,14 +100,14 @@ namespace TES3MP::Native
         { return resolveDoor(interiorCell(cell), plugin, index); }
         // Winning, unscripted, unlocked, untrapped teleport placements whose
         // destination resolves to the other bound OpenMW cell.
-        std::vector<PlacedDoor> teleportDoors(ESM::RefId cell, ESM::RefId destination);
+        std::vector<PlacedDoor> teleportDoors(ESM::RefId cell, ESM::RefId destination, bool allowAdmittedLua = false);
         // An empty destination filter discovers all usable outgoing doors.
-        std::vector<PlacedDoor> teleportDoors(ESM::RefId cell, std::span<const ESM::RefId> destinations);
+        std::vector<PlacedDoor> teleportDoors(ESM::RefId cell, std::span<const ESM::RefId> destinations, bool allowAdmittedLua = false);
         std::vector<ESM::RefId> playerAreas(ESM::RefId start, unsigned exteriorRadius, size_t limit,
-            bool interventionDestinations = false);
+            bool interventionDestinations = false, bool allowAdmittedLua = false);
         ESM::Position playerSpawn(ESM::RefId start, std::span<const ESM::RefId> cells,
-            std::optional<ESM::Position> explicitPosition = {});
-        std::vector<PlacedDoor> ordinaryDoors(ESM::RefId cell, size_t limit);
+            std::optional<ESM::Position> explicitPosition = {}, bool allowAdmittedLua = false);
+        std::vector<PlacedDoor> ordinaryDoors(ESM::RefId cell, size_t limit, bool allowAdmittedLua = false);
         std::vector<PlacedDoor> teleportDoors(std::string_view cell, std::string_view destination)
         { return teleportDoors(interiorCell(cell), interiorCell(destination)); }
         void writeContainers(std::ostream& output, std::string_view cell);

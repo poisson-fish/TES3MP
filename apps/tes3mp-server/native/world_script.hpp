@@ -46,10 +46,12 @@ namespace TES3MP::Native
 
         SharedWorldScript(const ESM::Script& script, std::vector<ESM::Global> globals,
             std::string_view campaignContent, CredentialCrypto& crypto, std::span<const ESM::Script> bank = {},
-            const ESM::RefId& source = {}, bool lifeEvents = false);
+            const ESM::RefId& source = {}, bool lifeEvents = false,
+            std::span<const ESM::RefId> foreignTargets = {});
         const Compiler::Locals& declarations() const { return mRuntime.declarations(); }
         bool bankCapable() const { return mRuntime.bankCapable(); }
         const ESM::RefId& sourceRecord() const { return mRuntime.sourceRecord(); }
+        const std::vector<ESM::RefId>& foreignTargets() const { return mRuntime.foreignTargets(); }
         Interpreter::Program compileResult(std::string_view source, bool physical = false,
             const ESM::RefId& reference = {}, bool restoration = false, bool relocation = false, bool activity = false) const
         { return mRuntime.compileResult(source, physical, reference, restoration, relocation, activity); }
