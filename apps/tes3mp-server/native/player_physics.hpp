@@ -4,8 +4,9 @@
 #include <tes3mp/movement_policy.hpp>
 #include <tes3mp/canonical_persistence.hpp>
 #include <array>
-#include <optional>
 #include <bit>
+#include <optional>
+#include <vector>
 
 namespace TES3MP::Native
 {
@@ -16,6 +17,7 @@ namespace TES3MP::Native
         putAreaWord(bytes, cell.asExterior() ? uint32_t(cell.asExterior()->gridX()) : 0);
         putAreaWord(bytes, cell.asExterior() ? uint32_t(cell.asExterior()->gridY()) : 0);
     }
+
     inline CellId getActorProcessingCell(std::span<const char> bytes, size_t& offset)
     {
         const auto kind = getAreaWord(bytes, offset), space = getAreaWord(bytes, offset);
@@ -30,9 +32,10 @@ namespace TES3MP::Native
             throw std::invalid_argument("Actor processing coordinates invalid");
         return CellId::exterior(*id, gx, gy);
     }
-    inline constexpr uint64_t PlayerPhysicsCampaignMagic = 0x3950435054335354;
+
     inline constexpr uint64_t PlayerHullBase = 0x4000000000000001ull;
     inline constexpr uint64_t PlayerControlExpiryTicks = 12;
+
     struct PlayerPhysicsState
     {
         uint64_t player = 0, epoch = 0, inputTick = 0, sequence = 0;
@@ -45,17 +48,18 @@ namespace TES3MP::Native
         std::vector<char> image;
     };
 
-    inline std::vector<char> sealPlayerPhysics(std::span<const char> inner,
+    inline void putPlayerPhysicsStates(std::vector<char>& bytes,
         const std::array<PlayerPhysicsState, 2>& states)
     {
-        std::vector<char> bytes;
-        putAreaWord(bytes, PlayerPhysicsCampaignMagic);
+        if (states[0].player && states[0].player == states[1].player)
+            throw std::invalid_argument("Player physics duplicate identity");
         for (const auto& state : states)
         {
             putAreaWord(bytes, state.root.has_value());
             if (!state.root) continue;
             if (!state.player || !state.epoch || state.image.empty() || state.image.size() > 65536
-                || !state.controls.valid()) throw std::invalid_argument("Player physics image outside bounds");
+                || !state.controls.valid())
+                throw std::invalid_argument("Player physics image outside bounds");
             for (uint64_t word : {state.player, state.epoch, state.inputTick, state.sequence})
                 putAreaWord(bytes, word);
             putActorProcessingCell(bytes, state.root->cell());
@@ -70,21 +74,11 @@ namespace TES3MP::Native
                 putAreaWord(bytes, word);
             bytes.insert(bytes.end(), state.image.begin(), state.image.end());
         }
-        if (bytes.size() > MaximumNativeInventoryImageBytes
-            || inner.size() > MaximumNativeInventoryImageBytes - bytes.size())
-            throw std::invalid_argument("Player physics campaign exceeds budget");
-        bytes.insert(bytes.end(), inner.begin(), inner.end());
-        return bytes;
     }
 
-    inline std::pair<std::array<PlayerPhysicsState, 2>, std::span<const char>> readPlayerPhysics(
-        std::span<const char> bytes)
+    inline std::array<PlayerPhysicsState, 2> getPlayerPhysicsStates(
+        std::span<const char> bytes, size_t& offset)
     {
-        if (bytes.size() > MaximumNativeInventoryImageBytes)
-            throw std::invalid_argument("Player physics campaign exceeds budget");
-        size_t offset = 0;
-        if (getAreaWord(bytes, offset) != PlayerPhysicsCampaignMagic)
-            throw std::invalid_argument("Player physics campaign version mismatch");
         std::array<PlayerPhysicsState, 2> states;
         for (auto& state : states)
         {
@@ -130,7 +124,7 @@ namespace TES3MP::Native
         }
         if (states[0].player && states[0].player == states[1].player)
             throw std::invalid_argument("Player physics duplicate identity");
-        return {std::move(states), bytes.subspan(offset)};
+        return states;
     }
 }
 #endif

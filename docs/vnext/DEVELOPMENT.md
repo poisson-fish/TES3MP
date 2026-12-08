@@ -67,11 +67,11 @@ tes3mp_native_bootstrap CONFIG_DIR NEW_OUTPUT_DIR START NPC_A NPC_B RADIUS X:Y:Z
 ```
 
 - `scripts/setup_fresh_seyda_playtest.py` prepares a connected Seyda Neen town campaign
-  (V97/V98, radius `0` by default; `single` is explicit; 60s cold-load timeout;
+  (`native-runtime-1`, radius `0` by default; `single` is explicit; 60s cold-load timeout;
   `--no-select` avoids changing the current launcher).
 - `--starting-clothes` grants/equips basic shirt/pants once at character completion
   (otherwise stock nudity greetings may offer no topics); `--starting-gold N` grants drakes once.
-- Current V98 manual story switches (migration scaffolding pending content-driven admission):
+- Current manual story switches (migration scaffolding pending content-driven admission):
   - `--fargoth-ring`: admits stock `LocalState`, `ring`/`MS_FargothRing` and the authored
     barrel acquisition route; capture via `scripts/capture_native_dialogue_desktop.py --town-acquisition`.
   - `--nuccius`: adds `voduniusScript` and `MS_Nuccius`; capture `--town-nuccius` uses both
@@ -95,9 +95,10 @@ tes3mp_native_bootstrap CONFIG_DIR NEW_OUTPUT_DIR START NPC_A NPC_B RADIUS X:Y:Z
   `activities`, `npc-banks`, `parties`); `tes3mp_native_loadout_tests` (`story-` prefix for
   corresponding host checks, plus `story-wander`, `story-departure`);
   `tes3mp_native_world_script_tests` (`script-banks`, `quest-audit`, `quest-content`, `tr-quest-content`).
-- **Legacy descriptors (V3–V96):** retained temporarily for existing tests until retired during
-  the M5 consolidation cutover; see [inventory_host.hpp](../../apps/tes3mp-server/native/inventory_host.hpp)
-  for historical descriptor layouts. Policy/schema changes require fresh campaigns, never silent upgrades.
+- **Canonical runtime layout (`native-runtime-1`):** superseded V3–V98 descriptor ladders
+  and legacy feature-flag matrices are retired; see
+  [inventory_host.hpp](../../apps/tes3mp-server/native/inventory_host.hpp). Policy/schema
+  changes require fresh campaigns, never silent upgrades.
 
 ## Documentation contract
 

@@ -13,9 +13,9 @@
 #include <components/esm3/loadbsgn.hpp>
 #include <components/esm3/loadcont.hpp>
 #include <tes3mp/server_authentication.hpp>
+#include <algorithm>
 #include <charconv>
 #include <cmath>
-#include <algorithm>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -28,9 +28,11 @@ namespace
     {
         int value = 0;
         const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
-        if (error != std::errc{} || end != text.data() + text.size()) throw std::invalid_argument("Invalid coordinate/radius");
+        if (error != std::errc{} || end != text.data() + text.size())
+            throw std::invalid_argument("Invalid coordinate/radius");
         return value;
     }
+
     ESM::RefId startCell(std::string_view text)
     {
         if (!text.starts_with("exterior:")) return TES3MP::Native::interiorCell(text);
@@ -38,12 +40,15 @@ namespace
         if (split == std::string_view::npos) throw std::invalid_argument("Use exterior:X:Y");
         return ESM::RefId::esm3ExteriorCell(number(text.substr(9, split - 9)), number(text.substr(split + 1)));
     }
+
     std::string hex(std::span<const std::byte> bytes)
     {
         std::ostringstream result;
-        for (auto byte : bytes) result << std::hex << std::setw(2) << std::setfill('0') << unsigned(std::to_integer<uint8_t>(byte));
+        for (auto byte : bytes)
+            result << std::hex << std::setw(2) << std::setfill('0') << unsigned(std::to_integer<uint8_t>(byte));
         return result.str();
     }
+
     std::string selector(ESM::RefId cell)
     {
         std::ostringstream result;
@@ -52,10 +57,12 @@ namespace
         else result << "interior " << std::quoted(cell.getRefIdString());
         return result.str();
     }
+
     void write(const std::filesystem::path& path, const std::string& text)
     {
         std::ofstream output(path, std::ios::binary | std::ios::trunc);
-        if (!output.write(text.data(), text.size()) || !output.flush()) throw std::runtime_error("Bootstrap output failed");
+        if (!output.write(text.data(), text.size()) || !output.flush())
+            throw std::runtime_error("Bootstrap output failed");
     }
 }
 
@@ -231,34 +238,26 @@ try
         if (inspectArea) std::cout << "Read-only inspection at level 1, seed 0; runtime startup is still required.\n";
         return 0;
     }
-    if (argc < 6 || argc > 30)
+    if (argc < 9 || argc > 30)
     {
-        std::cout << "tes3mp_native_bootstrap OPENMW_CONFIG_DIR NEW_OUTPUT_DIR START NPC_A NPC_B [RADIUS] [SPAWN_X:SPAWN_Y:SPAWN_Z] [NAV_SETTINGS] [player-physics|town|chargen] [shared_script RECORD globals COUNT GLOBAL...]\n"
+        std::cout << "tes3mp_native_bootstrap OPENMW_CONFIG_DIR NEW_OUTPUT_DIR START NPC_A NPC_B RADIUS SPAWN_X:SPAWN_Y:SPAWN_Z NAV_SETTINGS [player-physics|town] [shared_script RECORD globals COUNT GLOBAL...]\n"
             "tes3mp_native_bootstrap --list-cells OPENMW_CONFIG_DIR NAME_FILTER (at most 64 results)\n"
             "tes3mp_native_bootstrap --inspect-area OPENMW_CONFIG_DIR START [RADIUS] (all connected areas)\n"
             "tes3mp_native_bootstrap --inspect-actors OPENMW_CONFIG_DIR CELL (placements and supported exits)\n"
             "tes3mp_native_bootstrap --inspect-containers OPENMW_CONFIG_DIR CELL (authored stacks and placements)\n"
             "tes3mp_native_bootstrap --inspect-character OPENMW_CONFIG_DIR RACE (playable head/hair records)\n"
-            "START is an interior name or exterior:X:Y; exterior radius defaults to 1 (maximum 7).\n"
-            "Use RADIUS=single for a one-cell connection/presentation check with travel disabled.\n"
-            "OpenMW discovers the area, connected interiors and intervention destinations. Outputs native-inventory-15 and matching\n"
-            "server/client content settings, without fixture plugins or reference recipes.\n"
-            "Spawn uses a discovered incoming door destination, or explicit OpenMW coordinates.\n"
-            "NAV_SETTINGS enables native-inventory-77 shared NPC simulation: at most 37 placed actors,\n"
-            "up to 256 cells in bounded exterior areas/connected interiors; scripted/leveled actors require later services.\n"
-            "The final player-physics option enables V79 authoritative player movement and character creation.\n"
-            "town adds durable stock authored routines and V97 scoped stock greetings/topics; NPC scripts remain separately admitted.\n"
-            "chargen retains V78 migration compatibility. Fresh inventories are empty unless starters are configured.\n"
-            "shared_script requires player-physics and emits fresh V80; 0..16 explicit globals, no calendar ownership.\n"
-            "Set the two registered player IDs in native.txt; their registrations must bind manifest.txt.\n"
-            "Add connection/password/player_identity_file settings to server-content.cfg before launch.\n";
+            "START is an interior name or exterior:X:Y; RADIUS is 0..7 or 'single'.\n"
+            "Outputs canonical native-runtime-1 and matching server/client content settings.\n"
+            "NAV_SETTINGS binds authoritative player physics, character creation, and NPC simulation.\n"
+            "town enables authored AI routines and the stock town dialogue catalogue.\n"
+            "shared_script optionally binds a shared world script with 0..16 owned globals.\n";
         return argc == 2 && std::string_view(argv[1]) == "--help" ? 0 : 2;
     }
     const auto config = std::filesystem::absolute(std::filesystem::u8path(argv[1]));
     const auto output = std::filesystem::absolute(std::filesystem::u8path(argv[2]));
     if (std::filesystem::exists(output)) throw std::invalid_argument("Bootstrap output directory already exists");
-    const bool singleCell = argc >= 7 && std::string_view(argv[6]) == "single";
-    const int radius = singleCell ? 0 : argc >= 7 ? number(argv[6]) : 1;
+    const bool singleCell = std::string_view(argv[6]) == "single";
+    const int radius = singleCell ? 0 : number(argv[6]);
     if (radius < 0 || radius > 7) throw std::invalid_argument("Exterior radius outside bounds");
     const auto start = startCell(argv[3]);
     TES3MP::Native::validateCell(start);
@@ -266,11 +265,42 @@ try
     const char* arguments[]{"tes3mp_native_bootstrap", "--config", configArgument.c_str()};
     TES3MP::Native::Loadout loadout(TES3MP::Native::readLoadoutOptions(3, arguments));
     const auto actorA = TES3MP::Native::interiorCell(argv[4]), actorB = TES3MP::Native::interiorCell(argv[5]);
-    loadout.store().get<ESM::NPC>().find(actorA); loadout.store().get<ESM::NPC>().find(actorB);
-    const bool authoredAi = argc >= 10 && std::string_view(argv[9]) == "town";
+    loadout.store().get<ESM::NPC>().find(actorA);
+    loadout.store().get<ESM::NPC>().find(actorB);
+
+    const auto navigationSettings = std::filesystem::absolute(std::filesystem::u8path(argv[8]));
+    if (!std::filesystem::is_regular_file(navigationSettings))
+        throw std::invalid_argument("Canonical runtime requires existing NAV_SETTINGS");
+
+    int nextArg = 9;
+    bool authoredAi = false;
+    if (nextArg < argc && (std::string_view(argv[nextArg]) == "town"
+            || std::string_view(argv[nextArg]) == "player-physics"))
+    {
+        authoredAi = std::string_view(argv[nextArg]) == "town";
+        ++nextArg;
+    }
+    ESM::RefId sharedScript;
+    std::vector<ESM::RefId> sharedGlobals;
+    if (nextArg < argc)
+    {
+        if (argc < nextArg + 4 || std::string_view(argv[nextArg]) != "shared_script"
+            || std::string_view(argv[nextArg + 2]) != "globals")
+            throw std::invalid_argument("Invalid bootstrap trailing option");
+        const int count = number(argv[nextArg + 3]);
+        if (count < 0 || count > int(MWScript::WorldScript::MaximumGlobals) || argc != nextArg + 4 + count)
+            throw std::invalid_argument("Shared globals require an exact bounded count");
+        const auto record = [](std::string_view name) {
+            if (name.empty() || name.size() > MWScript::WorldScript::MaximumNameBytes)
+                throw std::invalid_argument("Shared record name outside bounds");
+            return TES3MP::Native::interiorCell(name);
+        };
+        sharedScript = record(argv[nextArg + 1]);
+        for (int i = 0; i < count; ++i) sharedGlobals.push_back(record(argv[nextArg + 4 + i]));
+    }
+
     const auto cells = singleCell ? std::vector{start} : loadout.playerAreas(start, unsigned(radius), 256, !authoredAi);
     std::optional<ESM::Position> spawnPosition;
-    if (argc >= 8)
     {
         std::string point = argv[7];
         std::ranges::replace(point, ':', ' ');
@@ -281,38 +311,12 @@ try
         spawnPosition = position;
     }
     spawnPosition = loadout.playerSpawn(start, cells, spawnPosition);
+
+    constexpr const char* version = "native-runtime-1";
     std::ostringstream material;
-    const bool playerPhysics = authoredAi || (argc >= 10 && std::string_view(argv[9]) == "player-physics");
-    const bool characterCreation = playerPhysics || (argc >= 10 && std::string_view(argv[9]) == "chargen");
-    if (argc >= 10 && !characterCreation) throw std::invalid_argument("Expected player-physics or chargen bootstrap option");
-    ESM::RefId sharedScript;
-    std::vector<ESM::RefId> sharedGlobals;
-    if (argc > 10)
-    {
-        if (!playerPhysics || argc < 14 || std::string_view(argv[10]) != "shared_script"
-            || std::string_view(argv[12]) != "globals") throw std::invalid_argument("Invalid shared script bootstrap policy");
-        const int count = number(argv[13]);
-        if (count < 0 || count > int(MWScript::WorldScript::MaximumGlobals) || argc != 14 + count)
-            throw std::invalid_argument("Shared globals require an exact bounded count");
-        const auto record = [](std::string_view name) {
-            if (name.empty() || name.size() > MWScript::WorldScript::MaximumNameBytes)
-                throw std::invalid_argument("Shared record name outside bounds");
-            return TES3MP::Native::interiorCell(name);
-        };
-        sharedScript = record(argv[11]);
-        for (int i = 0; i < count; ++i) sharedGlobals.push_back(record(argv[14 + i]));
-    }
-    const bool cellActors = argc >= 9;
-    const auto version = !sharedScript.empty() ? "native-inventory-80" : authoredAi ? "native-inventory-97"
-        : playerPhysics ? "native-inventory-79" : characterCreation ? "native-inventory-78"
-        : cellActors ? "native-inventory-77" : "native-inventory-15";
-    const auto navigationSettings = cellActors ? std::filesystem::absolute(std::filesystem::u8path(argv[8]))
-        : std::filesystem::path{};
-    if (cellActors && !std::filesystem::is_regular_file(navigationSettings))
-        throw std::invalid_argument("NPC simulation requires existing NAV_SETTINGS");
     material << version << '\n' << loadout.contentFingerprint() << '\n' << actorA << '\n' << actorB << '\n';
-    if (authoredAi) material << "authored-ai-4\n";
-    if (cellActors) material << navigationSettings.string() << '\n';
+    if (authoredAi) material << "authored-ai\n";
+    material << navigationSettings.string() << '\n';
     for (const auto& cell : cells) material << selector(cell) << '\n';
     auto crypto = TES3MP::makeProductionCredentialCrypto();
     if (!crypto) throw std::runtime_error("Content identity unavailable");
@@ -324,8 +328,10 @@ try
     }
     TES3MP::CredentialDigest digest;
     const auto input = material.str();
-    if (!crypto || !crypto->sha256(std::as_bytes(std::span(input)), digest)) throw std::runtime_error("Content identity unavailable");
+    if (!crypto->sha256(std::as_bytes(std::span(input)), digest))
+        throw std::runtime_error("Content identity unavailable");
     const auto manifest = hex(digest.bytes);
+
     std::ostringstream spaces, allowed, mappings, native;
     const bool exteriors = std::ranges::any_of(cells, [](const auto& cell) { return cell.template is<ESM::ESM3ExteriorCellRefId>(); });
     bool haveSpace = false;
@@ -359,7 +365,7 @@ try
         native << "cell " << wire.str() << '\n';
         if (!i) native << "areas " << cells.size() << '\n';
     }
-    if (cellActors) native << "actors auto " << std::quoted(navigationSettings.string()) << "\nrespawn 27000\n";
+    native << "actors auto " << std::quoted(navigationSettings.string()) << "\nrespawn 27000\n";
     if (authoredAi) native << "authored_ai 1\n";
     if (!sharedScript.empty())
     {
@@ -368,7 +374,6 @@ try
         native << '\n';
     }
     std::ostringstream server, client;
-    // Appearance IDs must be disjoint from every allocated cell-space ID.
     const auto appearance = nextInterior;
     server << "content_manifest_id=" << manifest << "\ncell_spaces=" << spaces.str() << "\nallowed_cells=" << allowed.str()
         << "\nspawn_cell=" << spawn << "\nspawn_positions=" << std::llround(double(spawnPosition->pos[0]) * 1024) << ':'
@@ -391,7 +396,7 @@ try
     catch (...)
     {
         std::error_code ignored;
-        std::filesystem::remove_all(staging, ignored); // Only the directory created by this invocation.
+        std::filesystem::remove_all(staging, ignored);
         throw;
     }
     std::cout << "Exported " << cells.size() << " native areas to " << output.string() << '\n';

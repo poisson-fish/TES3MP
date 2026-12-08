@@ -27,10 +27,9 @@ namespace TES3MP::Native
         MagicUseTargetKind targetKind;
         uint64_t targetId;
     };
+
     // Trusted composition for the loaded placed inventory domain. Bindings
     // come from server startup, never first arrival/client fields.
-    // Production resolves placements from OpenMW; synthetic tests may use
-    // a base-only container. Item identities derive from the loaded records.
     struct InventoryContainerBinding
     {
         ContainerId mId;
@@ -39,6 +38,7 @@ namespace TES3MP::Native
         ESM::RefId mBase;
         std::optional<ESM::CellRef> mPlacement;
     };
+
     struct InventoryServiceBinding
     {
         struct QuestItemSource
@@ -47,13 +47,6 @@ namespace TES3MP::Native
             ESM::RefId item;
             int count = 0;
         };
-        std::array<PlayerId, 2> mPlayers;
-        std::optional<ItemPrototypeId> mShirt; // Legacy seed/projection override only.
-        std::array<EquipmentActorBinding, 2> mActors;
-        std::array<unsigned char, 32> mContent;
-        std::vector<InventoryContainerBinding> mContainers;
-        int mLootLevel = 1;
-        uint32_t mLootSeed = 0;
         struct WorldItems
         {
             CellId mCell;
@@ -66,14 +59,6 @@ namespace TES3MP::Native
             bool mSunExposed = false;
             std::optional<float> mWaterLevel;
         };
-        std::optional<WorldItems> mWorldItems;
-        std::optional<ESM::CellRef> mDoor;
-        uint64_t mDoorId = 0;
-        // V10: two interiors; V13 also permits exterior cells. One ordinary door
-        // belongs to the first cell. Budgets
-        // (32 shared stores / 64 ground references) remain campaign-wide.
-        std::optional<WorldItems> mSecondWorldItems;
-        std::function<void(const std::array<bool, 2>&)> mCellActivity;
         struct TeleportDoor
         {
             uint64_t mId;
@@ -81,84 +66,12 @@ namespace TES3MP::Native
             Position3 mPosition;
             Transform mDestination;
         };
-        // V11: immutable, OpenMW-resolved doors, at most 32 across both cells.
-        std::optional<std::vector<TeleportDoor>> mTeleportDoors;
-        // V14 expands the content-bound domain. The first two fields remain
-        // compatibility inputs for older descriptors; every cell uses the same
-        // registry and durable image. Player and active traveler demand retain scenes.
-        std::vector<WorldItems> mAdditionalWorldItems;
         struct OrdinaryDoorPlacement
         {
             uint64_t mId;
             CellId mCell;
             ESM::CellRef mRef;
         };
-        std::vector<OrdinaryDoorPlacement> mDoors;
-        bool mStreamExteriors = false;
-        std::function<void(const std::vector<bool>&)> mAreaActivity;
-        std::optional<std::vector<ActorSpawnSelection>> mActorSelections;
-        std::shared_ptr<InteriorActorScene> mNavigatingActor;
-        std::optional<std::array<float, 3>> mTravelDestination;
-        std::optional<BoundMeleeAnimation> mBoundMelee;
-        bool mMeleeContact = false;
-        bool mCombatState = false;
-        bool mCombatResolution = false;
-        bool mNpcLifecycle = false;
-        bool mMagicUse = false;
-        bool mContainerMagic = false; // The 56c descriptor binds one ordinary container into the object spell image.
-        bool mMagicProjectile = false;
-        bool mMagicItemUse = false;
-        bool mMagicTimed = false;
-        bool mMagicArea = false;
-        bool mMagicPlayerTarget = false;
-        bool mMagicProjectileCollection = false;
-        bool mKnockoutRules = false;
-        bool mExpandedEffects = false; // V51 cross-actor effects and defenses.
-        bool mActorPresentation = false; // V52 durable action and hit-clip identities.
-        bool mClassicReflectedAbsorb = false;
-        bool mKnockoutAnimation = false; // V50 retains the authored get-up tail.
-        bool mMeleeDefenseRules = false;
-        bool mActorEffectLifecycle = false;
-        bool mConstantEffects = false;
-        bool mGeneralConstants = false;
-        bool mDurableCasters = false;
-        bool mAutomaticNpcSpells = false;
-        bool mNpcWeaponCompetition = false;
-        bool mNpcFullSelection = false;
-        bool mNpcCastLifecycle = false;
-        bool mPlayerCastLifecycle = false;
-        bool mPersistentConditions = false; // V54 source membership survives selective cures.
-        bool mSpecialConditions = false; // V55 game-time Corprus and weather-sensitive effects.
-        bool mMovementEffects = false; // V56 committed movement effects; inherited player movement remains client-side.
-        bool mLevitationEnabled = true; // Trusted world rule; a disabled world removes Levitate effects.
-        bool mScriptedMovementRules = false; // V65 persists stock Enable/DisableLevitation results.
-        bool mPlayerTravel = false; // V67 persists one Mark per player and paid Recall relocation.
-        bool mEquipmentFamily = false; // V70 effect-owned bound equipment and stock ExtraSpell.
-        bool mSummons = false;
-        bool mPlayerLifecycle = false; // V72: life-owned consequences and respawn share the actor/spatial commit.
-        bool mCommittedDeath = false; // V73: durable body-bound death clocks, sampled by the shared timeline.
-        bool mGenericTargets = false; // V76: collision selects Target recipients.
-        bool mAuthoredAi = false; // Explicit fresh-campaign policy, included in content identity.
-        bool mCellActors = false; // V77: all supported bound placements, with per-cell activity/collision.
-        std::map<CellId, ESM::RefId> mEngineCells;
-        bool mPassiveSelf = false; // V75: complete passive Self lifecycle.
-        bool mPowerSources = false; // V74: stock powers with durable game-time cooldowns.
-        DynamicActorSet mDynamicActors;
-        size_t mStaticContainers = 0, mStaticNeighbors = 0;
-        std::map<uint64_t, BoundCastAnimations> mDynamicCasts;
-        std::function<std::shared_ptr<InteriorActorScene>(std::span<const DynamicActorBody>)> mCreateActorSet;
-        std::function<void(InteriorActorScene&, std::span<const DynamicActorBody>)> mBindPhysicsPlayers;
-        std::vector<CellId> mCollisionCells;
-        bool mObjectTravelFamily = false; // V69 intervention, interaction reach and life-bound soul capture.
-        std::function<std::optional<Transform>(const Transform&, ESM::RefId)> mIntervention;
-        bool mScriptedTravelRules = false; // V68 persists stock Enable/DisableTeleporting results.
-        bool mAiDecisions = false; // V57 stock Fight/Flee selection and durable flee movement.
-        bool mPlayerAi = false; // V58 content-bound player aggression and selected reach state.
-        bool mSocialLifecycle = false; // V59 durable werewolf transformation and crime witnesses.
-        bool mNeighborAi = false; // V60 first neighboring witness has a durable body and stock navigation.
-        bool mPlacementCombat = false; // V61 bounds NPC combat slots by placement identity.
-        bool mNeighborCombat = false; // V62 gives bound neighbors attack/effect/life state.
-        uint8_t mNeighborLimit = 1; // V66 binds four neighboring placements to one scene and transaction.
         struct CrimeWitness
         {
             uint64_t placement = 0;
@@ -167,53 +80,64 @@ namespace TES3MP::Native
             ESM::RefId base;
             float yaw = 0;
         };
-        std::vector<CrimeWitness> mCrimeWitnesses; // Content placements; V60 moves the first neighbor too.
+
+        std::array<PlayerId, 2> mPlayers;
+        std::array<EquipmentActorBinding, 2> mActors;
+        std::array<unsigned char, 32> mContent{};
+        std::vector<InventoryContainerBinding> mContainers;
+        int mLootLevel = 1;
+        uint32_t mLootSeed = 0;
+        std::vector<WorldItems> mAreas;
+        std::optional<std::vector<TeleportDoor>> mTeleportDoors;
+        std::vector<OrdinaryDoorPlacement> mDoors;
+        bool mStreamExteriors = false;
+        std::function<void(const std::vector<bool>&)> mAreaActivity;
+        std::optional<std::vector<ActorSpawnSelection>> mActorSelections;
+        std::shared_ptr<InteriorActorScene> mNavigatingActor;
+        std::optional<std::array<float, 3>> mTravelDestination;
+        std::optional<BoundMeleeAnimation> mBoundMelee;
+        bool mClassicReflectedAbsorb = false;
+        bool mLevitationEnabled = true;
+        bool mAuthoredAi = false;
+        std::map<CellId, ESM::RefId> mEngineCells;
+        DynamicActorSet mDynamicActors;
+        size_t mStaticContainers = 0, mStaticNeighbors = 0;
+        std::map<uint64_t, BoundCastAnimations> mDynamicCasts;
+        std::function<std::shared_ptr<InteriorActorScene>(std::span<const DynamicActorBody>)> mCreateActorSet;
+        std::function<void(InteriorActorScene&, std::span<const DynamicActorBody>)> mBindPhysicsPlayers;
+        std::vector<CellId> mCollisionCells;
+        std::function<std::optional<Transform>(const Transform&, ESM::RefId)> mIntervention;
+        uint8_t mNeighborLimit = 36;
+        std::vector<CrimeWitness> mCrimeWitnesses;
         std::array<BoundCastAnimations, 2> mPlayerCasts;
         std::optional<BoundCastAnimations> mBoundCasts;
         // Combat slots follow the bounded placement domain, never inventory-owner indices.
         std::optional<std::vector<BoundHitAnimations>> mBoundHits;
-        // V44: bind the selected NPC's actual weapon group and speed. The
-        // Empty direction uses the descriptor clip (including the idle sentinel).
         std::function<MeleeAnimation(const ESM::Weapon*, std::string_view)> mWeaponMelee;
-        std::function<MeleeAnimation(const ESM::Weapon*, std::string_view)> mNeighborWeaponMelee;
         std::vector<std::function<MeleeAnimation(const ESM::Weapon*, std::string_view)>> mNeighborMeleeSet;
-        bool mGeneralAttackModes = false;
-        // V46: independent player animation resources; empty for older campaigns.
         std::array<std::function<MeleeAnimation(const ESM::Weapon*, std::string_view)>, 2> mPlayerMelee;
-        bool mBowRelease = false;
-        bool mRangedRelease = false; // V48 extends the V47 layout to crossbows/thrown.
-        bool mRangedFlight = false; // V49 persists physical flight and terminal outcomes.
-        bool mAuthoritativeAim = false; // V64 binds world aim to the player swing.
         bool mOnlyAppropriateAmmunitionBypassesResistance = false;
         bool mEnchantedWeaponsAreMagical = false;
         bool mUncappedDamageFatigue = false;
         uint64_t mNpcRespawnDelayTicks = 27'000;
         float mNavigationSpeed = 120;
-        // V19: one traveler pins its bounded interior independently of clients.
-        bool mRetainTraveler = false;
-        // V20 processing admission; never partially step an actor on saturation.
-        bool mTravelerNeighborhood = false;
-        size_t mTravelerCellBudget = 9;
-        size_t mTravelerStepBudget = 2;
         std::function<void(bool, const DynamicActorSet&, const ActorSceneWorld&)> mNavigationActivity;
         std::function<void(const std::vector<bool>&, const DynamicActorSet&,
             const ActorSceneWorld&, std::span<const ActorSceneDoor>)> mGeometryActivity;
-        bool mCharacterCreation = false;
-        bool mPlayerPhysics = false;
         std::shared_ptr<const SharedWorldScript> mSharedScript;
         std::shared_ptr<const PersonalScripts> mPersonalScripts;
         // Explicit content-bound acquisition routes; never supplied by a client.
         std::vector<QuestItemSource> mQuestItemSources;
         std::vector<InventoryContainerBinding> mScriptedActivations;
-        std::vector<StartingItem> mStartingInventory; // Explicit campaign policy, granted once at completion.
+        std::vector<StartingItem> mStartingInventory;
         std::array<std::optional<CharacterProfile>, 2> mCharacters;
         std::array<std::string, 2> mCharacterResources;
+
         std::vector<const WorldItems*> worldDomains() const
         {
             std::vector<const WorldItems*> result;
-            if (mWorldItems) result.push_back(&*mWorldItems);
-            if (mSecondWorldItems) result.push_back(&*mSecondWorldItems);
-            for (const auto& area : mAdditionalWorldItems) result.push_back(&area);
+            result.reserve(mAreas.size());
+            for (const auto& area : mAreas) result.push_back(&area);
             return result;
         }
     };
@@ -261,7 +185,6 @@ namespace TES3MP::Native
         class Transaction;
         class EquipmentTransaction;
         class WorldTransaction;
-        class DoorTransaction;
         class TeleportTransaction;
         class AreaDoorTransaction;
         class ActorTransaction;
@@ -272,8 +195,6 @@ namespace TES3MP::Native
         std::unique_ptr<SpellTransaction> preparePlayerMagicSource(PlayerId player,
             const ClientMagicUseCommand& use, const ActorCampaignCombat& combat,
             std::span<const ActorCampaignTimedEffect> effects, const PreparedNativeInventory* inventory = nullptr);
-        // Combat slots and inventory owners belong to different domains: the
-        // selected NPC is combat slot 2 but may follow many shared containers.
         struct MagicCasterContext
         {
             size_t combatIndex;
@@ -385,9 +306,7 @@ namespace TES3MP::Native
         void recoverAreas(std::span<const std::byte> image, std::span<const ESM::RefId> references,
             std::span<const char> actor = {},
             const std::function<void(const EquipmentSessionValues&)>& validate = {});
-        std::array<std::optional<ClientDoorObstruction>, 2> mDoorReports;
         float mDoorStepSeconds = 1.f / 30.f;
-        std::array<bool, 2> mActiveCells{};
         std::vector<bool> mActiveAreas;
         const InventoryServiceBinding::WorldItems* worldDomain(CellId cell) const;
         uint8_t worldIndex(CellId cell) const;
@@ -398,7 +317,6 @@ namespace TES3MP::Native
         ActorSceneWorld collisionWorld(const EquipmentRuntime::PreparedWorldTransfer* prepared = nullptr) const;
         std::shared_ptr<InteriorActorScene> prepareCollisionWorld(const ActorSceneWorld& world,
             std::span<const char> image, std::span<const ActorSceneDoor> doors, bool replan = false) const;
-        bool doorBlocked(const CanonicalServerState& players, ServerTick tick) const;
         size_t actor(PlayerId player) const;
         size_t container(std::optional<ContainerId> id) const;
         uint32_t interactionReach(PlayerId player, bool telekinesisAllowed) const;
@@ -409,7 +327,6 @@ namespace TES3MP::Native
             const MWScript::ReferenceResolver&, const PersonalScripts::DialogueCall*);
 
     public:
-        // App-local trusted gameplay state, never client-authored social values.
         struct PlayerAiUpdate
         {
             PlayerId player;
@@ -423,10 +340,8 @@ namespace TES3MP::Native
         struct MovementRuleScriptRequest
         {
             ESM::RefId script;
-            uint64_t actor = 0, life = 0; // Explicit matching life for actor controls; zero retains world rules only.
+            uint64_t actor = 0, life = 0;
         };
-        // Trusted gameplay results. The caller has already established script or
-        // crime authority; no packet decoder may construct these actions.
         struct PlayerSocialAction
         {
             enum class Kind : uint8_t
@@ -438,7 +353,7 @@ namespace TES3MP::Native
             PlayerId player;
             Kind kind;
             ESM::RefId faction;
-            int value = 0; // Rank, bool, reported bounty, or stock crime disposition adjustment.
+            int value = 0;
         };
         class PreparedCommand
         {
@@ -453,14 +368,10 @@ namespace TES3MP::Native
         };
         InventoryService(MWWorld::ESMStore& content, ESM::ReadersCache& readers,
             InventoryServiceBinding binding, bool recovering = false);
-        bool characterCreationEnabled() const { return mBinding.mCharacterCreation; }
-        // Candidate output for later committed delivery; projection never executes.
+        bool characterCreationEnabled() const { return bool(mBinding.mNavigatingActor); }
         std::optional<SharedWorldScript::Result> projectSharedScript(const PreparedNativeInventory*) const;
         bool hasSharedScript() const override { return bool(mBinding.mSharedScript); }
-        bool hasPersonalDialogue() const override
-        {
-            return mBinding.mPersonalScripts && mBinding.mPersonalScripts->intents();
-        }
+        bool hasPersonalDialogue() const override { return bool(mBinding.mPersonalScripts); }
         bool appendDialogueIntent(const CanonicalServerState&, const ServerCommandProposal&,
             std::unique_ptr<PreparedNativeInventory>&, const CanonicalWorldState* = nullptr) override;
         bool appendScriptedActivation(const CanonicalServerState&, const ServerCommandProposal&,
@@ -470,11 +381,7 @@ namespace TES3MP::Native
         std::optional<ReliableAmbientBatch> projectAmbient(const CanonicalServerState&,
             SessionId, ServerTick, CanonicalRevision, const PreparedNativeInventory*) const override;
         const InventoryServiceBinding& characterBinding() const { return mBinding; }
-        // Trusted native calls only. Stage into a prepared host tick; this never
-        // commits separately, schedules scripts, or publishes personal output.
         SharedWorldScript::Result stagePersonalScript(PreparedNativeInventory&, const MWScript::ExecutionContext&);
-        // Trusted runtime seam. Resolver revalidates the staged speaker/scope/life;
-        // networking and personal dialogue presentation are not admitted here.
         SharedWorldScript::Result stagePersonalDialogue(PreparedNativeInventory&, const MWScript::ExecutionContext&,
             const PersonalScripts::DialogueCall&, const MWScript::ReferenceResolver&);
         InventoryService(const InventoryService&) = delete;
@@ -496,20 +403,14 @@ namespace TES3MP::Native
             const CanonicalServerState& players, const ServerCommandProposal& command, ServerTick tick) override;
         std::unique_ptr<PreparedNativeInventory> prepareMagicUse(
             const CanonicalServerState& players, const ServerCommandProposal& command, ServerTick tick) override;
-        // Trusted object-effect entry point for the streamed ordinary door.
-        // Player Touch casts stage the same change through the actor tick.
-        std::unique_ptr<PreparedNativeInventory> prepareObjectMagic(
-            uint64_t doorPlacement, ESM::RefId effect, int magnitude);
         bool appendMagicUse(const CanonicalServerState& players, const ServerCommandProposal& command,
             ServerTick tick, PreparedNativeInventory& candidate) override;
         std::span<const std::byte> inventoryImage() const noexcept override;
         void synchronizeCells(const CanonicalServerState& players) override;
-        std::array<bool, 2> activeCells() const noexcept { return mActiveCells; }
         const std::vector<bool>& activeAreas() const noexcept { return mActiveAreas; }
-        bool hasNativeDoor() const noexcept override { return mBinding.mDoor.has_value() || mBinding.mStreamExteriors; }
+        bool hasNativeDoor() const noexcept override { return mBinding.mStreamExteriors; }
         bool ownsNativeDoor(InteractiveObjectId id) const noexcept override
         {
-            if (mBinding.mDoor && id.value() == mBinding.mDoorId) return true;
             for (const auto& door : mBinding.mDoors) if (door.mId == id.value()) return true;
             if (mBinding.mTeleportDoors)
                 for (const auto& door : *mBinding.mTeleportDoors)
@@ -520,7 +421,7 @@ namespace TES3MP::Native
         bool streamsPlayerAreas() const noexcept override { return mBinding.mStreamExteriors; }
         bool hasLeveledActors() const noexcept override { return mBinding.mActorSelections.has_value(); }
         bool hasActorMotion() const noexcept override { return bool(mBinding.mNavigatingActor); }
-        bool ownsPlayerPhysics() const noexcept override { return mBinding.mPlayerPhysics; }
+        bool ownsPlayerPhysics() const noexcept override { return bool(mBinding.mNavigatingActor); }
         uint64_t physicalScope(PlayerId, const PreparedNativeInventory* = nullptr) const override;
         uint64_t sourceOpportunityOwner() const;
         bool sourceOpportunityAllows(uint64_t player) const;
@@ -533,11 +434,11 @@ namespace TES3MP::Native
         bool applyPartyController(uint64_t story, PlayerId newController, const NativeInventoryCommit& persist);
         bool hasLockedQuestProvenance(PlayerId player, const ESM::RefId& item) const;
         bool hasStoryEncounters() const override { return mBinding.mPersonalScripts && mBinding.mPersonalScripts->encounters(); }
-        bool hasStoryRelocations() const override { return mBinding.mPersonalScripts && mBinding.mPersonalScripts->relocations(); }
+        bool hasStoryRelocations() const override { return mBinding.mPersonalScripts && mBinding.mPersonalScripts->encounters(); }
         std::optional<PlayerPhysicsBaseline> projectPlayerPhysics(const CanonicalServerState&, PlayerId,
             const PreparedNativeInventory* = nullptr) const override;
-        bool hasNativeCombat() const noexcept override { return mBinding.mCombatResolution; }
-        bool hasNativeMagicUse() const noexcept override { return mBinding.mMagicUse; }
+        bool hasNativeCombat() const noexcept override { return bool(mBinding.mNavigatingActor); }
+        bool hasNativeMagicUse() const noexcept override { return bool(mBinding.mNavigatingActor); }
         std::optional<ServerApp::NativeTravelDiagnostics> travelDiagnostics() const override;
         size_t activeActorCollisionBodies() const
         { return mBinding.mNavigatingActor ? mBinding.mNavigatingActor->bodyCount() : 0; }
@@ -615,8 +516,6 @@ namespace TES3MP::Native
         std::optional<ReliableCombatEventBatch> projectCombatEvents(const CanonicalServerState& players,
             SessionId target, ServerTick tick, CanonicalRevision revision,
             const PreparedNativeInventory* candidate) const override;
-        // Direct projection to the existing owned wire values. No retained or
-        // writable mirror. Candidate baselines stay staged until durable commit.
         std::optional<ServerApp::InventoryInterestDelivery> project(const CanonicalServerState& players,
             SessionId target, ServerTick tick, CanonicalRevision revision,
             const PreparedCommand* candidate = nullptr,

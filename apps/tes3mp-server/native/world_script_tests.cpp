@@ -135,7 +135,7 @@ namespace
     {
         auto core = std::make_shared<const SharedWorldScript>(pulse(), globals(), "campaign-one", crypto);
         const std::vector<PersonalScripts::Definition> policy{{11, 31, core}, {22, 31, core}, {11, 32, core}};
-        PersonalScripts runtime(7, policy, crypto, true);
+        PersonalScripts runtime(7, policy, crypto);
         auto state = runtime.initial(); const auto initial = runtime.encode(state);
         MWWorld::ESMStore content;
         struct Resolver final : MWScript::ReferenceResolver
@@ -161,7 +161,7 @@ namespace
         const auto offline = runtime.prepareScheduled(state, 8, {}, content, resolver);
         require(offline.result.outcome == SharedWorldScript::Outcome::Committed && !offline.result.executed
             && offline.image.empty() && runtime.encode(state) == saved, "Offline scheduling mutated state");
-        PersonalScripts restarted(7, policy, crypto, true);
+        PersonalScripts restarted(7, policy, crypto);
         state = restarted.restore(saved);
         auto next = restarted.prepareScheduled(state, 20, bob, content, resolver);
         require(next.invocations == 1 && next.state[1].runtime.tick == 1 && next.state[1].scheduledTick == 20
@@ -179,14 +179,13 @@ namespace
                 == SharedWorldScript::Outcome::Rejected, "Invalid active-character set admitted");
         require(runtime.prepareScheduled(state, 2, alice, content, resolver).result.outcome
             == SharedWorldScript::Outcome::Rejected, "Schedule accepted a backwards tick");
-        PersonalScripts legacy(7, policy, crypto);
-        rejects([&] { legacy.restore(saved); }, "Scheduled state silently downgraded");
-        rejects([&] { runtime.restore(legacy.encode(legacy.initial())); }, "Trusted state silently upgraded");
+        auto badMagic = saved; badMagic[0] ^= 1;
+        rejects([&] { runtime.restore(badMagic); }, "Corrupt magic personal image restored");
         auto malformed = saved; std::fill_n(malformed.begin() + 120, 8, char(-1));
         rejects([&] { runtime.restore(malformed); }, "Malformed scheduled script image admitted");
         auto broken = std::make_shared<const SharedWorldScript>(script("set calls to 9\nwhile ( 1 )\nendwhile"),
             globals(), "campaign-one", crypto);
-        PersonalScripts stalled(7, {{11, 31, core}, {11, 32, broken}}, crypto, true);
+        PersonalScripts stalled(7, {{11, 31, core}, {11, 32, broken}}, crypto);
         const auto before = stalled.initial(); const auto beforeImage = stalled.encode(before);
         auto rejected = stalled.prepareScheduled(before, 1, alice, content, resolver);
         require(rejected.result.outcome == SharedWorldScript::Outcome::Rejected && !rejected.result.executed
@@ -197,7 +196,7 @@ namespace
             "Late scheduled failure retained an earlier instance's effects");
         std::vector<PersonalScripts::Definition> maximum;
         for (uint64_t story = 1; story <= PersonalScripts::MaximumInstances; ++story) maximum.push_back({11, story, core});
-        PersonalScripts full(7, maximum, crypto, true);
+        PersonalScripts full(7, maximum, crypto);
         const auto bounded = full.prepareScheduled(full.initial(), 1, alice, content, resolver);
         require(bounded.invocations == PersonalScripts::MaximumInvocationsPerTransaction
             && bounded.image.size() <= PersonalScripts::MaximumImageBytes, "Full scheduled policy exceeded its budget");
@@ -235,7 +234,7 @@ namespace
             return std::vector{entry, bob, other};
         };
         const auto definitions = policy(records());
-        PersonalScripts runtime(7, definitions, crypto, true, true);
+        PersonalScripts runtime(7, definitions, crypto);
         MWWorld::ESMStore content;
         struct Resolver final : MWScript::ReferenceResolver
         {
@@ -257,7 +256,7 @@ namespace
         const auto saved = runtime.encode(state);
         require(!runtime.prepareScheduled(state, 3, alice, content, resolver).result.executed,
             "Same-tick bank replayed");
-        PersonalScripts restarted(7, definitions, crypto, true, true);
+        PersonalScripts restarted(7, definitions, crypto);
         state = restarted.restore(saved);
         require(restarted.encode(state) == saved, "Bank recovery changed stock locals/running flags");
         auto second = restarted.prepareScheduled(state, 20, alice, content, resolver);
@@ -272,7 +271,7 @@ namespace
             && other.state[1].last.invocation == 1, "Active bank ownership lost isolation");
         require(!runtime.prepareScheduled(state, 10, {}, content, resolver).result.executed, "Offline banks ran");
         auto stopped = definitions; stopped.resize(1); stopped[0].running = false; stopped[0].members.clear();
-        PersonalScripts dormant(7, stopped, crypto, true, true);
+        PersonalScripts dormant(7, stopped, crypto);
         auto marker = dormant.prepareScheduled(dormant.initial(), 8, alice, content, resolver);
         require(marker.result.executed && marker.invocations == 1 && marker.state[0].scheduledTick == 8
             && !dormant.restore(marker.image)[0].runtime.runtime.script.mRunning
@@ -290,7 +289,7 @@ namespace
             && saturated.image.empty() && !saturated.result.executed, "Bank exceeded the remaining host budget");
         for (const std::string suffix : {"StartScript foreign", "ledger_x73->StartScript relay_q19"})
         {
-            PersonalScripts invalid(7, policy(records(suffix)), crypto, true, true);
+            PersonalScripts invalid(7, policy(records(suffix)), crypto);
             const auto before = invalid.initial(); const auto bytes = invalid.encode(before);
             auto failed = invalid.prepareScheduled(before, 1, alice, content, resolver);
             require(failed.result.outcome == (suffix.starts_with("ledger") ? SharedWorldScript::Outcome::Deferred
@@ -303,26 +302,26 @@ namespace
         for (size_t size : {size_t(0), saved.size() - 1, saved.size() + 1})
         { auto bytes = saved; bytes.resize(size); rejects([&] { runtime.restore(bytes); }, "Malformed bank envelope admitted"); }
         auto changed = definitions; changed[0].members[0].running = true;
-        PersonalScripts rebound(7, changed, crypto, true, true);
+        PersonalScripts rebound(7, changed, crypto);
         rejects([&] { rebound.restore(saved); }, "Bank running policy changed without a fresh campaign");
         auto legacyProgram = std::make_shared<const SharedWorldScript>(pulse(), globals(), "campaign-one", crypto);
-        PersonalScripts legacy(7, {{11, 31, legacyProgram}}, crypto, true);
-        rejects([&] { legacy.restore(saved); }, "Bank state downgraded");
-        rejects([&] { runtime.restore(legacy.encode(legacy.initial())); }, "Single-script state upgraded");
+        PersonalScripts legacy(7, {{11, 31, legacyProgram}}, crypto);
+        rejects([&] { legacy.restore(saved); }, "Mismatched script policy restored");
+        rejects([&] { runtime.restore(legacy.encode(legacy.initial())); }, "Foreign single-script policy restored");
         auto duplicate = definitions; duplicate[0].members.push_back({duplicate[0].script, false});
-        rejects([&] { PersonalScripts invalid(7, duplicate, crypto, true, true); }, "Duplicate bank writer admitted");
+        rejects([&] { PersonalScripts invalid(7, duplicate, crypto); }, "Duplicate bank writer admitted");
         auto maximumRecords = records();
         ESM::Script meter; meter.blank(); meter.mId = id("meter_l93");
         meter.mScriptText = "begin meter_l93\nlong calls\nset calls to calls + 1\nend meter_l93";
         maximumRecords.push_back(std::move(meter));
         auto full = policy(maximumRecords); full.push_back(full[0]); full.back().story = 33;
-        PersonalScripts bounded(7, full, crypto, true, true);
+        PersonalScripts bounded(7, full, crypto);
         const auto maximum = bounded.prepareScheduled(bounded.initial(), 1, std::array<uint64_t, 2>{11, 22}, content, resolver);
         require(maximum.invocations == PersonalScripts::MaximumInvocationsPerTransaction
             && maximum.image.size() <= PersonalScripts::MaximumImageBytes,
             "Maximum admitted bank exceeded transaction/image bounds");
         full.push_back(full[0]); full.back().story = 35;
-        rejects([&] { PersonalScripts invalid(7, full, crypto, true, true); }, "Campaign bank budget exceeded");
+        rejects([&] { PersonalScripts invalid(7, full, crypto); }, "Campaign bank budget exceeded");
         std::cout << "script banks: typed/self locals, lifecycle/order, isolated globals, offline/skipped/replayed ticks, "
             "late rejection/wait rollback, stopped markers, stock/version-bound recovery and budgets\n";
     }
@@ -587,7 +586,7 @@ namespace
             std::vector<PersonalScripts::Definition> defs;
             for (const uint64_t ch : both)
                 defs.push_back({ch, 601, eldalePrimary, {{hortDeathMember, false}}, true, dialogues, binding});
-            PersonalScripts policy(95, defs, crypto, true, true, true, true, true, true, true, true, true, true, true);
+            PersonalScripts policy(95, defs, crypto);
             auto state = policy.initial();
             const std::array<PersonalScripts::PlayerInventory, 2> emptyInvs{{{11, {}}, {22, {}}}};
             std::vector<PersonalScripts::LifeEvent> events;
@@ -785,7 +784,7 @@ namespace
             std::vector<PersonalScripts::Definition> ringDefs;
             for (const uint64_t ch : both)
                 ringDefs.push_back({ch, 501, fargothProg, {}, true, {*ringQuest, ringTopic}, fargothBind});
-            PersonalScripts ringPolicy(95, ringDefs, crypto, true, true, true, true, true, true, true, true, true, true, true);
+            PersonalScripts ringPolicy(95, ringDefs, crypto);
             auto ringState = ringPolicy.initial();
             MWWorld::ManualRef fargothRef(loadout.store(), fargoth->mId);
             MWWorld::ManualRef playerRef(loadout.store(), fargoth->mId);
@@ -874,7 +873,7 @@ namespace
             std::vector<PersonalScripts::Definition> nucciusDefs;
             for (const uint64_t ch : both)
                 nucciusDefs.push_back({ch, 502, nucciusProg, {}, true, {*nucciusQuest, murderTopic}, nucciusBind});
-            PersonalScripts nucciusPolicy(95, nucciusDefs, crypto, true, true, true, true, true, true, true, true, true, true, true);
+            PersonalScripts nucciusPolicy(95, nucciusDefs, crypto);
             auto nucciusState = nucciusPolicy.initial();
             nucciusState[0].dialogue.quests.push_back({id("MS_Nuccius"), 100, 1});
             const std::array<PersonalScripts::PlayerInventory, 2> emptyInvs{{{11, {}}, {22, {}}}};
@@ -901,7 +900,7 @@ namespace
             std::vector<PersonalScripts::Definition> stumpDefs;
             for (const uint64_t ch : both)
                 stumpDefs.push_back({ch, 503, stumpProg, {}, true, {*lookoutQuest, murderTopic}, stumpBind});
-            PersonalScripts stumpPolicy(95, stumpDefs, crypto, true, true, true, true, true, true, true, true, true, true, true);
+            PersonalScripts stumpPolicy(95, stumpDefs, crypto);
             auto stumpState = stumpPolicy.initial();
             stumpState[0].runtime.runtime.globals.front().mValue.setInteger(2);
             stumpState[1].runtime.runtime.globals.front().mValue.setInteger(2);
@@ -932,7 +931,7 @@ namespace
             std::vector<PersonalScripts::Definition> taxmanDefs;
             for (const uint64_t ch : both)
                 taxmanDefs.push_back({ch, 504, processusProg, {}, true, {*taxmanQuest, rootTopic, murderTopic}, processusBind});
-            PersonalScripts taxmanPolicy(95, taxmanDefs, crypto, true, true, true, true, true, true, true, true, true, true, true);
+            PersonalScripts taxmanPolicy(95, taxmanDefs, crypto);
             auto taxmanState = taxmanPolicy.initial();
             PersonalScripts::Source processusSource{104, 1, 0, processus->mId, true, 0, 0, events, &publicStats, pose,
                 &privateStats, false, false, 0, 0, true, 11, emptyInvs};
@@ -987,7 +986,7 @@ namespace
             for (const uint64_t ch : both)
                 pemenieDefs.push_back({ch, 505, pemenieProg, {}, true,
                     {*pemenieQuest, dealTopic, traderTopic, greeting1Topic}, pemenieBind});
-            PersonalScripts pemeniePolicy(95, pemenieDefs, crypto, true, true, true, true, true, true, true, true, true, true, true);
+            PersonalScripts pemeniePolicy(95, pemenieDefs, crypto);
             auto pemenieState = pemeniePolicy.initial();
             for (auto& inst : pemenieState)
                 inst.dialogue.topics.push_back(id("Greeting 1"));

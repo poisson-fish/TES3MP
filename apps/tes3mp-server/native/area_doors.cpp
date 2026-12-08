@@ -42,7 +42,7 @@ namespace TES3MP::Native
         }
         for (const auto& container : mBinding.mContainers)
         {
-            if (mBinding.mSummons && DynamicActorOwnership::dynamic(container.mId.value())) break;
+            if (mBinding.mNavigatingActor && DynamicActorOwnership::dynamic(container.mId.value())) break;
             const auto* placed = container.mPlacement ? &*container.mPlacement : nullptr;
             if (placed && (placed->mLockLevel < 0 || placed->mLockLevel > 1000
                     || placed->mIsLocked != (placed->mLockLevel > 0)))
@@ -80,8 +80,8 @@ namespace TES3MP::Native
             put(result, mBinding.mDoors[i].mId); put(result, encoded.size());
             result.insert(result.end(), encoded.begin(), encoded.end());
         }
-        if (mBinding.mContainerMagic) put(result, mContainerLocks.size());
-        for (size_t i = 0; mBinding.mContainerMagic && i < mContainerLocks.size(); ++i)
+        put(result, mContainerLocks.size());
+        for (size_t i = 0; i < mContainerLocks.size(); ++i)
         {
             const auto lock = locks.empty() ? mContainerLocks[i] : locks[i];
             if (lock.level > 1000 || !lock.revision || lock.revision == UINT64_MAX
@@ -140,10 +140,10 @@ namespace TES3MP::Native
             mAreaDoors[i].binding.preflight(door);
             images.push_back(door);
         }
-        if (mBinding.mContainerMagic && get(bytes, offset) != mContainerLocks.size())
+        if (get(bytes, offset) != mContainerLocks.size())
             throw std::invalid_argument("Native container lock count differs from bound campaign");
         std::vector<ContainerLock> locks;
-        for (size_t i = 0; mBinding.mContainerMagic && i < mContainerLocks.size(); ++i)
+        for (size_t i = 0; i < mContainerLocks.size(); ++i)
         {
             const auto id = get(bytes, offset), level = get(bytes, offset), revision = get(bytes, offset);
             if (id != mBinding.mContainers[i].mId.value() || level > 1000 || !revision || revision == UINT64_MAX)
@@ -161,8 +161,7 @@ namespace TES3MP::Native
         if (mBinding.mNavigatingActor)
         {
             for (size_t i = 0; i < states.size(); ++i)
-                if (mBinding.mCellActors || mBinding.mTravelerNeighborhood || mBinding.mDoors[i].mCell == mBinding.mWorldItems->mCell)
-                    doors.push_back({mBinding.mDoors[i].mId, states[i]->mPosition.rot[2], states[i]->mDoorState != 0});
+                doors.push_back({mBinding.mDoors[i].mId, states[i]->mPosition.rot[2], states[i]->mDoorState != 0});
             if (!mBinding.mCreateActorSet) step = mBinding.mNavigatingActor->prepareRestore(actor, doors);
         }
         EquipmentBytes accepted(core.begin(), core.end()), restored;
@@ -173,7 +172,7 @@ namespace TES3MP::Native
                 collision = prepareCollisionWorld(collisionWorld(*candidate.mWorldItems, candidate.mWorldCells), actor, doors);
         });
         for (size_t i = 0; i < count; ++i) mAreaDoors[i].state.swap(states[i]);
-        if (mBinding.mContainerMagic) mContainerLocks.swap(locks);
+        mContainerLocks.swap(locks);
         mCoreImage.swap(restored);
         mImage.swap(sealed);
         if (step) mBinding.mNavigatingActor->install(*step);
@@ -229,7 +228,7 @@ namespace TES3MP::Native
                         service.mAreaDoors[i].motion = motions[i];
                         service.mAreaDoors[i].blocked = blocked[i];
                     }
-                    if (service.mBinding.mContainerMagic) service.mContainerLocks.swap(locks);
+                    service.mContainerLocks.swap(locks);
                     service.mImage.swap(image);
                 }
                 return result;
@@ -238,34 +237,10 @@ namespace TES3MP::Native
         }
     };
 
-    std::unique_ptr<PreparedNativeInventory> InventoryService::prepareObjectMagic(
-        uint64_t doorPlacement, ESM::RefId effect, int magnitude)
-    {
-        if (!mBinding.mStreamExteriors || mBinding.mNavigatingActor || mRuntime.mFailedClosed || inventoryImage().empty()
-            || !doorPlacement || magnitude < 1 || magnitude > 1000) return {};
-        if (effect != ESM::MagicEffect::Lock && effect != ESM::MagicEffect::Open) return {};
-        const auto kind = effect == ESM::MagicEffect::Lock ? OrdinaryDoor::LockMagic::Lock
-            : OrdinaryDoor::LockMagic::Open;
-        const auto found = std::ranges::find(mBinding.mDoors, doorPlacement,
-            &InventoryServiceBinding::OrdinaryDoorPlacement::mId);
-        if (found == mBinding.mDoors.end()) return {};
-        const size_t index = size_t(found - mBinding.mDoors.begin());
-        auto result = std::make_unique<AreaDoorTransaction>(*this);
-        const auto change = mAreaDoors[index].binding.door().applyLockMagic(
-            *result->states[index], kind, magnitude);
-        // A no-op spell may still pay through the cast transaction later. This
-        // door-only entry point publishes a state change only when one exists.
-        if (change.mState.mRef.mLockLevel == result->states[index]->mRef.mLockLevel
-            && change.mState.mRef.mIsLocked == result->states[index]->mRef.mIsLocked) return {};
-        result->states[index] = std::make_shared<const ESM::DoorState>(change.mState);
-        result->image = sealInventory(mCoreImage, result->states, result->locks);
-        return result;
-    }
-
     bool InventoryService::stageDoorSpell(std::unique_ptr<PreparedNativeInventory>& candidate,
         uint64_t placement, ESM::RefId effect, int magnitude, uint8_t* sound)
     {
-        if (effect != ESM::MagicEffect::Lock && effect != ESM::MagicEffect::Open
+        if ((effect != ESM::MagicEffect::Lock && effect != ESM::MagicEffect::Open)
             || magnitude < 0 || magnitude > 1000) return false;
         const auto found = std::ranges::find(mBinding.mDoors, placement,
             &InventoryServiceBinding::OrdinaryDoorPlacement::mId);
@@ -304,8 +279,7 @@ namespace TES3MP::Native
     bool InventoryService::stageContainerSpell(std::unique_ptr<PreparedNativeInventory>& candidate,
         uint64_t placement, ESM::RefId effect, int magnitude, uint8_t* sound)
     {
-        if (!mBinding.mContainerMagic
-            || (effect != ESM::MagicEffect::Lock && effect != ESM::MagicEffect::Open)
+        if ((effect != ESM::MagicEffect::Lock && effect != ESM::MagicEffect::Open)
             || magnitude < 0 || magnitude > 1000) return false;
         const auto found = std::ranges::find_if(mBinding.mContainers, [&](const auto& value) {
             return value.mId.value() == placement && value.mPlacement
@@ -370,8 +344,7 @@ namespace TES3MP::Native
                 throw std::invalid_argument("Native door motion exhausted");
             auto next = activation ? door.binding.door().activate(state)
                 : door.binding.door().advance(state, seconds, [&](const auto& position, float delta) {
-                    if (mBinding.mNavigatingActor && (mBinding.mCellActors || mBinding.mTravelerNeighborhood
-                            || mBinding.mDoors[i].mCell == mBinding.mWorldItems->mCell))
+                    if (mBinding.mNavigatingActor)
                     {
                         const auto contact = mBinding.mNavigatingActor->doorContact(mBinding.mDoors[i].mId, position.rot[2], delta);
                         blocked |= contact.mBlocked;
@@ -408,8 +381,6 @@ namespace TES3MP::Native
         std::vector<ActorSceneDoor> result;
         for (size_t i = 0; i < mAreaDoors.size(); ++i)
         {
-            if (mBinding.mNavigatingActor && !mBinding.mCellActors && !mBinding.mTravelerNeighborhood
-                && mBinding.mDoors[i].mCell != mBinding.mWorldItems->mCell) continue;
             const auto& state = *(prepared ? prepared->states[i] : mAreaDoors[i].state);
             result.push_back({mBinding.mDoors[i].mId, state.mPosition.rot[2], state.mDoorState != 0,
                 prepared && prepared->avoid[i]});
@@ -441,7 +412,7 @@ namespace TES3MP::Native
         size_t index, const PreparedNativeInventory* candidate) const
     {
         const auto* prepared = dynamic_cast<const AreaDoorTransaction*>(candidate);
-        if (mBinding.mSummons && index >= mBinding.mStaticContainers && index < mBinding.mContainers.size())
+        if (mBinding.mNavigatingActor && index >= mBinding.mStaticContainers && index < mBinding.mContainers.size())
             return {0, 1};
         if (index >= mContainerLocks.size() || (prepared && !ownsAreaDoorCandidate(candidate)))
             throw std::invalid_argument("Stale container lock projection");

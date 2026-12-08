@@ -31,33 +31,18 @@ def read_json(path, limit):
 def capture(args):
     town = args.town_acquisition or args.town_nuccius or args.town_lookout
     stump = None
+    descriptor = (args.runtime / "native.txt").read_text()
+    if not descriptor.startswith("native-runtime-1\n"):
+        raise ValueError("Dialogue capture requires a canonical native-runtime-1 campaign")
     if args.town_lookout:
-        descriptor = (args.runtime / "native.txt").read_text()
         match = re.search(r"^container_activation 93 (\d+) 20 2$", descriptor, re.MULTILINE)
-        if not descriptor.startswith("native-inventory-98\n") or not match:
-            raise ValueError("Town lookout proof requires the V98 stump checkpoint")
+        if not match:
+            raise ValueError("Town lookout proof requires the stump checkpoint")
         stump = int(match[1])
     if args.town_nuccius:
-        descriptor = (args.runtime / "native.txt").read_text()
-        if not descriptor.startswith("native-inventory-98\n") or "personal_scripts 2 story 91" not in descriptor \
+        if "personal_scripts 2 story 91" not in descriptor \
                 or 'story 92 scripts 1 script "voduniusScript"' not in descriptor:
-            raise ValueError("Town departure proof requires both explicit V98 town banks")
-    if args.quest_acquisition:
-        version = 98 if args.town_acquisition else 95
-        if not (args.runtime / "native.txt").read_text().startswith(f"native-inventory-{version}\n"):
-            raise ValueError(f"Quest acquisition proof requires a fresh V{version} campaign")
-    if args.quest_banks:
-        if not (args.runtime / "native.txt").read_text().startswith("native-inventory-96\n"):
-            raise ValueError("Quest-banks proof requires a fresh V96 campaign")
-    elif args.life_events:
-        expected = 93 if args.fair_opportunities else 92
-        if not (args.runtime / "native.txt").read_text().startswith(f"native-inventory-{expected}\n"):
-            raise ValueError(f"Life-event proof requires a fresh V{expected} campaign")
-    relocation_version = 90 if args.return_path else 89
-    if args.relocate_source and not (args.runtime / "native.txt").read_text().startswith(f"native-inventory-{relocation_version}\n"):
-        raise ValueError(f"Relocation proof requires a fresh V{relocation_version} campaign")
-    if args.enable_source and not (args.runtime / "native.txt").read_text().startswith("native-inventory-88\n"):
-        raise ValueError("Source Enable proof requires a fresh V88 campaign")
+            raise ValueError("Town departure proof requires both explicit town banks")
     args.output.mkdir(parents=True, exist_ok=False)
     settings = dict(line.split("=", 1) for line in (args.runtime / "server.cfg").read_text().splitlines()
                     if "=" in line and not line.lstrip().startswith("#"))

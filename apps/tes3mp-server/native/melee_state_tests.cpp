@@ -1,4 +1,4 @@
-#include <apps/openmw/mwmechanics/creaturestats.hpp>
+﻿#include <apps/openmw/mwmechanics/creaturestats.hpp>
 #include <apps/openmw/mwmechanics/meleestate.hpp>
 #include <apps/openmw/mwworld/esmstore.hpp>
 #include <components/esm3/creaturestats.hpp>
@@ -519,32 +519,17 @@ namespace
         committed = retriedTick; // Future host installation follows durability.
         {
             using namespace TES3MP::Native;
-            const std::string identity = "native-melee-resource-1\nmeshes/test.kf:1:2\n";
             const auto saved = committed.snapshot();
-            std::vector<char> image;
-            putAreaWord(image, MeleeActorCampaignMagic);
-            putAreaWord(image, 1); putAreaWord(image, 1); putAreaWord(image, 17);
-            for (unsigned i = 0; i < 3; ++i) putAreaWord(image, 0);
-            putAreaWord(image, identity.size()); image.insert(image.end(), identity.begin(), identity.end());
-            putAreaWord(image, uint64_t(saved.mPhase));
-            putAreaWord(image, std::bit_cast<uint32_t>(saved.mTime));
-            putAreaWord(image, std::bit_cast<uint32_t>(saved.mStrength));
-            putAreaWord(image, saved.mReleased); putAreaWord(image, saved.mHit);
-            image.push_back('I'); image.push_back('A');
-            const auto decoded = readActorCampaign(image);
-            require(decoded.tick == 17 && decoded.inventory[0] == 'I' && decoded.actor[0] == 'A'
-                && decoded.melee && decoded.melee->identity == identity && decoded.melee->state == saved,
-                "Durable actor campaign lost bound animation identity or swing state");
             MeleeAnimation resumed(keys, "weapononehand", "chop", 1.f);
-            resumed.restore(decoded.melee->state);
+            resumed.restore(saved);
             require(resumed.snapshot() == saved && !resumed.advance(1.f / 30),
                 "Recovered committed swing replayed its hit proposal");
-            auto corrupt = image;
-            corrupt[56 + 8 + identity.size()] = char(255); // Phase word.
+            std::vector<char> corrupt;
+            putAreaWord(corrupt, CanonicalActorCampaignMagic ^ 1ull);
             bool invalid = false;
             try { (void)readActorCampaign(corrupt); }
             catch (const std::invalid_argument&) { invalid = true; }
-            require(invalid, "Invalid saved swing phase was accepted");
+            require(invalid, "Invalid actor campaign magic was accepted");
             auto wrong = saved; wrong.mHit = false;
             invalid = false;
             try { resumed.restore(wrong); }

@@ -259,8 +259,9 @@ binary = args.binary
 subprocess.run([str(binary / 'tes3mp_native_bootstrap.exe'), str(config), str(runtime), 'NPC Door Contact Test',
     *(['player'] * 2 if args.quest_acquisition else ['npc_door_actor'] * 2 if args.encounter else ['npc_hit_female', 'npc_hit_beast']), '1', '60:-100:1', str(args.settings),
     'player-physics', 'shared_script', shared, 'globals', '0'], check=True, cwd=binary)
-native = (runtime / 'native.txt').read_text().replace('native-inventory-80',
-    'native-inventory-95' if args.quest_acquisition else 'native-inventory-96' if args.quest_banks else 'native-inventory-93' if args.fair_opportunities else 'native-inventory-92' if args.life_events else 'native-inventory-90' if args.relocate_source and args.return_path else 'native-inventory-89' if args.relocate_source else 'native-inventory-88' if args.enable_source else 'native-inventory-87' if args.return_path else 'native-inventory-86' if args.encounter else 'native-inventory-85')
+native = (runtime / 'native.txt').read_text()
+if not native.startswith('native-runtime-1\n'):
+    raise ValueError('Expected canonical native-runtime-1 descriptor')
 if args.life_events:
     native = native.replace('respawn 27000', 'respawn 900')
     native += 'starting_items 1\n"iron longsword" 1 16\n'

@@ -1,10 +1,15 @@
 #include "inventory_host.hpp"
 #include "inventory_service.hpp"
 #include "actor_campaign.hpp"
+#include "loadout.hpp"
+#include <apps/openmw/mwworld/esmstore.hpp>
+#include <components/esm3/loadbsgn.hpp>
+#include <components/esm3/loadclas.hpp>
+#include <components/esm3/loadrace.hpp>
 #include <tes3mp/player_identity.hpp>
 #include <tes3mp/server_authentication.hpp>
-#include <filesystem>
 #include <algorithm>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -35,7 +40,7 @@ namespace
         const auto descriptor = scratch / "native.txt";
         {
             std::ofstream out(descriptor);
-            out << "native-inventory-77\nmanifest ";
+            out << "native-runtime-1\nmanifest ";
             for (auto byte : manifestId.bytes()) out << std::hex << std::setw(2) << std::setfill('0') << std::to_integer<unsigned>(byte);
             out << std::dec << "\nconfig " << std::quoted(config.string())
                 << "\nplayers 1 2\nactors \"region_actor\" \"region_actor\"\nloot 1 0\n";
@@ -46,7 +51,8 @@ namespace
                 out << "cell exterior:1:" << cells[i].asExterior()->gridX() << ":100\n";
                 if (!i) out << "areas " << cells.size() << '\n';
             }
-            out << "actors auto " << std::quoted(settings.string()) << "\nrespawn 27000\n";
+            out << "actors auto " << std::quoted(settings.string()) << "\nrespawn 27000\n"
+                << "starting_items 1\n\"iron shortsword\" 1 16\n";
         }
         const auto transform = [&](int x, int offset) {
             const auto zero = Turn32::fromValue(0);
@@ -65,21 +71,61 @@ namespace
         auto crypto = makeProductionCredentialCrypto(); require(bool(crypto), "Credential crypto unavailable");
         struct Storage : PlayerIdentityPersistence
         { bool replace(std::span<const PersistedPlayerIdentity>) noexcept override { return true; } } storage;
-        CharacterDerivedState derived; derived.attributes.fill(100); derived.skills.fill(100);
-        auto profile = CharacterProfile::restore(CharacterLifecycle::EstablishedCharacter, CharacterCreationPhase::Complete,
-            "Explorer", CharacterAppearance{id<RaceRecordId>(1), id<HeadRecordId>(1), id<HairRecordId>(1), CharacterSex::Male},
-            CharacterClass{id<ClassRecordId>(1)}, id<BirthsignRecordId>(1), derived, {}, id<CharacterProfileRevision>(2)).value();
         std::vector<PersistedPlayerIdentity> records;
         for (uint64_t i : {1, 2})
         {
             CredentialDigest digest; digest.bytes.fill(std::byte(i));
             records.push_back({{id<PlayerId>(i),id<EntityId>(i),id<AppearanceId>(4),manifest.id()}, digest,
-                entities[i-1], profile});
+                std::nullopt, CharacterProfile::fresh()});
         }
-        auto registry = std::get<std::unique_ptr<PlayerIdentityRegistry>>(PlayerIdentityRegistry::create(*crypto, storage, records));
-        InventoryHost host(descriptor, manifest, *registry, *crypto, {});
+        auto freshRegistry = std::get<std::unique_ptr<PlayerIdentityRegistry>>(PlayerIdentityRegistry::create(*crypto, storage, records));
+        InventoryHost host(descriptor, manifest, *freshRegistry, *crypto, {});
         auto& service = host.service();
         auto& native = dynamic_cast<InventoryService&>(service);
+
+        const auto configArg = config.string();
+        const char* loadoutArgs[]{"exploration", "--config", configArg.c_str()};
+        Loadout content(readLoadoutOptions(3, loadoutArgs));
+        const auto catalog = host.characterContent(manifest.id(), transform(3, 100), transform(3, 100));
+        require(bool(catalog), "Exploration character catalog unavailable");
+        const CharacterRaceDefinition* race = nullptr;
+        for (const auto& value : content.store().get<ESM::Race>())
+            if (auto rid = characterRecordId(value.mId.getRefIdString()))
+                if (auto found = catalog->find(id<RaceRecordId>(*rid)); found && !found->appearances.empty())
+                { race = found; break; }
+        const CharacterClassDefinition* cls = nullptr;
+        for (const auto& value : content.store().get<ESM::Class>())
+            if (auto cid = characterRecordId(value.mId.getRefIdString()))
+                if (auto found = catalog->find(id<ClassRecordId>(*cid))) { cls = found; break; }
+        std::optional<BirthsignRecordId> sign;
+        for (const auto& value : content.store().get<ESM::BirthSign>())
+            if (auto bid = characterRecordId(value.mId.getRefIdString()))
+                if (catalog->find(id<BirthsignRecordId>(*bid))) { sign = id<BirthsignRecordId>(*bid); break; }
+        require(race && cls && sign, "Exploration character choices unavailable");
+        for (size_t i = 0; i < 2; ++i)
+        {
+            auto profile = CharacterProfile::fresh();
+            const std::array<CharacterCreationChoice, 5> choices{
+                SetCharacterName{i ? "ExplorerB" : "ExplorerA"},
+                SetCharacterAppearance{race->appearances.front()},
+                SetCharacterClass{CharacterClass{cls->id}},
+                SetCharacterBirthsign{*sign},
+                CompleteCharacterCreation{}
+            };
+            for (const auto& choice : choices)
+            {
+                auto next = applyCharacterCreation(profile, *catalog, {profile.revision(), choice});
+                require(std::holds_alternative<CharacterProfile>(next), "Exploration character creation failed");
+                profile = std::get<CharacterProfile>(std::move(next));
+            }
+            auto done = service.prepareCharacterCompletion(authority, id<PlayerId>(i + 1), profile, id<ServerTick>(1));
+            require(done && done->commit([](auto) { return CanonicalDurabilityResult::Committed; })
+                == CanonicalDurabilityResult::Committed, "Exploration character installation failed");
+            records[i].characterProfile = std::move(profile);
+            records[i].savedPlayer = entities[i];
+        }
+        auto registry = std::get<std::unique_ptr<PlayerIdentityRegistry>>(PlayerIdentityRegistry::create(*crypto, storage, records));
+
         CanonicalWorldTimeState time; time.daysPassed = 42; time.day = 1; time.year = 427;
         const auto world = CanonicalWorldState::initial(time, GlobalVariableCatalog::create({}).value(),
             QuestJournalCatalog::create(manifestId, {}, {}).value(), FactionDialogueCatalog::create(manifestId, {}, {}).value()).value();
@@ -107,7 +153,6 @@ namespace
         const auto terrain = native.actorCollisionScene().terrainCount();
         require(terrain < cells.size(), "Occupied neighborhood retained all bound terrain");
         {
-            // Adding an overlapping player demand must not add a simulation step.
             auto solo = std::get<CanonicalServerState>(createCanonicalServerState(entities,
                 std::span<const CanonicalSessionProgress>(sessions).first(1)));
             InventoryHost single(descriptor, manifest, *registry, *crypto, initial);
@@ -192,6 +237,7 @@ namespace
         std::cout << "PASS exploration-host: synthetic adjacent combat/visibility, split/regroup, resource release, one writer, rollback/retry, unload/reconnect/restart\n";
     }
 }
+
 int main(int argc, char** argv)
 {
     try

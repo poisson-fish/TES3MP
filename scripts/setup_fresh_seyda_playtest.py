@@ -75,7 +75,9 @@ if args.lookout_stump:
     with (out / "client-content.cfg").open("a", newline="\n") as client:
         client.write(f"tes3mp-content-interactive-object-map={stump}={stump & 0xffffffff}\n")
 if stories:
-    native = (out / "native.txt").read_text().replace("native-inventory-97\n", "native-inventory-98\n", 1)
+    native = (out / "native.txt").read_text()
+    if not native.startswith("native-runtime-1\n"):
+        raise ValueError("Expected canonical native-runtime-1 descriptor")
     native += f'personal_scripts {len(stories)} {" ".join(stories)}\n' + acquisitions + container_activation
     prior = (out / "manifest.txt").read_text().strip()
     manifest = hashlib.sha256((prior + native).encode()).hexdigest()

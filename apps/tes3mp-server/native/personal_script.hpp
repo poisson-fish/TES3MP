@@ -228,27 +228,12 @@ namespace TES3MP::Native
             bool talkedToPlayer = false;
             std::string cellName;
         };
-        PersonalScripts(uint64_t campaign, std::vector<Definition>, CredentialCrypto&, bool scheduled = false,
-            bool banks = false, bool intents = false, bool returns = false, bool enables = false, bool relocations = false,
-            bool sourceWaits = false, bool lifeEvents = false, bool fairOpportunities = false, bool activities = false,
-            bool npcBanks = false, bool parties = false);
+        PersonalScripts(uint64_t campaign, std::vector<Definition>, CredentialCrypto&);
         uint64_t campaign() const { return mCampaign; }
-        bool scheduled() const { return mScheduled; }
-        bool banks() const { return mBanks; }
         bool dialogues() const { return mDialogues; }
-        bool intents() const { return mIntents; }
         bool stockDialogue() const { return mStockDialogue; }
         bool stockDialogue(uint64_t story) const { return story == StockDialogueStory && mStockDialogue; }
         bool encounters() const { return mEncounters; }
-        bool returns() const { return mReturns; }
-        bool enables() const { return mEnables; }
-        bool relocations() const { return mRelocations; }
-        bool sourceWaits() const { return mSourceWaits; }
-        bool lifeEvents() const { return mLifeEvents; }
-        bool fairOpportunities() const { return mFairOpportunities; }
-        bool activities() const { return mActivities; }
-        bool npcBanks() const { return mNpcBanks; }
-        bool parties() const { return mParties; }
         const std::vector<Definition>& definitions() const { return mDefinitions; }
         static uint64_t reservationOwner(const State&, uint64_t life, uint64_t reference = 0);
         static bool reservationAllows(const State&, uint64_t life, uint64_t character, uint64_t reference = 0);
@@ -300,21 +285,20 @@ namespace TES3MP::Native
         uint64_t mCampaign;
         std::vector<Definition> mDefinitions;
         CredentialDigest mIdentity;
-        bool mScheduled;
-        bool mBanks;
         bool mDialogues = false;
-        bool mIntents = false;
         bool mStockDialogue = false;
         bool mEncounters = false;
-        bool mReturns = false;
-        bool mEnables = false;
-        bool mRelocations = false;
-        bool mSourceWaits = false;
-        bool mLifeEvents = false, mFairOpportunities = false, mActivities = false, mNpcBanks = false, mParties = false;
         std::vector<Interpreter::Program> mRestorations;
         struct ResultProgram { ESM::RefId topic, info; Interpreter::Program program; };
         std::vector<std::vector<ResultProgram>> mResults;
         void validate(const Instance&, size_t) const;
+        Prepared prepareDialogueImpl(const State&, const MWScript::ExecutionContext&, const ESM::RefId& topic,
+            int choice, int disposition, bool talkedToPlayer, std::string_view cellName,
+            const MWWorld::ESMStore&, const MWScript::ReferenceResolver&, size_t budget,
+            const MWMechanics::NpcStats* playerStats, std::optional<std::string_view> customClassName,
+            const MWMechanics::NpcStats* speakerStats, std::optional<MWScript::DialogueState::Stamp> journalStamp,
+            bool encounterPrepared, std::optional<std::span<const ItemBalance>> playerInventory,
+            std::optional<int> clothingModifier, std::span<const ESM::Global> readOnlyGlobals, bool sealImage) const;
         Prepared prepareBank(const State&, size_t, const MWScript::ExecutionContext&, const MWWorld::ESMStore&,
             const MWScript::ReferenceResolver&, size_t budget, MWScript::ReferenceState*,
             MWScript::DialogueState::Stamp = {0, 7, 16}) const;

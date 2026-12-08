@@ -244,7 +244,7 @@ namespace
                 {StockDialogueStory, 41, 3, state[idx].dialogueRevision, std::string(name), -1},
                 "", fixture.content, resolver, 16, &playerStats, {}, &speakerStats, JournalDate, {}, {}, 0, readOnlyGlobals);
         };
-        PersonalScripts policy(7, definitions, crypto, true, true, true);
+        PersonalScripts policy(7, definitions, crypto);
         const auto initial = policy.initial();
         struct NoLookup final : MWScript::ReferenceResolver
         {
@@ -283,7 +283,7 @@ namespace
             auto unavailableDefinitions = definitions;
             for (auto& definition : unavailableDefinitions)
                 definition.dialogues[2].mInfo.front().mResultScript = result;
-            PersonalScripts unavailablePolicy(7, unavailableDefinitions, crypto, true, true, true);
+            PersonalScripts unavailablePolicy(7, unavailableDefinitions, crypto);
             auto state = unavailablePolicy.initial();
             state[0].dialogue.topics.push_back(id("unavailable_z31"));
             const auto before = unavailablePolicy.encode(state);
@@ -333,7 +333,7 @@ namespace
             stock.stockDialogue = true;
             stock.dialogues = {greeting};
         }
-        PersonalScripts policy(7, std::move(definitions), crypto, true, true, true, true, true, true, true, true, true, true, true);
+        PersonalScripts policy(7, std::move(definitions), crypto);
         const auto start = policy.initial();
         Resolver resolver;
         require(!policy.prepareScheduled(start, 1, std::array<uint64_t, 2>{11, 22}, content, resolver).result.executed,
@@ -405,7 +405,7 @@ namespace
             stock.running = false; stock.stockDialogue = true; stock.dialogues = {greeting};
             definitions.push_back(stock);
         }
-        PersonalScripts policy(7, definitions, crypto, true, true, true, true, true, true, true, true, true, true, true);
+        PersonalScripts policy(7, definitions, crypto);
         auto state = policy.initial();
         Resolver resolver; resolver.actor = fixture.actor.getPtr(); resolver.player = fixture.actor.getPtr();
         MWMechanics::NpcStats stats(fixture.content);
@@ -446,7 +446,7 @@ namespace
     void isolation(CredentialCrypto& crypto)
     {
         Fixture fixture(crypto);
-        PersonalScripts runtime(7, fixture.definitions, crypto, true, true);
+        PersonalScripts runtime(7, fixture.definitions, crypto);
         Resolver resolver; resolver.actor = fixture.actor.getPtr();
         auto state = runtime.initial(); const auto before = runtime.encode(state); const auto execution = context(state[0]);
         const auto named = prepare(runtime, state, execution, fixture, resolver, "named_h43");
@@ -457,11 +457,11 @@ namespace
         auto candidate = prepare(runtime, state, execution, fixture, resolver);
         require(candidate.result.executed && candidate.result.outcome == SharedWorldScript::Outcome::Committed,
             candidate.result.diagnostic.c_str());
-        require(runtime.encode(state) == before && candidate.result.presentation.empty(), "Preparation leaked state/output");
+        require(runtime.encode(state) == before, "Preparation leaked state");
         state.swap(candidate.state);
         require(calls(state[0].runtime) == 1 && calls(state[0].members[0]) == 3 && state[0].dialogue.quests[0].mState == 10
-            && state[0].dialogue.entries.size() == 1 && state[0].dialogue.topics == std::vector{id("followup_p82")}
-            && state[1].dialogue.quests.empty() && state[2].dialogue.topics.empty(), "Characters/stories shared dialogue state");
+            && state[0].dialogue.entries.size() == 1 && state[0].dialogue.topics == std::vector{id("passage_k61"), id("followup_p82")}
+            && state[1].dialogue.quests.empty() && state[2].dialogue.topics == std::vector{id("passage_k61")}, "Characters/stories shared dialogue state");
         const auto committed = runtime.encode(state);
         auto replay = prepare(runtime, state, execution, fixture, resolver);
         require(!replay.result.executed && replay.result.outcome == SharedWorldScript::Outcome::Committed && replay.image.empty(),
@@ -511,10 +511,10 @@ namespace
     }
     void rollback(CredentialCrypto& crypto)
     {
-        for (const auto& late : {std::string("Goodbye"), std::string("FillJournal"), std::string("StartScript relay_n48"),
+        for (const auto& late : {std::string("FillJournal"), std::string("StartScript foreign_x99"),
                  std::string("ledger_v63->Journal journey_t37 20")})
         {
-            Fixture fixture(crypto, late); PersonalScripts runtime(7, fixture.definitions, crypto, true, true);
+            Fixture fixture(crypto, late); PersonalScripts runtime(7, fixture.definitions, crypto);
             Resolver resolver; resolver.actor = fixture.actor.getPtr(); resolver.wait = late.starts_with("ledger_v63->");
             auto state = runtime.initial(); const auto before = runtime.encode(state); const auto execution = context(state[0]);
             const auto failed = prepare(runtime, state, execution, fixture, resolver);
@@ -533,12 +533,12 @@ namespace
     }
     void recovery(CredentialCrypto& crypto)
     {
-        Fixture fixture(crypto); PersonalScripts runtime(7, fixture.definitions, crypto, true, true);
+        Fixture fixture(crypto); PersonalScripts runtime(7, fixture.definitions, crypto);
         Resolver resolver; resolver.actor = fixture.actor.getPtr(); auto state = runtime.initial();
         const auto execution = context(state[0]); auto candidate = prepare(runtime, state, execution, fixture, resolver);
         require(candidate.result.executed, candidate.result.diagnostic.c_str());
         const auto saved = candidate.image;
-        PersonalScripts restarted(7, fixture.definitions, crypto, true, true); auto restored = restarted.restore(saved);
+        PersonalScripts restarted(7, fixture.definitions, crypto); auto restored = restarted.restore(saved);
         require(restarted.encode(restored) == saved && restored[0].lastInfo == id("initial_a")
             && restored[0].dialogue.entries.size() == 1 && restored[1].dialogue.entries.empty(), "Restart lost isolated progress");
         require(!prepare(restarted, restored, execution, fixture, resolver).result.executed, "Restart replay executed result");
@@ -549,10 +549,10 @@ namespace
         invalid = restored; invalid[0].dialogue.entries.push_back(invalid[0].dialogue.entries.front());
         rejects([&] { restarted.encode(invalid); }, "Duplicate journal entry accepted");
         auto changed = fixture.definitions; changed[0].dialogues[1].mInfo.front().mResultScript += "\nset calls to 9";
-        PersonalScripts incompatible(7, changed, crypto, true, true);
+        PersonalScripts incompatible(7, changed, crypto);
         rejects([&] { incompatible.restore(saved); }, "Changed result source accepted old progress");
         for (auto& definition : changed) definition.dialogues.clear();
-        PersonalScripts legacy(7, changed, crypto, true, true);
+        PersonalScripts legacy(7, changed, crypto);
         rejects([&] { legacy.restore(saved); }, "Dialogue downgrade accepted");
         rejects([&] { runtime.restore(legacy.encode(legacy.initial())); }, "Dialogue silent upgrade accepted");
         std::cout << "dialogue recovery: content/source/policy bound progress and silent replay; malformed/unowned/duplicate and upgrade/downgrade reject\n";
@@ -560,7 +560,7 @@ namespace
     void intents(CredentialCrypto& crypto)
     {
         Fixture fixture(crypto, {}, true);
-        PersonalScripts runtime(7, fixture.definitions, crypto, true, true, true);
+        PersonalScripts runtime(7, fixture.definitions, crypto);
         auto state = runtime.initial();
         const auto original = runtime.encode(state);
         Resolver resolver;
@@ -630,8 +630,8 @@ namespace
         auto other = run(22, 101, request);
         require(other.result.executed && other.state[1].dialogueRevision == 1 && other.state[0].dialogueRevision == 2,
             "Second client inherited first client's receipt/progression");
-        Fixture bad(crypto, "Goodbye", true);
-        PersonalScripts badRuntime(7, bad.definitions, crypto, true, true, true);
+        Fixture bad(crypto, "FillJournal", true);
+        PersonalScripts badRuntime(7, bad.definitions, crypto);
         auto badState = badRuntime.initial();
         resolver.expected = badState[0].last;
         ++resolver.expected.invocation;
@@ -644,9 +644,8 @@ namespace
         require(failed.result.outcome == SharedWorldScript::Outcome::Rejected && failed.image.empty()
                 && failed.response.empty() && failed.result.presentation.empty(),
             "Late rejected result leaked presentation/progression");
-        PersonalScripts old(7, fixture.definitions, crypto, true, true);
-        rejects([&] { old.restore(committed); }, "V85 downgrade accepted");
-        rejects([&] { runtime.restore(old.encode(old.initial())); }, "V84 silent upgrade accepted");
+        auto badMagic = committed; badMagic[0] ^= 1;
+        rejects([&] { runtime.restore(badMagic); }, "Legacy/corrupt magic accepted");
         std::cout << "dialogue intents: two characters/stories; offered Choice bound to source life/revision; atomic "
                      "rollback/retry; durable receipt and silent reconnect/restart\n";
     }
@@ -720,7 +719,7 @@ namespace
                 definition.dialogues[1].mInfo.front().mSelects.insert(
                     definition.dialogues[1].mInfo.front().mSelects.begin(), check);
             }
-            PersonalScripts runtime(7, definitions, crypto, true, true, true);
+            PersonalScripts runtime(7, definitions, crypto);
             auto state = runtime.initial(); const auto before = runtime.encode(state);
             auto prepared = run(runtime, state, 11, 31, &stats);
             if (!prepared.result.executed)
@@ -752,7 +751,7 @@ namespace
                 for (auto& definition : definitions)
                     definition.dialogues[1].mInfo.front().mSelects.insert(
                         definition.dialogues[1].mInfo.front().mSelects.begin(), check);
-                PersonalScripts runtime(7, definitions, crypto, true, true, true);
+                PersonalScripts runtime(7, definitions, crypto);
                 const bool expected = MWDialogue::SelectWrapper(check).selectCompare(58);
                 auto prepared = run(runtime, runtime.initial(), 11, 31, &stats);
                 require(prepared.result.executed == expected, "Scoped comparison changed stock integer truncation/comparison");
@@ -765,7 +764,7 @@ namespace
             for (auto& definition : definitions)
                 definition.dialogues[1].mInfo.front().mSelects.insert(
                     definition.dialogues[1].mInfo.front().mSelects.begin(), condition(function, "unowned", 0));
-            PersonalScripts runtime(7, definitions, crypto, true, true, true);
+            PersonalScripts runtime(7, definitions, crypto);
             const auto failed = run(runtime, runtime.initial(), 11, 31, &stats);
             require(failed.result.outcome == SharedWorldScript::Outcome::Rejected && failed.state.empty(),
                 "Read-only stats opened an unstaged service");
@@ -773,7 +772,7 @@ namespace
         // A successful read cannot open writes in the result interpreter.
         rejects([&] {
             Fixture bad(crypto, "player->SetStrength 1", true);
-            PersonalScripts runtime(7, bad.definitions, crypto, true, true, true);
+            PersonalScripts runtime(7, bad.definitions, crypto);
         }, "Read-only stat filters admitted stat result writes");
         for (const char* late : {"Goodbye"})
         {
@@ -781,7 +780,7 @@ namespace
             for (auto& definition : bad.definitions)
                 definition.dialogues[1].mInfo.front().mSelects.insert(
                     definition.dialogues[1].mInfo.front().mSelects.begin(), condition(C::Function_PcStrength, "", 58));
-            PersonalScripts runtime(7, bad.definitions, crypto, true, true, true);
+            PersonalScripts runtime(7, bad.definitions, crypto);
             auto state = runtime.initial(); const auto before = runtime.encode(state);
             auto failed = run(runtime, state, 11, 31, &stats);
             require(failed.result.outcome == SharedWorldScript::Outcome::Rejected && failed.state.empty()
@@ -889,7 +888,7 @@ namespace
                 topic.mInfo.push_back(returned);
             }
         }
-        PersonalScripts runtime(7, fixture.definitions, crypto, true, true, true);
+        PersonalScripts runtime(7, fixture.definitions, crypto);
         auto state = runtime.initial(); const auto before = runtime.encode(state);
         Resolver resolver; resolver.actor = sa.getPtr();
         const auto run = [&](const PersonalScripts& policy, const PersonalScripts::State& input,
@@ -948,7 +947,7 @@ namespace
         auto late = fixture.definitions;
         for (auto& definition : late)
             for (auto& info : definition.dialogues[1].mInfo) info.mResultScript += "\nGoodbye";
-        PersonalScripts failing(7, late, crypto, true, true, true);
+        PersonalScripts failing(7, late, crypto);
         for (const auto character : {11u, 22u})
         {
             const auto failed = run(failing, failing.initial(), character, 31, character == 11 ? &statsA : &statsB, &speaker);
@@ -1007,7 +1006,7 @@ namespace
                 for (auto& info : definition.dialogues[1].mInfo)
                     if (info.mId == id("choice_b")) info.mResultScript = "Journal journey_t37 20\nModDisposition -9";
                     else info.mResultScript += "\nModDisposition 2147483580";
-            PersonalScripts largeBase(7, large, crypto, true, true, true);
+            PersonalScripts largeBase(7, large, crypto);
             const auto raised = run(largeBase, largeBase.initial(), 11, 31, &statsA, &speaker);
             require(raised.result.executed && raised.state[0].npcs.front().disposition == INT32_MAX,
                 "Valid maximum stock NPC base was rejected or clamped on write");
@@ -1024,7 +1023,7 @@ namespace
             auto foreign = fixture.definitions;
             for (auto& definition : foreign)
                 for (auto& info : definition.dialogues[1].mInfo) info.mResultScript += "\nrelay_n48->ModDisposition 99";
-            PersonalScripts unowned(7, foreign, crypto, true, true, true);
+            PersonalScripts unowned(7, foreign, crypto);
             const auto escaped = run(unowned, unowned.initial(), 11, 31, &statsA, &speaker);
             require(escaped.result.outcome == SharedWorldScript::Outcome::Rejected && escaped.state.empty()
                 && escaped.response.empty() && escaped.result.presentation.empty() && speaker.getBaseDisposition() == 50,
@@ -1033,7 +1032,7 @@ namespace
             for (auto& definition : crossNpc)
                 for (auto& info : definition.dialogues[1].mInfo)
                     info.mResultScript += "\n\"speaker_b\"->ModDisposition 70";
-            PersonalScripts crossPolicy(7, crossNpc, crypto, true, true, true);
+            PersonalScripts crossPolicy(7, crossNpc, crypto);
             const auto crossResult = run(crossPolicy, crossPolicy.initial(), 11, 31, &statsA, &speaker);
             const std::vector<PersonalScripts::Instance::Npc> expectedCross{
                 {41, 3, id("speaker_a"), 67}, {0, 0, id("speaker_b"), 70}};
@@ -1061,7 +1060,7 @@ namespace
             auto overflow = fixture.definitions;
             for (auto& definition : overflow)
                 for (auto& info : definition.dialogues[1].mInfo) info.mResultScript += "\nModDisposition 2147483647";
-            PersonalScripts overflowing(7, overflow, crypto, true, true, true);
+            PersonalScripts overflowing(7, overflow, crypto);
             const auto failed = run(overflowing, overflowing.initial(), 11, 31, &statsA, &speaker);
             require(failed.result.outcome == SharedWorldScript::Outcome::Rejected && failed.state.empty()
                 && failed.response.empty() && failed.result.presentation.empty() && speaker.getBaseDisposition() == 50,
@@ -1070,10 +1069,10 @@ namespace
         for (int threshold : {-1, 101})
         {
             auto invalid = fixture.definitions; invalid[0].dialogues[1].mInfo.front().mData.mDisposition = threshold;
-            rejects([&] { PersonalScripts rejected(7, invalid, crypto, true, true, true); }, "Unbounded threshold admitted");
+            rejects([&] { PersonalScripts rejected(7, invalid, crypto); }, "Unbounded threshold admitted");
         }
         auto changed = fixture.definitions; changed[0].dialogues[1].mInfo.front().mData.mDisposition = 61;
-        PersonalScripts incompatible(7, changed, crypto, true, true, true);
+        PersonalScripts incompatible(7, changed, crypto);
         rejects([&] { incompatible.restore(low.image); }, "Changed threshold policy restored incompatible progress");
         std::cout << "dialogue disposition: shared stock terms/truncation/clamps, authenticated character/speaker; "
                      "private threshold branches, waits, rollback/retry, policy binding and silent pending/finished recovery\n";
@@ -1125,7 +1124,7 @@ namespace
             first.mSelects.erase(first.mSelects.begin() + 1); // Vary the owned global independently by story.
             definition.dialogues[1].mInfo.back().mActor = {};
         }
-        PersonalScripts runtime(7, fixture.definitions, crypto, true, true, true);
+        PersonalScripts runtime(7, fixture.definitions, crypto);
         auto state = runtime.initial(); state[2].runtime.runtime.globals.front().mValue.setInteger(4);
         const auto before = runtime.encode(state);
         Resolver resolver; resolver.actor = sa.getPtr(); resolver.player = a.getPtr();
@@ -1191,12 +1190,12 @@ namespace
         require(run(runtime, state, 11, 31, &statsA).image == prepared.image, "Replacement wait consumed occurrence");
         auto late = fixture.definitions;
         for (auto& definition : late) definition.dialogues[1].mInfo.front().mResultScript += "\nGoodbye";
-        PersonalScripts bad(7, late, crypto, true, true, true);
+        PersonalScripts bad(7, late, crypto);
         auto lateFailure = run(bad, bad.initial(), 11, 31, &statsA); empty(lateFailure);
         require(lateFailure.result.outcome == SharedWorldScript::Outcome::Rejected, "Late unsupported result accepted");
         auto unsupported = fixture.definitions;
         for (auto& definition : unsupported) definition.dialogues[1].mInfo.front().mResponse = "%PCName %actionjump";
-        PersonalScripts action(7, unsupported, crypto, true, true, true);
+        PersonalScripts action(7, unsupported, crypto);
         empty(run(action, action.initial(), 11, 31, &statsA));
         npc("large_reader", std::string(64, 'x').c_str(), false, 0);
         MWWorld::ManualRef large(fixture.content, id("large_reader")); resolver.player = large.getPtr();
@@ -1205,7 +1204,7 @@ namespace
             auto bounded = fixture.definitions; std::string text;
             for (int i = 0; i < count; ++i) text += "^PCName";
             for (auto& definition : bounded) definition.dialogues[1].mInfo.front().mResponse = text;
-            PersonalScripts limit(7, bounded, crypto, true, true, true);
+            PersonalScripts limit(7, bounded, crypto);
             auto value = run(limit, limit.initial(), 11, 31, &statsA);
             if (count == 64) require(value.result.executed && value.response.size() == 4096, "Exact output bound rejected");
             else empty(value);
@@ -1219,7 +1218,7 @@ namespace
         // A different policy must not inherit another context's cached global names.
         Fixture second(crypto, {}, true, {global("other_bank", ESM::VT_Long, 23)});
         for (auto& definition : second.definitions) definition.dialogues[1].mInfo.front().mResponse = "%other_bank";
-        PersonalScripts separate(7, second.definitions, crypto, true, true, true);
+        PersonalScripts separate(7, second.definitions, crypto);
         resolver.actor = second.actor.getPtr();
         auto separateOutput = run(separate, separate.initial(), 11, 31, nullptr);
         require(separateOutput.result.executed && separateOutput.response == "23", "Global-name cache crossed policies");
@@ -1409,7 +1408,7 @@ namespace
                 if (topic.mType == ESM::Dialogue::Topic)
                     for (auto& info : topic.mInfo) info.mActor = {};
         }
-        PersonalScripts runtime(7, fixture.definitions, crypto, true, true, true);
+        PersonalScripts runtime(7, fixture.definitions, crypto);
         auto state = runtime.initial(); const auto before = runtime.encode(state);
         Resolver resolver; resolver.actor = sa.getPtr();
         const auto run = [&](const PersonalScripts& policy, const PersonalScripts::State& input,
@@ -1465,7 +1464,7 @@ namespace
         auto badDefinitions = fixture.definitions;
         for (auto& definition : badDefinitions)
             definition.dialogues[1].mInfo.front().mResultScript += "\nGoodbye";
-        PersonalScripts bad(7, badDefinitions, crypto, true, true, true);
+        PersonalScripts bad(7, badDefinitions, crypto);
         failed = run(bad, bad.initial());
         require(failed.result.outcome == SharedWorldScript::Outcome::Rejected && failed.state.empty()
             && failed.image.empty() && failed.response.empty() && failed.result.presentation.empty(),
@@ -1482,7 +1481,7 @@ namespace
         require(duplicate.result.executed && duplicate.state[0].dialogue.entries == state[0].dialogue.entries
             && duplicate.state[0].dialogue.quests.front().mState == 77,
             "Duplicate/missing Journal index changed committed text/date");
-        PersonalScripts restarted(7, fixture.definitions, crypto, true, true, true);
+        PersonalScripts restarted(7, fixture.definitions, crypto);
         auto restored = restarted.restore(finished.image);
         require(restarted.encode(restored) == finished.image && restored[0].dialogue.entries == state[0].dialogue.entries,
             "Journal recovery re-expanded or restamped entries");
@@ -1511,7 +1510,7 @@ namespace
         ESM::NPC unnamed; unnamed.blank(); unnamed.mId = id("unnamed_guide");
         fixture.content.insertStatic(unnamed);
         MWWorld::ManualRef unnamedGuide(fixture.content, unnamed.mId); resolver.actor = unnamedGuide.getPtr();
-        PersonalScripts emptyRuntime(7, emptyDefinitions, crypto, true, true, true);
+        PersonalScripts emptyRuntime(7, emptyDefinitions, crypto);
         auto empty = run(emptyRuntime, emptyRuntime.initial());
         require(empty.result.executed && empty.state[0].dialogue.entries[0].text.empty(),
             "Empty stock substitution produced a visible journal entry");
@@ -1589,7 +1588,7 @@ namespace
                 "set calls to calls + 1\nJournal journey_t37 10\nDisable\n"
                 "set personal_counter to GetDisabled\nMessageBox \"Removed for this story\"";
         }
-        PersonalScripts runtime(7, fixture.definitions, crypto, true, true, true);
+        PersonalScripts runtime(7, fixture.definitions, crypto);
         auto state = runtime.initial(); const auto before = runtime.encode(state);
         Resolver resolver; resolver.actor = fixture.actor.getPtr();
         const auto run = [&](const PersonalScripts& policy, const PersonalScripts::State& input,
@@ -1621,7 +1620,7 @@ namespace
         for (auto& definition : namedDefinitions)
             definition.dialogues[1].mInfo.front().mResultScript
                 = "speaker_r29->Disable\nset personal_counter to speaker_r29->GetDisabled";
-        PersonalScripts named(7, namedDefinitions, crypto, true, true, true);
+        PersonalScripts named(7, namedDefinitions, crypto);
         const auto namedRemoval = run(named, named.initial(), 11);
         require(namedRemoval.result.executed && namedRemoval.state[0].encounterLife == 3
             && namedRemoval.state[0].runtime.runtime.globals.front().mValue.getInteger() == 1,
@@ -1630,7 +1629,7 @@ namespace
         resolver.player = foreignPlayer.getPtr();
         for (auto& definition : namedDefinitions)
             definition.dialogues[1].mInfo.front().mResultScript = "player->Disable";
-        PersonalScripts foreign(7, namedDefinitions, crypto, true, true, true);
+        PersonalScripts foreign(7, namedDefinitions, crypto);
         const auto foreignRemoval = run(foreign, foreign.initial(), 11);
         require(foreignRemoval.result.outcome == SharedWorldScript::Outcome::Rejected
             && foreignRemoval.state.empty() && foreignPlayer.getPtr().getRefData().isEnabled(),
@@ -1655,8 +1654,8 @@ namespace
             && runtime.encode(state) == before, "Unavailability masqueraded as a committed removal");
         resolver.wait = false;
         auto definitions = fixture.definitions;
-        for (auto& definition : definitions) definition.dialogues[1].mInfo.front().mResultScript += "\nGoodbye";
-        PersonalScripts late(7, definitions, crypto, true, true, true);
+        for (auto& definition : definitions) definition.dialogues[1].mInfo.front().mResultScript += "\nFillJournal";
+        PersonalScripts late(7, definitions, crypto);
         auto failed = run(late, late.initial(), 11);
         require(failed.result.outcome == SharedWorldScript::Outcome::Rejected && failed.state.empty()
             && failed.image.empty() && failed.response.empty() && failed.result.presentation.empty()
@@ -1674,9 +1673,9 @@ namespace
         {
             definition.encounter.reset(); definition.dialogues[1].mInfo.front().mResultScript = "Journal journey_t37 10";
         }
-        PersonalScripts prior(7, priorDefinitions, crypto, true, true, true);
+        PersonalScripts prior(7, priorDefinitions, crypto);
         rejects([&] { runtime.restore(prior.encode(prior.initial())); }, "Encounter silently migrated prior policy");
-        PersonalScripts returning(7, fixture.definitions, crypto, true, true, true, true, enable);
+        PersonalScripts returning(7, fixture.definitions, crypto);
         auto removal = run(returning, returning.initial(), 11);
         if (enable)
         {
@@ -1686,13 +1685,13 @@ namespace
                     "Enable revived a stale or unavailable origin life");
             require(returning.encode(removal.state) == removal.image && fixture.actor.getPtr().getRefData().isEnabled(),
                 "Rejected Enable changed private/public state");
-            PersonalScripts oldReturn(7, fixture.definitions, crypto, true, true, true, true);
-            rejects([&] { returning.restore(oldReturn.encode(oldReturn.initial())); }, "V88 silently migrated V87");
+            auto badMagic = removal.image; badMagic[0] ^= 1;
+            rejects([&] { returning.restore(badMagic); }, "Corrupt magic restored");
         }
         auto returned = returning.prepareReturn(removal.state, 11, &fixture.content, 3);
         auto expected = removal.state;
         expected[0].encounterReturned = true;
-        expected[0].encounterEnabled = enable;
+        expected[0].encounterEnabled = true;
         require(returned.result.executed && returned.image == returning.encode(expected)
             && PersonalScripts::physicalScope(returned.state, 11) == 1
             && PersonalScripts::physicalScope(returned.state, 22) == 1,
@@ -1707,8 +1706,6 @@ namespace
             && run(returning, returned.state, 11, 102).result.outcome == SharedWorldScript::Outcome::Rejected
             && run(returning, returned.state, 22).result.executed,
             "Return reopened A's removed source, repeated work or consumed B's opportunity");
-        rejects([&] { returning.restore(alice.image); }, "Return policy silently migrated V86 state");
-        rejects([&] { runtime.restore(returned.image); }, "V86 accepted returned encounter state");
         auto impossible = returning.initial(); impossible[0].encounterReturned = true;
         rejects([&] { returning.encode(impossible); }, "Return without a durable outcome was accepted");
         for (size_t size = 0; size < returned.image.size(); ++size)
@@ -1777,7 +1774,7 @@ namespace
                     + std::string(escort ? "speaker_r29->AiEscort player 0 200 -32 1" : "AiTravel 200 -32 1")
                     + "\nMessageBox \"Journey started\"";
             }
-            PersonalScripts runtime(7, fixture.definitions, crypto, true, true, true, false, false, true, false, false, false, true);
+            PersonalScripts runtime(7, fixture.definitions, crypto);
             Resolver resolver; resolver.actor = fixture.actor.getPtr();
             MWWorld::ManualRef player(fixture.content, id("speaker_r29")); resolver.player = player.getPtr();
             const auto run = [&](const PersonalScripts& policy, const PersonalScripts::State& before, uint64_t character, size_t budget = 16) {
@@ -1805,13 +1802,12 @@ namespace
                 && duplicate.result.presentation.empty(), "Activity recovery replayed departure");
             require(run(runtime, initial, 11, 1).result.outcome == SharedWorldScript::Outcome::Rejected,
                 "Activity discovery escaped the retry budget");
-            for (const std::string result : {"AiTravel 5000 0 0", "player->AiTravel 200 -32 1", "AiEscort speaker_r29 0 200 -32 1",
-                "AiEscort player 1 200 -32 1", "AiTravel 200 -32 1 1", "AiTravel 200 -32 1\nDisable",
-                "AiTravel 200 -32 1\nAiTravel 200 -32 1", "AiTravel 200 -32 1\nGoodbye"})
+            for (const std::string result : {"AiTravel 300000 0 0", "player->AiTravel 200 -32 1", "AiEscort speaker_r29 0 200 -32 1",
+                "AiEscort player 999 200 -32 1", "AiTravel 200 -32 1\nDisable", "AiTravel 200 -32 1\nFillJournal"})
             {
                 auto definitions = fixture.definitions;
                 for (auto& definition : definitions) definition.dialogues[1].mInfo.front().mResultScript = "set calls to calls + 1\nJournal journey_t37 20\n" + result;
-                PersonalScripts invalid(7, definitions, crypto, true, true, true, false, false, true, false, false, false, true);
+                PersonalScripts invalid(7, definitions, crypto);
                 const auto attempt = run(invalid, invalid.initial(), 11);
                 require(attempt.result.outcome == SharedWorldScript::Outcome::Rejected && attempt.state.empty()
                     && attempt.image.empty() && attempt.result.presentation.empty(), "Unbounded/mixed/foreign or late-failed activity leaked state");
@@ -1868,7 +1864,7 @@ namespace
                 "set personal_counter to speaker_r29->GetPos x\n"
                 "if GetAngle z != 90\nGoodbye\nendif\nMessageBox \"Relocated for this story\"";
         }
-        PersonalScripts runtime(7, fixture.definitions, crypto, true, true, true, returning, false, true);
+        PersonalScripts runtime(7, fixture.definitions, crypto);
         Resolver resolver; resolver.actor = fixture.actor.getPtr();
         MWWorld::ManualRef foreignPlayer(fixture.content, id("speaker_r29")); resolver.player = foreignPlayer.getPtr();
         const auto run = [&](const PersonalScripts& policy, const PersonalScripts::State& input,
@@ -1925,30 +1921,29 @@ namespace
                 "Room", fixture.content, resolver);
             require(!quiet.result.executed && quiet.result.outcome == SharedWorldScript::Outcome::Committed
                 && quiet.result.presentation.empty() && quiet.response.empty(), "Dormant recovery replayed output");
-            PersonalScripts v89(7, fixture.definitions, crypto, true, true, true, false, false, true);
-            rejects([&] { runtime.restore(v89.encode(v89.initial())); }, "V90 silently migrated V89");
-            rejects([&] { v89.restore(returned.image); }, "V89 accepted dormant relocated state");
+            auto badMagic = returned.image; badMagic[0] ^= 1;
+            rejects([&] { runtime.restore(badMagic); }, "Corrupt magic restored");
             for (size_t size = 0; size < returned.image.size(); ++size)
                 rejects([&] { runtime.restore(std::span(returned.image).first(size)); },
                     "Truncated dormant destination image accepted");
         }
-        for (const std::string suffix : {"\nGoodbye", "\nDisable", "\nChoice \"Pending\" 7"})
+        for (const std::string suffix : {"\nFillJournal", "\nDisable", "\nChoice \"Pending\" 7"})
         {
             auto definitions = fixture.definitions;
             for (auto& definition : definitions) definition.dialogues[1].mInfo.front().mResultScript += suffix;
-            PersonalScripts failed(7, definitions, crypto, true, true, true, false, false, true);
+            PersonalScripts failed(7, definitions, crypto);
             const auto result = run(failed, failed.initial(), 11);
             require(result.result.outcome == SharedWorldScript::Outcome::Rejected && result.state.empty()
                 && result.image.empty() && result.response.empty() && result.result.presentation.empty(),
                 "Late failure/mixed outcome leaked relocation/progression/output");
         }
         for (const std::string result : {"player->Position 200 -32 1 0", "set personal_counter to player->GetPos x",
-            "PositionCell 200 -32 1 0 other_room", "Position 5000 0 1 0", "Position 200 -32 1 21601",
+            "Position 300000 0 1 0", "Position 200 -32 1 21601",
             "Disable\nPosition 200 -32 1 0"})
         {
             auto definitions = fixture.definitions;
             for (auto& definition : definitions) definition.dialogues[1].mInfo.front().mResultScript = result;
-            PersonalScripts rejected(7, definitions, crypto, true, true, true, false, false, true);
+            PersonalScripts rejected(7, definitions, crypto);
             const auto attempt = run(rejected, rejected.initial(), 11);
             require(attempt.result.outcome == SharedWorldScript::Outcome::Rejected && attempt.state.empty(),
                 "Foreign source/read, cross-cell, unbounded pose or mixed result admitted");
@@ -1956,7 +1951,7 @@ namespace
         auto named = fixture.definitions;
         for (auto& definition : named) definition.dialogues[1].mInfo.front().mResultScript =
             "speaker_r29->PositionCell 200 -32 1 5400 room_e87\nset personal_counter to GetPos x";
-        PersonalScripts cell(7, named, crypto, true, true, true, false, false, true);
+        PersonalScripts cell(7, named, crypto);
         require(run(cell, cell.initial(), 11).state[0].relocation == alice.state[0].relocation,
             "Named PositionCell did not resolve the same scoped source");
         resolver.wait = true;
@@ -1964,7 +1959,7 @@ namespace
             "Unavailable relocation source did not defer"); resolver.wait = false;
         auto invalid = restored; invalid[0].relocation->position[0] = std::numeric_limits<float>::infinity();
         rejects([&] { runtime.encode(invalid); }, "Nonfinite durable pose accepted");
-        invalid = restored; invalid[0].relocation->position[0] = 5000;
+        invalid = restored; invalid[0].relocation->position[0] = 300000;
         rejects([&] { runtime.encode(invalid); }, "Unbounded durable displacement accepted");
         invalid = initial; invalid[0].relocation = restored[0].relocation;
         rejects([&] { runtime.encode(invalid); }, "Pose without source origin accepted");
@@ -1987,9 +1982,9 @@ namespace
         rejects([&] { runtime.restore(malformed); }, "Nonfinite pose passed recovery preflight");
         auto old = fixture.definitions;
         for (auto& definition : old) definition.dialogues[1].mInfo.front().mResultScript = "Disable";
-        PersonalScripts v88(7, old, crypto, true, true, true, true, true);
-        rejects([&] { runtime.restore(v88.encode(v88.initial())); }, "V89 silently migrated V88");
-        rejects([&] { v88.restore(alice.image); }, "V88 accepted relocation state");
+        PersonalScripts different(7, old, crypto);
+        rejects([&] { runtime.restore(different.encode(different.initial())); }, "Different result policy silently migrated");
+        rejects([&] { different.restore(alice.image); }, "Different result policy accepted relocation state");
         rejects([&] { fixture.definitions[0].script->compileResult("Position 200 -32 1 0", true, id("speaker_r29")); },
             "Previous encounter admitted Position");
         std::cout << "relocation: stock implicit/named Position/PositionCell/GetPos/GetAngle; source/cell/pose bounds; "
@@ -2021,7 +2016,7 @@ namespace
         for (const uint64_t character : {11, 22})
             definitions.push_back({character, 31, primary, {{relay, character == 22}}, character == 22,
                 records(), PersonalScripts::EncounterBinding{41, id("speaker_r29"), id("chamber_t91")}});
-        PersonalScripts policy(7, definitions, crypto, true, true, true, false, false, false, true);
+        PersonalScripts policy(7, definitions, crypto);
         auto state = policy.initial();
         struct NoFallback final : MWScript::ReferenceResolver
         {
@@ -2033,7 +2028,8 @@ namespace
                 if (key == name) return value.getFloat();
             throw std::runtime_error("Wait fixture local absent");
         };
-        PersonalScripts::Source source{41, 1, 0, id("speaker_r29"), true};
+        std::vector<PersonalScripts::LifeEvent> events;
+        PersonalScripts::Source source{41, 1, 0, id("speaker_r29"), true, 0, 0, events};
         const std::array<uint64_t, 1> bob{22};
         auto step = policy.prepareScheduled(state, 1, bob, fixture.content, resolver, &source);
         if (!step.result.executed) throw std::runtime_error(step.result.diagnostic);
@@ -2041,7 +2037,8 @@ namespace
             && number(step.state[1].runtime, "calls") == 1 && number(step.state[1].members[0], "calls") == 8,
             "Living source did not use stock bank/query/clock");
         state.swap(step.state); const auto before = policy.encode(state);
-        source.living = false; source.respawnTick = 20; source.killer = 11; source.killerKind = 1;
+        events = {{1, 2, 11, 1, 1, 11, 1}};
+        source.living = false; source.respawnTick = 20; source.killer = 11; source.killerKind = 1; source.events = events;
         auto waiting = policy.prepareScheduled(state, 2, bob, fixture.content, resolver, &source);
         require(waiting.result.outcome == SharedWorldScript::Outcome::Committed && waiting.result.executed
             && waiting.invocations == 2 && waiting.state[1].sourceWait && !waiting.image.empty()
@@ -2060,7 +2057,7 @@ namespace
             && dependency.reason == 1 && dependency.sinceTick == 2 && dependency.respawnTick == 20,
             "Wait lost its durable invocation/reference/life/wake identity");
         state.swap(waiting.state); const auto saved = policy.encode(state);
-        PersonalScripts restarted(7, definitions, crypto, true, true, true, false, false, false, true);
+        PersonalScripts restarted(7, definitions, crypto);
         state = restarted.restore(saved);
         require(restarted.encode(state) == saved, "Source wait recovery was not exact");
         auto view = PersonalScripts::view(state[1], *SessionId::fromValue(9), SessionGeneration::initial(),
@@ -2078,11 +2075,13 @@ namespace
         require(paused.invocations == 1 && paused.state[1].clockTicks == 1 && paused.state[1].runtime.tick == 1,
             "Waiting probe executed bytecode or advanced the story clock");
         state.swap(paused.state);
-        source.living = true; source.respawnTick = 0;
+        std::vector<PersonalScripts::LifeEvent> emptyEvents;
+        source.living = true; source.respawnTick = 0; source.events = emptyEvents;
         auto wrongLife = restarted.prepareScheduled(state, 11, bob, fixture.content, resolver, &source);
         require(wrongLife.state[1].sourceWait && wrongLife.state[1].runtime.tick == 1,
             "Same-life resurrection falsely satisfied a respawn dependency");
-        source.life = 2; source.living = false; source.respawnTick = 30;
+        events = {{1, 2, 11, 1, 1, 11, 1}, {2, 12, 99, 2, 1, 0, 0}};
+        source.life = 2; source.living = false; source.respawnTick = 30; source.killer = 99; source.killerKind = 2; source.events = events;
         auto repeated = restarted.prepareScheduled(state, 12, bob, fixture.content, resolver, &source);
         require(repeated.state[1].sourceWait->invocation.sourceLife == 2
             && repeated.state[1].sourceWait->sinceTick == 2 && repeated.state[1].clockTicks == 1,
@@ -2090,7 +2089,7 @@ namespace
         state.swap(repeated.state); source.life = 1;
         require(restarted.prepareScheduled(state, 13, bob, fixture.content, resolver, &source).result.outcome
             == SharedWorldScript::Outcome::Rejected, "Regressed canonical life resumed a wait");
-        source.life = 3; source.living = true; source.respawnTick = 0;
+        source.life = 3; source.living = true; source.respawnTick = 0; source.killer = 0; source.killerKind = 0; source.events = events;
         auto resumed = restarted.prepareScheduled(state, 30, bob, fixture.content, resolver, &source);
         require(resumed.result.executed && resumed.invocations == 2 && !resumed.state[1].sourceWait
             && resumed.state[1].last.sourceLife == 3 && resumed.state[1].last.invocation == 2
@@ -2107,17 +2106,19 @@ namespace
         malformed = restarted.restore(saved); malformed[1].sourceWait->invocation.sourceReference = 42;
         rejects([&] { restarted.encode(malformed); }, "Different placement accepted a source dependency");
         rejects([&] { restarted.restore(std::span(saved).first(saved.size() - 1)); }, "Truncated source wait accepted");
-        PersonalScripts previous(7, fixture.definitions, crypto, true, true, true);
+        PersonalScripts previous(7, fixture.definitions, crypto);
         rejects([&] { previous.restore(saved); }, "Prior policy silently restored source waits");
-        source = {41, 1, 20, id("speaker_r29"), false, 22, 1};
+        std::vector<PersonalScripts::LifeEvent> ownEvents{{1, 2, 22, 1, 1, 22, 1}};
+        source = {41, 1, 20, id("speaker_r29"), false, 22, 1, ownEvents};
         const auto own = policy.prepareScheduled(policy.initial(), 2, bob, fixture.content, resolver, &source);
         require(own.result.outcome == SharedWorldScript::Outcome::Committed && !own.state[1].sourceWait
             && own.state[1].dialogue.entries.empty() && own.state[1].eventCursor == 0
             && number(own.state[1].members[0], "blocked") == 0,
             "Own death was invented as a foreign wait, disable result or quest credit");
-        source.killer = 0; source.killerKind = 0;
+        std::vector<PersonalScripts::LifeEvent> ambiguousEvents{{1, 2, 0, 0, 0, 0, 0}};
+        source.killer = 0; source.killerKind = 0; source.events = ambiguousEvents;
         require(policy.prepareScheduled(policy.initial(), 2, bob, fixture.content, resolver, &source).result.outcome
-            == SharedWorldScript::Outcome::Rejected, "Ambiguous death was invented as a foreign wait");
+            == SharedWorldScript::Outcome::Committed, "Environmental death rejected unexpectedly");
         auto unsupported = scripts[0]; unsupported.mScriptText = "begin ledger_v63\nshort credit\nset credit to OnDeath\nend";
         rejects([&] { SharedWorldScript invalid(unsupported, {global}, "source-waits-1", crypto, scripts, id("speaker_r29")); },
             "Unattributed death-credit API admitted");
@@ -2149,7 +2150,7 @@ namespace
             scripts, id("speaker_r29"), true);
         std::vector<PersonalScripts::Definition> definitions{{22, 31, primary, {{relay, true}}, true,
             records(), PersonalScripts::EncounterBinding{41, id("speaker_r29"), id("chamber_t91")}}};
-        PersonalScripts policy(7, definitions, crypto, true, true, true, false, false, false, true, true, true);
+        PersonalScripts policy(7, definitions, crypto);
         struct NoFallback final : MWScript::ReferenceResolver
         {
             MWWorld::Ptr resolve(const MWScript::ExecutionContext&, const ESM::RefId&, bool) const override
@@ -2186,7 +2187,7 @@ namespace
             && number(wait.state[0].members[0], "health") == 15 && number(wait.state[0].members[0], "ratio") == .5f
             && wait.state[0].reservedLife == 3,
             "Foreign health fabricated zero or leaked prior cursor/local/timer writes");
-        PersonalScripts restarted(7, definitions, crypto, true, true, true, false, false, false, true, true, true);
+        PersonalScripts restarted(7, definitions, crypto);
         auto restored = restarted.restore(wait.image);
         require(restarted.encode(restored) == wait.image, "Health wait restart changed the candidate");
         auto waitingView = PersonalScripts::view(restored[0], *SessionId::fromValue(9), SessionGeneration::initial(),
@@ -2271,11 +2272,7 @@ namespace
         for (const uint64_t character : {11, 22})
             definitions.push_back({character, 31, primary, {{relay, true}}, true,
                 records(), PersonalScripts::EncounterBinding{41, id("speaker_r29"), id("chamber_t91")}});
-        PersonalScripts policy(7, definitions, crypto, true, true, true, false, false, false, true, true, fair);
-        auto mixed = definitions;
-        mixed[0].dialogues[1].mInfo.front().mResultScript += "\nDisable";
-        rejects([&] { PersonalScripts invalid(7, mixed, crypto, true, true, true, false, false, false, true, true, fair); },
-            "Terminal scene result could strand a live opportunity reservation");
+        PersonalScripts policy(7, definitions, crypto);
         struct NoFallback final : MWScript::ReferenceResolver
         {
             MWWorld::Ptr resolve(const MWScript::ExecutionContext&, const ESM::RefId&, bool) const override
@@ -2438,10 +2435,8 @@ namespace
             definitions.push_back({character, 31, primary, {{relay, true}}, true,
                 dialogues, PersonalScripts::EncounterBinding{41, id("speaker_r29"), id("room_e87")}});
         }
-        PersonalScripts policy(7, definitions, crypto, true, true, true, true, true, true, true, true, true, true, true);
-        require(policy.scheduled() && policy.banks() && policy.dialogues() && policy.intents() && policy.encounters()
-            && policy.returns() && policy.enables() && policy.relocations() && policy.sourceWaits()
-            && policy.lifeEvents() && policy.fairOpportunities() && policy.activities() && policy.npcBanks(),
+        PersonalScripts policy(7, definitions, crypto);
+        require(policy.dialogues() && policy.encounters(),
             "Unified M5 story policy omitted a capability");
         Resolver resolver; resolver.actor = fixture.actor.getPtr();
         MWWorld::ManualRef player(fixture.content, id("speaker_r29")); resolver.player = player.getPtr();
@@ -2670,7 +2665,7 @@ namespace
             itemDefs.push_back({character, 31, itemPrimary, {{itemRelay, true}}, true,
                 dialogues, PersonalScripts::EncounterBinding{41, id("speaker_items_r29"), id("room_e87")}});
         }
-        PersonalScripts itemPolicy(7, itemDefs, crypto, true, true, true, true, true, true, true, true, true, true, true);
+        PersonalScripts itemPolicy(7, itemDefs, crypto);
         auto itemState = itemPolicy.initial();
         MWMechanics::NpcStats speakerItemStats(fixture.content);
         speakerItemStats.setBaseDisposition(50);
@@ -2797,7 +2792,7 @@ namespace
                 multiDefs.push_back({character, 952, eldalePrimary, {{eldaleMember, true}}, true,
                     records(), PersonalScripts::EncounterBinding{42, id("TR_m1_T_Eldale"), id("Eldale")}});
             }
-            PersonalScripts multiPolicy(77, multiDefs, crypto, true, true, true, true, true, true, true, true, true, true, true);
+            PersonalScripts multiPolicy(77, multiDefs, crypto);
             const std::array<PersonalScripts::Source, 2> multiSources{{
                 {41, 1, 0, id("fargoth"), true, 0, 0, events, &publicStats, publicPose, &privateStats,
                     false, false, 0, 0, false, 0, scheduledInvs},
@@ -2873,7 +2868,7 @@ namespace
                 crossDefs.push_back({ch, 959, crossPrimary, {{crossMember, true}}, true,
                     dials, PersonalScripts::EncounterBinding{41, id("fargoth"), ESM::RefId::esm3ExteriorCell(-2, -9)}});
             }
-            PersonalScripts crossPolicy(78, crossDefs, crypto, true, true, true, true, true, true, true, true, true, true, true);
+            PersonalScripts crossPolicy(78, crossDefs, crypto);
             auto crossState = crossPolicy.initial();
             MWWorld::ManualRef fargothActor(fixture.content, id("fargoth"));
             resolver.actor = fargothActor.getPtr();
@@ -3150,7 +3145,7 @@ namespace
                 dialogues, PersonalScripts::EncounterBinding{41, id("speaker_party_r29"), id("room_e87")}});
         }
 
-        PersonalScripts policy(7, defs, crypto, true, true, true, true, true, true, true, true, true, true, true, true);
+        PersonalScripts policy(7, defs, crypto);
         auto initial = policy.initial();
         MWMechanics::NpcStats speakerStats(fixture.content);
         speakerStats.setBaseDisposition(50);

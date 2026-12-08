@@ -6237,17 +6237,6 @@ namespace
             TES3MP::Native::Testing::checkEnvironment(root, filter);
             return;
         }
-        if (filter == "environment-application")
-        {
-            TES3MP::Native::Testing::checkInventoryApplication(root, true);
-            return;
-        }
-
-        if (filter == "area-crossings")
-        {
-            TES3MP::Native::Testing::checkAreaCrossings(root);
-            return;
-        }
         if (filter == "leveled-actors")
         {
             TES3MP::Native::Testing::checkLeveledActors(root);
@@ -6256,26 +6245,6 @@ namespace
         if (filter == "player-area-discovery")
         {
             TES3MP::Native::Testing::checkPlayerAreas(root);
-            return;
-        }
-        if (filter == "leveled-actor-persistence")
-        {
-            TES3MP::Native::Testing::checkLeveledActorPersistence(root);
-            return;
-        }
-        if (filter == "area-door-service")
-        {
-            TES3MP::Native::Testing::checkDoorService(root, true);
-            return;
-        }
-        if (filter == "teleport-traversal")
-        {
-            TES3MP::Native::Testing::checkTeleportTraversal(root);
-            return;
-        }
-        if (filter == "cell-lifecycle")
-        {
-            TES3MP::Native::Testing::checkCellLifecycle(root);
             return;
         }
         if (filter == "ordinary-door")
@@ -6308,61 +6277,6 @@ namespace
             TES3MP::Native::Testing::checkPlacedItems(root);
             return;
         }
-        if (filter == "world-items")
-        {
-            TES3MP::Native::Testing::checkWorldItems(root);
-            return;
-        }
-        if (filter == "world-items-canonical")
-        {
-            TES3MP::Native::Testing::checkCanonicalInventory(root, false, false, true);
-            return;
-        }
-        if (filter == "bulk-take-all")
-        {
-            TES3MP::Native::Testing::checkBulkTakeAll(root);
-            return;
-        }
-        if (filter == "bulk-canonical")
-        {
-            TES3MP::Native::Testing::checkCanonicalInventory(root, false, true);
-            return;
-        }
-        if (filter == "world-actor-inventories")
-        {
-            TES3MP::Native::Testing::checkWorldActorInventories(root);
-            return;
-        }
-        if (filter == "starting-equipment")
-        {
-            TES3MP::Native::Testing::checkStartingEquipment(root);
-            return;
-        }
-        if (filter == "equipment-slots")
-        {
-            TES3MP::Native::Testing::checkEquipmentSlots(root);
-            return;
-        }
-        if (filter == "equipment-canonical")
-        {
-            TES3MP::Native::Testing::checkCanonicalInventory(root, true);
-            return;
-        }
-        if (filter == "player-inventories")
-        {
-            TES3MP::Native::Testing::checkPlayerInventories(root);
-            return;
-        }
-        if (filter == "cell-inventories")
-        {
-            TES3MP::Native::Testing::checkCellInventories(root);
-            return;
-        }
-        if (filter == "stocked-inventory")
-        {
-            TES3MP::Native::Testing::checkStockedInventory(root);
-            return;
-        }
         if (filter == "placed-containers")
         {
             TES3MP::Native::Testing::checkPlacedContainers(root);
@@ -6371,26 +6285,6 @@ namespace
         if (filter == "placed-actors")
         {
             TES3MP::Native::Testing::checkPlacedActors(root);
-            return;
-        }
-        if (filter == "inventory-application")
-        {
-            TES3MP::Native::Testing::checkInventoryApplication(root);
-            return;
-        }
-        if (filter == "inventory-canonical")
-        {
-            TES3MP::Native::Testing::checkCanonicalInventory(root);
-            return;
-        }
-        if (filter == "door-service")
-        {
-            TES3MP::Native::Testing::checkDoorService(root);
-            return;
-        }
-        if (filter == "inventory-service" || filter == "inventory-service-durability")
-        {
-            TES3MP::Native::Testing::checkInventoryService(root, filter == "inventory-service-durability");
             return;
         }
         if (filter.starts_with("inventory-equipment-"))
@@ -6657,389 +6551,42 @@ int main(int argc, char** argv)
             std::cout << "PASS actor-effect-mod-records\n";
             return 0;
         }
-        if (argc == 5 && std::string_view(argv[1]) == "traveler-neighborhood")
-        {
-            TES3MP::Native::Testing::checkTravelerNeighborhood(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]));
-            std::cout << "PASS traveler-neighborhood\n"; return 0;
-        }
-        if (argc == 4 && std::string_view(argv[1]) == "exterior-host")
-        {
-            TES3MP::Native::Testing::checkInventoryHost(std::filesystem::absolute(std::filesystem::u8path(argv[2])),
-                std::filesystem::absolute(std::filesystem::u8path(argv[3])), true, true, true, true, true, true, true, true, true, true);
-            std::cout << "PASS exterior-host\n";
-            return 0;
-        }
-        if (argc == 5 && std::string_view(argv[1]) == "npc-traveler")
-        {
-            TES3MP::Native::Testing::checkNpcDoors(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]), true, true);
-            std::cout << "PASS npc-traveler\n"; return 0;
-        }
-        if (argc == 5 && std::string_view(argv[1]) == "npc-melee-campaign")
-        {
-            TES3MP::Native::Testing::checkNpcDoors(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]), true, true, true);
-            std::cout << "PASS npc-melee-campaign\n"; return 0;
-        }
-        if (argc == 5 && std::string_view(argv[1]) == "npc-strike-enchantment")
-        {
-            TES3MP::Native::Testing::checkNpcDoors(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]),
-                true, true, true, true, true, false, false, false, false, false, false, true);
-            std::cout << "PASS npc-strike-enchantment\n"; return 0;
-        }
-        if (argc == 5 && std::string_view(argv[1]) == "npc-combat-owner")
-        {
-            TES3MP::Native::Testing::checkNpcDoors(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]), true, true, true, true);
-            std::cout << "PASS npc-combat-owner\n"; return 0;
-        }
-        if (argc == 5 && std::string_view(argv[1]) == "npc-life-cycle")
-        {
-            TES3MP::Native::Testing::checkNpcDoors(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]),
-                true, true, true, true, true);
-            std::cout << "PASS npc-life-cycle\n"; return 0;
-        }
-        if (argc == 5 && std::string_view(argv[1]) == "npc-instant-spell")
-        {
-            TES3MP::Native::Testing::checkNpcDoors(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]),
-                true, true, true, true, true, true);
-            std::cout << "PASS npc-instant-spell\n"; return 0;
-        }
-        if (argc == 5 && std::string_view(argv[1]) == "npc-target-spell")
-        {
-            TES3MP::Native::Testing::checkNpcDoors(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]),
-                true, true, true, true, true, true, true);
-            std::cout << "PASS npc-target-spell\n"; return 0;
-        }
-        if (argc == 5 && std::string_view(argv[1]) == "npc-timed-spell")
-        {
-            TES3MP::Native::Testing::checkNpcDoors(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]),
-                true, true, true, true, true, true, true, true);
-            std::cout << "PASS npc-timed-spell\n"; return 0;
-        }
-        if (argc == 5 && std::string_view(argv[1]) == "npc-actor-effects")
-        {
-            TES3MP::Native::Testing::checkNpcDoors(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]),
-                true, true, true, true, true, true, true, true,
-                false, false, false, false, false, false, false, true);
-            std::cout << "PASS npc-actor-effects\n"; return 0;
-        }
-        if (argc == 5 && std::string_view(argv[1]) == "npc-general-constants")
-        {
-            TES3MP::Native::Testing::checkNpcDoors(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]),
-                true, true, true, true, true, true, true, true,
-                false, false, false, false, false, false, false, true, true, true);
-            std::cout << "PASS npc-general-constants\n"; return 0;
-        }
-        if (argc == 5 && std::string_view(argv[1]) == "npc-constant-effects")
-        {
-            TES3MP::Native::Testing::checkNpcDoors(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]),
-                true, true, true, true, true, true, true, true,
-                false, false, false, false, false, false, false, true, true);
-            std::cout << "PASS npc-constant-effects\n"; return 0;
-        }
-        if (argc == 6 && std::string_view(argv[1]) == "npc-cast-fixture")
-        {
-            TES3MP::Native::Testing::checkNpcDoors(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]),
-                true, true, true, true, true, true, true, true,
-                false, false, false, true, false, false, false, true, false, false, true, false, true,
-                true, true, true, argv[5]);
-            std::cout << "PASS " << (std::string_view(argv[5]) == "vanilla-multi-loop"
-                ? "stock visual records with extended spell durations " : "real-record fixture ")
-                << argv[5] << " (synthetic actor/placements)\n"; return 0;
-        }
-        if (argc == 5 && (std::string_view(argv[1]) == "npc-auto-spells"
-            || std::string_view(argv[1]) == "npc-weapon-selection" || std::string_view(argv[1]) == "npc-full-selection" || std::string_view(argv[1]) == "npc-cast-lifecycle"))
-        {
-            TES3MP::Native::Testing::checkNpcDoors(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]),
-                true, true, true, true, true, true, true, true,
-                false, false, false, true, false, false, false, true, false, false, true, false, true,
-                std::string_view(argv[1]) != "npc-auto-spells", std::string_view(argv[1]) == "npc-full-selection" || std::string_view(argv[1]) == "npc-cast-lifecycle",
-                std::string_view(argv[1]) == "npc-cast-lifecycle");
-            std::cout << "PASS " << argv[1] << "\n"; return 0;
-        }
-        if (argc == 5 && std::string_view(argv[1]) == "npc-actor-casts")
-        {
-            TES3MP::Native::Testing::checkNpcDoors(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]),
-                true, true, true, true, true, true, true, true,
-                false, false, false, true, false, false, false, true, false, false, true, true);
-            std::cout << "PASS npc-actor-casts\n"; return 0;
-        }
-        if (argc == 5 && std::string_view(argv[1]) == "npc-caster-identity")
-        {
-            TES3MP::Native::Testing::checkNpcDoors(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]),
-                true, true, true, true, true, true, true, true,
-                false, false, false, true, false, false, false, true, false, false, true);
-            std::cout << "PASS npc-caster-identity\n"; return 0;
-        }
-        if (argc == 5 && std::string_view(argv[1]) == "npc-actor-effect-strike")
-        {
-            TES3MP::Native::Testing::checkNpcDoors(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]),
-                true, true, true, true, true, false, false, false,
-                false, false, false, true, false, false, false, true);
-            std::cout << "PASS npc-actor-effect-strike\n"; return 0;
-        }
-        if (argc == 5 && std::string_view(argv[1]) == "npc-area-spell")
-        {
-            TES3MP::Native::Testing::checkNpcDoors(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]),
-                true, true, true, true, true, true, true, true, true);
-            std::cout << "PASS npc-area-spell\n"; return 0;
-        }
-        if (argc == 5 && std::string_view(argv[1]) == "player-target-spell")
-        {
-            TES3MP::Native::Testing::checkNpcDoors(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]),
-                true, true, true, true, true, true, true, true, true, true);
-            std::cout << "PASS player-target-spell\n"; return 0;
-        }
-        if (argc == 5 && std::string_view(argv[1]) == "concurrent-projectiles")
-        {
-            TES3MP::Native::Testing::checkNpcDoors(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]),
-                true, true, true, true, true, true, true, true, true, true, true);
-            std::cout << "PASS concurrent-projectiles\n"; return 0;
-        }
-        if (argc == 5 && std::string_view(argv[1]) == "death-history")
-        {
-            TES3MP::Native::Testing::checkNpcDoors(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]),
-                true, true, true, true, true, true, true, true, false, false, true, false,
-                false, true, false, true, false, false, false, false, false, false, false, false,
-                {}, false, false, true, false, false, true);
-            std::cout << "PASS death-history\n"; return 0;
-        }
-        if (argc == 5 && (std::string_view(argv[1]) == "expanded-effects"
-            || std::string_view(argv[1]) == "elemental-shields" || std::string_view(argv[1]) == "permanent-stats"
-            || std::string_view(argv[1]) == "fortify-resources" || std::string_view(argv[1]) == "condition-cures"
-            || std::string_view(argv[1]) == "persistent-conditions" || std::string_view(argv[1]) == "special-conditions"
-            || std::string_view(argv[1]) == "rest-recovery" || std::string_view(argv[1]) == "disintegration"
-            || std::string_view(argv[1]) == "sneak-detection"
-            || (std::string_view(argv[1]) == "movement-jumps" || std::string_view(argv[1]) == "movement-fall")
-            || std::string_view(argv[1]) == "concealment" || std::string_view(argv[1]) == "visibility"
-            || std::string_view(argv[1]) == "movement-effects" || std::string_view(argv[1]) == "movement-wet"
-            || std::string_view(argv[1]) == "movement-deep"
-            || std::string_view(argv[1]) == "movement-disabled"
-            || std::string_view(argv[1]) == "ai-disposition"
-            || std::string_view(argv[1]) == "social-lifecycle"
-            || std::string_view(argv[1]) == "neighbor-ai"
-            || std::string_view(argv[1]) == "placement-actors"
-            || std::string_view(argv[1]) == "neighbor-combat"
-            || std::string_view(argv[1]) == "neighbor-projectiles"
-            || std::string_view(argv[1]) == "neighbor-expanded"
-            || std::string_view(argv[1]) == "neighbor-many"
-            || std::string_view(argv[1]) == "neighbor-creature"
-            || std::string_view(argv[1]) == "neighbor-creature-ranged"
-            || std::string_view(argv[1]) == "neighbor-many-ranged"
-            || std::string_view(argv[1]) == "neighbor-physics"
-            || std::string_view(argv[1]) == "neighbor-pursuit"
-            || std::string_view(argv[1]) == "neighbor-disposition"
-            || std::string_view(argv[1]) == "neighbor-physics-deep"
-            || std::string_view(argv[1]) == "neighbor-expanded-ranged"
-            || std::string_view(argv[1]) == "npc-ranged-bow"
-            || std::string_view(argv[1]) == "npc-ranged-crossbow"
-            || std::string_view(argv[1]) == "npc-ranged-thrown"
-            || std::string_view(argv[1]) == "npc-ranged-enchanted-bow"
-            || std::string_view(argv[1]) == "npc-ranged-enchanted-crossbow"
-            || std::string_view(argv[1]) == "npc-ranged-enchanted-thrown"
-            || std::string_view(argv[1]).starts_with("npc-ranged-recoverable-")
-            || std::string_view(argv[1]) == "ai-creature"
-            || std::string_view(argv[1]) == "constant-concealment"))
-        {
-            const bool npcRanged = std::string_view(argv[1]).starts_with("npc-ranged-");
-            const std::string_view profile = npcRanged
-                ? std::string_view(argv[1]).starts_with("npc-ranged-recoverable-") ? std::string_view(argv[1]).substr(11)
-                    : std::string_view(argv[1]) == "npc-ranged-enchanted-bow" ? "npc-enchanted-bow"
-                    : std::string_view(argv[1]) == "npc-ranged-enchanted-crossbow" ? "npc-enchanted-crossbow"
-                    : std::string_view(argv[1]) == "npc-ranged-enchanted-thrown" ? "npc-enchanted-thrown"
-                    : std::string_view(argv[1]) == "npc-ranged-bow" ? "npc-bow"
-                    : std::string_view(argv[1]) == "npc-ranged-crossbow" ? "npc-crossbow" : "npc-thrown"
-                : (std::string_view(argv[1]) == "neighbor-expanded-ranged"
-                    || std::string_view(argv[1]) == "neighbor-many-ranged"
-                    || std::string_view(argv[1]) == "neighbor-creature-ranged") ? "bow-desktop-recycling-flight"
-                : (std::string_view(argv[1]) == "neighbor-projectiles"
-                    || std::string_view(argv[1]) == "neighbor-expanded"
-                    || std::string_view(argv[1]) == "neighbor-many"
-                    || std::string_view(argv[1]) == "neighbor-creature") ? "bow-basic-flight" : "";
-            TES3MP::Native::Testing::checkNpcDoors(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]),
-                true, true, true, true, true, true, true, true, false, false, true, false,
-                false, true, false, true, false, false, npcRanged, false, npcRanged, npcRanged, npcRanged, false,
-                profile,
-                std::string_view(argv[1]) != "disintegration", false, true, false, false, false, false, true, false, false, false,
-                npcRanged ? std::string_view("npc-ranged")
-                    : std::string_view(argv[1]) == "neighbor-expanded-ranged" ? std::string_view("neighbor-expanded")
-                    : std::string_view(argv[1]) == "neighbor-many-ranged" ? std::string_view("neighbor-many")
-                    : std::string_view(argv[1]) == "neighbor-creature-ranged" ? std::string_view("neighbor-creature")
-                    : std::string_view(argv[1]) == "expanded-effects" ? std::string_view{}
-                    : (std::string_view(argv[1]) == "movement-wet" || std::string_view(argv[1]) == "movement-deep"
-                        || std::string_view(argv[1]) == "movement-disabled")
-                        ? std::string_view("movement-effects") : std::string_view(argv[1]),
-                std::string_view(argv[1]) == "movement-wet" || std::string_view(argv[1]) == "movement-deep"
-                    || std::string_view(argv[1]) == "neighbor-physics"
-                    || std::string_view(argv[1]) == "neighbor-pursuit"
-                    || std::string_view(argv[1]) == "neighbor-disposition"
-                    || std::string_view(argv[1]) == "neighbor-physics-deep",
-                std::string_view(argv[1]) == "movement-deep" || std::string_view(argv[1]) == "movement-disabled"
-                    || std::string_view(argv[1]) == "neighbor-physics-deep");
-            std::cout << "PASS " << argv[1] << '\n'; return 0;
-        }
-        if (argc == 5 && std::string_view(argv[1]) == "stat-drains")
-        {
-            TES3MP::Native::Testing::checkNpcDoors(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]),
-                true, true, true, true, true, true, true, true, false, false, true, false,
-                false, true, false, true, false, false, false, false, false, false, false, false,
-                {}, true, false, true, false, false, false, true);
-            std::cout << "PASS stat-drains\n"; return 0;
-        }
-        if (argc == 5 && (std::string_view(argv[1]) == "interrupted-casts" || std::string_view(argv[1]) == "player-cast-lifecycle" || std::string_view(argv[1]) == "casting-interference"))
-        {
-            TES3MP::Native::Testing::checkNpcDoors(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]),
-                true, true, true, true, true, true, true, true, false, false, true, false,
-                false, true, false, true, false, false, false, false, false, false, false, false,
-                {}, false, false, true, false, true, false, false, false, false, std::string_view(argv[1]) != "interrupted-casts", std::string_view(argv[1]) == "casting-interference");
-            std::cout << "PASS " << argv[1] << "\n"; return 0;
-        }
-        if (argc == 5 && std::string_view(argv[1]) == "object-spells")
-        {
-            TES3MP::Native::Testing::checkNpcDoors(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]),
-                true, true, true, true, true, true, true, true, false, false, true, false,
-                false, true, false, true, false, false, false, false, false, false, false, false,
-                {}, false, false, true, false, false, false, false, false, false, true, false,
-                "object-spells");
-            std::cout << "PASS object-spells\n"; return 0;
-        }
-        if (argc == 5 && std::string_view(argv[1]) == "door-spell")
-        {
-            TES3MP::Native::Testing::checkNpcDoors(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]),
-                true, true, true, true, true, true, true, true, false, false, true, false,
-                false, true, false, true, false, false, false, false, false, false, false, false,
-                {}, false, false, true, false, false, false, false, false, false, true, false,
-                "door-magic");
-            std::cout << "PASS door-spell\n"; return 0;
-        }
         if (argc == 5
-            && (std::string_view(argv[1]) == "world-collision" || std::string_view(argv[1]) == "bound-equipment"
-                || std::string_view(argv[1]) == "bound-equipment-lifecycle"
-                || std::string_view(argv[1]).starts_with("summons-integrated")
-                || std::string_view(argv[1]) == "player-respawn" || std::string_view(argv[1]) == "player-lives"
-                || (std::string_view(argv[1]) == "actor-bodies" || std::string_view(argv[1]) == "spell-completeness"
-                    || std::string_view(argv[1]) == "target-recipients" || std::string_view(argv[1]) == "cell-actors"
-                    || std::string_view(argv[1]) == "chargen-installer" || std::string_view(argv[1]) == "player-physics"
-                    || std::string_view(argv[1]) == "shared-script" || std::string_view(argv[1]) == "personal-state"
-                    || std::string_view(argv[1]) == "personal-scheduling"
-                    || (std::string_view(argv[1]) == "script-banks"
-                        || (std::string_view(argv[1]) == "dialogue"
-                            || std::string_view(argv[1]) == "dialogue-intents"
-                            || std::string_view(argv[1]) == "dialogue-disposition"
-                            || std::string_view(argv[1]) == "dialogue-npc-state"
-                            || std::string_view(argv[1]) == "story-activities"
-                            || std::string_view(argv[1]) == "story-departure"
-                            || std::string_view(argv[1]) == "story-encounter"
-                            || std::string_view(argv[1]) == "story-return"
-                            || std::string_view(argv[1]) == "story-enable"
-                            || std::string_view(argv[1]) == "story-relocation"
-                            || std::string_view(argv[1]) == "story-relocation-return"
-                            || std::string_view(argv[1]) == "story-source-waits"
-                            || std::string_view(argv[1]) == "story-life-events"
-                            || std::string_view(argv[1]) == "story-opportunities"
-                            || std::string_view(argv[1]) == "story-health"
-                            || std::string_view(argv[1]) == "story-npc-banks"
-                            || std::string_view(argv[1]) == "story-wander"
-                            || std::string_view(argv[1]) == "quest-acquisition"
-                            || std::string_view(argv[1]) == "story-parties"
-                            || std::string_view(argv[1]) == "dialogue-journal")))
-                || (std::string_view(argv[1]) == "mixed-passives" || std::string_view(argv[1]) == "harmful-passives"
-                    || std::string_view(argv[1]) == "passive-stats" || std::string_view(argv[1]) == "passive-self")))
+            && (std::string_view(argv[1]) == "chargen-installer"
+                || std::string_view(argv[1]) == "player-physics"
+                || std::string_view(argv[1]) == "shared-script"
+                || std::string_view(argv[1]) == "dialogue"
+                || std::string_view(argv[1]) == "dialogue-intents"
+                || std::string_view(argv[1]) == "dialogue-disposition"
+                || std::string_view(argv[1]) == "dialogue-npc-state"
+                || std::string_view(argv[1]) == "dialogue-journal"
+                || std::string_view(argv[1]) == "story-activities"
+                || std::string_view(argv[1]) == "story-departure"
+                || std::string_view(argv[1]) == "story-encounter"
+                || std::string_view(argv[1]) == "story-return"
+                || std::string_view(argv[1]) == "story-enable"
+                || std::string_view(argv[1]) == "story-relocation"
+                || std::string_view(argv[1]) == "story-relocation-return"
+                || std::string_view(argv[1]) == "story-source-waits"
+                || std::string_view(argv[1]) == "story-life-events"
+                || std::string_view(argv[1]) == "story-opportunities"
+                || std::string_view(argv[1]) == "story-health"
+                || std::string_view(argv[1]) == "story-npc-banks"
+                || std::string_view(argv[1]) == "story-wander"
+                || std::string_view(argv[1]) == "quest-acquisition"
+                || std::string_view(argv[1]) == "story-parties"))
         {
-            const bool combat = std::string_view(argv[1]) != "world-collision";
-            TES3MP::Native::Testing::checkNpcDoors(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]),
-                true, true, combat, combat, combat, combat, combat, combat, false, false, combat, false,
-                false, combat, false, combat, false, false, false, false, false, false, false, false,
-                {}, false, false, combat, false, false, false, false, false, false, combat, false,
-                argv[1]);
-            std::cout << "PASS " << argv[1] << '\n'; return 0;
-        }
-        if (argc == 5 && std::string_view(argv[1]) == "object-soul")
-        {
-            TES3MP::Native::Testing::checkNpcDoors(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]),
-                true, true, true, true, true, true, true, true, false, false, true, false,
-                false, true, false, true, false, false, false, false, false, false, false, false,
-                {}, false, false, true, false, false, false, false, false, false, true, false,
-                "object-soul");
-            std::cout << "PASS object-soul\n"; return 0;
-        }
-        if (argc == 5 && std::string_view(argv[1]) == "object-travel")
-        {
-            TES3MP::Native::Testing::checkNpcDoors(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]),
-                true, true, true, true, true, true, true, true, false, false, true, false,
-                false, true, false, true, false, false, false, false, false, false, false, false,
-                {}, false, false, true, false, false, false, false, false, false, true, false,
-                "object-travel");
-            std::cout << "PASS object-travel\n"; return 0;
-        }
-        if (argc == 5 && std::string_view(argv[1]) == "player-travel")
-        {
-            TES3MP::Native::Testing::checkNpcDoors(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]),
-                true, true, true, true, true, true, true, true, false, false, true, false,
-                false, true, false, true, false, false, false, false, false, false, false, false,
-                {}, false, false, true, false, false, false, false, false, false, true, false,
-                "player-travel");
-            std::cout << "PASS player-travel\n"; return 0;
-        }
-        if (argc == 5 && std::string_view(argv[1]) == "reconnect-combat")
-        {
-            TES3MP::Native::Testing::checkNpcDoors(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]),
-                true, true, true, true, true, false, false, false, false, false, false, false,
-                false, true, false, false, false, false, false, false, false, false, false, false,
-                {}, true, false, true, false, false, false, false, false, true);
-            std::cout << "PASS reconnect-combat\n"; return 0;
-        }
-        if (argc == 5 && (std::string_view(argv[1]) == "knockout-getup"
-                || std::string_view(argv[1]) == "zero-base-fatigue"))
-        {
-            TES3MP::Native::Testing::checkNpcDoors(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]),
-                true, true, true, true, true, false, false, false, false, false, false, false,
-                false, true, false, false, false, false, false, false, false, false, false, false,
-                {}, true, false, true, std::string_view(argv[1]) == "zero-base-fatigue");
-            std::cout << "PASS " << argv[1] << '\n'; return 0;
-        }
-        if (argc == 5 && std::string_view(argv[1]) == "npc-knockout")
-        {
-            TES3MP::Native::Testing::checkNpcDoors(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]),
-                true, true, true, true, true, false, false, false, false, false, false, false, true);
-            std::cout << "PASS npc-knockout\n"; return 0;
+            TES3MP::Native::Testing::checkCanonicalRuntime(std::filesystem::absolute(argv[2]),
+                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]), argv[1]);
+            std::cout << "PASS " << argv[1] << '\n';
+            return 0;
         }
         if (argc == 4 && std::string_view(argv[1]) == "cast-presentation")
         {
             TES3MP::Native::Testing::checkCastPresentation(std::filesystem::absolute(argv[2]),
                 std::filesystem::absolute(argv[3]));
-            std::cout << "PASS cast-presentation\n"; return 0;
+            std::cout << "PASS cast-presentation\n";
+            return 0;
         }
         if (argc == 4 && (std::string_view(argv[1]) == "melee-presentation"
                 || std::string_view(argv[1]) == "knockout-presentation"
@@ -7048,28 +6595,8 @@ int main(int argc, char** argv)
             TES3MP::Native::Testing::checkMeleePresentation(std::filesystem::absolute(argv[2]),
                 std::filesystem::absolute(argv[3]), std::string_view(argv[1]) == "knockout-presentation",
                 std::string_view(argv[1]) == "npc-action-presentation");
-            std::cout << "PASS " << argv[1] << '\n'; return 0;
-        }
-        if (argc == 5 && (std::string_view(argv[1]) == "bow-combined-flight"
-                || std::string_view(argv[1]) == "crossbow-combined-flight" || std::string_view(argv[1]) == "thrown-combined-flight"
-                || std::string_view(argv[1]) == "bow-release"
-                || std::string_view(argv[1]) == "crossbow-release" || std::string_view(argv[1]) == "thrown-release"
-                || std::string_view(argv[1]) == "bow-flight" || std::string_view(argv[1]) == "crossbow-flight"
-                || std::string_view(argv[1]) == "bow-aim-flight"
-                || std::string_view(argv[1]) == "thrown-flight"
-                || std::string_view(argv[1]) == "bow-recycling-flight"
-                || std::string_view(argv[1]) == "crossbow-recycling-flight"
-                || std::string_view(argv[1]) == "thrown-recycling-flight"))
-        {
-            TES3MP::Native::Testing::checkRangedRelease(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]), argv[1]);
-            std::cout << "PASS " << argv[1] << '\n'; return 0;
-        }
-        if (argc == 5 && std::string_view(argv[1]) == "player-swings")
-        {
-            TES3MP::Native::Testing::checkPlayerSwings(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]));
-            std::cout << "PASS player-swings\n"; return 0;
+            std::cout << "PASS " << argv[1] << '\n';
+            return 0;
         }
         if (argc == 3 && std::string_view(argv[1]) == "custom-body-catalog")
         {
@@ -7081,71 +6608,11 @@ int main(int argc, char** argv)
             for (const auto& [model, npc] : models) std::cout << npc << '\t' << model << '\n';
             return 0;
         }
-        if (argc == 6 && std::string_view(argv[1]) == "custom-body-timeline")
-        {
-            TES3MP::Native::Testing::checkNpcWeaponExecution(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]), false, true, false, argv[5]);
-            std::cout << "PASS custom-body-timeline " << argv[5] << '\n'; return 0;
-        }
         if (argc == 4 && std::string_view(argv[1]) == "custom-body-resources")
         {
             TES3MP::Native::Testing::checkCustomBodyResources(std::filesystem::absolute(argv[2]),
                 std::filesystem::absolute(argv[3]));
-            std::cout << "PASS custom-body-resources\n"; return 0;
-        }
-        if (argc == 5 && (std::string_view(argv[1]) == "npc-weapon-execution"
-                || std::string_view(argv[1]) == "npc-attack-modes"
-                || std::string_view(argv[1]) == "npc-windup-target" || std::string_view(argv[1]) == "creature-timeline"))
-        {
-            TES3MP::Native::Testing::checkNpcWeaponExecution(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]),
-                std::string_view(argv[1]) == "npc-attack-modes",
-                std::string_view(argv[1]) == "npc-windup-target" || std::string_view(argv[1]) == "creature-timeline",
-                std::string_view(argv[1]) == "creature-timeline");
-            std::cout << "PASS " << argv[1] << '\n'; return 0;
-        }
-        if (argc == 5 && std::string_view(argv[1]) == "npc-hit-resources")
-        {
-            TES3MP::Native::Testing::checkNpcDoors(std::filesystem::absolute(argv[2]),
-                std::filesystem::absolute(argv[3]), std::filesystem::absolute(argv[4]),
-                true, true, true, true, true, false, false, false, false, false, false, false,
-                false, true, false, false, false, false, false, false, false, false, false, false, {}, true);
-            std::cout << "PASS npc-hit-resources\n"; return 0;
-        }
-        if (argc == 5 && std::string_view(argv[1]) == "npc-armor-block")
-        {
-            const auto root = std::filesystem::absolute(argv[2]);
-            std::filesystem::create_directories(root);
-            const auto config = std::filesystem::absolute(argv[3]);
-            const auto settings = std::filesystem::absolute(argv[4]);
-            TES3MP::Native::Testing::checkNpcDoors(root / "armor", config, settings,
-                true, true, true, true, true, false, false, false, false, false, false, false,
-                false, true, false);
-            TES3MP::Native::Testing::checkNpcDoors(root / "block", config, settings,
-                true, true, true, true, true, false, false, false, false, false, false, false,
-                false, true, true);
-            std::cout << "PASS npc-armor-block\n"; return 0;
-        }
-        if (argc == 5 && std::string_view(argv[1]) == "npc-door-avoidance")
-        {
-            TES3MP::Native::Testing::checkNpcDoors(std::filesystem::absolute(argv[2]),std::filesystem::absolute(argv[3]),std::filesystem::absolute(argv[4]), true);
-            std::cout << "PASS npc-door-avoidance\n"; return 0;
-        }
-        if (argc == 5 && std::string_view(argv[1]) == "npc-doors")
-        {
-            TES3MP::Native::Testing::checkNpcDoors(std::filesystem::absolute(argv[2]),std::filesystem::absolute(argv[3]),std::filesystem::absolute(argv[4]));
-            std::cout << "PASS npc-doors\n"; return 0;
-        }
-        if (argc == 5 && std::string_view(argv[1]) == "native-navigation")
-        {
-            TES3MP::Native::Testing::checkNavigatingActor(std::filesystem::absolute(argv[2]),std::filesystem::absolute(argv[3]),std::filesystem::absolute(argv[4]));
-            std::cout << "PASS native-navigation\n"; return 0;
-        }
-        if (argc == 4 && std::string_view(argv[1]) == "environment-host")
-        {
-            TES3MP::Native::Testing::checkInventoryHost(std::filesystem::absolute(std::filesystem::u8path(argv[2])),
-                std::filesystem::absolute(std::filesystem::u8path(argv[3])), true, true, true, true, true, true, true, true, true);
-            std::cout << "PASS environment-host\n";
+            std::cout << "PASS custom-body-resources\n";
             return 0;
         }
         if (argc == 3 && std::string_view(argv[1]) == "environment-loadout")
@@ -7157,28 +6624,6 @@ int main(int argc, char** argv)
         if (argc == 4 && std::string_view(argv[1]) == "ordinary-door-loadout")
         {
             TES3MP::Native::Testing::checkDoorLoadout(std::filesystem::absolute(std::filesystem::u8path(argv[2])), argv[3]);
-            std::cout << "PASS " << argv[1] << '\n';
-            return 0;
-        }
-        if (argc == 4 && (std::string_view(argv[1]) == "world-item-placement-host" || std::string_view(argv[1]) == "door-session-host"
-                || std::string_view(argv[1]) == "cell-lifecycle-host" || std::string_view(argv[1]) == "teleport-host"))
-        {
-            TES3MP::Native::Testing::checkInventoryHost(std::filesystem::absolute(std::filesystem::u8path(argv[2])),
-                std::filesystem::absolute(std::filesystem::u8path(argv[3])),true,true,true,true,true,
-                std::string_view(argv[1]) != "world-item-placement-host",
-                std::string_view(argv[1]) == "cell-lifecycle-host" || std::string_view(argv[1]) == "teleport-host",
-                std::string_view(argv[1]) == "teleport-host");
-            std::cout << "PASS " << argv[1] << '\n';
-            return 0;
-        }
-        if (argc == 4 && (std::string_view(argv[1]) == "inventory-host" || std::string_view(argv[1]) == "cell-inventory-host"
-            || std::string_view(argv[1]) == "player-inventory-host" || std::string_view(argv[1]) == "world-actor-host" || std::string_view(argv[1]) == "world-item-host"))
-        {
-            TES3MP::Native::Testing::checkInventoryHost(std::filesystem::absolute(std::filesystem::u8path(argv[2])),
-                std::filesystem::absolute(std::filesystem::u8path(argv[3])), std::string_view(argv[1]) != "inventory-host",
-                std::string_view(argv[1]) == "player-inventory-host" || std::string_view(argv[1]) == "world-actor-host" || std::string_view(argv[1]) == "world-item-host",
-                std::string_view(argv[1]) == "world-actor-host" || std::string_view(argv[1]) == "world-item-host",
-                std::string_view(argv[1]) == "world-item-host");
             std::cout << "PASS " << argv[1] << '\n';
             return 0;
         }
