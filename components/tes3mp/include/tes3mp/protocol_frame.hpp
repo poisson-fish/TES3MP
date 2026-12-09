@@ -64,6 +64,7 @@ namespace TES3MP
         ReliableAmbientBatch = 0x0115,
         ClientDialogueIntent = 0x0116,
         ReliablePersonalDialogue = 0x0117,
+        ClientPartyCommand = 0x0118,
         LatestWinsSnapshot = 0x0200,
         LatestWinsActorSnapshot = 0x0201,
         LatestWinsEquipmentSnapshot = 0x0202,
@@ -116,6 +117,8 @@ namespace TES3MP
                 return MessageDescriptor{ kind, MessageClass::ReliableOperation, ReliableOperationMaximumPayloadBytes };
             case MessageKind::ClientDialogueIntent:
                 return MessageDescriptor{ kind, MessageClass::ReliableOperation, 256 };
+            case MessageKind::ClientPartyCommand:
+                return MessageDescriptor{ kind, MessageClass::ReliableOperation, 128 };
             case MessageKind::ReliablePersonalDialogue:
                 return MessageDescriptor{ kind, MessageClass::ReliableOperation, 32768 };
             case MessageKind::ReliableAmbientBatch:

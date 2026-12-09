@@ -935,10 +935,12 @@ namespace TES3MP::Native
         if (use.targetKind == MagicUseTargetKind::Player)
         {
             const auto target = PlayerId::fromValue(use.targetId);
-            if (!target || physicalScope(*target) != 1) return {};
+            if (!target || (physicalScope(*target) != 1 && !hasTownDeparture(*target))) return {};
         }
         const auto* session = players.findActiveSession(proposal.sessionId());
-        if (session && physicalScope(session->playerId()) != 1) return {};
+        if (session && physicalScope(session->playerId()) != 1 && !hasTownDeparture(session->playerId())) return {};
+        if (session && use.targetKind == MagicUseTargetKind::Actor && isDepartedActorFor(session->playerId(), use.targetId))
+            return {};
         const auto* player = session ? players.findPlayer(session->playerId()) : nullptr;
         const size_t playersCount = playerCount();
         std::optional<size_t> npcTarget;
@@ -1208,7 +1210,9 @@ namespace TES3MP::Native
         if (!input) return {};
         const auto& attack = input->command();
         const auto* session = players.findActiveSession(proposal.sessionId());
-        if (session && physicalScope(session->playerId()) != 1) return {};
+        if (session && physicalScope(session->playerId()) != 1 && !hasTownDeparture(session->playerId())) return {};
+        if (session && attack.targetActorId && isDepartedActorFor(session->playerId(), attack.targetActorId->value()))
+            return {};
         const auto* player = session ? players.findPlayer(session->playerId()) : nullptr;
         if (!player || session->sessionGeneration() != proposal.sessionGeneration()
             || attack.sessionId != proposal.sessionId() || attack.sessionGeneration != proposal.sessionGeneration()
@@ -1527,6 +1531,7 @@ namespace TES3MP::Native
             std::vector<uint64_t> hidden;
             for (size_t i = 0; i < playersCount; ++i)
                 if (physicalScope(mBinding.mPlayers[i], command.get()) != 1
+                    && !hasTownDeparture(mBinding.mPlayers[i], command.get())
                     && mBinding.mNavigatingActor->hasPlayer(PlayerHullBase + i))
                     hidden.push_back(PlayerHullBase + i);
             struct Restore { bool& flag; ~Restore() { flag = false; } } restore{mPreparingSharedCollision};
@@ -1567,7 +1572,7 @@ namespace TES3MP::Native
         }
         const auto& players = establishedPlayers ? *establishedPlayers : inputPlayers;
         const auto sharedPlayer = [&](PlayerId id) -> const CanonicalPlayerEntityState* {
-            return physicalScope(id) == 1 ? players.findPlayer(id) : nullptr;
+            return (physicalScope(id) == 1 || hasTownDeparture(id)) ? players.findPlayer(id) : nullptr;
         };
         if (mRuntime.mFailedClosed || mRuntime.mRestartActor) return {};
         if (actorCast && !mBinding.mNavigatingActor)
@@ -7152,10 +7157,11 @@ namespace TES3MP::Native
                         continue;
                     const auto& death = currentLife.deaths.back();
                     if (death.killerKind != 1) continue;
-                    const auto killerStory = std::ranges::find_if(*pState, [&](const auto& s) {
-                        return s.last.character == death.killer && s.party.partyId && !s.party.suspended;
-                    });
-                    if (killerStory == pState->end()) continue;
+                    std::vector<std::pair<uint64_t, uint64_t>> killerParties;
+                    for (const auto& s : *pState)
+                        if (s.last.character == death.killer && s.party.partyId && !s.party.suspended)
+                            killerParties.emplace_back(s.last.story, s.party.partyId);
+                    if (killerParties.empty()) continue;
                     const size_t killerIdx = actor(PlayerId::fromValue(death.killer).value());
                     const auto killerValues = candidateEquipmentValues(killerIdx);
                     const auto rightSlot = killerValues.mSlots[MWWorld::InventoryStore::Slot_CarriedRight];
@@ -7181,8 +7187,10 @@ namespace TES3MP::Native
                             continue;
                         const bool isMember = pid.value() == death.killer
                             || std::ranges::any_of(*pState, [&](const auto& ps) {
-                                   return ps.last.character == pid.value() && ps.last.story == killerStory->last.story
-                                       && ps.party.partyId == killerStory->party.partyId && !ps.party.suspended;
+                                   return ps.last.character == pid.value() && !ps.party.suspended
+                                       && std::ranges::any_of(killerParties, [&](const auto& kp) {
+                                              return ps.last.story == kp.first && ps.party.partyId == kp.second;
+                                          });
                                });
                         if (isMember)
                             combat->actors[pIdx][statIdx][4] += 1.f;

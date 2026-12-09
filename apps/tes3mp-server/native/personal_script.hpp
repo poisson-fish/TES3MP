@@ -84,6 +84,7 @@ namespace TES3MP::Native
             std::optional<std::string_view> customClassName = {};
             std::optional<std::span<const ItemBalance>> playerInventory = {};
             MWWorld::Ptr playerPtr = {};
+            std::optional<int> clothingModifier = {};
         };
         struct EncounterBinding
         {
@@ -247,12 +248,19 @@ namespace TES3MP::Native
                 ItemReceipt receipt;
                 std::optional<ESM::ObjectState> acquiredItem; // Detached, validated source state; not persisted as a second writer.
             };
+            struct PeerOutput
+            {
+                uint64_t character = 0;
+                std::string response;
+                std::vector<std::string> messages;
+            };
             State state;
             std::vector<char> image;
             SharedWorldScript::Result result;
             size_t invocations = 0; // Budget charge: member calls, or one stopped-bank receipt.
             std::string response;
             std::vector<StagedItemTransfer> itemTransfers;
+            std::vector<PeerOutput> peerOutputs;
         };
         struct DialogueCall
         {

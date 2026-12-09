@@ -423,6 +423,7 @@ namespace TES3MP::Native
         std::vector<PersonalScripts::Prepared::StagedItemTransfer> itemTransfers;
         std::vector<bool> containerActivations;
         size_t invocations = 0;
+        size_t partyCommands = 0;
         DialogueTransaction(InventoryService& owner)
             : service(owner)
             , before(owner.mActorImage)

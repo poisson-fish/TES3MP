@@ -906,7 +906,40 @@ namespace
                 ++admitted;
             }
         assert(admitted == 2);
-        std::cout << "PASS personal dialogue ingress: authentication/capability/session generation and two "
+        // Party command ingress: pre-auth/session/generation/malformed rejection and authenticated multi-peer intake.
+        ClientPartyCommand partyCmd{ id<SessionId>(1), SessionGeneration::initial(), *CommandSequence::initial().next(),
+            id<CommandId>(201), CanonicalRevision::initial(), { 71, 501, 1, 1, PartyCommandKind::Enroll, false } };
+        assert(dispatch(1, MessageKind::ClientPartyCommand, encodeClientPartyCommand(partyCmd))
+            == ConnectionSessionResult::CommandSubmitted);
+        partyCmd.sessionId = id<SessionId>(2);
+        assert(dispatch(1, MessageKind::ClientPartyCommand, encodeClientPartyCommand(partyCmd))
+            == ConnectionSessionResult::ProtocolRejected);
+        partyCmd.sessionId = id<SessionId>(1);
+        partyCmd.sessionGeneration = id<SessionGeneration>(2);
+        assert(dispatch(1, MessageKind::ClientPartyCommand, encodeClientPartyCommand(partyCmd))
+            == ConnectionSessionResult::ProtocolRejected);
+        assert(dispatch(1, MessageKind::ClientPartyCommand, std::vector<std::byte>{ std::byte{ 1 }, std::byte{ 2 } })
+            == ConnectionSessionResult::ProtocolRejected);
+        partyCmd.sessionId = id<SessionId>(2);
+        partyCmd.sessionGeneration = SessionGeneration::initial();
+        partyCmd.intent = { 71, 501, 1, 2, PartyCommandKind::Enroll, false };
+        assert(dispatch(2, MessageKind::ClientPartyCommand, encodeClientPartyCommand(partyCmd))
+            == ConnectionSessionResult::CommandSubmitted);
+        clock.nanoseconds = 66666668;
+        const auto partyPumped = intake.pump();
+        assert(partyPumped);
+        size_t partyAdmitted = 0;
+        for (const auto& batch : partyPumped.batches())
+            for (const auto& stamped : batch.commands())
+            {
+                const auto* value = std::get_if<PartyCommandProposal>(&stamped.proposal().payload());
+                const auto* owner = fixture.joins.state().findActiveSession(stamped.proposal().sessionId());
+                assert(value && owner && owner->playerId().value() == stamped.proposal().sessionId().value()
+                    && value->command.intent.story == 71 && value->command.intent.partyId == 501);
+                ++partyAdmitted;
+            }
+        assert(partyAdmitted == 2);
+        std::cout << "PASS personal dialogue & party ingress: authentication/capability/session generation and two "
                      "server-bound characters\n";
     }
 }

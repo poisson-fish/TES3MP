@@ -194,6 +194,7 @@ namespace TES3MP::Native
         const PreparedNativeInventory* unwrapPlayerPhysics(const PreparedNativeInventory*) const;
         const PersonalScripts::State* personalState(const PreparedNativeInventory* = nullptr) const;
         bool hasTownDeparture(PlayerId, const PreparedNativeInventory* = nullptr) const;
+        bool isDepartedActorFor(PlayerId, uint64_t, const PreparedNativeInventory* = nullptr) const;
         class Transaction;
         class EquipmentTransaction;
         class WorldTransaction;
@@ -390,6 +391,8 @@ namespace TES3MP::Native
         const NativeLuaRuntime* luaRuntime() const noexcept { return mBinding.mLuaRuntime.get(); }
         bool appendDialogueIntent(const CanonicalServerState&, const ServerCommandProposal&,
             std::unique_ptr<PreparedNativeInventory>&, const CanonicalWorldState* = nullptr) override;
+        bool appendPartyCommand(const CanonicalServerState&, const ServerCommandProposal&,
+            std::unique_ptr<PreparedNativeInventory>&) override;
         bool appendScriptedActivation(const CanonicalServerState&, const ServerCommandProposal&,
             std::unique_ptr<PreparedNativeInventory>&, const CanonicalWorldState*) override;
         std::vector<ReliablePersonalDialogue> projectPersonalDialogue(const CanonicalServerState&, SessionId,

@@ -552,7 +552,7 @@ namespace TES3MP
                 }
                 else
                 {
-                    if (mPersonalDialogue.size() >= 8)
+                    if (mPersonalDialogue.size() >= MaximumClientPersonalDialogueStories)
                         return reject();
                     mPersonalDialogue.push_back(*personal);
                 }
@@ -916,6 +916,33 @@ namespace TES3MP
         if (bytes.empty())
             return { ClientRuntimeResult::EncodeRejected, {}, {} };
         const auto result = queue(MessageClass::ReliableOperation, MessageKind::ClientDialogueIntent, bytes);
+        if (result == ClientRuntimeResult::Accepted)
+            mLastQueuedSequence = *sequence;
+        return { result, result == ClientRuntimeResult::Accepted ? sequence : std::nullopt,
+            result == ClientRuntimeResult::Accepted ? command : std::nullopt };
+    }
+
+    ClientRuntimeQueueResult ClientSessionRuntime::queuePartyCommand(
+        PartyIntent intent, std::optional<CommandId> retained)
+    {
+        const auto& snapshot = mSession->stateMachine().confirmedSnapshot();
+        const auto session = mSession->stateMachine().sessionId();
+        if (!snapshot || !session || !mSession->stateMachine().interestBaselineComplete()
+            || !negotiated(mSession->stateMachine(), personalDialogueCapability()))
+            return { ClientRuntimeResult::NotConnected, {}, {} };
+        const auto sequence = mLastQueuedSequence ? mLastQueuedSequence->next()
+            : snapshot->header().acknowledgedCommandSequence()
+            ? snapshot->header().acknowledgedCommandSequence()->next()
+            : std::optional(CommandSequence::initial());
+        const auto command = retained ? retained : sequence ? CommandId::fromValue(sequence->value()) : std::nullopt;
+        if (!sequence || !command)
+            return { ClientRuntimeResult::EncodeRejected, {}, {} };
+        ClientPartyCommand value{ *session, snapshot->header().targetSessionGeneration(), *sequence, *command,
+            snapshot->header().canonicalRevision(), intent };
+        const auto bytes = encodeClientPartyCommand(value);
+        if (bytes.empty())
+            return { ClientRuntimeResult::EncodeRejected, {}, {} };
+        const auto result = queue(MessageClass::ReliableOperation, MessageKind::ClientPartyCommand, bytes);
         if (result == ClientRuntimeResult::Accepted)
             mLastQueuedSequence = *sequence;
         return { result, result == ClientRuntimeResult::Accepted ? sequence : std::nullopt,

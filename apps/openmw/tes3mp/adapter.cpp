@@ -241,6 +241,7 @@ namespace TES3MP::OpenMWAdapter
                 mInput.clearSessionState();
                 mPresentation.clear();
                 mPersonalDialogue.clear(); mPersonalDialogueDirty.clear();
+                mPendingParty.reset();
                 if (mRuntime)
                     mRuntime->close();
             }
@@ -311,6 +312,9 @@ namespace TES3MP::OpenMWAdapter
                     if (mPendingPersonal && view.story == mPendingPersonal->intent.story
                         && view.revision > mPendingPersonal->intent.revision)
                         mPendingPersonal.reset();
+                    if (mPendingParty && view.story == mPendingParty->intent.story
+                        && (view.encounter ? view.encounter->partyRevision : 0) > mPendingParty->priorPartyRevision)
+                        mPendingParty.reset();
                 }
                 for (const auto& dialogue : advanced.dialogueChoiceResults)
                 {
@@ -838,6 +842,17 @@ namespace TES3MP::OpenMWAdapter
                            }))
                         mPendingPersonal.reset();
                 }
+                if (mPendingParty && mRuntime->session().stateMachine().confirmedSnapshot())
+                {
+                    const auto& snapshot = mRuntime->session().stateMachine().confirmedSnapshot();
+                    const auto ack = snapshot->header().acknowledgedCommandSequence();
+                    if (ack && *ack >= mPendingParty->sequence
+                        && std::ranges::any_of(advanced.personalDialogue, [&](const auto& view) {
+                               return view.story == mPendingParty->intent.story
+                                   && view.canonicalRevision >= snapshot->header().canonicalRevision();
+                           }))
+                        mPendingParty.reset();
+                }
                 for (const auto& output : advanced.ambient)
                     if (mPresentation.applyAmbient(output, now) != ProviderResult::Accepted)
                     {
@@ -1236,6 +1251,28 @@ namespace TES3MP::OpenMWAdapter
                 return false;
             }
 
+            bool submitPartyCommand(const PartyIntent& intent) noexcept override
+            try
+            {
+                if (!mRuntime || !mReady || mResuming || mPendingParty || !ownsPersonalDialogue()
+                    || !validPartyIntent(intent))
+                    return false;
+                const auto found = std::ranges::find(mPersonalDialogue, intent.story, &ReliablePersonalDialogue::story);
+                if (found == mPersonalDialogue.end()
+                    || found->targetSessionGeneration != mRuntime->session().stateMachine().generation())
+                    return false;
+                const auto queued = mRuntime->queuePartyCommand(intent);
+                if (queued.result != ClientRuntimeResult::Accepted || !queued.commandId || !queued.sequence)
+                    return false;
+                mPendingParty = PendingParty{ intent, found->encounter ? found->encounter->partyRevision : 0,
+                    *queued.commandId, *queued.sequence };
+                return true;
+            }
+            catch (...)
+            {
+                return false;
+            }
+
             DialogueChoiceSubmissionResult submitDialogueChoice(int localChoice) noexcept override
             try
             {
@@ -1340,6 +1377,7 @@ namespace TES3MP::OpenMWAdapter
                 mInput.clearSessionState();
                 mPresentation.clear();
                 mPersonalDialogue.clear(); mPersonalDialogueDirty.clear();
+                mPendingParty.reset();
                 mMotion = MotionIntentTracker(mMovementMetrics);
                 mPoseEvidence.clear();
                 mPoseSequence.reset();
@@ -1419,6 +1457,7 @@ namespace TES3MP::OpenMWAdapter
                 mInput.clearSessionState();
                 mPresentation.clear();
                 mPersonalDialogue.clear(); mPersonalDialogueDirty.clear();
+                mPendingParty.reset();
                 if (mRuntime)
                     mRuntime->close();
                 if (action == ClientSessionAction::SessionRejected || authentication || protocol)
@@ -1516,6 +1555,7 @@ namespace TES3MP::OpenMWAdapter
                 mInput.clearSessionState();
                 mPresentation.clear();
                 mPersonalDialogue.clear(); mPersonalDialogueDirty.clear();
+                mPendingParty.reset();
                 if (mRuntime)
                     mRuntime->close();
                 mRuntime.reset();
@@ -1561,6 +1601,14 @@ namespace TES3MP::OpenMWAdapter
                 CommandSequence sequence;
             };
             std::optional<PendingPersonal> mPendingPersonal;
+            struct PendingParty
+            {
+                PartyIntent intent;
+                uint64_t priorPartyRevision = 0;
+                CommandId commandId;
+                CommandSequence sequence;
+            };
+            std::optional<PendingParty> mPendingParty;
             std::vector<ReliablePersonalDialogue> mPersonalDialogue;
             std::vector<uint64_t> mPersonalDialogueDirty;
             std::optional<PendingDialogueChoice> mPendingDialogueChoice;

@@ -221,10 +221,16 @@ namespace TES3MP
         bool operator==(const DialogueIntentCommandProposal&) const = default;
     };
 
+    struct PartyCommandProposal
+    {
+        ClientPartyCommand command;
+        bool operator==(const PartyCommandProposal&) const = default;
+    };
+
     using ServerCommandPayload = std::variant<PlayerMotionCommandProposal, CellTransitionCommandProposal,
         PlayerLocomotionCommandProposal, InteractiveObjectCommandProposal, InventoryCommandProposal,
         MeleeAttackCommandProposal, MagicUseCommandProposal, DialogueChoiceCommandProposal, WaitRestCommandProposal,
-        PlayerRespawnCommandProposal, DialogueIntentCommandProposal>;
+        PlayerRespawnCommandProposal, DialogueIntentCommandProposal, PartyCommandProposal>;
 
     class ServerCommandProposal
     {
@@ -239,6 +245,19 @@ namespace TES3MP
             , mObservedCanonicalRevision(observedCanonicalRevision)
             , mEntityPrecondition(entityPrecondition)
             , mPayload(std::move(dialogue))
+        {
+        }
+
+        ServerCommandProposal(SessionId sessionId, SessionGeneration sessionGeneration, CommandSequence commandSequence,
+            CommandId commandId, CanonicalRevision observedCanonicalRevision, EntityPrecondition entityPrecondition,
+            PartyCommandProposal party) noexcept
+            : mSessionId(sessionId)
+            , mSessionGeneration(sessionGeneration)
+            , mCommandSequence(commandSequence)
+            , mCommandId(commandId)
+            , mObservedCanonicalRevision(observedCanonicalRevision)
+            , mEntityPrecondition(entityPrecondition)
+            , mPayload(std::move(party))
         {
         }
 

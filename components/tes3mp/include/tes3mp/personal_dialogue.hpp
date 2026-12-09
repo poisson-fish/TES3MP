@@ -77,10 +77,39 @@ namespace TES3MP
         bool operator==(const ReliablePersonalDialogue&) const = default;
     };
     inline constexpr size_t MaximumPersonalDialogueBytes = 32768;
+    inline constexpr size_t MaximumClientPersonalDialogueStories = 64;
+    enum class PartyCommandKind : std::uint8_t
+    {
+        Enroll = 1,
+        Leave = 2,
+        Dissolve = 3,
+        Resume = 4,
+        TransferController = 5,
+    };
+    struct PartyIntent
+    {
+        uint64_t story = 0, partyId = 0, controller = 0, targetPlayer = 0;
+        PartyCommandKind kind = PartyCommandKind::Enroll;
+        bool helper = false;
+        bool operator==(const PartyIntent&) const = default;
+    };
+    struct ClientPartyCommand
+    {
+        SessionId sessionId;
+        SessionGeneration sessionGeneration;
+        CommandSequence commandSequence;
+        CommandId commandId;
+        CanonicalRevision observedCanonicalRevision;
+        PartyIntent intent;
+        bool operator==(const ClientPartyCommand&) const = default;
+    };
     bool validDialogueIntent(const DialogueIntent&) noexcept;
+    bool validPartyIntent(const PartyIntent&) noexcept;
     bool validPersonalDialogue(const ReliablePersonalDialogue&) noexcept;
     std::vector<std::byte> encodeClientDialogueIntent(const ClientDialogueIntent&);
     std::optional<ClientDialogueIntent> decodeClientDialogueIntent(std::span<const std::byte>);
+    std::vector<std::byte> encodeClientPartyCommand(const ClientPartyCommand&);
+    std::optional<ClientPartyCommand> decodeClientPartyCommand(std::span<const std::byte>);
     std::vector<std::byte> encodeReliablePersonalDialogue(const ReliablePersonalDialogue&);
     std::optional<ReliablePersonalDialogue> decodeReliablePersonalDialogue(std::span<const std::byte>);
 }

@@ -3967,7 +3967,10 @@ namespace TES3MP::Native::Testing
                             && viewA[0].encounter->physicalScope == 2 && viewB[0].encounter->physicalScope == 2
                             && !viewA[0].encounter->helper && !viewB[0].encounter->helper
                             && viewA[0].encounter->separated && viewB[0].encounter->separated
-                            && !viewA[0].response.empty() && viewB[0].response == viewA[0].response,
+                            && !viewA[0].response.empty()
+                            && viewA[0].response.find("First native character") != std::string::npos
+                            && !viewB[0].response.empty()
+                            && viewB[0].response.find("Second native character") != std::string::npos,
                             "Party dialogue projection did not publish wire v4 encounter ownership and responses to both members");
                         const auto spatial = ServerApp::projectInterestViews(
                             authority, id<ServerTick>(5), id<CanonicalRevision>(5), true, &native, pending.get());

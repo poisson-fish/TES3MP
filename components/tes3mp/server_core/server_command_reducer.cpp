@@ -1298,6 +1298,15 @@ namespace TES3MP
                                             ? CommandDisposition::Applied
                                             : CommandDisposition::DialogueChoiceRejected;
                                     }
+                                    else if (std::holds_alternative<PartyCommandProposal>(proposal.payload()))
+                                    {
+                                        requiresSpatialAdvance = false;
+                                        disposition = mNativeInventory
+                                                && mNativeInventory->appendPartyCommand(
+                                                    *prepared.mState, proposal, prepared.mNativeInventory)
+                                            ? CommandDisposition::Applied
+                                            : CommandDisposition::DialogueChoiceRejected;
+                                    }
                                     else if (const auto* dialogue
                                         = std::get_if<DialogueChoiceCommandProposal>(&proposal.payload()))
                                     {

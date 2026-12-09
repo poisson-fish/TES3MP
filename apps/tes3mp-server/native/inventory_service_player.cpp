@@ -318,7 +318,8 @@ namespace TES3MP::Native
         }
         std::vector<uint64_t> hiddenShared;
         for (size_t i = 0; i < playersCount; ++i)
-            if (scene->hasPlayer(PlayerHullBase + i) && physicalScope(mBinding.mPlayers[i]) != 1)
+            if (scene->hasPlayer(PlayerHullBase + i) && physicalScope(mBinding.mPlayers[i]) != 1
+                && !hasTownDeparture(mBinding.mPlayers[i]))
                 hiddenShared.push_back(PlayerHullBase + i);
         scene->withPlayerHulls(hulls, [&] {
             scene->withHiddenActors(hiddenShared, [&] {
@@ -387,6 +388,24 @@ namespace TES3MP::Native
             const auto* current = personalState(transaction.get());
             auto stories = *current;
             bool changed = false;
+            for (size_t s = 0; s < stories.size(); ++s)
+            {
+                if (!stories[s].party.partyId || stories[s].party.suspended) continue;
+                const uint64_t memberChar = stories[s].last.character;
+                const bool online = std::ranges::any_of(inputPlayers.activeSessions(),
+                    [&](const auto& session) { return session.playerId().value() == memberChar; });
+                if (!online)
+                {
+                    auto disconnected = mBinding.mPersonalScripts->preparePartyDisconnect(
+                        stories, stories[s].last.story, memberChar);
+                    if (disconnected.result.outcome == SharedWorldScript::Outcome::Committed
+                        && disconnected.result.executed)
+                    {
+                        stories = std::move(disconnected.state);
+                        changed = true;
+                    }
+                }
+            }
             auto& room = *transaction->scene;
             std::vector<std::pair<uint64_t, const InteriorActorScene::Prepared*>> activityHulls;
             for (size_t i = 0; i < playersCount; ++i)

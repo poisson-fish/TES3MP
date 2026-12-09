@@ -96,6 +96,26 @@ namespace TES3MP
         return value.story && value.speaker && value.life && value.revision != UINT64_MAX && value.choice >= -1
             && textValid(value.topic, 128, false);
     }
+    bool validPartyIntent(const PartyIntent& value) noexcept
+    {
+        if (!value.story || value.story == StockDialogueStory)
+            return false;
+        switch (value.kind)
+        {
+            case PartyCommandKind::Enroll:
+                return value.partyId && value.controller && value.targetPlayer
+                    && (!value.helper || value.controller != value.targetPlayer);
+            case PartyCommandKind::Leave:
+                return !value.partyId && !value.controller && value.targetPlayer && !value.helper;
+            case PartyCommandKind::Dissolve:
+                return !value.partyId && !value.controller && !value.targetPlayer && !value.helper;
+            case PartyCommandKind::Resume:
+                return !value.partyId && !value.controller && !value.targetPlayer;
+            case PartyCommandKind::TransferController:
+                return !value.partyId && value.controller && !value.targetPlayer && !value.helper;
+        }
+        return false;
+    }
     bool validPersonalDialogue(const ReliablePersonalDialogue& v) noexcept
     {
         if (v.encounter)
@@ -168,6 +188,45 @@ namespace TES3MP
             r.strong<CommandId>(), r.strong<CanonicalRevision>(), {} };
         v.intent = { r.word(), r.word(), r.word(), r.word(), r.string(128), r.integer() };
         if (!r.bytes.empty() || !validDialogueIntent(v.intent))
+            return {};
+        return v;
+    }
+    catch (...)
+    {
+        return {};
+    }
+    std::vector<std::byte> encodeClientPartyCommand(const ClientPartyCommand& v)
+    {
+        if (!validPartyIntent(v.intent))
+            return {};
+        Writer w;
+        for (auto n : { v.sessionId.value(), v.sessionGeneration.value(), v.commandSequence.value(),
+                 v.commandId.value(), v.observedCanonicalRevision.value(), v.intent.story, v.intent.partyId,
+                 v.intent.controller, v.intent.targetPlayer })
+            w.word(n);
+        w.bytes.push_back(std::byte(static_cast<std::uint8_t>(v.intent.kind)));
+        w.bytes.push_back(std::byte(v.intent.helper ? 1u : 0u));
+        return std::move(w.bytes);
+    }
+    std::optional<ClientPartyCommand> decodeClientPartyCommand(std::span<const std::byte> bytes)
+    try
+    {
+        Reader r(bytes, 128);
+        ClientPartyCommand v{ r.strong<SessionId>(), r.strong<SessionGeneration>(), r.strong<CommandSequence>(),
+            r.strong<CommandId>(), r.strong<CanonicalRevision>(), {} };
+        v.intent.story = r.word();
+        v.intent.partyId = r.word();
+        v.intent.controller = r.word();
+        v.intent.targetPlayer = r.word();
+        if (r.bytes.size() != 2)
+            return {};
+        const auto kindValue = std::to_integer<std::uint8_t>(r.bytes[0]);
+        const auto helperValue = std::to_integer<std::uint8_t>(r.bytes[1]);
+        if (kindValue < 1 || kindValue > 5 || helperValue > 1)
+            return {};
+        v.intent.kind = static_cast<PartyCommandKind>(kindValue);
+        v.intent.helper = helperValue != 0;
+        if (!validPartyIntent(v.intent))
             return {};
         return v;
     }

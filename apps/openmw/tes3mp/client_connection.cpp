@@ -442,6 +442,16 @@ namespace TES3MP::OpenMWAdapter
             bool ownsPlayerMovement() const noexcept override { return mSession && mSession->ownsPlayerMovement(); }
             bool canRespawn() const noexcept override { return mSession && mSession->canRespawn(); }
             bool submitRespawn() noexcept override { return mSession && mSession->submitRespawn(); }
+            bool ownsPersonalDialogue() const noexcept override { return mSession && mSession->ownsPersonalDialogue(); }
+            std::span<const ReliablePersonalDialogue> personalDialogue() const noexcept override
+            { return mSession ? mSession->personalDialogue() : std::span<const ReliablePersonalDialogue>{}; }
+            std::optional<std::pair<uint64_t, uint64_t>> dialogueSpeaker(const MWWorld::Ptr& actor) const noexcept override
+            { return mSession ? mSession->dialogueSpeaker(actor) : std::nullopt; }
+            bool submitPersonalDialogue(uint64_t story, std::pair<uint64_t, uint64_t> speaker, std::string_view topic,
+                int choice) noexcept override
+            { return mSession && mSession->submitPersonalDialogue(story, speaker, topic, choice); }
+            bool submitPartyCommand(const PartyIntent& intent) noexcept override
+            { return mSession && mSession->submitPartyCommand(intent); }
 
             bool connect(std::string_view address) noexcept override
             try

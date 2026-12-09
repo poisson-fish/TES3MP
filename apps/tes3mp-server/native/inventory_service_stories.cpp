@@ -314,10 +314,22 @@ namespace TES3MP::Native
                     for (size_t pIdx = 0; pIdx < playersCount; ++pIdx)
                     {
                         if (!mBinding.mCharacters[pIdx]) continue;
+                        if (const auto* peerEntity = players.findPlayer(mBinding.mPlayers[pIdx]))
+                        {
+                            auto peerPose = mRuntime.mActors[pIdx]->getPtr().getRefData().getPosition();
+                            const auto pp = peerEntity->transform().position();
+                            peerPose.pos[0] = float(double(pp.x()) / 1024);
+                            peerPose.pos[1] = float(double(pp.y()) / 1024);
+                            peerPose.pos[2] = float(double(pp.z()) / 1024);
+                            mRuntime.mActors[pIdx]->getPtr().getRefData().setPosition(peerPose);
+                        }
                         partyPlayerInventories[pIdx] = extractPersonalPlayerItems(mRuntime.installedValues(pIdx),
                             mRuntime.mStore, prior->itemTransfers, mBinding.mPlayers[pIdx].value());
                         auto pStats = loadCombatStats(mRuntime.mStore, mCombat->actors[pIdx], mTimedEffects, pIdx,
                             CombatPlayerCount{playersCount});
+                        const auto& peerBody = *mRuntime.mActors[pIdx]->getPtr().get<ESM::NPC>()->mBase;
+                        pStats.setLevel(peerBody.mNpdt.mLevel);
+                        pStats.setReputation(peerBody.mNpdt.mReputation);
                         pStats.setBounty(mCombat->players[pIdx].bounty);
                         pStats.setDrawState(static_cast<MWMechanics::DrawState>(mCombat->players[pIdx].drawState));
                         for (const auto& condition : mCombat->conditions)
@@ -333,10 +345,13 @@ namespace TES3MP::Native
                         partyPlayerStats[pIdx].emplace(std::move(pStats));
                         if (const auto* custom = std::get_if<CustomClassDefinition>(&*mBinding.mCharacters[pIdx]->characterClass()))
                             partyCustomClasses[pIdx] = custom->name;
+                        std::optional<int> pClothing;
+                        if (const auto* pInvStore = mRuntime.inventoryStorage(pIdx))
+                            pClothing = MWDialogue::Filter::clothingModifier(*pInvStore);
                         partyParticipants.push_back({mBinding.mPlayers[pIdx].value(), &*partyPlayerStats[pIdx],
                             partyCustomClasses[pIdx],
                             std::span<const PersonalScripts::ItemBalance>(partyPlayerInventories[pIdx]),
-                            mRuntime.mActors[pIdx]->getPtr()});
+                            mRuntime.mActors[pIdx]->getPtr(), pClothing});
                     }
                 }
             }
@@ -514,25 +529,29 @@ namespace TES3MP::Native
                         other.activity->validate();
                     }
             }
-            for (auto& foreign : story.foreignStates)
+            for (auto& st : prepared.state)
             {
-                if (foreign.isContainer || !foreign.activity || !foreign.activity->actorImage.empty()) continue;
-                const auto fOwner = std::ranges::find(mBinding.mContainers, foreign.reference,
-                    [](const auto& c) { return c.mId.value(); });
-                const auto fPlace = std::ranges::find(mCombat->npcPlacements, foreign.reference);
-                if (fOwner == mBinding.mContainers.end() || fPlace == mCombat->npcPlacements.end()) continue;
-                const size_t fNpcIdx = playersCount + size_t(fPlace - mCombat->npcPlacements.begin());
-                const auto fStats = loadCombatStats(mRuntime.mStore, mCombat->actors.at(fNpcIdx), mTimedEffects, fNpcIdx);
-                const auto& settings = mRuntime.mStore.get<ESM::GameSetting>();
-                const auto setting = [&](const char* name) { return settings.find(name)->mValue.getFloat(); };
-                const float fWeight = std::max(0.f, mRuntime.storage(playersCount + size_t(fOwner - mBinding.mContainers.begin())).getWeight());
-                const float fEnc = MWClass::normalizedEncumbrance(fWeight,
-                    fStats.getAttribute(ESM::Attribute::Strength).getModified() * setting("fEncumbranceStrMult"));
-                if (fEnc > 1.f) continue;
-                foreign.activity->walkSpeed = MWClass::npcWalkSpeed(fStats.getAttribute(ESM::Attribute::Speed).getModified(),
-                    fEnc, setting("fMinWalkSpeed"), setting("fMaxWalkSpeed"), setting("fEncumberedMoveEffect"));
-                foreign.activity->actorImage = mBinding.mNavigatingActor->forActor(foreign.reference).selectedImage();
-                foreign.activity->validate();
+                if (st.last.story != request.story) continue;
+                for (auto& foreign : st.foreignStates)
+                {
+                    if (foreign.isContainer || !foreign.activity || !foreign.activity->actorImage.empty()) continue;
+                    const auto fOwner = std::ranges::find(mBinding.mContainers, foreign.reference,
+                        [](const auto& c) { return c.mId.value(); });
+                    const auto fPlace = std::ranges::find(mCombat->npcPlacements, foreign.reference);
+                    if (fOwner == mBinding.mContainers.end() || fPlace == mCombat->npcPlacements.end()) continue;
+                    const size_t fNpcIdx = playersCount + size_t(fPlace - mCombat->npcPlacements.begin());
+                    const auto fStats = loadCombatStats(mRuntime.mStore, mCombat->actors.at(fNpcIdx), mTimedEffects, fNpcIdx);
+                    const auto& settings = mRuntime.mStore.get<ESM::GameSetting>();
+                    const auto setting = [&](const char* name) { return settings.find(name)->mValue.getFloat(); };
+                    const float fWeight = std::max(0.f, mRuntime.storage(playersCount + size_t(fOwner - mBinding.mContainers.begin())).getWeight());
+                    const float fEnc = MWClass::normalizedEncumbrance(fWeight,
+                        fStats.getAttribute(ESM::Attribute::Strength).getModified() * setting("fEncumbranceStrMult"));
+                    if (fEnc > 1.f) continue;
+                    foreign.activity->walkSpeed = MWClass::npcWalkSpeed(fStats.getAttribute(ESM::Attribute::Speed).getModified(),
+                        fEnc, setting("fMinWalkSpeed"), setting("fMaxWalkSpeed"), setting("fEncumberedMoveEffect"));
+                    foreign.activity->actorImage = mBinding.mNavigatingActor->forActor(foreign.reference).selectedImage();
+                    foreign.activity->validate();
+                }
             }
         }
         if (prepared.result.executed)
@@ -558,12 +577,14 @@ namespace TES3MP::Native
             prior->invocations += prepared.invocations;
             prior->itemTransfers.insert(prior->itemTransfers.end(),
                 prepared.itemTransfers.begin(), prepared.itemTransfers.end());
+            const std::string callerResponse = std::move(prepared.response);
+            const std::vector<std::string> callerMessages = std::move(prepared.result.presentation);
             ReliablePersonalDialogue output{ proposal.sessionId(), proposal.sessionGeneration(), ServerTick::initial(),
                 CanonicalRevision::initial() };
             output.story = request.story;
             output.revision = request.revision + 1;
-            output.response = std::move(prepared.response);
-            output.messages = std::move(prepared.result.presentation);
+            output.response = callerResponse;
+            output.messages = callerMessages;
             prior->outputs.push_back(std::move(output));
             if (true)
             {
@@ -582,8 +603,18 @@ namespace TES3MP::Native
                             ServerTick::initial(), CanonicalRevision::initial()};
                         peerOutput.story = request.story;
                         peerOutput.revision = prior->state[i].dialogueRevision;
-                        peerOutput.response = prior->outputs.back().response;
-                        peerOutput.messages = prior->outputs.back().messages;
+                        const auto ownOut = std::ranges::find(prepared.peerOutputs,
+                            prior->state[i].last.character, &PersonalScripts::Prepared::PeerOutput::character);
+                        if (ownOut != prepared.peerOutputs.end())
+                        {
+                            peerOutput.response = ownOut->response;
+                            peerOutput.messages = ownOut->messages;
+                        }
+                        else
+                        {
+                            peerOutput.response = callerResponse;
+                            peerOutput.messages = callerMessages;
+                        }
                         prior->outputs.push_back(std::move(peerOutput));
                     }
                 }
@@ -591,6 +622,136 @@ namespace TES3MP::Native
         }
         if (fresh)
             candidate = std::move(fresh);
+        return true;
+    }
+
+    bool InventoryService::appendPartyCommand(const CanonicalServerState& players,
+        const ServerCommandProposal& proposal, std::unique_ptr<PreparedNativeInventory>& candidate)
+    {
+        const auto reject = [&](const char* reason) {
+            std::fprintf(stderr, "native party rejected: command=%llu reason=%.256s\n",
+                static_cast<unsigned long long>(proposal.commandId().value()), reason);
+            return false;
+        };
+        if (!hasPersonalDialogue() || !mPersonalScriptState || mRuntime.mFailedClosed || inventoryImage().empty())
+            return reject("authority unavailable");
+        auto* prior = dynamic_cast<DialogueTransaction*>(candidate.get());
+        if (candidate && (!prior || &prior->service != this || prior->before != mActorImage))
+            return reject("transaction unavailable");
+        if (prior && prior->partyCommands >= 8)
+            return reject("party command tick budget");
+        const auto* payload = std::get_if<PartyCommandProposal>(&proposal.payload());
+        const auto* session = players.findActiveSession(proposal.sessionId());
+        if (!payload || !session || session->sessionGeneration() != proposal.sessionGeneration())
+            return reject("authentication");
+        const auto& intent = payload->command.intent;
+        if (!validPartyIntent(intent))
+            return reject("invalid party intent");
+        const size_t self = actor(session->playerId());
+        if (!mBinding.mCharacters[self])
+            return reject("character unavailable");
+        const uint64_t caller = session->playerId().value();
+        auto working = prior ? prior->state : *mPersonalScriptState;
+        const auto isOnline = [&](uint64_t character) {
+            return std::ranges::any_of(players.activeSessions(), [&](const auto& s) {
+                return s.playerId().value() == character;
+            });
+        };
+        // Suspend any offline party member on this story first so leadership and
+        // resumption checks always reflect live session membership.
+        for (size_t i = 0; i < working.size(); ++i)
+        {
+            const auto& s = working[i];
+            if (s.last.story != intent.story || !s.party.partyId || s.party.suspended) continue;
+            if (!isOnline(s.last.character))
+            {
+                auto disconnected = mBinding.mPersonalScripts->preparePartyDisconnect(
+                    working, intent.story, s.last.character);
+                if (disconnected.result.outcome != SharedWorldScript::Outcome::Committed
+                    || !disconnected.result.executed)
+                    return reject(disconnected.result.diagnostic.c_str());
+                working = std::move(disconnected.state);
+            }
+        }
+        PersonalScripts::Prepared prepared;
+        switch (intent.kind)
+        {
+            case PartyCommandKind::Enroll:
+            {
+                if (intent.controller == caller && intent.targetPlayer == caller)
+                {
+                    prepared = mBinding.mPersonalScripts->preparePartyEnroll(
+                        working, intent.story, intent.partyId, caller, caller, false);
+                }
+                else if (intent.targetPlayer == caller && intent.controller != caller)
+                {
+                    if (!isOnline(intent.controller))
+                        return reject("party controller offline");
+                    const auto ctrlIt = std::ranges::find_if(working, [&](const auto& s) {
+                        return s.last.story == intent.story && s.last.character == intent.controller
+                            && s.party.partyId == intent.partyId && s.party.controller == intent.controller
+                            && !s.party.suspended && !s.party.helper;
+                    });
+                    if (ctrlIt == working.end())
+                        return reject("target party does not exist or controller inactive");
+                    prepared = mBinding.mPersonalScripts->preparePartyEnroll(
+                        working, intent.story, intent.partyId, intent.controller, caller, intent.helper);
+                }
+                else
+                    return reject("enrollment requires self creation or opt-in join");
+                break;
+            }
+            case PartyCommandKind::Leave:
+            {
+                prepared = mBinding.mPersonalScripts->preparePartyLeave(
+                    working, intent.story, caller, intent.targetPlayer, false);
+                break;
+            }
+            case PartyCommandKind::Dissolve:
+            {
+                prepared = mBinding.mPersonalScripts->preparePartyLeave(
+                    working, intent.story, caller, caller, true);
+                break;
+            }
+            case PartyCommandKind::Resume:
+            {
+                prepared = mBinding.mPersonalScripts->preparePartyResume(
+                    working, intent.story, caller, intent.helper);
+                break;
+            }
+            case PartyCommandKind::TransferController:
+            {
+                if (!isOnline(intent.controller))
+                    return reject("new controller offline");
+                const auto cIt = std::ranges::find_if(working, [&](const auto& s) {
+                    return s.last.story == intent.story && s.last.character == caller;
+                });
+                const auto tIt = std::ranges::find_if(working, [&](const auto& s) {
+                    return s.last.story == intent.story && s.last.character == intent.controller;
+                });
+                if (cIt == working.end() || tIt == working.end()
+                    || !cIt->party.partyId || cIt->party.suspended || cIt->party.helper
+                    || tIt->party.partyId != cIt->party.partyId)
+                    return reject("controller transfer requires active party membership");
+                const bool allowed = (cIt->party.controller == caller)
+                    || (cIt->party.controller == 0 && intent.controller == caller);
+                if (!allowed)
+                    return reject("controller transfer unauthorized");
+                prepared = mBinding.mPersonalScripts->preparePartyController(
+                    working, intent.story, intent.controller);
+                break;
+            }
+        }
+        if (prepared.result.outcome != SharedWorldScript::Outcome::Committed || !prepared.result.executed)
+            return reject(prepared.result.diagnostic.c_str());
+        if (!prior)
+        {
+            auto fresh = std::make_unique<DialogueTransaction>(*this);
+            prior = fresh.get();
+            candidate = std::move(fresh);
+        }
+        prior->state = std::move(prepared.state);
+        ++prior->partyCommands;
         return true;
     }
 
@@ -606,12 +767,28 @@ namespace TES3MP::Native
         if (!mBinding.mStreamExteriors || !mBinding.mPersonalScripts || !mBinding.mPersonalScripts->stockDialogue())
             return false;
         const auto* stories = personalState(candidate);
-        return stories && std::ranges::any_of(*stories, [&](const auto& story) {
-            return story.last.character == player.value() && story.encounterLife
-                && !story.encounterReturned && !story.relocation;
-        }) && std::ranges::none_of(*stories, [&](const auto& story) {
-            return story.last.character == player.value() && story.encounterLife
-                && !story.encounterReturned && story.relocation;
+        if (!stories) return false;
+        if (PersonalScripts::relocation(*stories, player.value())) return false;
+        return std::ranges::any_of(*stories, [&](const auto& story) {
+            if (story.last.character != player.value()) return false;
+            if (story.encounterLife && !story.encounterReturned && !story.relocation) return true;
+            if (story.party.partyId && !story.party.suspended && story.party.sharedScope > 1)
+                return std::ranges::any_of(*stories, [&](const auto& peer) {
+                    return peer.last.story == story.last.story && peer.party.partyId == story.party.partyId
+                        && !peer.party.suspended && peer.encounterLife && !peer.encounterReturned && !peer.relocation;
+                });
+            return false;
+        });
+    }
+
+    bool InventoryService::isDepartedActorFor(PlayerId player, uint64_t actorRef,
+        const PreparedNativeInventory* candidate) const
+    {
+        if (!actorRef) return false;
+        const auto* stories = personalState(candidate);
+        return stories && std::ranges::any_of(*stories, [&](const auto& s) {
+            return s.last.character == player.value() && s.encounterLife
+                && !s.encounterReturned && !s.relocation && s.last.sourceReference == actorRef;
         });
     }
 

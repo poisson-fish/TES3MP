@@ -63,7 +63,17 @@ namespace TES3MP::Native
                             throw std::invalid_argument("Activator story source receipt exceeds fixed life");
                         continue;
                     }
-                    const auto* life = storySourceLife(s, (*personalState)[s].last.sourceReference);
+                    const uint64_t speakerRef = (*personalState)[s].last.sourceReference;
+                    const auto* life = speakerRef
+                        ? [&]() -> const ActorCampaignLife* {
+                            if (!decoded.life || !decoded.combat) return nullptr;
+                            const auto pl = std::ranges::find(decoded.combat->npcPlacements, speakerRef);
+                            if (pl == decoded.combat->npcPlacements.end()) return storySourceLife(s, speakerRef);
+                            const size_t idx = size_t(pl - decoded.combat->npcPlacements.begin());
+                            return idx ? (idx - 1 < decoded.neighborLives.size() ? &decoded.neighborLives[idx - 1] : nullptr)
+                                       : &*decoded.life;
+                        }()
+                        : storySourceLife(s, 0);
                     if (!life || (*personalState)[s].last.sourceLife > life->generation)
                         throw std::invalid_argument("Story source receipt exceeds canonical life");
                 }

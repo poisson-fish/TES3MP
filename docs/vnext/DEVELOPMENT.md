@@ -83,9 +83,9 @@ tes3mp_native_bootstrap CONFIG_DIR NEW_OUTPUT_DIR START PLAYER_ACTOR RADIUS X:Y:
 
 ## Focused native test filters
 
-- **End-to-end content & live Lua (`native-runtime-1`):** `tes3mp_native_exploration_tests`
-  (`seyda-auto`, `tr-auto`, `lua`, `scale`, `3p`, `2p`); `tes3mp_native_world_script_tests`
-  (`content-admission`, `foreign-router`).
+- **End-to-end content, parties & live Lua (`native-runtime-1`):** `tes3mp_native_exploration_tests`
+  (`seyda-auto`, `tr-auto`, `seyda-party`, `tr-party`, `lua`, `scale`, `3p`, `2p`);
+  `tes3mp_native_world_script_tests` (`content-admission`, `foreign-router`).
 - **Town & AI:** `tes3mp_native_actor_region_tests` (`routines`, `scripted-routines`);
   `tes3mp_native_dialogue_tests` (`town`, `town-story`, `quest-acquisition`).
 - **Script context & Lua seam:** `tes3mp_native_script_context_tests` (`lookup`, `rollback`,

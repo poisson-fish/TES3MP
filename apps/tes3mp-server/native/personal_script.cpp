@@ -1333,7 +1333,7 @@ namespace TES3MP::Native
         const bool guest = hasSource && last.sourceReference && last.sourceReference != expected.encounter->reference;
         if (guest)
         {
-            require((mStockDialogue || expected.containerActivation || expected.activatorSource) && last.causalEvent && !state.party.partyId);
+            require((mStockDialogue || expected.containerActivation || expected.activatorSource) && last.causalEvent);
             const auto topic = std::ranges::find(expected.dialogues, state.lastTopic, &ESM::Dialogue::mId);
             require(topic != expected.dialogues.end() && topic->mType == ESM::Dialogue::Topic
                 && std::ranges::any_of(topic->mInfo, [&](const auto& info) {
@@ -1936,6 +1936,11 @@ namespace TES3MP::Native
 
     namespace
     {
+        bool ownsSharedScope(const PersonalScripts::Instance& inst, bool stockDialogue)
+        {
+            return inst.encounterLife && !inst.encounterReturned && (!stockDialogue || bool(inst.relocation));
+        }
+
         uint64_t activeRelocationScope(const PersonalScripts::State& state, uint64_t character)
         {
             for (const auto& instance : state)
@@ -1945,7 +1950,10 @@ namespace TES3MP::Native
             for (const auto& instance : state)
                 if (instance.last.character == character && instance.party.partyId && !instance.party.suspended
                     && instance.party.sharedScope > 1)
-                    return instance.party.sharedScope;
+                    for (const auto& peer : state)
+                        if (peer.last.story == instance.last.story && peer.party.partyId == instance.party.partyId
+                            && !peer.party.suspended && peer.relocation && !peer.encounterReturned)
+                            return instance.party.sharedScope;
             return 1;
         }
 
@@ -2001,7 +2009,7 @@ namespace TES3MP::Native
             prepared.state = before;
             auto& cInst = prepared.state[cIdx];
             auto& tInst = prepared.state[tIdx];
-            require(!cInst.party.suspended && !tInst.party.suspended && !tInst.party.partyId);
+            require(!mDefinitions[cIdx].stockDialogue && !cInst.party.suspended && !tInst.party.suspended && !tInst.party.partyId);
             for (const auto& s : prepared.state)
                 if (s.last.story == story && s.party.partyId == partyId)
                     require(s.party.controller == controller);
@@ -2017,7 +2025,7 @@ namespace TES3MP::Native
                 cInst.party.helper = false;
                 cInst.party.suspended = false;
                 cInst.party.separated = false;
-                cInst.party.sharedScope = (cInst.encounterLife && !cInst.encounterReturned) ? cIdx + 2 : 0;
+                cInst.party.sharedScope = ownsSharedScope(cInst, mStockDialogue) ? cIdx + 2 : 0;
                 if (mDefinitions[cIdx].encounter)
                 {
                     cInst.party.encounterReference = mDefinitions[cIdx].encounter->reference;
@@ -2048,7 +2056,7 @@ namespace TES3MP::Native
                     require((!tInst.encounterLife || tInst.encounterReturned) && tInst.choices.empty() && !tInst.sourceWait);
                 const uint64_t nextPartyRev = std::max(cInst.party.partyRevision, tInst.party.partyRevision) + 1;
                 const uint64_t nextCtrlRev = std::max(cInst.party.controllerRevision, tInst.party.controllerRevision);
-                const uint64_t sharedScope = (cInst.encounterLife && !cInst.encounterReturned) ? cIdx + 2 : 0;
+                const uint64_t sharedScope = ownsSharedScope(cInst, mStockDialogue) ? cIdx + 2 : 0;
                 tInst.party.partyId = partyId;
                 tInst.party.helper = helper;
                 tInst.party.suspended = false;
@@ -2138,7 +2146,7 @@ namespace TES3MP::Native
                     for (size_t i = 0; i < prepared.state.size(); ++i)
                         if (prepared.state[i].last.story == story && prepared.state[i].party.partyId == partyId
                             && prepared.state[i].last.character == prepared.state[i].party.controller
-                            && prepared.state[i].encounterLife && !prepared.state[i].encounterReturned)
+                            && ownsSharedScope(prepared.state[i], mStockDialogue))
                             sharedScope = i + 2;
                 for (size_t i = 0; i < prepared.state.size(); ++i)
                 {
@@ -2252,7 +2260,7 @@ namespace TES3MP::Native
                 require((!target.encounterLife || target.encounterReturned) && target.choices.empty() && !target.sourceWait);
             const uint64_t partyId = target.party.partyId;
             const uint64_t nextPartyRev = target.party.partyRevision + 1;
-            const uint64_t sharedScope = (cInst.encounterLife && !cInst.encounterReturned) ? cIdx + 2 : 0;
+            const uint64_t sharedScope = ownsSharedScope(cInst, mStockDialogue) ? cIdx + 2 : 0;
             target.party.suspended = false;
             target.party.helper = asHelper;
             target.party.separated = false;
@@ -2300,7 +2308,7 @@ namespace TES3MP::Native
             const uint64_t partyId = target.party.partyId;
             const uint64_t nextPartyRev = target.party.partyRevision + 1;
             const uint64_t nextCtrlRev = target.party.controllerRevision + 1;
-            const uint64_t sharedScope = (target.encounterLife && !target.encounterReturned) ? tIdx + 2 : 0;
+            const uint64_t sharedScope = ownsSharedScope(target, mStockDialogue) ? tIdx + 2 : 0;
             for (size_t i = 0; i < prepared.state.size(); ++i)
             {
                 auto& s = prepared.state[i];
@@ -3341,11 +3349,14 @@ namespace TES3MP::Native
                         ctxIt != partyParticipants.end() ? ctxIt->playerPtr : MWWorld::Ptr{});
                     const bool pTalked = std::ranges::find(prepared.state[pIdx].talkedSpeakers, request.speaker)
                         != prepared.state[pIdx].talkedSpeakers.end();
+                    const auto pClothing = ctxIt != partyParticipants.end() ? ctxIt->clothingModifier : std::optional<int>{};
                     auto pPrepared = prepareDialogueImpl(prepared.state, pExec, topicId, request.choice, 0, pTalked,
                         cellName, content, memberResolver, budget - prepared.invocations, pStats, pCustomClass,
-                        speakerStats, journalStamp, false, pInv, {}, readOnlyGlobals, false, foreignTargets, deathCounts);
+                        speakerStats, journalStamp, false, pInv, pClothing, readOnlyGlobals, false, foreignTargets, deathCounts);
                     if (pPrepared.result.outcome != SharedWorldScript::Outcome::Committed || !pPrepared.result.executed)
                         return pPrepared;
+                    prepared.peerOutputs.push_back({pChar, std::move(pPrepared.response),
+                        std::move(pPrepared.result.presentation)});
                     auto& pState = pPrepared.state[pIdx];
                     const auto& cState = prepared.state[callerIdx];
                     pState.dialogueRevision = prepared.state[pIdx].dialogueRevision + 1;
@@ -3403,8 +3414,7 @@ namespace TES3MP::Native
                     prepared.invocations += pPrepared.invocations;
                 }
                 if (anySplit) ++partyRev;
-                const uint64_t sharedScope = (prepared.state[callerIdx].encounterLife
-                                                 && !prepared.state[callerIdx].encounterReturned)
+                const uint64_t sharedScope = ownsSharedScope(prepared.state[callerIdx], mStockDialogue)
                     ? callerIdx + 2
                     : 0;
                 for (size_t i = 0; i < prepared.state.size(); ++i)
@@ -4306,7 +4316,7 @@ namespace TES3MP::Native
                         }
                     }
                     if (revisionChanged) ++partyRev;
-                    const uint64_t sharedScope = (cState.encounterLife && !cState.encounterReturned) ? i + 2 : 0;
+                    const uint64_t sharedScope = ownsSharedScope(cState, mStockDialogue) ? i + 2 : 0;
                     for (size_t j = 0; j < prepared.state.size(); ++j)
                     {
                         auto& mState = prepared.state[j];

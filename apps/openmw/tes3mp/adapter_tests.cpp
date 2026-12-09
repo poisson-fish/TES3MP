@@ -798,6 +798,7 @@ void teleportPresentation(bool pickupBarrier = false, bool doorProgress = false,
     auto transport = std::make_unique<IdleTransport>();
     auto* wire = transport.get(); wire->acceptConnections = true;
     auto clock = std::make_unique<Clock>();
+    auto* clockObserver = clock.get();
     const auto endpoint = *ConnectionEndpoint::create("127.0.0.1", 25560);
     const auto timeouts = *SessionTimeoutPolicy::create(1'000'000, 1'000'000, 1'000'000);
     const auto outbound = *OutboundQueuePolicy::create(64, 512 * 1024, 8, 4, 8, 1, 4, 1, 8, 250);
@@ -970,6 +971,44 @@ void teleportPresentation(bool pickupBarrier = false, bool doorProgress = false,
             view.canonicalRevision = value<CanonicalRevision>(7);
             send();
             require(submit());
+            // Party command wire submission: sends ClientPartyCommand, blocks duplicate while pending,
+            // releases on higher partyRevision, and also releases on ack + same-revision rejection view.
+            const auto lastPartyRequest = [&] {
+                std::optional<ClientPartyCommand> request;
+                for (const auto& bytes : wire->sentFrames)
+                {
+                    const auto frame = decodeProtocolFrame(bytes);
+                    const auto* decoded = std::get_if<DecodedFrame>(&frame);
+                    if (decoded && decoded->messageKind() == MessageKind::ClientPartyCommand)
+                        request = decodeClientPartyCommand(decoded->payload());
+                }
+                require(request.has_value());
+                return *request;
+            };
+            const PartyIntent enrollIntent{ 71, 501, 1, 1, PartyCommandKind::Enroll, false };
+            require(coordinator->submitPartyCommand(enrollIntent));
+            require(!coordinator->submitPartyCommand(enrollIntent)); // Pending blocks duplicate.
+            coordinator->frame(.01f);
+            const auto firstParty = lastPartyRequest();
+            require(firstParty.intent == enrollIntent);
+            view.encounter = DialogueEncounterStatus{ 41, 3, 0, 0, 0, "fargoth", 501, 1, 1, 1, 1, false, false };
+            view.serverTick = value<ServerTick>(8);
+            view.canonicalRevision = value<CanonicalRevision>(8);
+            send();
+            const PartyIntent dissolveIntent{ 71, 0, 0, 0, PartyCommandKind::Dissolve, false };
+            require(coordinator->submitPartyCommand(dissolveIntent));
+            clockObserver->nanoseconds += 300'000'000;
+            coordinator->frame(.01f);
+            const auto secondParty = lastPartyRequest();
+            require(secondParty.intent == dissolveIntent);
+            // Rejection path: snapshot ack + unchanged partyRevision still clears pending party command.
+            wire->enqueue(MessageClass::LatestWinsSnapshot, MessageKind::LatestWinsSnapshot,
+                encodeLatestWinsSnapshot(selfSnapshot(generation, false, 9, 9, secondParty.commandSequence.value())),
+                TransportChannel::LatestWins);
+            view.serverTick = value<ServerTick>(9);
+            view.canonicalRevision = value<CanonicalRevision>(9);
+            send();
+            require(coordinator->submitPartyCommand(dissolveIntent));
             return;
         }
         const auto queued = runtimeObserver->queueDialogueIntent({ 71, 41, 3, 1, "arbitrary topic", 7 });
@@ -1592,6 +1631,41 @@ int main(int argc, char** argv)
         badParty = view;
         badParty.encounter->physicalScope = 0;
         require(encodeReliablePersonalDialogue(badParty).empty());
+        // ClientPartyCommand codec bounds and all 5 party command kinds.
+        const std::array<PartyIntent, 6> validPartyIntents{{
+            { 71, 501, 1, 1, PartyCommandKind::Enroll, false },
+            { 71, 501, 1, 2, PartyCommandKind::Enroll, true },
+            { 71, 0, 0, 2, PartyCommandKind::Leave, false },
+            { 71, 0, 0, 0, PartyCommandKind::Dissolve, false },
+            { 71, 0, 0, 0, PartyCommandKind::Resume, true },
+            { 71, 0, 2, 0, PartyCommandKind::TransferController, false },
+        }};
+        for (const auto& pi : validPartyIntents)
+        {
+            ClientPartyCommand cmd{ value<SessionId>(1), SessionGeneration::initial(), value<CommandSequence>(2),
+                value<CommandId>(3), value<CanonicalRevision>(4), pi };
+            const auto pBytes = encodeClientPartyCommand(cmd);
+            require(!pBytes.empty() && decodeClientPartyCommand(pBytes) == cmd);
+            for (size_t n = 0; n < pBytes.size(); ++n)
+                require(!decodeClientPartyCommand(std::span(pBytes).first(n)));
+            auto trailing = pBytes;
+            trailing.push_back(std::byte{ 0 });
+            require(!decodeClientPartyCommand(trailing));
+        }
+        const std::array<PartyIntent, 6> invalidPartyIntents{{
+            { StockDialogueStory, 501, 1, 1, PartyCommandKind::Enroll, false },
+            { 71, 501, 1, 1, PartyCommandKind::Enroll, true }, // Controller cannot self-enroll as helper.
+            { 71, 501, 0, 2, PartyCommandKind::Leave, false }, // Leave forbids partyId.
+            { 71, 0, 0, 1, PartyCommandKind::Dissolve, false }, // Dissolve forbids targetPlayer.
+            { 71, 0, 0, 0, PartyCommandKind::TransferController, false }, // Missing new controller.
+            { 71, 0, 2, 0, static_cast<PartyCommandKind>(9), false }, // Unknown kind.
+        }};
+        for (const auto& bad : invalidPartyIntents)
+        {
+            ClientPartyCommand cmd{ value<SessionId>(1), SessionGeneration::initial(), value<CommandSequence>(2),
+                value<CommandId>(3), value<CanonicalRevision>(4), bad };
+            require(encodeClientPartyCommand(cmd).empty());
+        }
         for (int scenario = 1; scenario <= 5; ++scenario)
             teleportPresentation(false, false, false, false, false, false, 0, scenario);
         std::cout << "PASS personal dialogue: bounded decode; capability/session/generation; scoped committed "

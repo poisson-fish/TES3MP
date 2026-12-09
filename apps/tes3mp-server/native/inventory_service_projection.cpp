@@ -535,7 +535,9 @@ namespace TES3MP::Native
         }
         std::vector<PhysicalProjectileSnapshot> projectiles;
         std::vector<MagicProjectileSnapshot> magicProjectiles;
-        if (physicalScope(player->playerId(), candidate) == 1 && true && (true || actorCell(scene) == player->transform().cell()))
+        const bool inSharedScope = physicalScope(player->playerId(), candidate) == 1
+            || hasTownDeparture(player->playerId(), candidate);
+        if (inSharedScope && true && (true || actorCell(scene) == player->transform().cell()))
         {
             projectiles.reserve(combat.arrows.size());
             for (const auto& arrow : combat.arrows)
@@ -548,7 +550,7 @@ namespace TES3MP::Native
                     < std::tuple(b.casterKind, b.caster, b.casterLife, b.command);
             });
         }
-        if (physicalScope(player->playerId(), candidate) == 1 && true && (true || actorCell(scene) == player->transform().cell()))
+        if (inSharedScope && true && (true || actorCell(scene) == player->transform().cell()))
         {
             const auto& flights = moving ? moving->projectiles : mProjectiles;
             magicProjectiles.reserve(flights.size());
@@ -588,16 +590,22 @@ namespace TES3MP::Native
         const auto* observer = players.findPlayer(session->playerId());
         const auto scene = staged->actor ? staged->actor->snapshot() : mBinding.mNavigatingActor->snapshot();
         if (!observer) return {};
-        const bool actorVisible = physicalScope(observer->playerId(), candidate) == 1 && sharesGameplayArea(observer->transform().cell(), actorCell(scene));
+        const bool observerShared = physicalScope(observer->playerId(), candidate) == 1
+            || hasTownDeparture(observer->playerId(), candidate);
+        const bool actorVisible = observerShared && sharesGameplayArea(observer->transform().cell(), actorCell(scene));
         if (!actorVisible && !true) return {};
         const auto playerVisible = [&](uint64_t id) {
             const auto player = PlayerId::fromValue(id);
             const auto* caster = player ? players.findPlayer(*player) : nullptr;
-            return caster && physicalScope(caster->playerId(), candidate) == physicalScope(observer->playerId(), candidate) && (caster->playerId() == observer->playerId()
+            const bool casterShared = caster && (physicalScope(caster->playerId(), candidate) == 1
+                || hasTownDeparture(caster->playerId(), candidate));
+            const bool sameScope = caster && ((observerShared && casterShared)
+                || physicalScope(caster->playerId(), candidate) == physicalScope(observer->playerId(), candidate));
+            return sameScope && (caster->playerId() == observer->playerId()
                 || sharesGameplayArea(caster->transform().cell(), observer->transform().cell()));
         };
         const auto npcVisible = [&](uint64_t id) {
-            if (physicalScope(observer->playerId(), candidate) != 1) return false;
+            if (!observerShared || isDepartedActorFor(observer->playerId(), id, candidate)) return false;
             if (!true) return actorVisible;
             if (id == scene.mActor) return sharesGameplayArea(observer->transform().cell(), actorCell(scene));
             const auto frames = staged->actor ? staged->actor->neighborSnapshots()

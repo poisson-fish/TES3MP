@@ -1699,7 +1699,8 @@ namespace TES3MP::ServerApp
             std::vector<SessionId> dialogueFeedback;
             for (size_t i = 0; i < dispositions.size(); ++i)
                 if (dispositions[i].acknowledgementAdvanced()
-                    && std::holds_alternative<DialogueIntentCommandProposal>(commands[i].proposal().payload()))
+                    && (std::holds_alternative<DialogueIntentCommandProposal>(commands[i].proposal().payload())
+                        || std::holds_alternative<PartyCommandProposal>(commands[i].proposal().payload())))
                     dialogueFeedback.push_back(commands[i].proposal().sessionId());
             std::vector<std::pair<TransportConnectionId, ReliablePersonalDialogue>> personal;
             if (mWiring->nativeInventory && mWiring->nativeInventory->hasPersonalDialogue())

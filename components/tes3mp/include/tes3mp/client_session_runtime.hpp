@@ -136,6 +136,7 @@ namespace TES3MP
         ClientRuntimeQueueResult queueDialogueChoice(
             DialogueChoiceId choice, std::optional<CommandId> retainedCommandId = std::nullopt);
         ClientRuntimeQueueResult queueDialogueIntent(DialogueIntent, std::optional<CommandId> = std::nullopt);
+        ClientRuntimeQueueResult queuePartyCommand(PartyIntent, std::optional<CommandId> = std::nullopt);
         ClientRuntimeQueueResult queueWaitRest(std::uint8_t hours, WaitRestMode mode);
         ClientRuntimeQueueResult queuePlayerRespawn();
         std::optional<LocalLocomotionReconciliation> reconcileLocalPresentation(

@@ -67,7 +67,7 @@ retire replaced independent writers only after replacement evidence.
 
 **Outcome:** unchanged engine scripts support shared cooperative exploration,
 independent personal progression and optional parties with individual rewards.
-**Active:** M4 is closed. The [M5 contract](DECISIONS.md#m5-implementation-contract)
+**Closed, 2026-12-08:** Slices 1–8 verified on `native-runtime-1`; M4 closed, 2026-10-06. The [M5 contract](DECISIONS.md#m5-implementation-contract)
 defines the pragmatic co-op scope model (shared non-destructive town/world state;
 personal dialogue, journals, disposition, acquisition rights and rewards; physical
 scoping reserved for genuinely destructive/conflicting outcomes). Sequence bounded slices:
@@ -111,7 +111,7 @@ engine serialization and unsupported-API diagnostics.
 
 ## M6 - Restore the world and personal progression
 
-**Outcome:** restart restores shared world, NPC lives and personal progression on the
+**Active:** restart restores shared world, NPC lives and personal progression on the
 consolidated N-player / dynamic-cell runtime (not on legacy V3–V98 prototype wrappers).
 
 Persist dynamic definitions, references, actor/AI/effects, inventories, personal
