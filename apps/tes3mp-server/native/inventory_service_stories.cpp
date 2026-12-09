@@ -66,6 +66,7 @@ namespace TES3MP::Native
                 candidate = std::move(fresh);
             }
             prior->state = std::move(prepared.state);
+            prior->stateModified = true;
             prior->invocations += prepared.invocations;
             prior->containerActivations[self] = true;
             return true;
@@ -87,11 +88,6 @@ namespace TES3MP::Native
         };
         if (!hasPersonalDialogue() || inventoryImage().empty())
             return reject("authority unavailable");
-        if (!world || !world->time().daysPassed || *world->time().daysPassed > INT32_MAX)
-            return reject("journal calendar unavailable");
-        const MWScript::DialogueState::Stamp journalStamp{int(*world->time().daysPassed),
-            int(world->time().month), int(world->time().day)};
-        if (!journalStamp.valid()) return reject("journal calendar invalid");
         auto* prior = dynamic_cast<DialogueTransaction*>(candidate.get());
         if (candidate && (!prior || &prior->service != this || prior->beforeGeneration != mActorImageGeneration))
             return reject("transaction unavailable");
@@ -100,7 +96,112 @@ namespace TES3MP::Native
         if (!payload || !session || session->sessionGeneration() != proposal.sessionGeneration())
             return reject("authentication");
         const auto& request = payload->command.intent;
+        if (!validDialogueIntent(request))
+            return reject("request invalid");
+        if (request.topic == StockDialogueClose)
+        {
+            if (request.choice != -1)
+                return reject("close choice invalid");
+            if (!prior)
+            {
+                auto fresh = std::make_unique<DialogueTransaction>(*this);
+                prior = fresh.get();
+                candidate = std::move(fresh);
+            }
+            if (const auto it = prior->activeDialogues.find(session->playerId().value());
+                it != prior->activeDialogues.end() && it->second.speaker == request.speaker)
+                prior->activeDialogues.erase(it);
+            return true;
+        }
         const auto& currentState = prior ? prior->state : *mPersonalScriptState;
+        if (request.topic == StockDialogueOpen)
+        {
+            if (request.choice != -1 || !mCombat || !mLife || !mBinding.mNavigatingActor)
+                return reject("open unavailable");
+            const bool ownsStory = request.story == StockDialogueStory
+                || std::ranges::any_of(currentState, [&](const auto& story) {
+                    return story.last.character == session->playerId().value() && story.last.story == request.story;
+                });
+            if (!ownsStory)
+                return reject("unowned story");
+            const size_t self = actor(session->playerId());
+            if (!mBinding.mCharacters[self] || mCombat->actors[self][8][2] <= 0)
+                return reject("character unavailable");
+            const auto placement = std::ranges::find(mCombat->npcPlacements, request.speaker);
+            if (placement == mCombat->npcPlacements.end())
+                return reject("speaker placement");
+            const size_t playersCount = playerCount();
+            const size_t npc = playersCount + size_t(placement - mCombat->npcPlacements.begin());
+            const auto& life = npc == playersCount ? *mLife : mNeighborLives.at(npc - (playersCount + 1));
+            if (life.generation != request.life || life.respawnTick || mCombat->actors[npc][8][2] <= 0)
+                return reject("speaker life");
+            const auto* player = players.findPlayer(session->playerId());
+            auto frame = npc == playersCount ? mBinding.mNavigatingActor->snapshot()
+                                  : mBinding.mNavigatingActor->neighborSnapshots().at(npc - (playersCount + 1));
+            bool departed = false;
+            bool relocated = false;
+            for (const auto& s : currentState)
+            {
+                if (s.last.character != session->playerId().value()) continue;
+                if (s.encounterLife && !s.encounterReturned && s.last.sourceReference == request.speaker)
+                {
+                    if (s.relocation && s.encounterLife == request.life)
+                    {
+                        frame.mPosition = s.relocation->position;
+                        frame.mYaw = s.relocation->yaw;
+                        relocated = true;
+                    }
+                    else if (!s.relocation)
+                        departed = true;
+                }
+                for (const auto& f : s.foreignStates)
+                    if (!f.isContainer && f.reference == request.speaker)
+                    {
+                        if (f.disabled) departed = true;
+                        else if (f.relocation)
+                        {
+                            frame.mPosition = f.relocation->position;
+                            frame.mYaw = f.relocation->yaw;
+                            relocated = true;
+                        }
+                    }
+            }
+            const uint64_t callerScope = PersonalScripts::physicalScope(currentState, session->playerId().value());
+            const bool townDeparture = hasTownDeparture(session->playerId(), prior);
+            if ((departed && !relocated) || (callerScope != 1 && !townDeparture && !relocated))
+                return reject("story encounter source disabled");
+            if (!player || !sharesGameplayArea(player->transform().cell(), actorCell(frame)))
+                return reject("speaker cell");
+            const auto position = player->transform().position();
+            const double dx = double(position.x()) / 1024 - frame.mPosition[0],
+                         dy = double(position.y()) / 1024 - frame.mPosition[1],
+                         dz = double(position.z()) / 1024 - frame.mPosition[2];
+            const double reach = double(interactionReach(session->playerId(), false)) / 1024 + 64.0;
+            const std::array<float, 3> playerChest{
+                float(double(position.x()) / 1024), float(double(position.y()) / 1024),
+                float(double(position.z()) / 1024) + 64.f };
+            const std::array<float, 3> npcChest{ frame.mPosition[0], frame.mPosition[1], frame.mPosition[2] + 64.f };
+            const std::array<float, 3> playerEye{ playerChest[0], playerChest[1], playerChest[2] + 48.f };
+            const std::array<float, 3> npcEye{ npcChest[0], npcChest[1], npcChest[2] + 48.f };
+            const auto& visibility = collisionScene(player->transform().cell());
+            if (dx * dx + dy * dy + dz * dz > reach * reach
+                || (!visibility.lineOfSight(playerEye, npcEye) && !visibility.lineOfSight(playerChest, npcChest)))
+                return reject("speaker reach or sight");
+            if (!prior)
+            {
+                auto fresh = std::make_unique<DialogueTransaction>(*this);
+                prior = fresh.get();
+                candidate = std::move(fresh);
+            }
+            prior->activeDialogues[session->playerId().value()]
+                = ActiveDialogue{ request.speaker, request.life, mActorTick + 1 };
+            return true;
+        }
+        if (!world || !world->time().daysPassed || *world->time().daysPassed > INT32_MAX)
+            return reject("journal calendar unavailable");
+        const MWScript::DialogueState::Stamp journalStamp{int(*world->time().daysPassed),
+            int(world->time().month), int(world->time().day)};
+        if (!journalStamp.valid()) return reject("journal calendar invalid");
         const auto receipt = std::ranges::find_if(currentState, [&](const auto& story) {
             return story.last.character == session->playerId().value() && story.last.story == request.story;
         });
@@ -167,7 +268,32 @@ namespace TES3MP::Native
             frame.mPosition = receipt->relocation->position;
             frame.mYaw = receipt->relocation->yaw;
         }
-        if (!player || player->transform().cell() != actorCell(frame))
+        else
+        {
+            for (const auto& s : currentState)
+            {
+                if (s.last.character != session->playerId().value()) continue;
+                bool matched = false;
+                if (s.encounterLife == request.life && !s.encounterReturned && s.relocation
+                    && s.last.sourceReference == request.speaker)
+                {
+                    frame.mPosition = s.relocation->position;
+                    frame.mYaw = s.relocation->yaw;
+                    matched = true;
+                }
+                else
+                    for (const auto& f : s.foreignStates)
+                        if (!f.isContainer && !f.disabled && f.relocation && f.reference == request.speaker)
+                        {
+                            frame.mPosition = f.relocation->position;
+                            frame.mYaw = f.relocation->yaw;
+                            matched = true;
+                            break;
+                        }
+                if (matched) break;
+            }
+        }
+        if (!player || !sharesGameplayArea(player->transform().cell(), actorCell(frame)))
             return reject("speaker cell");
         const auto position = player->transform().position();
         const double dx = double(position.x()) / 1024 - frame.mPosition[0],
@@ -662,6 +788,9 @@ namespace TES3MP::Native
         {
             const auto priorState = prior->state;
             prior->state = std::move(prepared.state);
+            prior->stateModified = true;
+            prior->activeDialogues[session->playerId().value()]
+                = ActiveDialogue{ request.speaker, request.life, mActorTick + 1 };
             prior->invocations += prepared.invocations;
             prior->itemTransfers.insert(prior->itemTransfers.end(),
                 prepared.itemTransfers.begin(), prepared.itemTransfers.end());
@@ -912,6 +1041,7 @@ namespace TES3MP::Native
             candidate = std::move(fresh);
         }
         prior->state = std::move(prepared.state);
+        prior->stateModified = true;
         ++prior->partyCommands;
         return true;
     }
@@ -1095,6 +1225,7 @@ namespace TES3MP::Native
         prepared.itemTransfers.front().acquiredItem = *object;
         auto transaction = std::make_unique<DialogueTransaction>(*this);
         transaction->state = std::move(prepared.state);
+        transaction->stateModified = true;
         transaction->itemTransfers = std::move(prepared.itemTransfers);
         // The normal actor/player tick owns the only durable grant and receipt.
         return transaction;
@@ -1217,6 +1348,7 @@ namespace TES3MP::Native
             return {};
         auto transaction = std::make_unique<DialogueTransaction>(*this);
         transaction->state = std::move(prepared.state);
+        transaction->stateModified = true;
         transaction->itemTransfers = std::move(prepared.itemTransfers);
         return transaction;
     }

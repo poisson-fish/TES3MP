@@ -78,6 +78,7 @@ namespace TES3MP::Native
         std::optional<uint8_t> jumpFlags; // Trusted script result; absence retains committed flags.
         float xyScale = 1;
         std::optional<std::array<float, 2>> evasion; // Stock ObstacleCheck, candidate-only local axes.
+        std::optional<float> faceYaw; // Target facing angle (OpenMW Z radians); pauses route and turns in place.
     };
     struct DynamicActorBody
     {

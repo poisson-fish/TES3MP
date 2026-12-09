@@ -1304,6 +1304,7 @@ namespace TES3MP::Native
             mPassiveReconciled.clear();
             mWarmInteriors.clear();
             mActiveGeometry.clear();
+            mActiveDialogues.clear();
             mSharedScriptState.swap(scriptState); mSharedScriptImage.swap(scriptImage);
             mPersonalScriptState.swap(personalState); mPersonalScriptImage.swap(personalImage);
             mLuaRuntimeImage.swap(luaImage);

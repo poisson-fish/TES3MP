@@ -52,6 +52,7 @@ namespace MWDialogue
         Compiler::StreamErrorHandler mErrorHandler;
 
         MWWorld::Ptr mActor;
+        std::optional<std::pair<uint64_t, uint64_t>> mPersonalSpeaker;
         bool mTalkedTo;
         uint64_t mPersonalStory = 0, mPersonalRevision = UINT64_MAX;
         bool mPersonalAwaitingGreeting = false;

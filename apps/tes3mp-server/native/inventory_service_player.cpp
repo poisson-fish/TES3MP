@@ -449,6 +449,7 @@ namespace TES3MP::Native
                     std::move(command), {}, world, {}, {}, {}, {}, waitRest, controlledFrames);
             });
         });
+        mPreparingPersonalState = scopeRestore.previous;
         };
         const auto runWithWorld = [&] {
             if (transaction->candidateWorld && committedWorldForRestore)
@@ -579,6 +580,39 @@ namespace TES3MP::Native
                 }
             }
             auto& room = *transaction->scene;
+            const auto scopedDialogueFaceYawFor = [&](uint64_t ownerScope, uint64_t npcRef, uint64_t npcLife,
+                const std::array<float, 3>& npcPos, float npcYaw) -> std::optional<float> {
+                const CanonicalPlayerEntityState* chosen = nullptr;
+                uint64_t bestTick = 0;
+                uint64_t bestPlayer = 0;
+                for (const auto& [playerVal, entry] : native->activeDialogues)
+                {
+                    if (entry.speaker != npcRef || (npcLife && entry.life != npcLife))
+                        continue;
+                    if (PersonalScripts::physicalScope(stories, playerVal) != ownerScope)
+                        continue;
+                    const auto pid = PlayerId::fromValue(playerVal);
+                    if (!pid) continue;
+                    const size_t pIdx = actor(*pid);
+                    if (!transaction->states[pIdx].root) continue;
+                    const auto* peer = inputPlayers.findPlayer(*pid);
+                    if (!peer) continue;
+                    if (!chosen || entry.lastTick > bestTick
+                        || (entry.lastTick == bestTick && playerVal < bestPlayer))
+                    {
+                        chosen = peer;
+                        bestTick = entry.lastTick;
+                        bestPlayer = playerVal;
+                    }
+                }
+                if (!chosen) return std::nullopt;
+                const auto pos = transaction->states[actor(chosen->playerId())].root->position();
+                const float dx = float(double(pos.x()) / 1024.0) - npcPos[0];
+                const float dy = float(double(pos.y()) / 1024.0) - npcPos[1];
+                if (dx * dx + dy * dy <= 1e-4f)
+                    return npcYaw;
+                return std::atan2(dx, dy);
+            };
             std::vector<std::pair<uint64_t, const InteriorActorScene::Prepared*>> activityHulls;
             for (size_t i = 0; i < playersCount; ++i)
                 if (transaction->steps[i]) activityHulls.emplace_back(PlayerHullBase + i, transaction->steps[i].get());
@@ -636,6 +670,8 @@ namespace TES3MP::Native
                             const std::array<float, 3> followerPos{follower.x(), follower.y(), follower.z()};
                             navTarget = fRoom.contains(followerPos) ? followerPos : pose.position;
                         }
+                        const auto dialogueYaw = scopedDialogueFaceYawFor(
+                            ownerScope, foreign.reference, 0, pose.position, pose.yaw);
                         const float effectiveSpeed = moving
                             ? (foreign.forceSneak ? activity.walkSpeed * sneakMult : activity.walkSpeed)
                             : 0.f;
@@ -645,26 +681,30 @@ namespace TES3MP::Native
                                 ActorMovement{.enabled = true,
                                     .timeScale = world ? float(world->time().timeScaleUnits) / WorldTimeScaleUnitsPerOne : 30.f,
                                     .wander = activity.wander, .resetRoutine = activity.steps == 0,
-                                    .walkSpeed = effectiveSpeed}, navTarget);
+                                    .walkSpeed = dialogueYaw ? activity.walkSpeed : effectiveSpeed,
+                                    .faceYaw = dialogueYaw}, navTarget);
                         }); });
                         const auto frame = step->snapshot();
                         const osg::Vec3f destination(activity.destination[0], activity.destination[1], activity.destination[2]);
-                        if (pkgType == 0)
-                            activity.completed = step->routineCompleted();
-                        else if (pkgType == 2)
+                        if (!dialogueYaw)
                         {
-                            activity.completed = moving && (step->pathCompleted()
-                                || (osg::Vec3f(frame.mPosition[0], frame.mPosition[1], frame.mPosition[2]) - destination).length2() <= maxExtent * maxExtent);
-                            activity.followDistance = MWMechanics::AiEscort::followDistance(maxExtent, moving);
+                            if (pkgType == 0)
+                                activity.completed = step->routineCompleted();
+                            else if (pkgType == 2)
+                            {
+                                activity.completed = moving && (step->pathCompleted()
+                                    || (osg::Vec3f(frame.mPosition[0], frame.mPosition[1], frame.mPosition[2]) - destination).length2() <= maxExtent * maxExtent);
+                                activity.followDistance = MWMechanics::AiEscort::followDistance(maxExtent, moving);
+                            }
+                            else if (pkgType == 3)
+                            {
+                                constexpr float followDist = 186.f;
+                                activity.completed = (osg::Vec3f(frame.mPosition[0], frame.mPosition[1], frame.mPosition[2]) - destination).length2() <= followDist * followDist;
+                            }
+                            else activity.completed = MWMechanics::AiTravel::destinationReached(
+                                {frame.mPosition[0], frame.mPosition[1], frame.mPosition[2]}, destination, extents[2], effectiveSpeed,
+                                1.f / 30, step->pathCompleted(), activity.destinationTimer);
                         }
-                        else if (pkgType == 3)
-                        {
-                            constexpr float followDist = 186.f;
-                            activity.completed = (osg::Vec3f(frame.mPosition[0], frame.mPosition[1], frame.mPosition[2]) - destination).length2() <= followDist * followDist;
-                        }
-                        else activity.completed = MWMechanics::AiTravel::destinationReached(
-                            {frame.mPosition[0], frame.mPosition[1], frame.mPosition[2]}, destination, extents[2], effectiveSpeed,
-                            1.f / 30, step->pathCompleted(), activity.destinationTimer);
                         foreign.relocation->position = frame.mPosition;
                         foreign.relocation->yaw = frame.mYaw;
                         foreign.relocation->validate(true);
@@ -725,13 +765,16 @@ namespace TES3MP::Native
                         && (!true
                             || PersonalScripts::physicalScope(stories, mBinding.mPlayers[peer].value()) != ownerScope))
                         hidden.push_back(PlayerHullBase + peer);
+                const auto dialogueYaw = scopedDialogueFaceYawFor(
+                    ownerScope, sourceRef, story.encounterLife, pose.position, pose.yaw);
                 std::unique_ptr<InteriorActorScene::Prepared> step;
                 room.withPlayerHulls(activityHulls, [&] { room.withHiddenActors(hidden, [&] {
                     step = actorRoom.prepareScopedNavigation(activity.actorImage,
                         ActorMovement{.enabled = true,
                             .timeScale = world ? float(world->time().timeScaleUnits) / WorldTimeScaleUnitsPerOne : 30.f,
                             .wander = activity.wander, .resetRoutine = activity.steps == 0,
-                            .walkSpeed = moving ? activity.walkSpeed : 0.f}, navTarget);
+                            .walkSpeed = (moving || dialogueYaw) ? activity.walkSpeed : 0.f,
+                            .faceYaw = dialogueYaw}, navTarget);
                 }); });
                 const auto frame = step->snapshot();
                 const osg::Vec3f destination(activity.destination[0], activity.destination[1], activity.destination[2]);
@@ -750,23 +793,26 @@ namespace TES3MP::Native
                     }
                 }
                 // Use stock package completion and escort distance hysteresis. No journal/reward effect follows arrival.
-                if (pkgType == 0)
-                    activity.completed = step->routineCompleted();
-                else if (pkgType == 2)
+                if (!dialogueYaw)
                 {
-                    activity.completed = inTargetCell && moving && (step->pathCompleted() || (osg::Vec3f(frame.mPosition[0], frame.mPosition[1], frame.mPosition[2]) - destination).length2() <= maxExtent * maxExtent);
-                    activity.followDistance = MWMechanics::AiEscort::followDistance(maxExtent, moving);
+                    if (pkgType == 0)
+                        activity.completed = step->routineCompleted();
+                    else if (pkgType == 2)
+                    {
+                        activity.completed = inTargetCell && moving && (step->pathCompleted() || (osg::Vec3f(frame.mPosition[0], frame.mPosition[1], frame.mPosition[2]) - destination).length2() <= maxExtent * maxExtent);
+                        activity.followDistance = MWMechanics::AiEscort::followDistance(maxExtent, moving);
+                    }
+                    else if (pkgType == 3)
+                    {
+                        constexpr float followDist = 186.f;
+                        activity.completed = inTargetCell
+                            && (osg::Vec3f(frame.mPosition[0], frame.mPosition[1], frame.mPosition[2]) - destination).length2()
+                                <= followDist * followDist;
+                    }
+                    else activity.completed = MWMechanics::AiTravel::destinationReached(
+                        {frame.mPosition[0], frame.mPosition[1], frame.mPosition[2]}, destination, extents[2], activity.walkSpeed,
+                        1.f/30, step->pathCompleted(), activity.destinationTimer);
                 }
-                else if (pkgType == 3)
-                {
-                    constexpr float followDist = 186.f;
-                    activity.completed = inTargetCell
-                        && (osg::Vec3f(frame.mPosition[0], frame.mPosition[1], frame.mPosition[2]) - destination).length2()
-                            <= followDist * followDist;
-                }
-                else activity.completed = MWMechanics::AiTravel::destinationReached(
-                    {frame.mPosition[0], frame.mPosition[1], frame.mPosition[2]}, destination, extents[2], activity.walkSpeed,
-                    1.f/30, step->pathCompleted(), activity.destinationTimer);
                 story.relocation->position = frame.mPosition; story.relocation->yaw = frame.mYaw;
                 story.relocation->validate(true);
                 activity.actorImage.assign(step->image().begin(), step->image().end());

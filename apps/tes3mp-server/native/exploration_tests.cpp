@@ -1648,7 +1648,150 @@ namespace
 
         if (greetingsOnly)
         {
-            std::cout << "PASS exploration-seyda-greetings: 10 Seyda Neen NPCs + Arrille counter LOS + discovered stock topic verified\n";
+            // Verify walking/patrolling NPC pauses its authored route and turns to face the player
+            // for the duration of dialogue, handles concurrent 2-player dialogue, resumes on @close /
+            // disconnect / walking out of reach, and preserves rollback atomicity.
+            const auto liveNpcSnap = [&](uint64_t npcId) -> ActorSceneSnapshot {
+                auto& nat = dynamic_cast<InventoryService&>(host->service());
+                const auto& scene = nat.actorCollisionScene();
+                if (scene.actorId() == npcId) return scene.snapshot();
+                for (const auto& nb : scene.neighborSnapshots())
+                    if (nb.mActor == npcId) return nb;
+                throw std::runtime_error("Live NPC snapshot missing");
+            };
+            const auto sendLifecycle = [&](uint64_t player, uint64_t speakerId, std::string_view sentinel,
+                bool expectRollback = false, bool expectAccepted = true) {
+                const auto* plr = authority.findPlayer(id<PlayerId>(player));
+                const uint64_t seq = cmdSeq++;
+                const auto world = makeWorld();
+                ClientDialogueIntent di{id<SessionId>(player), SessionGeneration::initial(),
+                    id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
+                    DialogueIntent{StockDialogueStory, speakerId, 1, 0, std::string(sentinel), -1}};
+                ServerCommandProposal prop(id<SessionId>(player), SessionGeneration::initial(),
+                    id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
+                    EntityPrecondition(plr->entityId(), plr->entityRevision(), plr->authorityEpoch()),
+                    DialogueIntentCommandProposal{di});
+                std::unique_ptr<PreparedNativeInventory> staged;
+                const bool accepted = host->service().appendDialogueIntent(authority, prop, staged, &world);
+                require(accepted == expectAccepted, "Dialogue lifecycle admission mismatch");
+                if (!accepted) return;
+                stepTick(std::move(staged), expectRollback);
+            };
+            // Close any lingering dialogue state from the greetings sweep and park both players in Seyda Neen exterior.
+            const auto& walkerSpot = npcSpots.at(refId("fargoth"));
+            const auto walkerStartPos = liveNpcSnap(walkerSpot.identity).mPosition;
+            syncPos(1, nearSpot(walkerSpot, 450.f, 0.f, 8.f));
+            syncPos(2, nearSpot(walkerSpot, -450.f, 0.f, 8.f));
+            stepTick(); // Prunes any earlier greeting holds cleanly.
+            // Step until Fargoth is actively walking along his authored route.
+            bool walkerMoved = false;
+            for (int t = 0; t < 240; ++t)
+            {
+                const auto p0 = liveNpcSnap(walkerSpot.identity).mPosition;
+                stepTick();
+                const auto p1 = liveNpcSnap(walkerSpot.identity).mPosition;
+                if (std::hypot(p1[0] - p0[0], p1[1] - p0[1]) > 0.5f)
+                { walkerMoved = true; break; }
+            }
+            require(walkerMoved, "Seyda Neen walking NPC (Fargoth) never moved on authored route");
+            (void)walkerStartPos;
+            // Player 1 enters dialogue from the East (+60, 0): NPC must stop walking and turn East (+pi/2).
+            const auto pausedAt = liveNpcSnap(walkerSpot.identity);
+            const PlacedSpot liveWalker{walkerSpot.identity, walkerSpot.cell, pausedAt.mPosition, pausedAt.mYaw};
+            const auto greetedWalker = talk(1, StockDialogueStory, liveWalker, StockDialogueGreeting, -1, false,
+                std::array<float, 3>{60.f, 0.f, 4.f});
+            require(!greetedWalker.response.empty(), "Walking NPC greeting failed");
+            const auto afterGreet = liveNpcSnap(walkerSpot.identity);
+            for (int t = 0; t < 20; ++t) stepTick();
+            const auto held1 = liveNpcSnap(walkerSpot.identity);
+            const auto p1Pos = authority.findPlayer(id<PlayerId>(1))->transform().position();
+            const float yawToP1 = std::atan2(float(double(p1Pos.x()) / 1024.0) - held1.mPosition[0],
+                float(double(p1Pos.y()) / 1024.0) - held1.mPosition[1]);
+            const float diffP1 = std::abs(static_cast<float>(
+                std::remainder(double(held1.mYaw) - double(yawToP1), 2.0 * 3.141592653589793)));
+            require(std::hypot(held1.mPosition[0] - afterGreet.mPosition[0],
+                    held1.mPosition[1] - afterGreet.mPosition[1]) < 2.f
+                && diffP1 < 0.08f,
+                "NPC did not stop route or turn to face player 1 during dialogue");
+            // Follow-up topic still succeeds without walking out of reach!
+            const auto followUp = talk(1, StockDialogueStory,
+                PlacedSpot{walkerSpot.identity, walkerSpot.cell, held1.mPosition, held1.mYaw},
+                "little advice", -1, false, std::array<float, 3>{60.f, 0.f, 4.f});
+            require(!followUp.response.empty(), "Follow-up topic failed while NPC held in dialogue");
+            // Player 2 enters dialogue from the West (-60, 0): NPC stays stopped and turns West (-pi/2).
+            const auto greetedP2 = talk(2, StockDialogueStory,
+                PlacedSpot{walkerSpot.identity, walkerSpot.cell, held1.mPosition, held1.mYaw},
+                StockDialogueGreeting, -1, false, std::array<float, 3>{-60.f, 0.f, 4.f});
+            require(!greetedP2.response.empty(), "Player 2 concurrent dialogue failed");
+            for (int t = 0; t < 20; ++t) stepTick();
+            const auto held2 = liveNpcSnap(walkerSpot.identity);
+            const auto p2Pos = authority.findPlayer(id<PlayerId>(2))->transform().position();
+            const float yawToP2 = std::atan2(float(double(p2Pos.x()) / 1024.0) - held2.mPosition[0],
+                float(double(p2Pos.y()) / 1024.0) - held2.mPosition[1]);
+            const float diffP2 = std::abs(static_cast<float>(
+                std::remainder(double(held2.mYaw) - double(yawToP2), 2.0 * 3.141592653589793)));
+            require(std::hypot(held2.mPosition[0] - held1.mPosition[0],
+                    held2.mPosition[1] - held1.mPosition[1]) < 2.f
+                && diffP2 < 0.08f,
+                "NPC did not stay paused or turn to face player 2 in concurrent dialogue");
+            // Rollback on @close must NOT release Player 2's dialogue hold.
+            sendLifecycle(2, walkerSpot.identity, StockDialogueClose, true, true);
+            for (int t = 0; t < 15; ++t) stepTick();
+            const auto stillFacingP2 = liveNpcSnap(walkerSpot.identity);
+            const float diffStillP2 = std::abs(static_cast<float>(
+                std::remainder(double(stillFacingP2.mYaw) - double(yawToP2), 2.0 * 3.141592653589793)));
+            require(diffStillP2 < 0.08f, "Rolled-back @close leaked dialogue release");
+            // Player 2 closes dialogue: NPC stays paused for Player 1 and turns back East toward Player 1.
+            sendLifecycle(2, walkerSpot.identity, StockDialogueClose, false, true);
+            for (int t = 0; t < 20; ++t) stepTick();
+            const auto backToP1 = liveNpcSnap(walkerSpot.identity);
+            const float diffBackP1 = std::abs(static_cast<float>(
+                std::remainder(double(backToP1.mYaw) - double(yawToP1), 2.0 * 3.141592653589793)));
+            require(std::hypot(backToP1.mPosition[0] - held1.mPosition[0],
+                    backToP1.mPosition[1] - held1.mPosition[1]) < 2.f
+                && diffBackP1 < 0.08f,
+                "Closing player 2 did not keep NPC paused facing remaining player 1");
+            // Player 1 closes dialogue: NPC resumes walking its authored route!
+            sendLifecycle(1, walkerSpot.identity, StockDialogueClose, false, true);
+            bool resumedWalking = false;
+            for (int t = 0; t < 240; ++t)
+            {
+                stepTick();
+                const auto cur = liveNpcSnap(walkerSpot.identity);
+                if (std::hypot(cur.mPosition[0] - backToP1.mPosition[0],
+                        cur.mPosition[1] - backToP1.mPosition[1]) > 8.f)
+                { resumedWalking = true; break; }
+            }
+            require(resumedWalking, "NPC did not resume its authored route after dialogue closed");
+            // @open from far away must be rejected; @open within reach holds NPC, and disconnecting releases NPC.
+            const auto afterResume = liveNpcSnap(walkerSpot.identity);
+            syncPos(1, nearSpot(PlacedSpot{walkerSpot.identity, walkerSpot.cell, afterResume.mPosition}, 450.f, 0.f, 8.f));
+            sendLifecycle(1, walkerSpot.identity, StockDialogueOpen, false, false);
+            syncPos(1, nearSpot(PlacedSpot{walkerSpot.identity, walkerSpot.cell, afterResume.mPosition}, 0.f, 60.f, 4.f));
+            sendLifecycle(1, walkerSpot.identity, StockDialogueOpen, false, true);
+            const auto openedPos = liveNpcSnap(walkerSpot.identity);
+            for (int t = 0; t < 15; ++t) stepTick();
+            const auto openedHeld = liveNpcSnap(walkerSpot.identity);
+            require(std::hypot(openedHeld.mPosition[0] - openedPos.mPosition[0],
+                    openedHeld.mPosition[1] - openedPos.mPosition[1]) < 2.f,
+                "@open did not pause walking NPC");
+            // Disconnect player 1 (keep player 2 online in exterior so cell stays active): NPC must resume walking!
+            const auto savedSessions = sessions;
+            sessions.erase(sessions.begin());
+            authority = std::get<CanonicalServerState>(createCanonicalServerState(entities, sessions));
+            bool resumedAfterDisconnect = false;
+            for (int t = 0; t < 240; ++t)
+            {
+                stepTick();
+                const auto cur = liveNpcSnap(walkerSpot.identity);
+                if (std::hypot(cur.mPosition[0] - openedHeld.mPosition[0],
+                        cur.mPosition[1] - openedHeld.mPosition[1]) > 8.f)
+                { resumedAfterDisconnect = true; break; }
+            }
+            sessions = savedSessions;
+            authority = std::get<CanonicalServerState>(createCanonicalServerState(entities, sessions));
+            require(resumedAfterDisconnect, "NPC did not resume walking after player in dialogue disconnected");
+            std::cout << "PASS exploration-seyda-greetings: 10 Seyda Neen NPCs + Arrille counter LOS + discovered stock topic + dialogue route pause/turn/resume verified\n";
             return;
         }
         std::cout << "PASS exploration-seyda-auto: MS_FargothRing + MS_Nuccius + full MS_Lookout (nighttime ReferenceStateRouter + foreign stump stash/loot) + MV_DeadTaxman (corpse + multi-NPC) + Seyda Neen stock greetings verified end-to-end with stories auto, A/B isolation, rollback & restart\n";

@@ -989,6 +989,19 @@ void teleportPresentation(bool pickupBarrier = false, bool doorProgress = false,
                 TransportChannel::LatestWins);
             coordinator->frame(.01f);
             require(!coordinator->hasPendingPersonalDialogue());
+            // Dialogue open/close lifecycle notifications send ClientDialogueIntent without blocking mPendingPersonal.
+            require(coordinator->openPersonalDialogue(speaker) && !coordinator->hasPendingPersonalDialogue());
+            clockObserver->nanoseconds += 300'000'000;
+            coordinator->frame(.01f);
+            const auto openedReq = lastRequest();
+            require(openedReq.intent.speaker == speaker.first && openedReq.intent.life == speaker.second
+                && openedReq.intent.topic == StockDialogueOpen && openedReq.intent.choice == -1);
+            require(coordinator->closePersonalDialogue(speaker) && !coordinator->hasPendingPersonalDialogue());
+            clockObserver->nanoseconds += 300'000'000;
+            coordinator->frame(.01f);
+            const auto closedReq = lastRequest();
+            require(closedReq.intent.speaker == speaker.first && closedReq.intent.life == speaker.second
+                && closedReq.intent.topic == StockDialogueClose && closedReq.intent.choice == -1);
             // Party command wire submission: sends ClientPartyCommand, blocks duplicate while pending,
             // releases on higher partyRevision, and also releases on ack + same-revision rejection view.
             const auto lastPartyRequest = [&] {

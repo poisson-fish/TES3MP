@@ -469,6 +469,8 @@ namespace TES3MP::Native
             if (movement.evasion && std::ranges::any_of(*movement.evasion,
                     [](float value) { return !std::isfinite(value) || std::abs(value) > 1.f; }))
                 throw std::invalid_argument("Actor evasion axes outside bounds");
+            if (movement.faceYaw && (!std::isfinite(*movement.faceYaw) || std::abs(*movement.faceYaw) > 6.283186f))
+                throw std::invalid_argument("Actor face yaw outside bounds");
             if (!speed(movement.walkSpeed) || (movement.enabled && (!speed(movement.swimSpeed)
                     || !speed(movement.flySpeed) || !speed(movement.jumpSpeed)
                     || !fraction(movement.slowFall) || !fraction(movement.airControl)))
@@ -1176,6 +1178,16 @@ namespace TES3MP::Native
             std::vector<uint64_t>& contacts, Travel& travel, const ActorMovement& movement,
             std::span<const ActorSceneDoor> doors)
         {
+            if (movement.faceYaw)
+            {
+                const float turnSpeed = movement.enabled ? movementSpeed(frame, movement) : movement.walkSpeed;
+                const auto turn = MWMechanics::smoothTurnStep(frame.mRotation.y(), *movement.faceYaw,
+                    turnSpeed, 1.f / 60, mSmoothMovement, osg::DegreesToRadians(3.f));
+                frame.mRotation.y() = static_cast<float>(Misc::normalizeAngle(frame.mRotation.y() + turn.mRotation));
+                move(frame, contacts, {0, 0, 0}, movement, travel);
+                updateBreath(frame, travel, movement);
+                return;
+            }
             const float speed = movement.enabled ? movementSpeed(frame, movement) : movement.walkSpeed;
             if (frame.mFlying && travel.hasDestination)
             {
@@ -3932,7 +3944,7 @@ namespace TES3MP::Native
         auto before = prepareSelectedRestore(image, {}, {}, true);
         if (movement.wander) bindRoutineAnimations();
         return prepareNavigationFrom(before.get(), movement, mImpl->mDoors,
-            movement.wander ? std::nullopt : std::optional(destination));
+            (movement.wander || movement.faceYaw) ? std::nullopt : std::optional(destination));
     }
 
     std::unique_ptr<InteriorActorScene::Prepared> InteriorActorScene::prepareNavigationFrom(
@@ -3960,6 +3972,8 @@ namespace TES3MP::Native
             travel.jumpFlags = *movement.jumpFlags;
         }
         auto controls = movement;
+        if (destination)
+            controls.faceYaw.reset();
         if (movement.resetRoutine)
         {
             travel.routine = {}; travel.scriptedWander.reset(); travel.hasDestination = false; path.clearPath();
@@ -3975,7 +3989,7 @@ namespace TES3MP::Native
         }
         else if (travel.scriptedWander)
         { travel.scriptedWander.reset(); travel.routine = {}; }
-        if (movement.authoredAi || movement.wander)
+        if ((movement.authoredAi || movement.wander) && !controls.faceYaw)
         {
             if ((!mImpl->mAuthoredAi && !movement.wander) || !std::isfinite(movement.timeScale)
                 || movement.timeScale < 0 || movement.timeScale > 1000)
@@ -3995,7 +4009,7 @@ namespace TES3MP::Native
                 }
             }
         }
-        if (mImpl->mAuthoredAi && !movement.authoredAi && !movement.wander && !destination)
+        if (mImpl->mAuthoredAi && !movement.authoredAi && !movement.wander && !destination && !controls.faceYaw)
             controls.walkSpeed = controls.swimSpeed = controls.flySpeed = 0;
         if (destination)
         {
@@ -4015,17 +4029,20 @@ namespace TES3MP::Native
             }
         }
         std::vector<uint64_t> contacts;
-        mImpl->syncNavigation(doors);
-        if (mImpl->mAvoidanceEnabled)
+        if (!controls.faceYaw)
         {
-            if (!travel.door)
-                for (const auto& door : doors)
-                    if (door.mAvoid) { travel.door = door.mId; travel.avoidance = {}; break; }
-            bool changed = false;
-            for (size_t i = 0; i < doors.size(); ++i)
-                changed |= doors[i].mAngle != mImpl->mDoors[i].mAngle;
-            if (!travel.door && (changed || (!path.isPathConstructed() && !path.checkPathCompleted())))
-                mImpl->rebuildPath(path, frame->mPosition, travel);
+            mImpl->syncNavigation(doors);
+            if (mImpl->mAvoidanceEnabled)
+            {
+                if (!travel.door)
+                    for (const auto& door : doors)
+                        if (door.mAvoid) { travel.door = door.mId; travel.avoidance = {}; break; }
+                bool changed = false;
+                for (size_t i = 0; i < doors.size(); ++i)
+                    changed |= doors[i].mAngle != mImpl->mDoors[i].mAngle;
+                if (!travel.door && (changed || (!path.isPathConstructed() && !path.checkPathCompleted())))
+                    mImpl->rebuildPath(path, frame->mPosition, travel);
+            }
         }
         // The staged angles participate in stock sweeps/stepping. Restore the
         // committed broadphase even when a solver/allocation exception escapes.

@@ -279,6 +279,34 @@ namespace
             const auto interrupted = scene->selectedImage();
             require(std::equal(routineBefore.begin(), routineBefore.end(), interrupted.end() - 232),
                 "Higher-priority movement advanced/reset the interrupted routine");
+            // Dialogue faceYaw: pauses authored route without touching routine bytes, stays stationary,
+            // turns smoothly to face the target yaw, rejects out-of-bounds angles, and resumes route on release.
+            const auto beforeDialogue = scene->selectedImage();
+            const std::vector<char> routineBeforeDialogue(beforeDialogue.end() - 232, beforeDialogue.end());
+            const auto pausedPos = scene->snapshot().mPosition;
+            const float startYaw = scene->snapshot().mYaw;
+            const float targetYaw = static_cast<float>(std::remainder(double(startYaw) + 2.4, 2.0 * 3.141592653589793));
+            auto invalidYaw = moving; invalidYaw.authoredAi = false; invalidYaw.faceYaw = 10.f;
+            rejects([&] { (void)scene->prepareNavigation(invalidYaw); });
+            invalidYaw.faceYaw = std::numeric_limits<float>::quiet_NaN();
+            rejects([&] { (void)scene->prepareNavigation(invalidYaw); });
+            require(scene->selectedImage() == beforeDialogue, "Rejected faceYaw mutated actor scene");
+            auto dialogueFacing = moving; dialogueFacing.authoredAi = false; dialogueFacing.faceYaw = targetYaw;
+            for (int tick = 0; tick < 20; ++tick)
+            {
+                auto step = scene->prepareNavigation(dialogueFacing);
+                scene->prepareNeighborNavigation(*step, movements, {}, destinations, {}, active);
+                scene->prepareSceneryDoors(*step, {});
+                scene->install(*step);
+            }
+            const auto afterDialogue = scene->selectedImage();
+            const auto faced = scene->snapshot();
+            const float yawDelta = std::abs(static_cast<float>(
+                std::remainder(double(faced.mYaw) - double(targetYaw), 2.0 * 3.141592653589793)));
+            require(std::hypot(faced.mPosition[0] - pausedPos[0], faced.mPosition[1] - pausedPos[1]) < 1.f
+                && yawDelta < 0.08f
+                && std::equal(routineBeforeDialogue.begin(), routineBeforeDialogue.end(), afterDialogue.end() - 232),
+                "Dialogue faceYaw moved actor, missed target yaw, or mutated frozen routine");
             const auto checkpoint = scene->image();
             auto fresh = create(); setup(*fresh);
             auto restore = fresh->prepareRestore(checkpoint); fresh->install(*restore);

@@ -14,6 +14,8 @@ namespace TES3MP
 {
     inline constexpr uint64_t StockDialogueStory = UINT64_MAX;
     inline constexpr std::string_view StockDialogueGreeting = "@greeting";
+    inline constexpr std::string_view StockDialogueOpen = "@open";
+    inline constexpr std::string_view StockDialogueClose = "@close";
     struct DialogueIntent
     {
         uint64_t story = 0, speaker = 0, life = 0, revision = 0;

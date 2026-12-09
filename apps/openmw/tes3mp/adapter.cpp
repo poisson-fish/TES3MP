@@ -1350,6 +1350,40 @@ namespace TES3MP::OpenMWAdapter
                 return mPendingPersonal.has_value();
             }
 
+            bool queuePersonalDialogueLifecycle(
+                std::pair<uint64_t, uint64_t> speaker, std::string_view topic) noexcept
+            try
+            {
+                if (!mRuntime || !mReady || mResuming || !ownsPersonalDialogue()
+                    || !speaker.first || !speaker.second)
+                    return false;
+                uint64_t story = StockDialogueStory;
+                if (std::ranges::none_of(mPersonalDialogue,
+                        [](const auto& view) { return view.story == StockDialogueStory; }))
+                {
+                    if (mPersonalDialogue.empty())
+                        return false;
+                    story = mPersonalDialogue.front().story;
+                }
+                DialogueIntent intent{ story, speaker.first, speaker.second, 0, std::string(topic), -1 };
+                const auto queued = mRuntime->queueDialogueIntent(std::move(intent));
+                return queued.result == ClientRuntimeResult::Accepted;
+            }
+            catch (...)
+            {
+                return false;
+            }
+
+            bool openPersonalDialogue(std::pair<uint64_t, uint64_t> speaker) noexcept override
+            {
+                return queuePersonalDialogueLifecycle(speaker, StockDialogueOpen);
+            }
+
+            bool closePersonalDialogue(std::pair<uint64_t, uint64_t> speaker) noexcept override
+            {
+                return queuePersonalDialogueLifecycle(speaker, StockDialogueClose);
+            }
+
             bool submitPartyCommand(const PartyIntent& intent) noexcept override
             try
             {

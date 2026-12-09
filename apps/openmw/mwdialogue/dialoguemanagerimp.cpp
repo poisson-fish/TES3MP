@@ -139,6 +139,7 @@ namespace MWDialogue
     void DialogueManager::clear()
     {
         mPersonalCallback = nullptr;
+        mPersonalSpeaker.reset();
         mPersonalLastTopic.clear();
         mPersonalTopics.clear();
         mActiveSpeakerTopics.clear();
@@ -318,8 +319,12 @@ namespace MWDialogue
         auto* multiplayer = MWBase::Environment::get().getMultiplayerCoordinator();
         if (multiplayer)
         {
-            if (!multiplayer->ownsPersonalDialogue() || !multiplayer->dialogueSpeaker(actor))
+            const auto speaker = multiplayer->dialogueSpeaker(actor);
+            if (!multiplayer->ownsPersonalDialogue() || !speaker)
                 return false;
+            if (mPersonalSpeaker && *mPersonalSpeaker != *speaker)
+                multiplayer->closePersonalDialogue(*mPersonalSpeaker);
+            mPersonalSpeaker.reset();
             mActor = actor;
             mPersonalCallback = callback;
             mPersonalStory = 0;
@@ -339,15 +344,16 @@ namespace MWDialogue
             const auto views = multiplayer->personalDialogue();
             if (views.empty())
                 return false;
-            const auto speaker = multiplayer->dialogueSpeaker(actor);
             const auto pendingChoice = std::ranges::find_if(views, [&](const auto& view) {
                 return view.speaker == speaker->first && view.life == speaker->second && !view.choices.empty();
             });
             if (pendingChoice != views.end())
             {
+                mPersonalSpeaker = *speaker;
                 mPersonalStory = pendingChoice->story;
                 if (mPersonalStory != TES3MP::StockDialogueStory)
                     MWBase::Environment::get().getJournal()->selectPersonalJournal(mPersonalStory);
+                multiplayer->openPersonalDialogue(*speaker);
                 presentPersonalDialogue(*pendingChoice);
                 return true;
             }
@@ -362,12 +368,16 @@ namespace MWDialogue
                     if (!multiplayer->hasPendingPersonalDialogue())
                         return false;
                     mPersonalGreetingQueued = true;
+                    multiplayer->openPersonalDialogue(*speaker);
                 }
+                mPersonalSpeaker = *speaker;
                 mPersonalAwaitingGreeting = true;
                 return true;
             }
+            mPersonalSpeaker = *speaker;
             mPersonalStory = views.front().story;
             MWBase::Environment::get().getJournal()->selectPersonalJournal(mPersonalStory);
+            multiplayer->openPersonalDialogue(*speaker);
             presentPersonalDialogue(views.front());
             return true;
         }
@@ -812,9 +822,12 @@ namespace MWDialogue
 
     void DialogueManager::goodbyeSelected()
     {
-        const auto* multiplayer = MWBase::Environment::get().getMultiplayerCoordinator();
+        auto* multiplayer = MWBase::Environment::get().getMultiplayerCoordinator();
         if (multiplayer)
         {
+            if (mPersonalSpeaker && multiplayer->ownsPersonalDialogue())
+                multiplayer->closePersonalDialogue(*mPersonalSpeaker);
+            mPersonalSpeaker.reset();
             mActor = MWWorld::Ptr();
             mPersonalCallback = nullptr;
             mPersonalStory = 0;

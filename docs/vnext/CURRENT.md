@@ -75,16 +75,20 @@ transport types.
   (`PersonalScripts::computeSpeakerTopics`, canonical `ESM::Dialogue::mInfo` priority,
   `TopicType::Specific` flags, `fullPlayerContext` for `Function_PcLevel` etc. on town
   quest stories, post-result `choice = -1` discovery, case-insensitive choice follow-ups,
-  multi-update live delivery in `adapter.cpp`, and clean close/greeting-wait isolation in
-  `dialoguemanagerimp.cpp` / `dialogue.cpp`).
+  multi-update live delivery in `adapter.cpp`, clean close/greeting-wait isolation in
+  `dialoguemanagerimp.cpp` / `dialogue.cpp`, and non-locking dialogue route pause + smooth
+  facing (`ActorMovement::faceYaw`, `StockDialogueOpen`/`StockDialogueClose` lifecycle,
+  atomic `mActiveDialogues` staging/pruning on disconnect/range/combat across shared and
+  scoped routes).
 
 ## Verified evidence
 
 - **Builds (`EXIT=0`):** `tes3mp_server`, `openmw`, `openmw_tes3mp_adapter_tests`,
-  `tes3mp_native_dialogue_tests`, `tes3mp_native_exploration_tests`, `tes3mp_server_app_tests`
-  (`build/logs/build-final-dialogue.log`, `build/logs/build-dialogue-tests.log`).
+  `tes3mp_native_actor_region_tests`, `tes3mp_native_dialogue_tests`,
+  `tes3mp_native_exploration_tests`, `tes3mp_server_app_tests`
+  (`build/logs/build-dialogue-pause.log`, `build/logs/build-seyda-fix.log`).
 - **Focused regressions (all `EXIT=0`):** `openmw_tes3mp_adapter_tests` (`personal-dialogue`),
-  `tes3mp_native_dialogue_tests` (`client`, `town`, `player-stats`),
+  `tes3mp_native_actor_region_tests` (`routines`), `tes3mp_native_dialogue_tests` (`client`),
   `tes3mp_native_exploration_tests` (`seyda-greetings`, `seyda-auto`),
   `tes3mp_server_app_tests`, plus retained M5/transport/physics checks
   (`tes3mp_transport_queue_tests`, `tes3mp_transport_gns_tests`,

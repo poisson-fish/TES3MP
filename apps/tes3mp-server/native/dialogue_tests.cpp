@@ -1417,6 +1417,8 @@ namespace
             bool personal = true;
             std::vector<ReliablePersonalDialogue> views;
             std::vector<DialogueIntent> submitted;
+            std::vector<std::pair<uint64_t, uint64_t>> opened;
+            std::vector<std::pair<uint64_t, uint64_t>> closed;
             void frame(float) noexcept override {}
             bool ownsPersonalDialogue() const noexcept override { return personal; }
             std::span<const ReliablePersonalDialogue> personalDialogue() const noexcept override { return views; }
@@ -1431,6 +1433,16 @@ namespace
                 if (speaker != std::pair{ uint64_t(41), uint64_t(3) })
                     return false;
                 submitted.push_back({ story, 41, 3, views.front().revision, std::string(topic), choice });
+                return true;
+            }
+            bool openPersonalDialogue(std::pair<uint64_t, uint64_t> speaker) noexcept override
+            {
+                opened.push_back(speaker);
+                return true;
+            }
+            bool closePersonalDialogue(std::pair<uint64_t, uint64_t> speaker) noexcept override
+            {
+                closed.push_back(speaker);
                 return true;
             }
         } coordinator;
@@ -1543,9 +1555,12 @@ namespace
         stock.topic.clear(); stock.response.clear(); stock.choices.clear(); stock.topics.clear();
         coordinator.views = {coordinator.views.front(), stock};
         const auto beforeGreeting = resumed.responses.size();
+        const auto openedBeforeStock = coordinator.opened.size();
+        const auto closedBeforeStock = coordinator.closed.size();
         require(manager.startDialogue(fixture.actor.getPtr(), &resumed)
             && coordinator.submitted.back().story == StockDialogueStory
             && coordinator.submitted.back().topic == StockDialogueGreeting
+            && coordinator.opened.size() == openedBeforeStock
             && resumed.responses.size() == beforeGreeting,
             "Stock town dialogue did not request an authoritative greeting on activation");
         // While awaiting greeting, no stale topics may be displayed.
@@ -1571,8 +1586,13 @@ namespace
         manager.keywordSelected("Passage_K61", &resumed);
         require(coordinator.submitted.back().story == 31 && coordinator.submitted.back().topic == "Passage_K61",
             "Plain vanilla topic did not route to authoritative story");
-        // Closing dialogue must drop delayed responses from NPC A so they never leak into NPC B.
+        // Closing dialogue must drop delayed responses from NPC A so they never leak into NPC B,
+        // and must send closePersonalDialogue exactly once even when goodbyeSelected runs twice.
         manager.goodbyeSelected();
+        manager.goodbyeSelected();
+        require(coordinator.closed.size() == closedBeforeStock + 1
+                && coordinator.closed.back() == std::pair{ uint64_t(41), uint64_t(3) },
+            "Closing stock dialogue did not notify closePersonalDialogue once");
         const auto beforeDelayed = resumed.responses.size();
         auto delayedA = stock;
         delayedA.revision = 2; delayedA.response = "Stale response from NPC A";
@@ -1590,11 +1610,15 @@ namespace
         require(!manager.isAwaitingPersonalGreeting() && manager.getAvailableTopics().empty(),
             "0-topic NPC fell back to prior/other NPC topics");
         // Even in fallback mode when two stories share a topic name, getAvailableTopics must never emit "(story N)".
+        // Reopening with a pending choice must notify openPersonalDialogue even without sending @greeting.
+        const auto openedBeforeFallback = coordinator.opened.size();
         manager.goodbyeSelected();
         auto dupA = view; dupA.story = 31; dupA.topics = { "SharedTopic" }; dupA.choices.clear();
         auto dupB = view; dupB.story = 32; dupB.topics = { "SharedTopic" }; dupB.choices.clear();
         coordinator.views = { dupA, dupB };
-        require(manager.startDialogue(fixture.actor.getPtr(), &resumed), "Fallback startDialogue failed");
+        require(manager.startDialogue(fixture.actor.getPtr(), &resumed)
+                && coordinator.opened.size() == openedBeforeFallback + 1,
+            "Fallback startDialogue failed or skipped openPersonalDialogue");
         const auto fallbackTopics = manager.getAvailableTopics();
         require(fallbackTopics == std::list<std::string>{ "SharedTopic" },
             "Fallback topic list emitted duplicate or (story N) suffix");

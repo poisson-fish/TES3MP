@@ -1750,6 +1750,136 @@ namespace TES3MP::Native
             std::erase_if(combat->powers, [&](const auto& use) { return use.expiresMs <= gameNowMs; });
         }
         auto timedEffects = mTimedEffects;
+        auto activeDialogues = dialogue ? dialogue->activeDialogues : mActiveDialogues;
+        if (!activeDialogues.empty())
+        {
+            const auto* stories = personalState();
+            for (auto it = activeDialogues.begin(); it != activeDialogues.end();)
+            {
+                const auto pid = PlayerId::fromValue(it->first);
+                const bool online = pid && std::ranges::any_of(inputPlayers.activeSessions(),
+                    [&](const auto& s) { return s.playerId() == *pid; });
+                const auto* player = online ? inputPlayers.findPlayer(*pid) : nullptr;
+                const auto pIt = pid ? std::ranges::find(mBinding.mPlayers, *pid) : mBinding.mPlayers.end();
+                const size_t pIdx = pIt != mBinding.mPlayers.end() ? size_t(pIt - mBinding.mPlayers.begin()) : SIZE_MAX;
+                if (!player || pIdx == SIZE_MAX || !mBinding.mCharacters[pIdx] || !combat
+                    || combat->actors[pIdx][8][2] <= 0 || !mLife)
+                {
+                    it = activeDialogues.erase(it);
+                    continue;
+                }
+                const auto placement = std::ranges::find(combat->npcPlacements, it->second.speaker);
+                if (placement == combat->npcPlacements.end())
+                {
+                    it = activeDialogues.erase(it);
+                    continue;
+                }
+                const size_t npcIdx = playersCount + size_t(placement - combat->npcPlacements.begin());
+                if (npcIdx > playersCount
+                    && (npcIdx - (playersCount + 1) >= mNeighborLives.size()
+                        || npcIdx - (playersCount + 1) >= beforeNeighbors.size()))
+                {
+                    it = activeDialogues.erase(it);
+                    continue;
+                }
+                const auto& npcLife = npcIdx == playersCount ? *mLife : mNeighborLives.at(npcIdx - (playersCount + 1));
+                if (npcLife.generation != it->second.life || npcLife.respawnTick
+                    || combat->actors[npcIdx][8][2] <= 0)
+                {
+                    it = activeDialogues.erase(it);
+                    continue;
+                }
+                auto npcFrame = npcIdx == playersCount ? before : beforeNeighbors.at(npcIdx - (playersCount + 1));
+                bool departed = false;
+                bool relocated = false;
+                if (stories)
+                {
+                    for (const auto& s : *stories)
+                    {
+                        if (s.last.character != it->first) continue;
+                        if (s.encounterLife && !s.encounterReturned && s.last.sourceReference == it->second.speaker)
+                        {
+                            if (s.relocation && s.encounterLife == it->second.life)
+                            {
+                                npcFrame.mPosition = s.relocation->position;
+                                npcFrame.mYaw = s.relocation->yaw;
+                                relocated = true;
+                            }
+                            else if (!s.relocation)
+                                departed = true;
+                        }
+                        for (const auto& f : s.foreignStates)
+                            if (!f.isContainer && f.reference == it->second.speaker)
+                            {
+                                if (f.disabled) departed = true;
+                                else if (f.relocation)
+                                {
+                                    npcFrame.mPosition = f.relocation->position;
+                                    npcFrame.mYaw = f.relocation->yaw;
+                                    relocated = true;
+                                }
+                            }
+                    }
+                }
+                if (departed && !relocated)
+                {
+                    it = activeDialogues.erase(it);
+                    continue;
+                }
+                const uint64_t scope = physicalScope(*pid);
+                if (scope != 1 && !hasTownDeparture(*pid) && !relocated)
+                {
+                    it = activeDialogues.erase(it);
+                    continue;
+                }
+                if (!sharesGameplayArea(player->transform().cell(), actorCell(npcFrame)))
+                {
+                    it = activeDialogues.erase(it);
+                    continue;
+                }
+                const auto pos = player->transform().position();
+                const double dx = double(pos.x()) / 1024 - npcFrame.mPosition[0];
+                const double dy = double(pos.y()) / 1024 - npcFrame.mPosition[1];
+                const double dz = double(pos.z()) / 1024 - npcFrame.mPosition[2];
+                const double holdReach = double(interactionReach(*pid, false)) / 1024 + 128.0;
+                if (dx * dx + dy * dy + dz * dz > holdReach * holdReach)
+                {
+                    it = activeDialogues.erase(it);
+                    continue;
+                }
+                ++it;
+            }
+        }
+        const auto dialogueFaceYawFor = [&](uint64_t npcPlacement, uint64_t npcLife,
+            const ActorSceneSnapshot& npcFrame) -> std::optional<float> {
+            const CanonicalPlayerEntityState* chosen = nullptr;
+            uint64_t bestTick = 0;
+            uint64_t bestPlayer = 0;
+            for (const auto& [playerVal, entry] : activeDialogues)
+            {
+                if (entry.speaker != npcPlacement || entry.life != npcLife)
+                    continue;
+                const auto pid = PlayerId::fromValue(playerVal);
+                if (!pid) continue;
+                const auto* player = sharedPlayer(*pid);
+                if (!player || !sharesGameplayArea(player->transform().cell(), actorCell(npcFrame)))
+                    continue;
+                if (!chosen || entry.lastTick > bestTick
+                    || (entry.lastTick == bestTick && playerVal < bestPlayer))
+                {
+                    chosen = player;
+                    bestTick = entry.lastTick;
+                    bestPlayer = playerVal;
+                }
+            }
+            if (!chosen) return std::nullopt;
+            const auto pos = chosen->transform().position();
+            const float dx = float(double(pos.x()) / 1024.0) - npcFrame.mPosition[0];
+            const float dy = float(double(pos.y()) / 1024.0) - npcFrame.mPosition[1];
+            if (dx * dx + dy * dy <= 1e-4f)
+                return npcFrame.mYaw;
+            return std::atan2(dx, dy);
+        };
         if (true)
             for (size_t i = 0; i < playersCount; ++i)
                 if (!combat->playerLives[i].spawn)
@@ -1933,6 +2063,19 @@ namespace TES3MP::Native
             movement.authoredAi = !selectedFollowing && !blindFleeEnemy && !mMeleeTarget
                 && (!combat || (!combat->fleeTarget && !combat->knockedDown[playersCount]));
             if (world) movement.timeScale = float(world->time().timeScaleUnits) / WorldTimeScaleUnitsPerOne;
+        }
+        if (active && combat && mLife && !selectedFollowing && !blindFleeEnemy && !mMeleeTarget
+            && !combat->fleeTarget && !combat->knockedDown[playersCount]
+            && combat->actors[playersCount][8][2] > 0 && !mLife->respawnTick
+            && !hasParalysis(timedEffects, playersCount))
+        {
+            if (const auto yaw = dialogueFaceYawFor(before.mActor, mLife->generation, before))
+            {
+                movement.authoredAi = false;
+                movement.faceYaw = *yaw;
+                if (!mBinding.mAuthoredAi && navigationDestination == mBinding.mTravelDestination)
+                    navigationDestination.reset();
+            }
         }
         auto step = active ? (true
             ? blindFleeEnemy ? mBinding.mNavigatingActor->prepareBlindRun(movement, doors, *blindFleeEnemy)
@@ -6716,8 +6859,13 @@ namespace TES3MP::Native
                     movingNeighbor = true;
                 }
                 auto& adjacentMovement = movements[i];
+                std::optional<float> dialogueYaw;
+                if (!neighborFollowing[i] && !neighborTargets[i] && !destinations[i] && !fleeEnemies[i]
+                    && !neighborLives[i].respawnTick && combat->actors[index][8][2] > 0
+                    && !combat->knockedDown[index] && !hasParalysis(timedEffects, index))
+                    dialogueYaw = dialogueFaceYawFor(neighbor.mActor, neighborLives[i].generation, neighbor);
                 const bool routine = mBinding.mAuthoredAi && !neighborFollowing[i]
-                    && !neighborTargets[i] && !destinations[i] && !fleeEnemies[i];
+                    && !neighborTargets[i] && !destinations[i] && !fleeEnemies[i] && !dialogueYaw;
                 const bool traveling = (destinations[i] || fleeEnemies[i] || routine)
                     && (!true || !neighborLives[i].respawnTick);
                 adjacentMovement.authoredAi = routine;
@@ -6753,7 +6901,7 @@ namespace TES3MP::Native
                         || combat->knockedDown[index] || combat->actors[index][8][2] <= 0
                         || (true && neighborLives[i].respawnTick);
                     adjacentMovement.enabled = true;
-                    adjacentMovement.walkSpeed = traveling && !inert ? walk : 0.f;
+                    adjacentMovement.walkSpeed = (traveling || dialogueYaw) && !inert ? walk : 0.f;
                     adjacentMovement.swimSpeed = traveling && !inert ? MWClass::npcSwimSpeed(walk,
                         magnitude(ESM::MagicEffect::SwiftSwim), athletics,
                         setting("fSwimRunBase"), setting("fSwimRunAthleticsMult")) : 0.f;
@@ -6772,6 +6920,8 @@ namespace TES3MP::Native
                     adjacentMovement.waterWalking = magnitude(ESM::MagicEffect::WaterWalking) > 0.f;
                     adjacentMovement.waterBreathing = magnitude(ESM::MagicEffect::WaterBreathing) > 0.f;
                     adjacentMovement.unconscious = combat->knockedDown[index];
+                    if (dialogueYaw)
+                        adjacentMovement.faceYaw = *dialogueYaw;
                 }
             }
             if (movingNeighbor || step)
@@ -7695,6 +7845,7 @@ namespace TES3MP::Native
         transaction->skippedTime = waitRest.has_value();
         transaction->constantReconciled = std::move(nextConstantReconciled);
         transaction->passiveReconciled = std::move(nextPassiveReconciled);
+        transaction->activeDialogues = std::move(activeDialogues);
         if (mBinding.mSharedScript)
         {
             transaction->sharedScript = mBinding.mSharedScript->prepare(*mSharedScriptState, mSharedScriptState->tick + 1);
@@ -7943,7 +8094,9 @@ namespace TES3MP::Native
                         : mRuntime.prepareProjectileLoot(values, owners);
                 }
             }
-            if (!transaction->personalScripts)
+            const bool hasPersonalChange = dialogue->stateModified || !dialogue->itemTransfers.empty()
+                || !dialogue->outputs.empty() || dialogue->invocations > 0 || dialogue->partyCommands > 0;
+            if (!transaction->personalScripts && hasPersonalChange)
             {
                 PersonalScripts::Prepared state;
                 state.state = std::move(dialogue->state);
@@ -7951,7 +8104,7 @@ namespace TES3MP::Native
                 state.itemTransfers = std::move(dialogue->itemTransfers);
                 transaction->personalScripts = std::move(state);
             }
-            else if (!dialogue->itemTransfers.empty())
+            else if (transaction->personalScripts && !dialogue->itemTransfers.empty())
             {
                 transaction->personalScripts->itemTransfers.insert(transaction->personalScripts->itemTransfers.begin(),
                     dialogue->itemTransfers.begin(), dialogue->itemTransfers.end());

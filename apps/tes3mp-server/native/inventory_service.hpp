@@ -182,6 +182,13 @@ namespace TES3MP::Native
         const PersonalScripts::State* mPreparingPersonalState = nullptr;
         bool mPreparingSharedCollision = false;
         EquipmentBytes mPersonalScriptImage;
+        struct ActiveDialogue
+        {
+            uint64_t speaker = 0;
+            uint64_t life = 0;
+            uint64_t lastTick = 0;
+        };
+        std::map<uint64_t, ActiveDialogue> mActiveDialogues;
         EquipmentBytes mLuaRuntimeImage;
         std::vector<PlayerPhysicsState> mPlayerFrames;
         std::map<PlayerId, std::pair<uint64_t, uint64_t>> mPlayerControlBindings;

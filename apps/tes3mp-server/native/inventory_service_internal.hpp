@@ -422,6 +422,8 @@ namespace TES3MP::Native
         std::vector<ReliablePersonalDialogue> outputs;
         std::vector<PersonalScripts::Prepared::StagedItemTransfer> itemTransfers;
         std::vector<bool> containerActivations;
+        std::map<uint64_t, ActiveDialogue> activeDialogues;
+        bool stateModified = false;
         size_t invocations = 0;
         size_t partyCommands = 0;
         DialogueTransaction(InventoryService& owner)
@@ -429,6 +431,7 @@ namespace TES3MP::Native
             , beforeGeneration(owner.mActorImageGeneration)
             , state(*owner.mPersonalScriptState)
             , containerActivations(owner.playerCount())
+            , activeDialogues(owner.mActiveDialogues)
         {
         }
         bool changesInventory() const noexcept override { return false; }
@@ -470,6 +473,7 @@ namespace TES3MP::Native
         size_t personalInvocations = 0;
         bool personalInvalid = false;
         std::vector<ReliablePersonalDialogue> dialogueOutputs;
+        std::map<uint64_t, ActiveDialogue> activeDialogues;
         uint64_t target;
         bool contact;
         uint64_t beforeGeneration = 0;
@@ -642,6 +646,7 @@ namespace TES3MP::Native
                         service.mPersonalScriptState->swap(personalScripts->state);
                         service.mPersonalScriptImage.swap(personalScripts->image);
                     }
+                    service.mActiveDialogues = std::move(activeDialogues);
                     if (luaRuntime)
                     {
                         service.mBinding.mLuaRuntime->install(*luaRuntime);
