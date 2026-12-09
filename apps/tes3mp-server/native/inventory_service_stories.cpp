@@ -1,4 +1,5 @@
 #include "inventory_service_internal.hpp"
+#include <components/esm3/loadacti.hpp>
 
 namespace TES3MP::Native
 {
@@ -36,6 +37,8 @@ namespace TES3MP::Native
                 return false;
             // Legacy campaigns can also project this placement as an inventory owner.
             const auto inventoryOwner = std::ranges::find(mBinding.mContainers, source->mId, &InventoryContainerBinding::mId);
+            const bool isCorpseOwner = inventoryOwner != mBinding.mContainers.end()
+                && actorInventory(mRuntime.ownerPtr(size_t(inventoryOwner - mBinding.mContainers.begin()) + playerCount()));
             if (inventoryOwner != mBinding.mContainers.end()
                 && areaContainerLock(size_t(inventoryOwner - mBinding.mContainers.begin())).level)
                 return false;
@@ -46,7 +49,7 @@ namespace TES3MP::Native
                 || !positionsWithinReach(input->interactionOrigin(), source->mPosition, reach)
                 || !positionsWithinReach(transform.position(), input->interactionOrigin(),
                     interactionReach(player->playerId(), false))
-                || !interactionVisible(transform, source->mId.value()))
+                || (!isCorpseOwner && !interactionVisible(transform, source->mId.value())))
                 return false;
             const auto& state = prior ? prior->state : *mPersonalScriptState;
             const MWScript::DialogueState::Stamp stamp{int(*world->time().daysPassed),
@@ -108,17 +111,17 @@ namespace TES3MP::Native
             return true; // Terminal disabled sources can acknowledge exact receipts silently.
         }
         const uint64_t callerScope = PersonalScripts::physicalScope(currentState, session->playerId().value());
+        const bool townDeparture = hasTownDeparture(session->playerId(), prior);
+        const bool speakerDeparted = std::ranges::any_of(currentState, [&](const auto& s) {
+            return s.last.character == session->playerId().value() && s.encounterLife
+                && !s.encounterReturned && !s.relocation && s.last.sourceReference == request.speaker;
+        });
         const bool activeRelocatedSpeaker = true && receipt->encounterLife
             && receipt->relocation && !receipt->encounterReturned && callerScope != 1
             && receipt->last.sourceReference == request.speaker && receipt->encounterLife == request.life;
-        if ((receipt->encounterLife || callerScope != 1) && !activeRelocatedSpeaker)
+        if (speakerDeparted
+            || ((receipt->encounterLife || (callerScope != 1 && !townDeparture)) && !activeRelocatedSpeaker))
             return reject("story encounter source disabled");
-        if (hasStoryEncounters() && (!mCombat || mNpcCast || !mProjectiles.empty()
-            || std::ranges::any_of(mTimedEffects, [](const auto& effect) { return effect.sourceKind != 3 && effect.sourceKind != 5; })
-            || mMeleeTarget || std::ranges::any_of(mCombat->swings, [](const auto& swing) { return swing && swing->pending(); })
-            || std::ranges::any_of(mCombat->playerCasts, [](const auto& cast) { return bool(cast); })
-            || std::ranges::any_of(mCombat->arrows, [](const auto& arrow) { return !arrow.terminal; })))
-            return reject("encounter dependency busy");
         if (!validDialogueIntent(request) || !mCombat || !mLife || !mBinding.mNavigatingActor)
             return reject("request or physics unavailable");
         const size_t self = actor(session->playerId());
@@ -129,6 +132,25 @@ namespace TES3MP::Native
             return reject("speaker placement");
         const size_t playersCount = playerCount();
         const size_t npc = playersCount + size_t(placement - mCombat->npcPlacements.begin());
+        if (hasStoryEncounters()
+            && ((npc == playersCount && (mNpcCast || mMeleeTarget))
+                || (npc > playersCount && npc - (playersCount + 1) < mCombat->neighborCasts.size()
+                    && mCombat->neighborCasts[npc - (playersCount + 1)].has_value())
+                || std::ranges::any_of(mProjectiles, [&](const auto& p) {
+                    return (p.casterKind == 1 && p.caster == session->playerId().value())
+                        || (p.casterKind == 2 && p.caster == request.speaker);
+                })
+                || std::ranges::any_of(mTimedEffects, [&](const auto& effect) {
+                    return (effect.actor == self || effect.actor == npc)
+                        && effect.sourceKind != 3 && effect.sourceKind != 5;
+                })
+                || (mCombat->swings[self] && mCombat->swings[self]->pending())
+                || bool(mCombat->playerCasts[self])
+                || std::ranges::any_of(mCombat->arrows, [&](const auto& arrow) {
+                    return !arrow.terminal && ((arrow.casterKind == 1 && arrow.caster == session->playerId().value())
+                        || (arrow.casterKind == 2 && arrow.caster == request.speaker));
+                })))
+            return reject("encounter dependency busy");
         const auto& life = npc == playersCount ? *mLife : mNeighborLives.at(npc - (playersCount + 1));
         if (life.generation != request.life || life.respawnTick || mCombat->actors[npc][8][2] <= 0)
             return reject("speaker life");
@@ -324,7 +346,7 @@ namespace TES3MP::Native
             }
         }
         std::optional<int> clothingModifier;
-        std::vector<ESM::Global> readOnlyGlobals;
+        std::vector<ESM::Global> readOnlyGlobals = canonicalCalendarGlobals(world);
         if (mBinding.mPersonalScripts->stockDialogue(request.story))
         {
             if (mBinding.mSharedScript || !world->globals().empty())
@@ -353,17 +375,7 @@ namespace TES3MP::Native
                         if (!global) return reject("town global absent from content");
                         if (readOnlyGlobals.size() == 128) return reject("town global read budget");
                         auto value = *global;
-                        // No script/global writer is admitted in this policy.
-                        // Keep winning defaults frozen; calendar aliases read
-                        // the canonical clock, never a parallel script clock.
-                        const auto& time = world->time();
-                        if (id == "gamehour") value.mValue.setFloat(float(time.hour()));
-                        else if (id == "timescale") value.mValue.setFloat(float(time.timeScale()));
-                        else if (id == "day") value.mValue.setInteger(time.day);
-                        else if (id == "month") value.mValue.setInteger(time.month);
-                        else if (id == "year") value.mValue.setInteger(time.year);
-                        else if (id == "dayspassed") value.mValue.setInteger(*time.daysPassed);
-                        else if (id == "pchascrimegold" || id == "pchasgolddiscount" || id == "crimegolddiscount"
+                        if (id == "pchascrimegold" || id == "pchasgolddiscount" || id == "crimegolddiscount"
                             || id == "crimegoldturnin" || id == "pchasturnin")
                             return reject("town crime dialogue globals unavailable");
                         if (value.mValue.getType() == ESM::VT_Float && !std::isfinite(value.mValue.getFloat()))
@@ -384,17 +396,15 @@ namespace TES3MP::Native
                 ? defIt->script->foreignTargets() : std::vector<ESM::RefId>{};
             const auto neighborFrames = mBinding.mNavigatingActor->neighborSnapshots();
             std::vector<ESM::RefId> seenRecords;
-            for (size_t ci = 0; ci < mBinding.mContainers.size()
-                && foreignTargets.size() < PersonalScripts::MaximumForeignTargetsPerStory; ++ci)
-            {
-                const auto& c = mBinding.mContainers[ci];
-                if (c.mId.value() == request.speaker) continue;
+            const auto addForeign = [&](const InventoryContainerBinding& c, std::optional<size_t> containerIdx) {
+                if (foreignTargets.size() >= PersonalScripts::MaximumForeignTargetsPerStory) return;
+                if (c.mId.value() == request.speaker) return;
                 const bool isCont = mRuntime.mStore.get<ESM::Container>().search(c.mBase) != nullptr;
                 const bool isNpc = !isCont && mRuntime.mStore.get<ESM::NPC>().search(c.mBase) != nullptr;
-                if (!isCont && !isNpc) continue;
+                if (!isCont && !isNpc) return;
                 const bool explicitlyAdmitted = std::ranges::find(admittedForeign, c.mBase) != admittedForeign.end();
-                if (!explicitlyAdmitted && c.mCell != player->transform().cell()) continue;
-                if (std::ranges::find(seenRecords, c.mBase) != seenRecords.end()) continue;
+                if (!explicitlyAdmitted && c.mCell != player->transform().cell()) return;
+                if (std::ranges::find(seenRecords, c.mBase) != seenRecords.end()) return;
                 seenRecords.push_back(c.mBase);
                 PersonalScripts::ForeignTarget ft;
                 ft.reference = c.mId.value();
@@ -418,25 +428,34 @@ namespace TES3MP::Native
                     }
                 }
                 std::vector<PersonalScripts::ItemBalance> items;
-                const auto vals = mRuntime.installedValues(playersCount + ci);
-                for (const auto& obj : vals.mObjects)
+                if (containerIdx)
                 {
-                    if (obj.mRef.mCount <= 0) continue;
-                    auto it = std::ranges::find(items, obj.mRef.mRefID, &PersonalScripts::ItemBalance::item);
-                    if (it != items.end()) it->count = std::min(PersonalScripts::MaximumItemTransferCount, it->count + obj.mRef.mCount);
-                    else if (items.size() < PersonalScripts::MaximumTrackedItemsPerStory)
-                        items.push_back({obj.mRef.mRefID, std::min(PersonalScripts::MaximumItemTransferCount, obj.mRef.mCount)});
+                    const auto vals = mRuntime.installedValues(playersCount + *containerIdx);
+                    for (const auto& obj : vals.mObjects)
+                    {
+                        if (obj.mRef.mCount <= 0) continue;
+                        auto it = std::ranges::find(items, obj.mRef.mRefID, &PersonalScripts::ItemBalance::item);
+                        if (it != items.end()) it->count = std::min(PersonalScripts::MaximumItemTransferCount, it->count + obj.mRef.mCount);
+                        else if (items.size() < PersonalScripts::MaximumTrackedItemsPerStory)
+                            items.push_back({obj.mRef.mRefID, std::min(PersonalScripts::MaximumItemTransferCount, obj.mRef.mCount)});
+                    }
                 }
                 foreignItemStorage.push_back(std::move(items));
                 foreignTargets.push_back(ft);
-            }
+            };
+            for (size_t ci = 0; ci < mBinding.mContainers.size(); ++ci)
+                addForeign(mBinding.mContainers[ci], ci);
+            for (const auto& act : mBinding.mScriptedActivations)
+                addForeign(act, std::nullopt);
             for (size_t fi = 0; fi < foreignTargets.size(); ++fi)
                 foreignTargets[fi].initialItems = foreignItemStorage[fi];
         }
+        const auto deathCounts = currentDeathCounts(
+            mCombat ? &*mCombat : nullptr, mLife ? &*mLife : nullptr, mNeighborLives);
         auto prepared = mBinding.mPersonalScripts->prepareIntent(prior->state, session->playerId().value(),
             proposal.commandId().value(), request, cell.getCellName(mRuntime.mStore), mRuntime.mStore, resolver,
             PersonalScripts::MaximumInvocationsPerTransaction - prior->invocations, &stats, customClassName, &speakerStats,
-            journalStamp, stagedPlayerInventory, partyParticipants, clothingModifier, readOnlyGlobals, foreignTargets);
+            journalStamp, stagedPlayerInventory, partyParticipants, clothingModifier, readOnlyGlobals, foreignTargets, deathCounts);
         if (prepared.result.outcome != SharedWorldScript::Outcome::Committed)
             return reject(prepared.result.diagnostic.c_str());
         if (prepared.result.executed && !prepared.itemTransfers.empty())
@@ -494,6 +513,26 @@ namespace TES3MP::Native
                         other.activity->actorImage = story.activity->actorImage;
                         other.activity->validate();
                     }
+            }
+            for (auto& foreign : story.foreignStates)
+            {
+                if (foreign.isContainer || !foreign.activity || !foreign.activity->actorImage.empty()) continue;
+                const auto fOwner = std::ranges::find(mBinding.mContainers, foreign.reference,
+                    [](const auto& c) { return c.mId.value(); });
+                const auto fPlace = std::ranges::find(mCombat->npcPlacements, foreign.reference);
+                if (fOwner == mBinding.mContainers.end() || fPlace == mCombat->npcPlacements.end()) continue;
+                const size_t fNpcIdx = playersCount + size_t(fPlace - mCombat->npcPlacements.begin());
+                const auto fStats = loadCombatStats(mRuntime.mStore, mCombat->actors.at(fNpcIdx), mTimedEffects, fNpcIdx);
+                const auto& settings = mRuntime.mStore.get<ESM::GameSetting>();
+                const auto setting = [&](const char* name) { return settings.find(name)->mValue.getFloat(); };
+                const float fWeight = std::max(0.f, mRuntime.storage(playersCount + size_t(fOwner - mBinding.mContainers.begin())).getWeight());
+                const float fEnc = MWClass::normalizedEncumbrance(fWeight,
+                    fStats.getAttribute(ESM::Attribute::Strength).getModified() * setting("fEncumbranceStrMult"));
+                if (fEnc > 1.f) continue;
+                foreign.activity->walkSpeed = MWClass::npcWalkSpeed(fStats.getAttribute(ESM::Attribute::Speed).getModified(),
+                    fEnc, setting("fMinWalkSpeed"), setting("fMaxWalkSpeed"), setting("fEncumberedMoveEffect"));
+                foreign.activity->actorImage = mBinding.mNavigatingActor->forActor(foreign.reference).selectedImage();
+                foreign.activity->validate();
             }
         }
         if (prepared.result.executed)
@@ -570,6 +609,9 @@ namespace TES3MP::Native
         return stories && std::ranges::any_of(*stories, [&](const auto& story) {
             return story.last.character == player.value() && story.encounterLife
                 && !story.encounterReturned && !story.relocation;
+        }) && std::ranges::none_of(*stories, [&](const auto& story) {
+            return story.last.character == player.value() && story.encounterLife
+                && !story.encounterReturned && story.relocation;
         });
     }
 
@@ -687,7 +729,8 @@ namespace TES3MP::Native
             return value.container == input.containerId->value() && value.item == item.getCellRef().getRefId();
         });
         if (route == mBinding.mQuestItemSources.end() || input.count != uint32_t(route->count)
-            || item.getCellRef().getCount() != route->count || physicalScope(bound.player()) != 1
+            || item.getCellRef().getCount() != route->count
+            || (physicalScope(bound.player()) != 1 && !hasTownDeparture(bound.player()))
             || !mBinding.mCharacters[actor(bound.player())] || !mCombat
             || mCombat->actors[actor(bound.player())][8][2] <= 0)
             throw std::invalid_argument("Quest acquisition source/count or character right invalid");
@@ -706,6 +749,127 @@ namespace TES3MP::Native
         transaction->state = std::move(prepared.state);
         transaction->itemTransfers = std::move(prepared.itemTransfers);
         // The normal actor/player tick owns the only durable grant and receipt.
+        return transaction;
+    }
+
+    std::vector<ESM::Global> InventoryService::canonicalCalendarGlobals(const CanonicalWorldState* world) const
+    {
+        std::vector<ESM::Global> globals;
+        if (!world || !world->time().daysPassed || *world->time().daysPassed > INT32_MAX) return globals;
+        const auto& time = world->time();
+        const auto add = [&](const char* name, auto setter) {
+            if (const auto* g = mRuntime.mStore.get<ESM::Global>().search(ESM::RefId::stringRefId(name)))
+            {
+                auto copy = *g;
+                setter(copy.mValue);
+                if (copy.mValue.getType() != ESM::VT_Float || std::isfinite(copy.mValue.getFloat()))
+                    globals.push_back(std::move(copy));
+            }
+        };
+        add("gamehour", [&](ESM::Variant& v) { v.setFloat(float(time.hour())); });
+        add("timescale", [&](ESM::Variant& v) { v.setFloat(float(time.timeScale())); });
+        add("day", [&](ESM::Variant& v) { v.setInteger(time.day); });
+        add("month", [&](ESM::Variant& v) { v.setInteger(time.month); });
+        add("year", [&](ESM::Variant& v) { v.setInteger(time.year); });
+        add("dayspassed", [&](ESM::Variant& v) { v.setInteger(*time.daysPassed); });
+        return globals;
+    }
+
+    std::vector<PersonalScripts::DeathCount> InventoryService::currentDeathCounts(
+        const ActorCampaignCombat* combat, const ActorCampaignLife* primaryLife,
+        std::span<const ActorCampaignLife> neighborLives) const
+    {
+        std::vector<PersonalScripts::DeathCount> counts;
+        const auto addCount = [&](const ESM::RefId& record, int delta) {
+            if (record.empty() || delta <= 0) return;
+            auto it = std::ranges::find(counts, record, &PersonalScripts::DeathCount::record);
+            if (it != counts.end()) it->count = std::min(INT32_MAX / 2, it->count + delta);
+            else counts.push_back({record, delta});
+        };
+        const size_t playersCount = playerCount();
+        for (size_t i = 0; i < mBinding.mContainers.size(); ++i)
+        {
+            const auto ptr = mRuntime.ownerPtr(playersCount + i);
+            if (actorInventory(ptr) && initialCorpse(ptr))
+                addCount(mBinding.mContainers[i].mBase, 1);
+        }
+        if (combat && primaryLife)
+        {
+            for (size_t k = 0; k < combat->npcPlacements.size(); ++k)
+            {
+                if (k > 0 && k - 1 >= neighborLives.size()) continue;
+                const auto& life = k == 0 ? *primaryLife : neighborLives[k - 1];
+                if (life.deaths.empty()) continue;
+                const auto ownerIt = std::ranges::find(mBinding.mContainers, combat->npcPlacements[k],
+                    [](const auto& c) { return c.mId.value(); });
+                if (ownerIt != mBinding.mContainers.end())
+                    addCount(ownerIt->mBase, int(std::min<size_t>(life.deaths.size(), 10000)));
+            }
+        }
+        return counts;
+    }
+
+    std::unique_ptr<PreparedNativeInventory> InventoryService::prepareForeignContainerPickup(
+        const CanonicalServerState& players, const ServerApp::InventoryCommandBinding& bound)
+    {
+        if (!mBinding.mPersonalScripts || !mPersonalScriptState || mRuntime.mFailedClosed || inventoryImage().empty())
+            return {};
+        const auto& input = bound.transaction();
+        if (input.kind != InventoryTransactionKind::TakeFromContainer || !input.containerId || !input.stackId
+            || !isForeignStackId(*input.stackId) || input.player != bound.player() || input.slot
+            || input.count == 0 || input.count > uint32_t(PersonalScripts::MaximumItemTransferCount)
+            || input.expectedWorldItemRevision || !input.expectedContainerRevision
+            || input.expectedInventoryRevision.value() != mWorld.getPtrRegistryRevision()
+            || input.expectedContainerRevision->value() != mWorld.getPtrRegistryRevision()
+            || (physicalScope(bound.player()) != 1 && !hasTownDeparture(bound.player())))
+            throw std::invalid_argument("Foreign personal container transfer shape or revision invalid");
+        const size_t self = actor(bound.player());
+        if (!mBinding.mCharacters[self] || !mCombat || mCombat->actors[self][8][2] <= 0)
+            throw std::invalid_argument("Foreign personal container character unavailable");
+        const InventoryContainerBinding* target = nullptr;
+        if (const auto it = std::ranges::find(mBinding.mContainers, *input.containerId, &InventoryContainerBinding::mId);
+            it != mBinding.mContainers.end())
+        {
+            if (areaContainerLock(size_t(it - mBinding.mContainers.begin())).level)
+                throw std::invalid_argument("Locked container rejects personal transfer");
+            target = &*it;
+        }
+        else if (const auto actIt = std::ranges::find(mBinding.mScriptedActivations, *input.containerId, &InventoryContainerBinding::mId);
+                 actIt != mBinding.mScriptedActivations.end())
+        {
+            target = &*actIt;
+        }
+        if (!target)
+            throw std::invalid_argument("Foreign personal container placement absent");
+        const auto* player = players.findPlayer(bound.player());
+        const auto reach = interactionReach(bound.player(), true);
+        if (!player || player->transform().cell() != target->mCell
+            || !positionsWithinReach(player->transform().position(), target->mPosition, reach)
+            || !interactionVisible(player->transform(), target->mId.value()))
+            throw std::invalid_argument("Foreign personal container unreachable");
+        const auto [storyIdx, itemIdx] = decodeForeignStackId(*input.stackId);
+        if (storyIdx >= mPersonalScriptState->size())
+            throw std::invalid_argument("Foreign personal stack story out of range");
+        const auto& story = (*mPersonalScriptState)[storyIdx];
+        if (story.last.character != bound.player().value())
+            throw std::invalid_argument("Foreign personal stack ownership mismatch");
+        const auto fIt = std::ranges::find_if(story.foreignStates, [&](const auto& f) {
+            return f.isContainer && f.reference == target->mId.value();
+        });
+        if (fIt == story.foreignStates.end() || itemIdx >= fIt->items.size())
+            throw std::invalid_argument("Foreign personal container stack absent");
+        const auto& entry = fIt->items[itemIdx];
+        const auto protoIt = mItemIds.find(entry.item);
+        if (protoIt == mItemIds.end() || protoIt->second != input.prototypeId || entry.count < int(input.count))
+            throw std::invalid_argument("Foreign personal container item or count mismatch");
+        auto prepared = mBinding.mPersonalScripts->prepareForeignContainerTake(*mPersonalScriptState,
+            story.last.story, bound.player().value(), target->mId.value(), entry.item, int(input.count), mRuntime.mStore);
+        if (prepared.result.outcome != SharedWorldScript::Outcome::Committed || !prepared.result.executed
+            || prepared.itemTransfers.size() != 1)
+            return {};
+        auto transaction = std::make_unique<DialogueTransaction>(*this);
+        transaction->state = std::move(prepared.state);
+        transaction->itemTransfers = std::move(prepared.itemTransfers);
         return transaction;
     }
 
@@ -824,11 +988,21 @@ namespace TES3MP::Native
                 {
                     const auto containerIt = std::ranges::find(mBinding.mContainers, view.encounter->reference,
                         [](const auto& c) { return c.mId.value(); });
-                    const auto& base = containerIt != mBinding.mContainers.end() ? containerIt->mBase
-                                                                                 : mBinding.mContainers.front().mBase;
-                    const auto* source = mRuntime.mStore.get<ESM::NPC>().search(base);
-                    if (!source || source->mName.size() > 128) throw std::invalid_argument("Story source display name invalid");
-                    view.encounter->sourceName = source->mName;
+                    const auto actIt = std::ranges::find(mBinding.mScriptedActivations, view.encounter->reference,
+                        [](const auto& c) { return c.mId.value(); });
+                    const auto srcIt = std::ranges::find(mBinding.mScriptedActivators, view.encounter->reference,
+                        [](const auto& c) { return c.mId.value(); });
+                    const ESM::RefId base = containerIt != mBinding.mContainers.end() ? containerIt->mBase
+                        : (actIt != mBinding.mScriptedActivations.end() ? actIt->mBase
+                            : (srcIt != mBinding.mScriptedActivators.end() ? srcIt->mBase
+                                : mBinding.mContainers.front().mBase));
+                    std::string displayName;
+                    if (const auto* npc = mRuntime.mStore.get<ESM::NPC>().search(base)) displayName = npc->mName;
+                    else if (const auto* cont = mRuntime.mStore.get<ESM::Container>().search(base)) displayName = cont->mName;
+                    else if (const auto* act = mRuntime.mStore.get<ESM::Activator>().search(base)) displayName = act->mName;
+                    else throw std::invalid_argument("Story source display name invalid");
+                    if (displayName.size() > 128) throw std::invalid_argument("Story source display name invalid");
+                    view.encounter->sourceName = std::move(displayName);
                 }
                 if (staged)
                     for (const auto& output : staged->dialogueOutputs)

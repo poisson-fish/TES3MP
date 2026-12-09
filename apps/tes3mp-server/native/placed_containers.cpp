@@ -9,6 +9,7 @@
 #include <apps/openmw/mwworld/inventoryrecordid.hpp>
 #include <apps/openmw/mwmechanics/levelledlist.hpp>
 #include <components/esm3/objectstate.hpp>
+#include <components/esm3/loadacti.hpp>
 #include <components/esm3/loadcont.hpp>
 #include <components/esm3/loadclot.hpp>
 #include <components/esm3/loadnpc.hpp>
@@ -43,7 +44,7 @@ namespace TES3MP::Native
         });
         if (npcs != 1) throw std::invalid_argument("Disable encounter source absent");
     }
-    std::vector<Loadout::PlacedInventory> Loadout::placedItems(ESM::RefId cell, size_t limit)
+    std::vector<Loadout::PlacedInventory> Loadout::placedItems(ESM::RefId cell, size_t limit, bool skipUnsupported)
     {
         validateCell(cell);
         if (limit > 192)
@@ -55,13 +56,21 @@ namespace TES3MP::Native
         loaded.forEach([&](const MWWorld::Ptr& ptr) {
             if (!ptr.getRefData().isEnabled() || ptr.getRefData().isDeletedByContentFile()) return true;
             if (ptr.getType() == ESM::ItemLevList::sRecordId)
+            {
+                if (skipUnsupported) return true;
                 throw std::invalid_argument("Native world leveled-item spawning requires services");
+            }
             if (!MWWorld::ContainerStore::isStorableType(ptr.getType())) return true;
             // Fixed lighting is scene content, not a pickup reference.
             if (ptr.getType() == ESM::Light::sRecordId
                 && !(ptr.get<ESM::Light>()->mBase->mData.mFlags & ESM::Light::Carry)) return true;
             if (MWWorld::passiveScriptedItem(ptr)) return true;
-            if (result.size() == limit || !ptr.getClass().getScript(ptr).empty())
+            if (!ptr.getClass().getScript(ptr).empty())
+            {
+                if (skipUnsupported) return true;
+                throw std::invalid_argument("Native world item is scripted or exceeds the placement budget");
+            }
+            if (result.size() == limit)
                 throw std::invalid_argument("Native world item is scripted or exceeds the placement budget");
             ESM::ObjectState state;
             ptr.getCellRef().writeState(state);
@@ -99,6 +108,35 @@ namespace TES3MP::Native
             const auto* base = ptr.get<ESM::Container>()->mBase;
             result.push_back({state.mRef, *id, mOptions.mContent.at(state.mRef.mRefNum.mContentFile),
                 base->mInventory.mList.empty(), !base->mScript.empty()});
+            return true;
+        });
+        std::ranges::sort(result, {}, &PlacedInventory::mIdentity);
+        return result;
+    }
+
+    std::vector<Loadout::PlacedInventory> Loadout::placedActivators(ESM::RefId cell)
+    {
+        validateCell(cell);
+        MWClass::registerClasses();
+        MWWorld::WorldModel world(mStore, mReaders, 1);
+        auto& loaded = world.getCell(cell);
+        std::vector<PlacedInventory> result;
+        loaded.forEachType<ESM::Activator>([&](const MWWorld::Ptr& ptr) {
+            if (result.size() == 4096)
+                throw std::invalid_argument("Native placed activator discovery budget exceeded");
+            if (!ptr.getRefData().isEnabled() || ptr.getRefData().isDeletedByContentFile())
+                return true;
+            const auto* base = ptr.get<ESM::Activator>()->mBase;
+            if (!base || base->mScript.empty())
+                return true;
+            ESM::ObjectState state;
+            ptr.getCellRef().writeState(state);
+            const auto id = MWWorld::placedRefId(state.mRef.mRefNum, mOptions.mContent);
+            if (!id) return true;
+            for (float value : state.mRef.mPos.pos)
+                if (!std::isfinite(value) || std::abs(double(value)) >= double(INT64_MAX) / 1024)
+                    throw std::invalid_argument("Native placed activator position outside wire range");
+            result.push_back({state.mRef, *id, mOptions.mContent.at(state.mRef.mRefNum.mContentFile), true, true});
             return true;
         });
         std::ranges::sort(result, {}, &PlacedInventory::mIdentity);

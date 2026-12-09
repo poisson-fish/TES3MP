@@ -630,7 +630,11 @@ namespace TES3MP::Native
                 const bool npc = ptr.getType() == ESM::NPC::sRecordId;
                 const bool actorBody = npc || ptr.getType() == ESM::Creature::sRecordId;
                 if (ptr.getType() == ESM::CreatureLevList::sRecordId)
-                    throw std::invalid_argument("Unresolved leveled actor in interior collision domain");
+                {
+                    if (id == actor)
+                        throw std::invalid_argument("Unresolved leveled actor in interior collision domain");
+                    return true;
+                }
                 if (id == actor && (!actorBody || initialCorpse(ptr)
                     || (!cls.getScript(ptr).empty()
                         && !(npc && mStore.get<ESM::Script>().search(cls.getScript(ptr)))
@@ -638,7 +642,7 @@ namespace TES3MP::Native
                             && !stockActorSpawnDisease(cls.getScript(ptr), mStore).empty()))))
                     throw std::invalid_argument("Selected actor requires unsupported corpse/script services");
                 if (actorBody && initialCorpse(ptr))
-                    throw std::invalid_argument("Corpse collision requires gameplay animation");
+                    return true;
                 const auto& position = ptr.getRefData().getPosition();
                 float scale = ptr.getCellRef().getScale();
                 if (actorBody && !npc)
@@ -1101,6 +1105,8 @@ namespace TES3MP::Native
             if (r.package == packages.size()) return {};
             if (r.package > packages.size()) throw std::invalid_argument("Actor AI package index exceeds content");
             const auto& package = packages[r.package];
+            if (package.mType != ESM::AI_Wander && package.mType != ESM::AI_Travel)
+                return {};
             const bool wander = package.mType == ESM::AI_Wander;
             if (!r.initialized)
             {
@@ -1658,77 +1664,19 @@ namespace TES3MP::Native
         mGeometryDemand.assign(demanded.begin(), demanded.end());
     }
 
-    ActorGeometryDemand InteriorActorScene::demandFor(std::span<const ESM::RefId> activeCells,
-        const std::map<uint64_t, ESM::RefId>& actorCells) const
+    namespace
     {
-        ActorGeometryDemand result;
-        result.filtered = true;
-        result.activeCells.assign(activeCells.begin(), activeCells.end());
-        result.actorCells = actorCells;
-        std::set<uint64_t> pinnedIds;
-        std::set<ESM::RefId> pinnedCells;
-        if (mImpl)
+        void collectSavedImageWitnesses(std::span<const char> bytes, const std::set<ESM::RefId>& boundSet,
+            const std::map<uint64_t, ESM::RefId>& actorCells,
+            std::set<uint64_t>& pinnedIds, std::set<ESM::RefId>& pinnedCells)
         {
-            std::vector<const Impl*> scenes;
-            for (const auto* s = this; s; s = s->mNeighbor.get()) if (s->mImpl) scenes.push_back(s->mImpl.get());
-            for (const auto& s : mScenery) if (s->mImpl) scenes.push_back(s->mImpl.get());
-            for (const auto& s : mPlayers) if (s->mImpl) scenes.push_back(s->mImpl.get());
-            const auto pinObject = [&](const Impl& owner, uint64_t id) {
-                if (!id || id == UINT64_MAX) return;
-                pinnedIds.insert(id);
-                for (const auto& body : owner.mBodies)
-                    if (body->mId == id) { pinnedCells.insert(body->mCell); return; }
-                for (const auto& terrain : owner.mTerrain)
-                    if (terrain->identity == id)
-                    { pinnedCells.insert(ESM::RefId::esm3ExteriorCell(terrain->cell.x(), terrain->cell.y())); return; }
-            };
-            for (const auto* s : scenes) if (s->mActor)
-            {
-                const auto& owner = s->geometryOwner();
-                for (auto c : s->mContacts) pinObject(owner, c);
-                if (s->mTravel.door) pinObject(owner, s->mTravel.door);
-                if (s->mActor->mStandingOn && s->mActor->mStandingOn != s->mWaterObject.get())
-                {
-                    if (const auto found = s->mIdentities.find(s->mActor->mStandingOn); found != s->mIdentities.end())
-                        pinObject(owner, found->second);
-                }
-            }
-        }
-        else if (mDormant)
-        {
-            pinnedIds.insert(mDormant->pinnedIds.begin(), mDormant->pinnedIds.end());
-            pinnedCells.insert(mDormant->pinnedCells.begin(), mDormant->pinnedCells.end());
-        }
-        result.pinnedIds.assign(pinnedIds.begin(), pinnedIds.end());
-        result.pinnedCells.assign(pinnedCells.begin(), pinnedCells.end());
-        return result;
-    }
-
-    ActorGeometryDemand InteriorActorScene::currentDemand(const std::map<uint64_t, ESM::RefId>& actorCells) const
-    {
-        return demandFor(mGeometryDemand, actorCells);
-    }
-
-    ActorGeometryDemand InteriorActorScene::savedWitnessDemand(std::span<const char> actorImage,
-        std::span<const ESM::RefId> activeCells, std::span<const ESM::RefId> boundCells,
-        const std::map<uint64_t, ESM::RefId>& actorCells)
-    {
-        ActorGeometryDemand result;
-        result.filtered = true;
-        result.activeCells.assign(activeCells.begin(), activeCells.end());
-        result.actorCells = actorCells;
-        std::set<uint64_t> pinnedIds;
-        std::set<ESM::RefId> pinnedCells;
-        std::set<ESM::RefId> boundSet(boundCells.begin(), boundCells.end());
-
-        std::function<void(std::span<const char>)> inspect = [&](std::span<const char> bytes) {
             if (bytes.size() < 24) return;
             size_t probe = 0;
             if (getAreaWord(bytes, probe) == NeighborImageMagic)
             {
                 const auto [first, second] = splitActorImages(bytes);
-                inspect(first);
-                inspect(second);
+                collectSavedImageWitnesses(first, boundSet, actorCells, pinnedIds, pinnedCells);
+                collectSavedImageWitnesses(second, boundSet, actorCells, pinnedIds, pinnedCells);
                 return;
             }
             if (bytes.size() < 20 * 8) return;
@@ -1779,8 +1727,85 @@ namespace TES3MP::Native
                         }
                 }
             }
-        };
-        if (!actorImage.empty()) inspect(actorImage);
+        }
+    }
+
+    ActorGeometryDemand InteriorActorScene::demandFor(std::span<const ESM::RefId> activeCells,
+        const std::map<uint64_t, ESM::RefId>& actorCells,
+        std::span<const ESM::RefId> boundCells,
+        std::span<const std::span<const char>> extraImages) const
+    {
+        ActorGeometryDemand result;
+        result.filtered = true;
+        result.activeCells.assign(activeCells.begin(), activeCells.end());
+        result.actorCells = actorCells;
+        std::set<uint64_t> pinnedIds;
+        std::set<ESM::RefId> pinnedCells;
+        if (mImpl)
+        {
+            std::vector<const Impl*> scenes;
+            for (const auto* s = this; s; s = s->mNeighbor.get()) if (s->mImpl) scenes.push_back(s->mImpl.get());
+            for (const auto& s : mScenery) if (s->mImpl) scenes.push_back(s->mImpl.get());
+            for (const auto& s : mPlayers) if (s->mImpl) scenes.push_back(s->mImpl.get());
+            const auto pinObject = [&](const Impl& owner, uint64_t id) {
+                if (!id || id == UINT64_MAX) return;
+                pinnedIds.insert(id);
+                for (const auto& body : owner.mBodies)
+                    if (body->mId == id) { pinnedCells.insert(body->mCell); return; }
+                for (const auto& terrain : owner.mTerrain)
+                    if (terrain->identity == id)
+                    { pinnedCells.insert(ESM::RefId::esm3ExteriorCell(terrain->cell.x(), terrain->cell.y())); return; }
+            };
+            for (const auto* s : scenes) if (s->mActor)
+            {
+                const auto& owner = s->geometryOwner();
+                for (auto c : s->mContacts) pinObject(owner, c);
+                if (s->mTravel.door) pinObject(owner, s->mTravel.door);
+                if (s->mActor->mStandingOn && s->mActor->mStandingOn != s->mWaterObject.get())
+                {
+                    if (const auto found = s->mIdentities.find(s->mActor->mStandingOn); found != s->mIdentities.end())
+                        pinObject(owner, found->second);
+                }
+            }
+        }
+        else if (mDormant)
+        {
+            pinnedIds.insert(mDormant->pinnedIds.begin(), mDormant->pinnedIds.end());
+            pinnedCells.insert(mDormant->pinnedCells.begin(), mDormant->pinnedCells.end());
+        }
+        if (!extraImages.empty())
+        {
+            std::set<ESM::RefId> boundSet(boundCells.begin(), boundCells.end());
+            for (const auto extra : extraImages)
+                if (!extra.empty()) collectSavedImageWitnesses(extra, boundSet, actorCells, pinnedIds, pinnedCells);
+        }
+        result.pinnedIds.assign(pinnedIds.begin(), pinnedIds.end());
+        result.pinnedCells.assign(pinnedCells.begin(), pinnedCells.end());
+        return result;
+    }
+
+    ActorGeometryDemand InteriorActorScene::currentDemand(const std::map<uint64_t, ESM::RefId>& actorCells) const
+    {
+        return demandFor(mGeometryDemand, actorCells);
+    }
+
+    ActorGeometryDemand InteriorActorScene::savedWitnessDemand(std::span<const char> actorImage,
+        std::span<const ESM::RefId> activeCells, std::span<const ESM::RefId> boundCells,
+        const std::map<uint64_t, ESM::RefId>& actorCells,
+        std::span<const std::span<const char>> extraImages)
+    {
+        ActorGeometryDemand result;
+        result.filtered = true;
+        result.activeCells.assign(activeCells.begin(), activeCells.end());
+        result.actorCells = actorCells;
+        std::set<uint64_t> pinnedIds;
+        std::set<ESM::RefId> pinnedCells;
+        std::set<ESM::RefId> boundSet(boundCells.begin(), boundCells.end());
+        if (!actorImage.empty())
+            collectSavedImageWitnesses(actorImage, boundSet, actorCells, pinnedIds, pinnedCells);
+        for (const auto extra : extraImages)
+            if (!extra.empty())
+                collectSavedImageWitnesses(extra, boundSet, actorCells, pinnedIds, pinnedCells);
         result.pinnedIds.assign(pinnedIds.begin(), pinnedIds.end());
         result.pinnedCells.assign(pinnedCells.begin(), pinnedCells.end());
         return result;
@@ -2288,6 +2313,10 @@ namespace TES3MP::Native
                 if (!contains(p)) throw std::invalid_argument("Authored travel exceeds actor processing domain");
                 for (float v : p) if (!std::isfinite(v) || std::abs(v) > 1e7f)
                     throw std::invalid_argument("Authored travel coordinates outside bounds");
+            }
+            else if (package.mType == ESM::AI_Follow || package.mType == ESM::AI_Escort
+                || package.mType == ESM::AI_Activate)
+            {
             }
             else throw std::invalid_argument("Authored actor AI package requires unavailable target/activation context: actor="
                 + std::to_string(mImpl->mActorId) + " package=" + std::to_string(package.mType));
@@ -3068,7 +3097,9 @@ namespace TES3MP::Native
                 frame->mStandingOn = mImpl->mWaterObject.get();
             else
                 for (const auto& [object, id] : mImpl->mIdentities) if (id == standing) frame->mStandingOn = object;
-            if (!frame->mStandingOn || standing == mImpl->mActorId) throw std::invalid_argument("Actor support outside scene");
+            if (!frame->mStandingOn || standing == mImpl->mActorId)
+                throw std::invalid_argument("Actor support outside scene: actor="
+                    + std::to_string(mImpl->mActorId) + " standing=" + std::to_string(standing));
         }
         const bool completed = boolean();
         const auto count = word();
@@ -3166,7 +3197,11 @@ namespace TES3MP::Native
             for (size_t i = 0; i < packages.size(); ++i)
             {
                 const auto& p = packages[i];
-                if (p.mType == ESM::AI_Wander ? p.mWander.mShouldRepeat : p.mTravel.mShouldRepeat)
+                const bool repeats = p.mType == ESM::AI_Wander ? p.mWander.mShouldRepeat != 0
+                    : p.mType == ESM::AI_Travel ? p.mTravel.mShouldRepeat != 0
+                    : (p.mType == ESM::AI_Follow || p.mType == ESM::AI_Escort) ? p.mTarget.mShouldRepeat != 0
+                    : p.mType == ESM::AI_Activate ? p.mActivate.mShouldRepeat != 0 : false;
+                if (repeats)
                     repeatMask |= uint64_t(1) << i;
                 if ((r.originsKnown & (uint64_t(1) << i)) && !mImpl->containsPoint(r.origins[i]))
                     throw std::invalid_argument("Actor routine origin outside bound cells");

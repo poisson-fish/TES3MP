@@ -16,10 +16,10 @@ namespace MWScript
     class DialogueState
     {
     public:
-        static constexpr size_t MaximumRecords = 16;
-        static constexpr size_t MaximumInfos = 64;
-        static constexpr size_t MaximumCatalogueRecords = 2048;
-        static constexpr size_t MaximumCatalogueInfos = 4096;
+        static constexpr size_t MaximumRecords = 64;
+        static constexpr size_t MaximumInfos = 512;
+        static constexpr size_t MaximumCatalogueRecords = 8192;
+        static constexpr size_t MaximumCatalogueInfos = 8192;
         static constexpr size_t MaximumEntries = 64;
         static constexpr size_t MaximumTextBytes = 4096;
         static constexpr size_t MaximumJournalTextBytes = 16384;
@@ -74,6 +74,7 @@ namespace MWScript
         void setJournalIndex(const ESM::RefId&, int);
         void journal(const ESM::RefId&, int, Interpreter::Context* = nullptr);
         void setJournalText(const JournalText& value) { mJournalText = &value; }
+        void setExtraQuests(std::span<const ESM::QuestState> quests) { mExtraQuests = quests; }
         void addTopic(const ESM::RefId&);
         void validate() const;
         void validateExecution(const ExecutionContext& value) const;
@@ -84,6 +85,7 @@ namespace MWScript
         bool mChoicesAllowed;
         bool mCatalogue;
         const JournalText* mJournalText = nullptr;
+        std::span<const ESM::QuestState> mExtraQuests;
         ESM::QuestState& quest(const ESM::RefId&);
     };
 }

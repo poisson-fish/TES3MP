@@ -99,6 +99,12 @@ namespace MWScript
         void cast(const ExecutionContext& c, const MWWorld::Ptr& p, const ESM::RefId& spell,
             const ESM::RefId& actor) override
         { target(c, p).cast(c, p, spell, actor); }
+        void setForceSneak(const ExecutionContext& c, const MWWorld::Ptr& p, bool sneak) override
+        { target(c, p).setForceSneak(c, p, sneak); }
+        bool forceSneak(const ExecutionContext& c, const MWWorld::Ptr& p) const override
+        { return target(c, p).forceSneak(c, p); }
+        int deathCount(const ExecutionContext& c, const ESM::RefId& id) const override
+        { return invocation(c).deathCount(c, id); }
 
     private:
         ReferenceState& invocation(const ExecutionContext& context) const

@@ -6,6 +6,8 @@
 #include <apps/openmw/mwworld/manualref.hpp>
 #include <apps/openmw/mwworld/placedrefid.hpp>
 #include <components/debug/debuglog.hpp>
+#include <components/esm3/loadacti.hpp>
+#include <components/esm3/loadcell.hpp>
 #include <components/esm3/loadcont.hpp>
 #include <components/esm3/loadglob.hpp>
 #include <components/esm3/loadnpc.hpp>
@@ -97,7 +99,11 @@ namespace TES3MP::Native
                 {
                     const size_t start = i;
                     ++i;
-                    while (i < line.size() && isIdentChar(static_cast<unsigned char>(line[i]))) ++i;
+                    while (i < line.size() && isIdentChar(static_cast<unsigned char>(line[i])))
+                    {
+                        if (line[i] == '-' && i + 1 < line.size() && line[i + 1] == '>') break;
+                        ++i;
+                    }
                     tokens.push_back({std::string(line.substr(start, i - start)), false, false, false});
                     continue;
                 }
@@ -238,22 +244,42 @@ namespace TES3MP::Native
                             || Misc::StringUtils::ciEqual(tok.text, "scriptrunning"))
                         {
                             if (const auto* sc = scripts.search(nextId))
+                            {
                                 appendUnique(analysis.companions, sc->mId, PersonalScripts::MaximumScriptsPerBank);
+                                if (Misc::StringUtils::ciEqual(tok.text, "startscript"))
+                                    appendUnique(analysis.startedCompanions, sc->mId, PersonalScripts::MaximumScriptsPerBank);
+                            }
                             continue;
                         }
                         if (Misc::StringUtils::ciEqual(tok.text, "journal")
-                            || Misc::StringUtils::ciEqual(tok.text, "setjournalindex")
-                            || Misc::StringUtils::ciEqual(tok.text, "getjournalindex"))
+                            || Misc::StringUtils::ciEqual(tok.text, "setjournalindex"))
+                        {
+                            if (const auto* dial = dialogues.search(nextId); dial && dial->mType == ESM::Dialogue::Journal)
+                            {
+                                appendUnique(analysis.journals, dial->mId, MWScript::DialogueState::MaximumRecords);
+                                appendUnique(analysis.writtenJournals, dial->mId, MWScript::DialogueState::MaximumRecords);
+                            }
+                            continue;
+                        }
+                        if (Misc::StringUtils::ciEqual(tok.text, "getjournalindex"))
                         {
                             if (const auto* dial = dialogues.search(nextId); dial && dial->mType == ESM::Dialogue::Journal)
                                 appendUnique(analysis.journals, dial->mId, MWScript::DialogueState::MaximumRecords);
+                            continue;
+                        }
+                        if (Misc::StringUtils::ciEqual(tok.text, "addtopic"))
+                        {
+                            if (const auto* dial = dialogues.search(nextId); dial && dial->mType == ESM::Dialogue::Topic)
+                                appendUnique(analysis.addedTopics, dial->mId, MWScript::DialogueState::MaximumRecords);
                             continue;
                         }
                         if (Misc::StringUtils::ciEqual(tok.text, "getitemcount")
                             || Misc::StringUtils::ciEqual(tok.text, "additem")
                             || Misc::StringUtils::ciEqual(tok.text, "removeitem"))
                         {
-                            if (isSupportedInventoryItem(store, nextId))
+                            const bool foreignTargetOp = i >= 2 && tokens[i - 1].arrow
+                                && !Misc::StringUtils::ciEqual(tokens[i - 2].text, "player");
+                            if (!foreignTargetOp && isSupportedInventoryItem(store, nextId))
                                 appendUnique(analysis.items, nextId, 64);
                             continue;
                         }
@@ -288,9 +314,13 @@ namespace TES3MP::Native
         std::vector<ESM::Script> bank;
         if (!maxScripts) return bank;
         bank.push_back(primary);
+        std::set<ESM::RefId> executable{primary.mId};
         for (size_t idx = 0; idx < bank.size() && bank.size() < maxScripts; ++idx)
         {
+            if (!executable.contains(bank[idx].mId)) continue;
             const auto analysis = analyzeScriptText(store, bank[idx].mScriptText);
+            for (const auto& startedId : analysis.startedCompanions)
+                executable.insert(startedId);
             for (const auto& companionId : analysis.companions)
             {
                 if (bank.size() >= maxScripts) break;
@@ -312,7 +342,8 @@ namespace TES3MP::Native
         CredentialCrypto& crypto,
         const std::function<bool(ESM::RefId, uint64_t)>& validateDisableEncounter,
         uint64_t storyIdBase,
-        std::span<const uint64_t> reservedStoryIds)
+        std::span<const uint64_t> reservedStoryIds,
+        std::span<const BoundActivatorPlacement> activators)
     {
         AdmittedContentStories result;
         std::set<uint64_t> usedStoryIds(reservedStoryIds.begin(), reservedStoryIds.end());
@@ -324,11 +355,17 @@ namespace TES3MP::Native
             return nextStoryId++;
         };
 
-        // Pre-index authored non-currency container stacks across bound cells.
+        // Pre-index authored non-currency container & authored-corpse stacks across bound cells.
         struct StackLocation { uint64_t container = 0; int count = 0; };
         std::map<ESM::RefId, std::vector<StackLocation>> itemSources;
+        std::set<std::string> boundCellNames;
+        const auto recordCellName = [&](const ESM::RefId& cellId) {
+            if (const auto* cell = store.get<ESM::Cell>().search(cellId); cell && !cell->mName.empty())
+                boundCellNames.insert(Misc::StringUtils::lowerCase(cell->mName));
+        };
         for (const auto& placed : containers)
         {
+            recordCellName(placed.cell);
             if (placed.leveled || placed.trapped || placed.keyed) continue;
             const auto* cont = store.get<ESM::Container>().search(placed.base);
             if (!cont) continue;
@@ -345,14 +382,33 @@ namespace TES3MP::Native
         std::vector<BoundNpcPlacement> sortedNpcs(npcs.begin(), npcs.end());
         std::ranges::sort(sortedNpcs, {}, &BoundNpcPlacement::placement);
         std::set<ESM::RefId> boundNpcBases;
+        std::set<ESM::RefId> boundLivingNpcBases;
         std::map<ESM::RefId, std::vector<const BoundNpcPlacement*>> npcsByScript;
+        std::map<ESM::RefId, std::vector<const BoundNpcPlacement*>> corpsesByScript;
         for (const auto& placed : sortedNpcs)
         {
+            recordCellName(placed.cell);
             boundNpcBases.insert(placed.base);
             const auto* npc = store.get<ESM::NPC>().search(placed.base);
-            if (!npc || npc->mScript.empty() || npc->mScript == sharedScript)
+            if (!npc) continue;
+            const bool isCorpse = placed.initialCorpse
+                || (npc->mNpdtType != ESM::NPC::NPC_WITH_AUTOCALCULATED_STATS && npc->mNpdt.mHealth <= 0);
+            if (!isCorpse)
+                boundLivingNpcBases.insert(placed.base);
+            else
+            {
+                for (const auto& item : npc->mInventory.mList)
+                {
+                    if (item.mCount <= 0 || item.mCount > 100) continue;
+                    const auto itemId = item.mItem;
+                    if (!isSupportedInventoryItem(store, itemId)) continue;
+                    itemSources[itemId].push_back({placed.placement, item.mCount});
+                }
+            }
+            if (npc->mScript.empty() || npc->mScript == sharedScript)
                 continue;
-            npcsByScript[npc->mScript].push_back(&placed);
+            if (isCorpse) corpsesByScript[npc->mScript].push_back(&placed);
+            else npcsByScript[npc->mScript].push_back(&placed);
         }
 
         std::vector<BoundContainerPlacement> sortedContainers(containers.begin(), containers.end());
@@ -369,6 +425,18 @@ namespace TES3MP::Native
             containersByScript[cont->mScript].push_back(&placed);
         }
 
+        std::vector<BoundActivatorPlacement> sortedActivators(activators.begin(), activators.end());
+        std::ranges::sort(sortedActivators, {}, &BoundActivatorPlacement::placement);
+        std::map<ESM::RefId, std::vector<const BoundActivatorPlacement*>> activatorsByScript;
+        for (const auto& placed : sortedActivators)
+        {
+            recordCellName(placed.cell);
+            const auto* act = store.get<ESM::Activator>().search(placed.base);
+            if (!act || act->mScript.empty() || act->mScript == sharedScript)
+                continue;
+            activatorsByScript[act->mScript].push_back(&placed);
+        }
+
         const auto resolveGlobals = [&](std::span<const ESM::RefId> ids) {
             std::vector<ESM::Global> out;
             out.reserve(ids.size());
@@ -378,13 +446,400 @@ namespace TES3MP::Native
             return out;
         };
 
-        // 1. Discover & capability-gate scripted NPC stories.
+        const auto infoReferencesAnyJournal = [&](const ESM::DialInfo& info, std::span<const ESM::RefId> jids) {
+            if (jids.empty()) return false;
+            for (const auto& sel : info.mSelects)
+            {
+                if (sel.mFunction != ESM::DialogueCondition::Function_Journal) continue;
+                const auto jid = ESM::RefId::stringRefId(sel.mVariable);
+                if (std::ranges::find(jids, jid) != jids.end()) return true;
+            }
+            const auto res = analyzeScriptText(store, info.mResultScript);
+            for (const auto& jid : res.journals)
+                if (std::ranges::find(jids, jid) != jids.end()) return true;
+            return false;
+        };
+
+        const auto infoWritesAnyJournal = [&](const ESM::DialInfo& info, std::span<const ESM::RefId> jids) {
+            if (jids.empty()) return false;
+            const auto res = analyzeScriptText(store, info.mResultScript);
+            for (const auto& jid : res.writtenJournals)
+                if (std::ranges::find(jids, jid) != jids.end()) return true;
+            return false;
+        };
+
+        const auto absorbInfoMetadata = [&](const ESM::DialInfo& info, const ESM::RefId& ownerBase,
+            std::vector<ESM::RefId>& discoveredGlobals, std::vector<ESM::RefId>& discoveredJournals,
+            std::vector<ESM::RefId>& discoveredItems, std::vector<ESM::RefId>& discoveredForeign,
+            std::vector<ESM::RefId>& discoveredAddedTopics) {
+            const auto resAnalysis = analyzeScriptText(store, info.mResultScript);
+            for (const auto& g : resAnalysis.globals)
+                appendUnique(discoveredGlobals, g, MWScript::WorldScript::MaximumGlobals);
+            for (const auto& j : resAnalysis.journals)
+                appendUnique(discoveredJournals, j, MWScript::DialogueState::MaximumRecords);
+            for (const auto& t : resAnalysis.addedTopics)
+                appendUnique(discoveredAddedTopics, t, MWScript::DialogueState::MaximumRecords);
+            for (const auto& it : resAnalysis.items)
+                appendUnique(discoveredItems, it, 64);
+            for (const auto& f : resAnalysis.foreignRefs)
+                if (f != ownerBase && (boundNpcBases.contains(f) || boundContainerBases.contains(f)))
+                    appendUnique(discoveredForeign, f, 62);
+            for (const auto& sel : info.mSelects)
+            {
+                if (sel.mFunction == ESM::DialogueCondition::Function_Journal)
+                {
+                    const auto jid = ESM::RefId::stringRefId(sel.mVariable);
+                    if (const auto* jd = store.get<ESM::Dialogue>().search(jid);
+                        jd && jd->mType == ESM::Dialogue::Journal)
+                        appendUnique(discoveredJournals, jd->mId, MWScript::DialogueState::MaximumRecords);
+                }
+                else if (sel.mFunction == ESM::DialogueCondition::Function_Item)
+                {
+                    const auto itemId = ESM::RefId::stringRefId(sel.mVariable);
+                    if (isSupportedInventoryItem(store, itemId))
+                        appendUnique(discoveredItems, itemId, 64);
+                }
+                else if (sel.mFunction == ESM::DialogueCondition::Function_Global)
+                {
+                    const auto gid = ESM::RefId::stringRefId(sel.mVariable);
+                    if (const auto* g = store.get<ESM::Global>().search(gid); g && !isCalendarGlobal(g->mId))
+                        appendUnique(discoveredGlobals, g->mId, MWScript::WorldScript::MaximumGlobals);
+                }
+            }
+        };
+
+        const auto recordAcquisitions = [&](uint64_t storyId, std::span<const ESM::RefId> discoveredItems) {
+            for (const auto& itemId : discoveredItems)
+            {
+                const auto srcIt = itemSources.find(itemId);
+                if (srcIt == itemSources.end() || srcIt->second.size() != 1) continue;
+                const auto& loc = srcIt->second.front();
+                const bool duplicate = std::ranges::any_of(result.acquisitions, [&](const auto& existing) {
+                    return existing.container == loc.container && existing.item == itemId;
+                });
+                if (!duplicate)
+                    result.acquisitions.push_back({storyId, loc.container, itemId, loc.count});
+            }
+        };
+
+        const auto collectCandidateTopics = [&](const ESM::RefId& ownerBase, bool isLivingOwner,
+            std::span<const ESM::RefId> ownedJournals, const std::set<ESM::RefId>& claimedJournals,
+            std::vector<ESM::RefId>& discoveredGlobals, std::vector<ESM::RefId>& discoveredJournals,
+            std::vector<ESM::RefId>& discoveredItems, std::vector<ESM::RefId>& discoveredForeign,
+            std::vector<ESM::RefId>& discoveredAddedTopics) {
+            std::vector<const ESM::Dialogue*> candidateTopics;
+            const auto addCandidate = [&](const ESM::Dialogue* dial) {
+                if (std::ranges::find(candidateTopics, dial) == candidateTopics.end())
+                    candidateTopics.push_back(dial);
+            };
+            for (int round = 0; round < 2; ++round)
+            {
+                for (const auto& dial : store.get<ESM::Dialogue>())
+                {
+                    if (dial.mType != ESM::Dialogue::Topic) continue;
+                    const bool isAddedTopic = std::ranges::find(discoveredAddedTopics, dial.mId) != discoveredAddedTopics.end();
+                    bool match = isAddedTopic;
+                    for (const auto& info : dial.mInfo)
+                    {
+                        const bool isOwnerInfo = isLivingOwner && info.mActor == ownerBase;
+                        if (isOwnerInfo)
+                        {
+                            // Skip owner bystander lines that only reference a journal already owned by another story.
+                            bool onlyExternalClaimed = false;
+                            if (!claimedJournals.empty())
+                            {
+                                bool hasAnyJournal = false;
+                                bool allClaimed = true;
+                                for (const auto& sel : info.mSelects)
+                                    if (sel.mFunction == ESM::DialogueCondition::Function_Journal)
+                                    {
+                                        hasAnyJournal = true;
+                                        const auto jid = ESM::RefId::stringRefId(sel.mVariable);
+                                        if (!claimedJournals.contains(jid)
+                                            || std::ranges::find(ownedJournals, jid) != ownedJournals.end())
+                                            allClaimed = false;
+                                    }
+                                onlyExternalClaimed = hasAnyJournal && allClaimed;
+                            }
+                            if (!onlyExternalClaimed)
+                            {
+                                match = true;
+                                absorbInfoMetadata(info, ownerBase, discoveredGlobals, discoveredJournals,
+                                    discoveredItems, discoveredForeign, discoveredAddedTopics);
+                            }
+                        }
+                        else if (!ownedJournals.empty())
+                        {
+                            const bool isBoundGuest = !info.mActor.empty() && boundLivingNpcBases.contains(info.mActor);
+                            const bool isBoundCell = info.mActor.empty() && !info.mCell.empty()
+                                && boundCellNames.contains(Misc::StringUtils::lowerCase(info.mCell.getRefIdString()));
+                            if ((isBoundGuest || isBoundCell) && infoWritesAnyJournal(info, ownedJournals))
+                            {
+                                match = true;
+                                absorbInfoMetadata(info, ownerBase, discoveredGlobals, discoveredJournals,
+                                    discoveredItems, discoveredForeign, discoveredAddedTopics);
+                            }
+                        }
+                    }
+                    if (match)
+                    {
+                        addCandidate(&dial);
+                        // Also absorb metadata from any other matching bound-guest / bound-cell INFOs on this topic.
+                        for (const auto& info : dial.mInfo)
+                        {
+                            const bool isBoundGuest = !info.mActor.empty() && info.mActor != ownerBase
+                                && boundLivingNpcBases.contains(info.mActor);
+                            const bool isBoundCell = info.mActor.empty() && !info.mCell.empty()
+                                && boundCellNames.contains(Misc::StringUtils::lowerCase(info.mCell.getRefIdString()));
+                            if ((isBoundGuest || isBoundCell)
+                                && (isAddedTopic || infoReferencesAnyJournal(info, ownedJournals)))
+                                absorbInfoMetadata(info, ownerBase, discoveredGlobals, discoveredJournals,
+                                    discoveredItems, discoveredForeign, discoveredAddedTopics);
+                        }
+                    }
+                }
+            }
+            return candidateTopics;
+        };
+
+        const auto compileAdmittedDialogues = [&](const SharedWorldScript& primaryProgram,
+            const ESM::RefId& ownerBase, bool isLivingOwner,
+            std::span<const ESM::RefId> ownedJournals,
+            std::span<const ESM::RefId> bankJournals,
+            std::span<const ESM::RefId> discoveredAddedTopics,
+            std::span<const ESM::Dialogue* const> candidateTopics,
+            std::vector<ESM::RefId>& outInitialTopics) {
+            std::vector<ESM::Dialogue> admittedTopics;
+            std::vector<ESM::RefId> neededJournals(bankJournals.begin(), bankJournals.end());
+            size_t topicInfos = 0;
+
+            for (const auto* topic : candidateTopics)
+            {
+                if (admittedTopics.size() >= MWScript::DialogueState::MaximumRecords)
+                    break;
+                const bool isAddedTopic = std::ranges::find(discoveredAddedTopics, topic->mId) != discoveredAddedTopics.end();
+                ESM::Dialogue filtered;
+                filtered.blank();
+                filtered.mId = topic->mId;
+                filtered.mStringId = topic->mStringId;
+                filtered.mType = topic->mType;
+                bool topicSupported = true;
+                for (const auto& info : topic->mInfo)
+                {
+                    const bool forOwner = isLivingOwner && info.mActor == ownerBase;
+                    const bool forBoundGuest = !info.mActor.empty() && info.mActor != ownerBase
+                        && boundLivingNpcBases.contains(info.mActor)
+                        && (isAddedTopic || infoReferencesAnyJournal(info, ownedJournals));
+                    const bool forBoundCell = info.mActor.empty() && !info.mCell.empty()
+                        && boundCellNames.contains(Misc::StringUtils::lowerCase(info.mCell.getRefIdString()))
+                        && infoReferencesAnyJournal(info, ownedJournals);
+                    if (!forOwner && !forBoundGuest && !forBoundCell) continue;
+                    if (!validInfoBounds(info, true)) { topicSupported = false; break; }
+                    try
+                    {
+                        const ESM::RefId ref = forOwner ? ownerBase
+                            : (!info.mActor.empty() ? info.mActor : ownerBase);
+                        (void)primaryProgram.compileResult(info.mResultScript, true, ref, false, forOwner, true);
+                    }
+                    catch (const std::exception&)
+                    {
+                        topicSupported = false;
+                        break;
+                    }
+                    filtered.mInfo.push_back(info);
+                }
+                if (!topicSupported || filtered.mInfo.empty()) continue;
+                if (topicInfos + filtered.mInfo.size() > MWScript::DialogueState::MaximumInfos) continue;
+                topicInfos += filtered.mInfo.size();
+                for (const auto& info : filtered.mInfo)
+                {
+                    const auto res = analyzeScriptText(store, info.mResultScript);
+                    for (const auto& j : res.journals)
+                        appendUnique(neededJournals, j, MWScript::DialogueState::MaximumRecords);
+                    for (const auto& sel : info.mSelects)
+                        if (sel.mFunction == ESM::DialogueCondition::Function_Journal)
+                            if (const auto* jd = store.get<ESM::Dialogue>().search(ESM::RefId::stringRefId(sel.mVariable));
+                                jd && jd->mType == ESM::Dialogue::Journal)
+                                appendUnique(neededJournals, jd->mId, MWScript::DialogueState::MaximumRecords);
+                }
+                if (!isAddedTopic)
+                    appendUnique(outInitialTopics, filtered.mId, MWScript::DialogueState::MaximumRecords);
+                admittedTopics.push_back(std::move(filtered));
+            }
+
+            std::vector<ESM::Dialogue> journalRecords;
+            size_t journalInfos = 0;
+            for (const auto& jid : neededJournals)
+            {
+                if (admittedTopics.size() + journalRecords.size() >= MWScript::DialogueState::MaximumRecords) break;
+                const auto* jd = store.get<ESM::Dialogue>().search(jid);
+                if (!jd || jd->mType != ESM::Dialogue::Journal) continue;
+                if (topicInfos + journalInfos + jd->mInfo.size() > MWScript::DialogueState::MaximumInfos) continue;
+                if (!std::ranges::all_of(jd->mInfo, [](const auto& info) { return validInfoBounds(info, false); }))
+                    continue;
+                journalInfos += jd->mInfo.size();
+                journalRecords.push_back(*jd);
+            }
+            std::vector<ESM::Dialogue> admittedDialogues = std::move(admittedTopics);
+            for (auto& jd : journalRecords)
+                admittedDialogues.push_back(std::move(jd));
+            return admittedDialogues;
+        };
+
+        std::set<ESM::RefId> claimedJournals;
+        std::set<uint64_t> mergedContainers;
+
+        // 1. Discover & capability-gate scripted ESM::Activator stories (merging linked OnActivate containers).
+        for (const auto& placed : sortedActivators)
+        {
+            if (result.stories.size() >= PersonalScripts::MaximumStories) break;
+            const auto* act = store.get<ESM::Activator>().search(placed.base);
+            if (!act || act->mScript.empty() || act->mScript == sharedScript) continue;
+            const auto groupIt = activatorsByScript.find(act->mScript);
+            if (groupIt == activatorsByScript.end() || groupIt->second.size() != 1) continue;
+            const auto* primaryRecord = store.get<ESM::Script>().search(act->mScript);
+            if (!primaryRecord) continue;
+            const auto primaryAnalysis = analyzeScriptText(store, primaryRecord->mScriptText);
+            if (primaryAnalysis.journals.empty()) continue;
+            ++result.scannedScripts;
+
+            auto bankRecords = discoverCompanionScripts(store, *primaryRecord, PersonalScripts::MaximumScriptsPerBank);
+            std::set<ESM::RefId> executableScripts{primaryRecord->mId};
+            std::vector<ESM::RefId> discoveredGlobals;
+            std::vector<ESM::RefId> discoveredJournals;
+            std::vector<ESM::RefId> ownedJournals;
+            std::vector<ESM::RefId> discoveredItems;
+            std::vector<ESM::RefId> discoveredForeign;
+            std::vector<ESM::RefId> discoveredAddedTopics;
+            for (const auto& sc : bankRecords)
+            {
+                if (!executableScripts.contains(sc.mId)) continue;
+                const auto analysis = analyzeScriptText(store, sc.mScriptText);
+                for (const auto& s : analysis.startedCompanions) executableScripts.insert(s);
+                for (const auto& g : analysis.globals) appendUnique(discoveredGlobals, g, MWScript::WorldScript::MaximumGlobals);
+                for (const auto& j : analysis.journals) appendUnique(discoveredJournals, j, MWScript::DialogueState::MaximumRecords);
+                for (const auto& j : analysis.writtenJournals) appendUnique(ownedJournals, j, MWScript::DialogueState::MaximumRecords);
+                for (const auto& t : analysis.addedTopics) appendUnique(discoveredAddedTopics, t, MWScript::DialogueState::MaximumRecords);
+                for (const auto& it : analysis.items) appendUnique(discoveredItems, it, 64);
+                for (const auto& f : analysis.foreignRefs)
+                    if (f != placed.base && (boundNpcBases.contains(f) || boundContainerBases.contains(f)))
+                        appendUnique(discoveredForeign, f, 62);
+            }
+
+            // Merge any bound OnActivate container scripts that share a journal or global with this activator story.
+            std::vector<PersonalScripts::Definition::ScriptedActivation> linkedActivations;
+            for (const auto& contPlaced : sortedContainers)
+            {
+                if (bankRecords.size() >= PersonalScripts::MaximumScriptsPerBank) break;
+                if (mergedContainers.contains(contPlaced.placement)) continue;
+                const auto* cont = store.get<ESM::Container>().search(contPlaced.base);
+                if (!cont || cont->mScript.empty() || cont->mScript == sharedScript
+                    || !cont->mInventory.mList.empty() || contPlaced.locked || contPlaced.trapped || contPlaced.keyed)
+                    continue;
+                const auto cgIt = containersByScript.find(cont->mScript);
+                if (cgIt == containersByScript.end() || cgIt->second.size() != 1) continue;
+                const auto* contScript = store.get<ESM::Script>().search(cont->mScript);
+                if (!contScript) continue;
+                const auto ca = analyzeScriptText(store, contScript->mScriptText);
+                if (!ca.hasOnActivate || ca.journals.empty()) continue;
+                const bool sharesJournal = std::ranges::any_of(ca.journals, [&](const auto& j) {
+                    return std::ranges::find(discoveredJournals, j) != discoveredJournals.end();
+                });
+                const bool sharesGlobal = std::ranges::any_of(ca.globals, [&](const auto& g) {
+                    return std::ranges::find(discoveredGlobals, g) != discoveredGlobals.end();
+                });
+                if (!sharesJournal && !sharesGlobal) continue;
+                if (std::ranges::any_of(bankRecords, [&](const auto& existing) { return existing.mId == contScript->mId; }))
+                    continue;
+                const size_t scriptIdx = bankRecords.size();
+                bankRecords.push_back(*contScript);
+                linkedActivations.push_back({contPlaced.placement, contPlaced.base, scriptIdx});
+                for (const auto& g : ca.globals) appendUnique(discoveredGlobals, g, MWScript::WorldScript::MaximumGlobals);
+                for (const auto& j : ca.journals) appendUnique(discoveredJournals, j, MWScript::DialogueState::MaximumRecords);
+                for (const auto& j : ca.writtenJournals) appendUnique(ownedJournals, j, MWScript::DialogueState::MaximumRecords);
+                for (const auto& t : ca.addedTopics) appendUnique(discoveredAddedTopics, t, MWScript::DialogueState::MaximumRecords);
+                for (const auto& it : ca.items) appendUnique(discoveredItems, it, 64);
+                appendUnique(discoveredForeign, contPlaced.base, 62);
+            }
+
+            // If no journal was directly written by the activator/container scripts, treat its referenced journals as owned.
+            if (ownedJournals.empty()) ownedJournals = discoveredJournals;
+
+            const auto candidateTopics = collectCandidateTopics(placed.base, false, ownedJournals, claimedJournals,
+                discoveredGlobals, discoveredJournals, discoveredItems, discoveredForeign, discoveredAddedTopics);
+
+            std::shared_ptr<const SharedWorldScript> primaryProgram;
+            std::vector<PersonalScripts::Definition::Member> members;
+            try
+            {
+                const auto globals = resolveGlobals(discoveredGlobals);
+                primaryProgram = std::make_shared<const SharedWorldScript>(
+                    bankRecords.front(), globals, contentFingerprint, crypto, bankRecords, placed.base, true, discoveredForeign);
+                for (size_t i = 1; i < bankRecords.size(); ++i)
+                {
+                    const auto actIt = std::ranges::find(linkedActivations, i,
+                        &PersonalScripts::Definition::ScriptedActivation::scriptIndex);
+                    if (actIt == linkedActivations.end() && !executableScripts.contains(bankRecords[i].mId))
+                        continue;
+                    const ESM::RefId memberSource = actIt != linkedActivations.end() ? actIt->record : placed.base;
+                    const bool memberRunning = actIt != linkedActivations.end();
+                    try
+                    {
+                        members.push_back({std::make_shared<const SharedWorldScript>(
+                            bankRecords[i], globals, contentFingerprint, crypto, bankRecords, memberSource,
+                            actIt == linkedActivations.end(), actIt == linkedActivations.end()
+                                ? std::span<const ESM::RefId>(discoveredForeign) : std::span<const ESM::RefId>{}), memberRunning});
+                        if (actIt != linkedActivations.end())
+                            actIt->scriptIndex = members.size();
+                    }
+                    catch (const std::exception&)
+                    {
+                        if (actIt != linkedActivations.end()) throw;
+                    }
+                }
+            }
+            catch (const std::exception& error)
+            {
+                ++result.rejectedScripts;
+                Log(Debug::Info) << "Content admission skipped activator script " << primaryRecord->mId
+                                 << " (" << placed.base << "): " << error.what();
+                continue;
+            }
+
+            std::vector<ESM::RefId> initialTopics;
+            auto admittedDialogues = compileAdmittedDialogues(*primaryProgram, placed.base, false,
+                ownedJournals, discoveredJournals, discoveredAddedTopics, candidateTopics, initialTopics);
+            if (admittedDialogues.empty())
+            {
+                ++result.rejectedScripts;
+                continue;
+            }
+
+            const uint64_t storyId = allocateStoryId();
+            for (const auto& j : ownedJournals) claimedJournals.insert(j);
+            for (const auto& la : linkedActivations)
+            {
+                mergedContainers.insert(la.reference);
+                result.scriptedContainerPlacements.push_back(la.reference);
+            }
+            recordAcquisitions(storyId, discoveredItems);
+            result.stories.push_back(AdmittedStory{
+                storyId, placed.placement, placed.base, placed.cell, false, true,
+                std::move(primaryProgram), std::move(members), std::move(linkedActivations),
+                std::move(discoveredGlobals), std::move(admittedDialogues), std::move(initialTopics),
+                std::move(discoveredForeign)});
+        }
+
+        // 2. Discover & capability-gate scripted living NPC stories.
         for (const auto& placed : sortedNpcs)
         {
             if (result.stories.size() >= PersonalScripts::MaximumStories) break;
             const auto* npc = store.get<ESM::NPC>().search(placed.base);
             if (!npc || npc->mScript.empty() || npc->mScript == sharedScript)
                 continue;
+            const bool isCorpse = placed.initialCorpse
+                || (npc->mNpdtType != ESM::NPC::NPC_WITH_AUTOCALCULATED_STATS && npc->mNpdt.mHealth <= 0);
+            if (isCorpse) continue;
             const auto groupIt = npcsByScript.find(npc->mScript);
             if (groupIt == npcsByScript.end() || groupIt->second.size() != 1)
                 continue; // Personal encounter stories require a unique bound placement.
@@ -398,70 +853,49 @@ namespace TES3MP::Native
             }
 
             const auto bankRecords = discoverCompanionScripts(store, *primaryRecord, PersonalScripts::MaximumScriptsPerBank);
+            std::set<ESM::RefId> executableScripts{primaryRecord->mId};
             std::vector<ESM::RefId> discoveredGlobals;
             std::vector<ESM::RefId> discoveredJournals;
+            std::vector<ESM::RefId> ownedJournals;
             std::vector<ESM::RefId> discoveredItems;
             std::vector<ESM::RefId> discoveredForeign;
+            std::vector<ESM::RefId> discoveredAddedTopics;
             for (const auto& sc : bankRecords)
             {
+                if (!executableScripts.contains(sc.mId)) continue;
                 const auto analysis = analyzeScriptText(store, sc.mScriptText);
+                for (const auto& s : analysis.startedCompanions) executableScripts.insert(s);
                 for (const auto& g : analysis.globals) appendUnique(discoveredGlobals, g, MWScript::WorldScript::MaximumGlobals);
                 for (const auto& j : analysis.journals) appendUnique(discoveredJournals, j, MWScript::DialogueState::MaximumRecords);
+                for (const auto& j : analysis.writtenJournals) appendUnique(ownedJournals, j, MWScript::DialogueState::MaximumRecords);
+                for (const auto& t : analysis.addedTopics) appendUnique(discoveredAddedTopics, t, MWScript::DialogueState::MaximumRecords);
                 for (const auto& it : analysis.items) appendUnique(discoveredItems, it, 64);
                 for (const auto& f : analysis.foreignRefs)
                     if (f != placed.base && (boundNpcBases.contains(f) || boundContainerBases.contains(f)))
                         appendUnique(discoveredForeign, f, 62);
             }
 
-            // Collect candidate Topic records where this NPC has authored INFO lines.
-            std::vector<const ESM::Dialogue*> candidateTopics;
+            // First gather owner's own written journals from owner's topic INFOs.
             for (const auto& dial : store.get<ESM::Dialogue>())
             {
                 if (dial.mType != ESM::Dialogue::Topic) continue;
-                const bool hasActorInfo = std::ranges::any_of(dial.mInfo, [&](const auto& info) {
-                    return info.mActor == placed.base;
-                });
-                if (!hasActorInfo) continue;
-                candidateTopics.push_back(&dial);
                 for (const auto& info : dial.mInfo)
                 {
                     if (info.mActor != placed.base) continue;
-                    const auto resAnalysis = analyzeScriptText(store, info.mResultScript);
-                    for (const auto& g : resAnalysis.globals)
-                        appendUnique(discoveredGlobals, g, MWScript::WorldScript::MaximumGlobals);
-                    for (const auto& j : resAnalysis.journals)
-                        appendUnique(discoveredJournals, j, MWScript::DialogueState::MaximumRecords);
-                    for (const auto& it : resAnalysis.items)
-                        appendUnique(discoveredItems, it, 64);
-                    for (const auto& f : resAnalysis.foreignRefs)
-                        if (f != placed.base && (boundNpcBases.contains(f) || boundContainerBases.contains(f)))
-                            appendUnique(discoveredForeign, f, 62);
-                    for (const auto& sel : info.mSelects)
-                    {
-                        if (sel.mFunction == ESM::DialogueCondition::Function_Journal)
-                        {
-                            const auto jid = ESM::RefId::stringRefId(sel.mVariable);
-                            if (const auto* jd = store.get<ESM::Dialogue>().search(jid);
-                                jd && jd->mType == ESM::Dialogue::Journal)
-                                appendUnique(discoveredJournals, jd->mId, MWScript::DialogueState::MaximumRecords);
-                        }
-                        else if (sel.mFunction == ESM::DialogueCondition::Function_Item)
-                        {
-                            const auto itemId = ESM::RefId::stringRefId(sel.mVariable);
-                            if (isSupportedInventoryItem(store, itemId))
-                                appendUnique(discoveredItems, itemId, 64);
-                        }
-                        else if (sel.mFunction == ESM::DialogueCondition::Function_Global)
-                        {
-                            const auto gid = ESM::RefId::stringRefId(sel.mVariable);
-                            if (const auto* g = store.get<ESM::Global>().search(gid); g && !isCalendarGlobal(g->mId))
-                                appendUnique(discoveredGlobals, g->mId, MWScript::WorldScript::MaximumGlobals);
-                        }
-                    }
+                    const auto res = analyzeScriptText(store, info.mResultScript);
+                    for (const auto& j : res.writtenJournals)
+                        if (!claimedJournals.contains(j))
+                            appendUnique(ownedJournals, j, MWScript::DialogueState::MaximumRecords);
                 }
             }
+            if (ownedJournals.empty())
+                for (const auto& j : discoveredJournals)
+                    if (!claimedJournals.contains(j))
+                        appendUnique(ownedJournals, j, MWScript::DialogueState::MaximumRecords);
 
-            // Capability Gate #1: compile primary + companion bank through OpenMW WorldScript.
+            const auto candidateTopics = collectCandidateTopics(placed.base, true, ownedJournals, claimedJournals,
+                discoveredGlobals, discoveredJournals, discoveredItems, discoveredForeign, discoveredAddedTopics);
+
             std::shared_ptr<const SharedWorldScript> primaryProgram;
             std::vector<PersonalScripts::Definition::Member> members;
             try
@@ -471,8 +905,17 @@ namespace TES3MP::Native
                     bankRecords.front(), globals, contentFingerprint, crypto, bankRecords, placed.base, true, discoveredForeign);
                 for (size_t i = 1; i < bankRecords.size(); ++i)
                 {
-                    members.push_back({std::make_shared<const SharedWorldScript>(
-                        bankRecords[i], globals, contentFingerprint, crypto, bankRecords, placed.base, true, discoveredForeign), false});
+                    if (!executableScripts.contains(bankRecords[i].mId)) continue;
+                    try
+                    {
+                        members.push_back({std::make_shared<const SharedWorldScript>(
+                            bankRecords[i], globals, contentFingerprint, crypto, bankRecords, placed.base, true, discoveredForeign), false});
+                    }
+                    catch (const std::exception& memberError)
+                    {
+                        Log(Debug::Info) << "Content admission deferred companion script " << bankRecords[i].mId
+                                         << " for " << placed.base << ": " << memberError.what();
+                    }
                 }
             }
             catch (const std::exception& error)
@@ -483,71 +926,9 @@ namespace TES3MP::Native
                 continue;
             }
 
-            // Capability Gate #2: filter & compile candidate Topics and Journals cleanly.
-            std::vector<ESM::Dialogue> admittedDialogues;
-            size_t totalInfos = 0;
-            // Reserve budget for referenced Journal records first.
-            std::vector<ESM::Dialogue> journalRecords;
-            size_t journalInfos = 0;
-            for (const auto& jid : discoveredJournals)
-            {
-                if (journalRecords.size() >= MWScript::DialogueState::MaximumRecords) break;
-                const auto* jd = store.get<ESM::Dialogue>().search(jid);
-                if (!jd || jd->mType != ESM::Dialogue::Journal) continue;
-                if (journalInfos + jd->mInfo.size() > MWScript::DialogueState::MaximumInfos) continue;
-                if (!std::ranges::all_of(jd->mInfo, [](const auto& info) { return validInfoBounds(info, false); }))
-                    continue;
-                journalInfos += jd->mInfo.size();
-                journalRecords.push_back(*jd);
-            }
-            totalInfos += journalInfos;
-
-            for (const auto* topic : candidateTopics)
-            {
-                if (admittedDialogues.size() + journalRecords.size() >= MWScript::DialogueState::MaximumRecords)
-                    break;
-                ESM::Dialogue filtered;
-                filtered.blank();
-                filtered.mId = topic->mId;
-                filtered.mStringId = topic->mStringId;
-                filtered.mType = topic->mType;
-                bool topicSupported = true;
-                for (const auto& info : topic->mInfo)
-                {
-                    const bool forOwner = info.mActor == placed.base;
-                    const bool forBoundGuest = !info.mActor.empty() && info.mActor != placed.base
-                        && boundNpcBases.contains(info.mActor)
-                        && !discoveredJournals.empty()
-                        && std::ranges::any_of(discoveredJournals, [&](const auto& jid) {
-                            const auto text = jid.getRefIdString();
-                            return info.mResultScript.find(text) != std::string::npos
-                                || std::ranges::any_of(info.mSelects, [&](const auto& sel) {
-                                    return Misc::StringUtils::ciEqual(sel.mVariable, text);
-                                });
-                        });
-                    if (!forOwner && !forBoundGuest) continue;
-                    if (!validInfoBounds(info, true)) { topicSupported = false; break; }
-                    try
-                    {
-                        const bool physical = forOwner;
-                        (void)primaryProgram->compileResult(info.mResultScript, physical,
-                            physical ? placed.base : ESM::RefId{}, false, physical, physical);
-                    }
-                    catch (const std::exception&)
-                    {
-                        topicSupported = false;
-                        break;
-                    }
-                    filtered.mInfo.push_back(info);
-                }
-                if (!topicSupported || filtered.mInfo.empty()) continue;
-                if (totalInfos + filtered.mInfo.size() > MWScript::DialogueState::MaximumInfos) continue;
-                totalInfos += filtered.mInfo.size();
-                admittedDialogues.push_back(std::move(filtered));
-            }
-            for (auto& jd : journalRecords)
-                admittedDialogues.push_back(std::move(jd));
-
+            std::vector<ESM::RefId> initialTopics;
+            auto admittedDialogues = compileAdmittedDialogues(*primaryProgram, placed.base, true,
+                ownedJournals, discoveredJournals, discoveredAddedTopics, candidateTopics, initialTopics);
             if (admittedDialogues.empty())
             {
                 ++result.rejectedScripts;
@@ -555,29 +936,27 @@ namespace TES3MP::Native
             }
 
             const uint64_t storyId = allocateStoryId();
-            for (const auto& itemId : discoveredItems)
-            {
-                const auto srcIt = itemSources.find(itemId);
-                if (srcIt == itemSources.end() || srcIt->second.size() != 1) continue;
-                const auto& loc = srcIt->second.front();
-                const bool duplicate = std::ranges::any_of(result.acquisitions, [&](const auto& existing) {
-                    return existing.container == loc.container && existing.item == itemId;
-                });
-                if (!duplicate)
-                    result.acquisitions.push_back({storyId, loc.container, itemId, loc.count});
-            }
-
+            for (const auto& j : ownedJournals) claimedJournals.insert(j);
+            recordAcquisitions(storyId, discoveredItems);
             result.stories.push_back(AdmittedStory{
-                storyId, placed.placement, placed.base, placed.cell, false,
-                std::move(primaryProgram), std::move(members),
-                std::move(discoveredGlobals), std::move(admittedDialogues),
+                storyId, placed.placement, placed.base, placed.cell, false, false,
+                std::move(primaryProgram), std::move(members), {},
+                std::move(discoveredGlobals), std::move(admittedDialogues), std::move(initialTopics),
                 std::move(discoveredForeign)});
         }
 
-        // 2. Discover & capability-gate scripted container activations (OnActivate).
+        // 3. Discover & capability-gate standalone scripted OnActivate containers and authored corpses.
+        struct ActivationCandidate
+        {
+            uint64_t placement = 0;
+            ESM::RefId base;
+            ESM::RefId cell;
+            ESM::RefId script;
+        };
+        std::vector<ActivationCandidate> activationCandidates;
         for (const auto& placed : sortedContainers)
         {
-            if (result.stories.size() >= PersonalScripts::MaximumStories) break;
+            if (mergedContainers.contains(placed.placement)) continue;
             const auto* cont = store.get<ESM::Container>().search(placed.base);
             if (!cont || cont->mScript.empty() || cont->mScript == sharedScript
                 || !cont->mInventory.mList.empty() || placed.locked || placed.trapped || placed.keyed)
@@ -585,52 +964,77 @@ namespace TES3MP::Native
             const auto groupIt = containersByScript.find(cont->mScript);
             if (groupIt == containersByScript.end() || groupIt->second.size() != 1)
                 continue;
-            const auto* scriptRecord = store.get<ESM::Script>().search(cont->mScript);
+            activationCandidates.push_back({placed.placement, placed.base, placed.cell, cont->mScript});
+        }
+        for (const auto& placed : sortedNpcs)
+        {
+            const auto* npc = store.get<ESM::NPC>().search(placed.base);
+            if (!npc || npc->mScript.empty() || npc->mScript == sharedScript) continue;
+            const bool isCorpse = placed.initialCorpse
+                || (npc->mNpdtType != ESM::NPC::NPC_WITH_AUTOCALCULATED_STATS && npc->mNpdt.mHealth <= 0);
+            if (!isCorpse) continue;
+            const auto groupIt = corpsesByScript.find(npc->mScript);
+            if (groupIt == corpsesByScript.end() || groupIt->second.size() != 1)
+                continue;
+            activationCandidates.push_back({placed.placement, placed.base, placed.cell, npc->mScript});
+        }
+
+        for (const auto& placed : activationCandidates)
+        {
+            if (result.stories.size() >= PersonalScripts::MaximumStories) break;
+            const auto* scriptRecord = store.get<ESM::Script>().search(placed.script);
             if (!scriptRecord) continue;
             const auto analysis = analyzeScriptText(store, scriptRecord->mScriptText);
             if (!analysis.hasOnActivate || analysis.journals.empty()) continue;
             ++result.scannedScripts;
 
+            std::vector<ESM::RefId> discoveredGlobals = analysis.globals;
+            std::vector<ESM::RefId> discoveredJournals = analysis.journals;
+            std::vector<ESM::RefId> ownedJournals = analysis.writtenJournals.empty() ? analysis.journals : analysis.writtenJournals;
+            std::vector<ESM::RefId> discoveredItems = analysis.items;
+            std::vector<ESM::RefId> discoveredForeign;
+            std::vector<ESM::RefId> discoveredAddedTopics = analysis.addedTopics;
+            for (const auto& f : analysis.foreignRefs)
+                if (f != placed.base && (boundNpcBases.contains(f) || boundContainerBases.contains(f)))
+                    appendUnique(discoveredForeign, f, 62);
+
+            const auto candidateTopics = collectCandidateTopics(placed.base, false, ownedJournals, claimedJournals,
+                discoveredGlobals, discoveredJournals, discoveredItems, discoveredForeign, discoveredAddedTopics);
+
             std::shared_ptr<const SharedWorldScript> program;
             try
             {
-                const auto globals = resolveGlobals(analysis.globals);
+                const auto globals = resolveGlobals(discoveredGlobals);
                 program = std::make_shared<const SharedWorldScript>(
                     *scriptRecord, globals, contentFingerprint, crypto,
-                    std::span<const ESM::Script>(scriptRecord, 1), placed.base, false);
+                    std::span<const ESM::Script>(scriptRecord, 1), placed.base, false, discoveredForeign);
             }
             catch (const std::exception& error)
             {
                 ++result.rejectedScripts;
-                Log(Debug::Info) << "Content admission skipped container script " << scriptRecord->mId
+                Log(Debug::Info) << "Content admission skipped activation script " << scriptRecord->mId
                                  << " (" << placed.base << "): " << error.what();
                 continue;
             }
 
-            std::vector<ESM::Dialogue> journals;
-            size_t totalInfos = 0;
-            for (const auto& jid : analysis.journals)
-            {
-                if (journals.size() >= MWScript::DialogueState::MaximumRecords) break;
-                const auto* jd = store.get<ESM::Dialogue>().search(jid);
-                if (!jd || jd->mType != ESM::Dialogue::Journal) continue;
-                if (totalInfos + jd->mInfo.size() > MWScript::DialogueState::MaximumInfos) continue;
-                if (!std::ranges::all_of(jd->mInfo, [](const auto& info) { return validInfoBounds(info, false); }))
-                    continue;
-                totalInfos += jd->mInfo.size();
-                journals.push_back(*jd);
-            }
-            if (journals.empty())
+            std::vector<ESM::RefId> initialTopics;
+            auto admittedDialogues = compileAdmittedDialogues(*program, placed.base, false,
+                ownedJournals, discoveredJournals, discoveredAddedTopics, candidateTopics, initialTopics);
+            if (admittedDialogues.empty())
             {
                 ++result.rejectedScripts;
                 continue;
             }
 
             const uint64_t storyId = allocateStoryId();
+            for (const auto& j : ownedJournals) claimedJournals.insert(j);
+            recordAcquisitions(storyId, discoveredItems);
             result.scriptedContainerPlacements.push_back(placed.placement);
             result.stories.push_back(AdmittedStory{
-                storyId, placed.placement, placed.base, placed.cell, true,
-                std::move(program), {}, analysis.globals, std::move(journals), {}});
+                storyId, placed.placement, placed.base, placed.cell, true, false,
+                std::move(program), {}, {},
+                std::move(discoveredGlobals), std::move(admittedDialogues), std::move(initialTopics),
+                std::move(discoveredForeign)});
         }
 
         return result;

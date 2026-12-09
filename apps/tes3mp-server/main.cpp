@@ -587,6 +587,11 @@ int main(int argc, char** argv)
                 worldContent.world = nativeEnvironment->initialize(worldContent.world);
                 worldContent.weather = *worldContent.world.weatherCatalog();
             }
+            if (const auto luaStatus = nativeHost->luaRuntimeStatus())
+                std::cout << "native lua admitted: scripts=" << luaStatus->admittedScripts
+                          << " locals=" << luaStatus->localObjects
+                          << " tick=" << luaStatus->committedTick
+                          << " bytes=" << luaStatus->imageBytes << '\n' << std::flush;
         }
         catch (const std::exception& error)
         {
@@ -870,6 +875,14 @@ int main(int argc, char** argv)
         std::cerr << application.failure() << '\n';
         return 3;
     }
+#ifdef TES3MP_WITH_OPENMW_INVENTORY
+    if (nativeHost)
+        if (const auto luaStatus = nativeHost->luaRuntimeStatus())
+            std::cout << "native lua final: scripts=" << luaStatus->admittedScripts
+                      << " locals=" << luaStatus->localObjects
+                      << " tick=" << luaStatus->committedTick
+                      << " bytes=" << luaStatus->imageBytes << '\n' << std::flush;
+#endif
     std::cout << "server stopped\n";
     return 0;
 }

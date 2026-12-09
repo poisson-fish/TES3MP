@@ -787,8 +787,12 @@ namespace TES3MP::OpenMWAdapter
         {
             if (object.isEmpty() || !mImpl->mapping)
                 return false;
-            const bool scriptedContainer = object.getType() == ESM::Container::sRecordId
+            const bool scriptedCorpse = object.getType() == ESM::NPC::sRecordId
+                && object.getClass().getCreatureStats(object).isDead()
                 && !object.getClass().getScript(object).empty();
+            const bool scriptedContainer = scriptedCorpse
+                || (object.getType() == ESM::Container::sRecordId
+                    && !object.getClass().getScript(object).empty());
             if (object.getType() != ESM::Door::sRecordId && !scriptedContainer)
                 return false;
 

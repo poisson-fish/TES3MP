@@ -1454,14 +1454,17 @@ namespace TES3MP::Native
                 if (std::ranges::find(owners, owner) == owners.end()) owners.push_back(owner);
                 auto& saved = values.mActors[owner];
                 const auto info = MWWorld::inventoryItemRecord(store, transfer.receipt.item);
+                const bool foreignQuestItem = transfer.receipt.sourceKind == 4
+                    && MWWorld::requiresQuestItemAcquisition(info);
                 if ((!info.mScript.empty() && !(MWWorld::requiresQuestItemAcquisition(info)
-                        && (!transfer.receipt.addition || transfer.acquiredItem))) || transfer.receipt.count <= 0
+                        && (!transfer.receipt.addition || transfer.acquiredItem || foreignQuestItem)))
+                    || transfer.receipt.count <= 0
                     || transfer.receipt.count > PersonalScripts::MaximumItemTransferCount)
                     throw std::invalid_argument("Personal item transfer record or count invalid");
                 if (transfer.receipt.addition)
                 {
                     auto existing = saved.mObjects.end();
-                    if (!transfer.acquiredItem && (info.mSlots.mFirst < 0 || info.mSlots.mStack))
+                    if (!transfer.acquiredItem && !foreignQuestItem && (info.mSlots.mFirst < 0 || info.mSlots.mStack))
                         existing = std::ranges::find_if(saved.mObjects, [&](const auto& obj) {
                             return obj.mRef.mRefID == transfer.receipt.item && obj.mRef.mCount > 0
                                 && obj.mRef.mChargeInt == -1 && obj.mRef.mEnchantmentCharge == -1.f
@@ -1488,6 +1491,21 @@ namespace TES3MP::Native
                                 || transfer.acquiredItem->mRef.mCount != transfer.receipt.count)
                                 throw std::invalid_argument("Quest acquisition state differs from receipt");
                             object = *transfer.acquiredItem;
+                        }
+                        else if (foreignQuestItem && !info.mScript.empty())
+                        {
+                            if (!scriptLocals)
+                                throw std::invalid_argument("Foreign quest item lacks script local declarations");
+                            const auto& declarations = scriptLocals->declarations(store, info.mScript);
+                            for (char type : { 's', 'l', 'f' })
+                                for (const auto& name : declarations.get(type))
+                                {
+                                    ESM::Variant value;
+                                    if (type == 'f') { value.setType(ESM::VT_Float); value.setFloat(0.f); }
+                                    else { value.setType(ESM::VT_Int); value.setInteger(0); }
+                                    object.mLocals.mVariables.emplace_back(name, value);
+                                }
+                            object.mHasLocals = 1;
                         }
                         object.mRef.mRefID = transfer.receipt.item;
                         object.mRef.mRefNum = {++counter.mIndex, -1};

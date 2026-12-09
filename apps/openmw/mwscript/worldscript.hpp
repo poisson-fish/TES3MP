@@ -66,12 +66,14 @@ namespace MWScript
             Interpreter::ExecutionTrace* trace = nullptr, ScriptState* bank = nullptr,
             GlobalScriptDesc* caller = nullptr, DialogueState* dialogue = nullptr,
             const Interpreter::Program* result = nullptr, MWMechanics::NpcStats* sourceNpcStats = nullptr,
-            ReferenceState* referenceState = nullptr) const;
+            ReferenceState* referenceState = nullptr,
+            std::span<const ESM::Global> readOnlyGlobals = {}) const;
 
     private:
         Invocation executeImpl(const State&, Interpreter::ExecutionTrace*, const ExecutionContext*,
             const MWWorld::ESMStore*, const ReferenceResolver*, ScriptState*, GlobalScriptDesc*,
-            DialogueState*, const Interpreter::Program*, MWMechanics::NpcStats*, ReferenceState*) const;
+            DialogueState*, const Interpreter::Program*, MWMechanics::NpcStats*, ReferenceState*,
+            std::span<const ESM::Global> = {}) const;
         ESM::RefId mId;
         Compiler::Locals mDeclarations;
         Interpreter::Program mProgram;

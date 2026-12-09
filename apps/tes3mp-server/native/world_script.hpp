@@ -59,8 +59,9 @@ namespace TES3MP::Native
             const MWWorld::ESMStore& content, const MWScript::ReferenceResolver& resolver, MWScript::ScriptState& bank,
             MWScript::GlobalScriptDesc& caller, MWScript::DialogueState& dialogue, const Interpreter::Program& program,
             Interpreter::ExecutionTrace& trace, MWMechanics::NpcStats* sourceNpcStats = nullptr,
-            MWScript::ReferenceState* referenceState = nullptr) const
-        { return mRuntime.execute(state.runtime, execution, content, resolver, &trace, &bank, &caller, &dialogue, &program, sourceNpcStats, referenceState); }
+            MWScript::ReferenceState* referenceState = nullptr,
+            std::span<const ESM::Global> readOnlyGlobals = {}) const
+        { return mRuntime.execute(state.runtime, execution, content, resolver, &trace, &bank, &caller, &dialogue, &program, sourceNpcStats, referenceState, readOnlyGlobals); }
         State initial() const;
         std::vector<char> encode(const State& state) const;
         State restore(std::span<const char> image) const;
@@ -69,14 +70,15 @@ namespace TES3MP::Native
             const MWWorld::ESMStore& content, const MWScript::ReferenceResolver& resolver) const;
         Prepared prepareBank(const State&, const MWScript::ExecutionContext&, const MWWorld::ESMStore&,
             const MWScript::ReferenceResolver&, MWScript::ScriptState&, MWScript::GlobalScriptDesc&,
-            MWScript::ReferenceState* = nullptr, MWScript::DialogueState* = nullptr) const;
+            MWScript::ReferenceState* = nullptr, MWScript::DialogueState* = nullptr,
+            std::span<const ESM::Global> = {}) const;
         Result transact(State& committed, uint64_t tick, const DurableSink& persist) const;
 
     private:
         Prepared prepareImpl(const State&, uint64_t, const MWScript::ExecutionContext*,
             const MWWorld::ESMStore*, const MWScript::ReferenceResolver*, MWScript::ScriptState* = nullptr,
             MWScript::GlobalScriptDesc* = nullptr, MWScript::ReferenceState* = nullptr,
-            MWScript::DialogueState* = nullptr) const;
+            MWScript::DialogueState* = nullptr, std::span<const ESM::Global> = {}) const;
         MWScript::WorldScript mRuntime;
         CredentialDigest mIdentity;
     };

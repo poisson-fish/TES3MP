@@ -16,6 +16,7 @@
 #include <bit>
 #include <cmath>
 #include <components/esm3/esmwriter.hpp>
+#include <components/esm3/loadacti.hpp>
 #include <components/esm3/loadcont.hpp>
 #include <components/esm3/loadnpc.hpp>
 #include <components/esm3/loadfact.hpp>
@@ -547,6 +548,7 @@ namespace TES3MP::Native
                 ref(bytes, f.record);
                 word(bytes, f.isContainer);
                 word(bytes, f.disabled);
+                word(bytes, f.forceSneak);
                 word(bytes, f.items.size());
                 for (const auto& item : f.items)
                 {
@@ -570,6 +572,8 @@ namespace TES3MP::Native
                     word(bytes, std::bit_cast<uint32_t>(a.followDistance));
                     word(bytes, std::bit_cast<uint32_t>(a.walkSpeed));
                     word(bytes, a.tick); word(bytes, a.steps);
+                    word(bytes, a.actorImage.size());
+                    bytes.insert(bytes.end(), a.actorImage.begin(), a.actorImage.end());
                     word(bytes, uint64_t(a.packageType + 1));
                     ref(bytes, a.destinationCell);
                     word(bytes, bool(a.wander));
@@ -600,9 +604,12 @@ namespace TES3MP::Native
                 f.record = ref(input);
                 const auto isCont = input.word();
                 const auto isDis = input.word();
-                require(f.reference != 0 && !f.record.empty() && isCont <= 1 && isDis <= 1);
+                const auto isSneak = input.word();
+                require(f.reference != 0 && !f.record.empty() && isCont <= 1 && isDis <= 1 && isSneak <= 1
+                    && (!isCont || !isSneak));
                 f.isContainer = isCont != 0;
                 f.disabled = isDis != 0;
+                f.forceSneak = isSneak != 0;
                 const auto itemCount = input.word();
                 require(itemCount <= PersonalScripts::MaximumTrackedItemsPerStory);
                 for (size_t j = 0; j < itemCount; ++j)
@@ -636,6 +643,9 @@ namespace TES3MP::Native
                     act.followDistance = real();
                     act.walkSpeed = real();
                     act.tick = input.word(); act.steps = input.word();
+                    const auto imgSize = input.word();
+                    require(imgSize <= 65536);
+                    const auto imgBytes = input.take(imgSize);
                     const auto rawPkg = input.word();
                     require(rawPkg <= 4);
                     act.packageType = int(rawPkg) - 1;
@@ -650,8 +660,14 @@ namespace TES3MP::Native
                         for (auto& idle : w.mIdle) { const auto v = input.word(); require(v <= 255); idle = uint8_t(v); }
                         act.wander = w;
                     }
-                    act.validate();
-                    if (state) f.activity = std::move(act);
+                    const auto savedSteps = act.steps; const auto savedCompleted = act.completed;
+                    act.steps = 0; act.completed = false; act.validate();
+                    act.steps = savedSteps; act.completed = savedCompleted;
+                    if (state)
+                    {
+                        act.actorImage.assign(imgBytes.begin(), imgBytes.end());
+                        f.activity = std::move(act);
+                    }
                 }
                 if (state) state->foreignStates.push_back(std::move(f));
             }
@@ -862,6 +878,12 @@ namespace TES3MP::Native
                 PersonalScripts::Instance::Relocation check{orig, targetPos, 0};
                 check.validate(true);
                 PersonalScripts::Instance::Activity next;
+                if (const auto* existing = findStaged(); existing && existing->activity)
+                {
+                    next.walkSpeed = existing->activity->walkSpeed;
+                    next.tick = existing->activity->tick;
+                    next.actorImage = existing->activity->actorImage;
+                }
                 next.escort = (packageType == 2 || packageType == 3);
                 next.completed = false;
                 next.destination = targetPos;
@@ -877,7 +899,23 @@ namespace TES3MP::Native
                     std::copy(idle.begin(), idle.end(), next.wander->mIdle);
                 }
                 next.validate();
-                ensureStaged().activity = std::move(next);
+                auto& stagedForeign = ensureStaged();
+                if (!stagedForeign.relocation)
+                    stagedForeign.relocation = PersonalScripts::Instance::Relocation{orig, curPos, p.rot[2]};
+                stagedForeign.activity = std::move(next);
+            }
+            void setForceSneak(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr, bool sneak) override
+            {
+                validate(execution, ptr);
+                require(!binding.isContainer);
+                ensureStaged().forceSneak = sneak;
+            }
+            bool forceSneak(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr) const override
+            {
+                validate(execution, ptr);
+                require(!binding.isContainer);
+                const auto* s = findStaged();
+                return s && s->forceSneak;
             }
             bool aiPackageDone(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr) const override
             {
@@ -1063,23 +1101,11 @@ namespace TES3MP::Native
             require(!stockDialogue || (!entry.running && entry.members.empty()
                 && entry.script->initial().runtime.globals.empty()));
             if (entry.containerActivation)
-                require(!stockDialogue && entry.encounter && entry.running
-                    && entry.members.empty() && std::ranges::all_of(entry.dialogues, [](const auto& dialogue) {
-                        return dialogue.mType == ESM::Dialogue::Journal;
-                    }));
-            if (entry.activationSeed)
-            {
-                const auto globals = entry.script->initial().runtime.globals;
-                const auto& seed = *entry.activationSeed;
-                require(entry.containerActivation && globals.size() == 1
-                    && (globals.front().mValue.getType() == ESM::VT_Short || globals.front().mValue.getType() == ESM::VT_Long)
-                    && seed.globalValue >= INT16_MIN && seed.globalValue <= INT16_MAX
-                    && entry.dialogues.size() == 1 && entry.dialogues.front().mType == ESM::Dialogue::Journal
-                    && entry.dialogues.front().mId == seed.quest.mTopic && !seed.quest.mFinished
-                    && std::ranges::any_of(entry.dialogues.front().mInfo, [&](const auto& info) {
-                        return info.mData.mJournalIndex == seed.quest.mState && info.mQuestStatus == ESM::DialInfo::QS_None;
-                    }));
-            }
+                require(!stockDialogue && entry.encounter && entry.running && entry.members.empty());
+            require(entry.activations.size() <= MaximumScriptsPerBank);
+            for (const auto& act : entry.activations)
+                require(act.reference != 0 && act.record.is<ESM::StringRefId>() && !act.record.empty()
+                    && act.record.getRefIdString().size() <= 128 && act.scriptIndex <= entry.members.size());
             require(entry.script->sourceRecord().empty()
                 || (entry.encounter && entry.script->sourceRecord() == entry.encounter->record));
             if (entry.encounter)
@@ -1090,17 +1116,20 @@ namespace TES3MP::Native
                     && (entry.encounter->cell.is<ESM::ESM3ExteriorCellRefId>()
                         || (entry.encounter->cell.is<ESM::StringRefId>() && entry.encounter->cell.getRefIdString().size() <= 128))
                     && entry.encounter->record.getRefIdString().size() <= 128);
-                if (!entry.containerActivation)
+                if (!entry.containerActivation && !entry.activatorSource)
                     mRestorations[i] = entry.script->compileResult("Enable", true, entry.encounter->record, true);
             }
             require(entry.members.size() < MaximumScriptsPerBank
                 && (entry.script->bankCapable() || (entry.members.empty() && entry.running)));
             scripts += 1 + entry.members.size(); require(scripts <= MaximumBankScripts);
             std::vector<ESM::RefId> names{entry.script->initial().runtime.script.mId};
-            for (const auto& member : entry.members)
+            for (size_t mIdx = 0; mIdx < entry.members.size(); ++mIdx)
             {
+                const auto& member = entry.members[mIdx];
                 require(member.script && member.script->bankCapable());
-                require(member.script->sourceRecord() == entry.script->sourceRecord());
+                const auto actIt = std::ranges::find(entry.activations, mIdx + 1, &Definition::ScriptedActivation::scriptIndex);
+                const ESM::RefId expectedSource = actIt != entry.activations.end() ? actIt->record : entry.script->sourceRecord();
+                require(member.script->sourceRecord() == expectedSource);
                 const auto id = member.script->initial().runtime.script.mId;
                 require(std::ranges::find(names, id) == names.end()); names.push_back(id);
             }
@@ -1152,14 +1181,17 @@ namespace TES3MP::Native
                     identities.push_back(info.mId);
                     if (!stockDialogue && dialogue.mType == ESM::Dialogue::Topic)
                     {
-                        // An authored town guest can advance the bank through its
-                        // own INFO. Physical services belong to the bound source.
-                        const bool guest = mStockDialogue && entry.encounter
-                            && !info.mActor.empty() && info.mActor != entry.encounter->record;
-                        const bool physical = bool(entry.encounter) && !guest;
+                        // Both owner and bound guest NPCs can execute scoped dialogue results;
+                        // relocation stays restricted to the encounter owner.
+                        const bool ownerInfo = entry.encounter && !entry.containerActivation && !entry.activatorSource
+                            && info.mActor == entry.encounter->record;
+                        const bool physical = bool(entry.encounter);
+                        const ESM::RefId ref = ownerInfo ? entry.encounter->record
+                            : (!info.mActor.empty() ? info.mActor
+                                : (entry.encounter ? entry.encounter->record : ESM::RefId{}));
                         mResults[i].push_back({dialogue.mId, info.mId, entry.script->compileResult(info.mResultScript,
-                            physical, physical ? entry.encounter->record : ESM::RefId{},
-                            false, physical, physical)});
+                            physical, physical ? ref : ESM::RefId{},
+                            false, ownerInfo, physical)});
                     }
                 }
             }
@@ -1212,18 +1244,25 @@ namespace TES3MP::Native
             state.push_back({{MWScript::ExecutionContext::Ownership::Character, mCampaign, entry.story, 1,
                 entry.character, 0, 0, 0, 0}, 0, entry.script->initial()});
             auto& instance = state.back(); instance.runtime.runtime.script.mRunning = entry.running;
-            if (entry.activationSeed)
-            {
-                instance.runtime.runtime.globals.front().mValue.setInteger(entry.activationSeed->globalValue);
-                instance.dialogue.quests.push_back(entry.activationSeed->quest);
-            }
             if (!entry.stockDialogue)
-                for (const auto& dialogue : entry.dialogues)
-                    if (dialogue.mType == ESM::Dialogue::Topic)
-                    {
-                        instance.dialogue.topics.push_back(dialogue.mId);
-                        break;
-                    }
+            {
+                if (!entry.initialTopics.empty())
+                {
+                    for (const auto& topicId : entry.initialTopics)
+                        if (instance.dialogue.topics.size() < MWScript::DialogueState::MaximumRecords
+                            && std::ranges::find(instance.dialogue.topics, topicId) == instance.dialogue.topics.end())
+                            instance.dialogue.topics.push_back(topicId);
+                }
+                else
+                {
+                    for (const auto& dialogue : entry.dialogues)
+                        if (dialogue.mType == ESM::Dialogue::Topic)
+                        {
+                            instance.dialogue.topics.push_back(dialogue.mId);
+                            break;
+                        }
+                }
+            }
             for (const auto& member : entry.members)
             {
                 auto value = member.script->initial(); value.runtime.script.mRunning = member.running;
@@ -1276,9 +1315,15 @@ namespace TES3MP::Native
         const auto& expected = mDefinitions.at(index);
         const auto& last = state.last;
         if (expected.containerActivation)
+        {
+            const bool hasTopics = std::ranges::any_of(expected.dialogues, [](const auto& d) {
+                return d.mType == ESM::Dialogue::Topic;
+            });
             require(!state.encounterLife && !state.sourceWait && !state.deathCursor && !state.reservedLife && !state.clockTicks
-                && !state.scheduledTick && !state.dialogueCommand && !last.causalEvent
-                && (!last.sourceReference || (last.sourceReference == expected.encounter->reference && last.sourceLife == 1)));
+                && !state.scheduledTick
+                && (hasTopics || (!state.dialogueCommand && !last.causalEvent
+                    && (!last.sourceReference || (last.sourceReference == expected.encounter->reference && last.sourceLife == 1)))));
+        }
         const bool stockDialogue = expected.stockDialogue;
         const bool hasSource = expected.encounter && !stockDialogue;
         const bool hasActorSource = hasSource && !expected.containerActivation;
@@ -1288,11 +1333,11 @@ namespace TES3MP::Native
         const bool guest = hasSource && last.sourceReference && last.sourceReference != expected.encounter->reference;
         if (guest)
         {
-            require(mStockDialogue && last.causalEvent && !state.party.partyId);
+            require((mStockDialogue || expected.containerActivation || expected.activatorSource) && last.causalEvent && !state.party.partyId);
             const auto topic = std::ranges::find(expected.dialogues, state.lastTopic, &ESM::Dialogue::mId);
             require(topic != expected.dialogues.end() && topic->mType == ESM::Dialogue::Topic
                 && std::ranges::any_of(topic->mInfo, [&](const auto& info) {
-                    return info.mId == state.lastInfo && !info.mActor.empty() && info.mActor != expected.encounter->record;
+                    return info.mId == state.lastInfo && (info.mActor.empty() || info.mActor != expected.encounter->record);
                 }));
         }
         require(!hasSource || !last.sourceReference || last.sourceLife);
@@ -1441,15 +1486,17 @@ namespace TES3MP::Native
         for (size_t i = 0; i < state.itemReceipts.size(); ++i)
         {
             const auto& r = state.itemReceipts[i];
+            const bool containerSource = r.sourceKind == 3 || r.sourceKind == 4;
             require((r.scope == 1 || (r.scope >= 2 && r.scope <= mDefinitions.size() + 1))
                 && (r.sourceKind == 1 || r.sourceKind == 2
-                    || (r.sourceKind == 3 && r.sourceId != 0 && r.playerTarget && r.addition && r.step == 1))
-                && (r.sourceKind == 3 || (expected.encounter && r.sourceId == expected.encounter->reference)) && r.step >= 1
-                && (r.sourceKind == 3 || (r.step <= last.invocation && r.step >= previousStep)) && r.item.is<ESM::StringRefId>()
+                    || (r.sourceKind == 3 && r.sourceId != 0 && r.playerTarget && r.addition && r.step == 1)
+                    || (r.sourceKind == 4 && r.sourceId != 0 && r.playerTarget && r.addition && r.step >= 1))
+                && (containerSource || (expected.encounter && (r.sourceId == expected.encounter->reference || (r.sourceKind == 1 && r.sourceId != 0)))) && r.step >= 1
+                && (containerSource || (r.step <= last.invocation && r.step >= previousStep)) && r.item.is<ESM::StringRefId>()
                 && !r.item.empty() && r.item.getRefIdString().size() <= MWScript::WorldScript::MaximumNameBytes
                 && r.item.getRefIdString().find('\0') == std::string_view::npos && r.count >= 1
                 && r.count <= MaximumItemTransferCount);
-            if (r.addition)
+            if (r.addition && r.sourceKind != 4)
             {
                 int64_t priorNet = 0;
                 bool priorGrant = false;
@@ -1465,7 +1512,7 @@ namespace TES3MP::Native
                 }
                 require(r.sourceKind == 3 ? !priorGrant : (!priorGrant || priorNet <= 0));
             }
-            if (r.sourceKind != 3) previousStep = r.step;
+            if (!containerSource) previousStep = r.step;
         }
         const auto& p = state.party;
         if (!p.partyId)
@@ -1508,7 +1555,7 @@ namespace TES3MP::Native
             const auto& r = state.rewardReceipts[i];
             require(r.occurrence >= 1 && r.occurrence <= last.invocation && r.effect >= 1
                 && r.recipient == expected.character && (r.sourceKind == 1 || r.sourceKind == 2)
-                && expected.encounter && r.sourceId == expected.encounter->reference
+                && expected.encounter && (r.sourceId == expected.encounter->reference || (r.sourceKind == 1 && r.sourceId != 0))
                 && !r.topic.empty() && r.topic.is<ESM::StringRefId>()
                 && (r.sourceKind == 1 ? (!r.info.empty() && r.info.is<ESM::StringRefId>()) : r.info.empty())
                 && !r.item.empty() && r.item.is<ESM::StringRefId>()
@@ -1529,7 +1576,7 @@ namespace TES3MP::Native
                 && f.record.getRefIdString().size() <= MWScript::WorldScript::MaximumNameBytes
                 && f.record.getRefIdString().find('\0') == std::string_view::npos
                 && f.items.size() <= MaximumTrackedItemsPerStory
-                && (!f.isContainer || (!f.relocation && !f.activity))
+                && (!f.isContainer || (!f.relocation && !f.activity && !f.forceSneak))
                 && std::ranges::none_of(std::span(state.foreignStates).first(i), [&](const auto& prev) {
                        return prev.reference == f.reference;
                    }));
@@ -1573,9 +1620,10 @@ namespace TES3MP::Native
         require(state.size() == mDefinitions.size());
         for (size_t i = 0; i < state.size(); ++i)
         {
-            if (state[i].encounterLife)
+            if (state[i].encounterLife && (state[i].relocation || !mStockDialogue))
                 require(std::ranges::none_of(std::span(state).first(i), [&](const auto& previous) {
-                    return previous.encounterLife && previous.last.character == state[i].last.character;
+                    return previous.encounterLife && (previous.relocation || !mStockDialogue)
+                        && previous.last.character == state[i].last.character;
                 }));
             if (state[i].party.partyId)
                 for (size_t j = 0; j < i; ++j)
@@ -1719,7 +1767,8 @@ namespace TES3MP::Native
 
     PersonalScripts::Prepared PersonalScripts::prepare(const State& before, const MWScript::ExecutionContext& execution,
         const MWWorld::ESMStore& content, const MWScript::ReferenceResolver& resolver, size_t budget,
-        MWScript::ReferenceState* referenceState) const
+        MWScript::ReferenceState* referenceState, std::span<const ESM::Global> readOnlyGlobals,
+        std::span<const ESM::QuestState> extraQuests) const
     {
         Prepared prepared;
         auto& result = prepared.result;
@@ -1750,7 +1799,9 @@ namespace TES3MP::Native
             require(current.last.invocation != std::numeric_limits<uint64_t>::max()
                 && execution.invocation == current.last.invocation + 1
                 && (!execution.causalEvent || execution.causalEvent > current.eventCursor));
-            if (found->script->bankCapable()) return prepareBank(before, index, execution, content, resolver, budget, referenceState);
+            if (found->script->bankCapable())
+                return prepareBank(before, index, execution, content, resolver, budget, referenceState,
+                    {0, 7, 16}, readOnlyGlobals, extraQuests);
             auto invocation = found->script->prepare(current.runtime, execution, content, resolver);
             result = std::move(invocation.result);
             if (result.outcome != SharedWorldScript::Outcome::Committed || !result.executed) return prepared;
@@ -1771,7 +1822,8 @@ namespace TES3MP::Native
     PersonalScripts::Prepared PersonalScripts::prepareBank(const State& before, size_t index,
         const MWScript::ExecutionContext& execution, const MWWorld::ESMStore& content,
         const MWScript::ReferenceResolver& resolver, size_t budget, MWScript::ReferenceState* referenceState,
-        MWScript::DialogueState::Stamp stamp) const
+        MWScript::DialogueState::Stamp stamp, std::span<const ESM::Global> readOnlyGlobals,
+        std::span<const ESM::QuestState> extraQuests, std::optional<size_t> onlyScriptIndex) const
     {
         Prepared prepared;
         auto& result = prepared.result;
@@ -1783,7 +1835,11 @@ namespace TES3MP::Native
             auto& state = prepared.state[index];
             const auto& definition = mDefinitions[index];
             std::optional<MWScript::DialogueState> dialogue;
-            if (mDialogues) dialogue.emplace(execution, state.dialogue, definition.dialogues, true, definition.stockDialogue);
+            if (mDialogues)
+            {
+                dialogue.emplace(execution, state.dialogue, definition.dialogues, true, definition.stockDialogue);
+                dialogue->setExtraQuests(extraQuests);
+            }
             Bank bank(execution, definition, state);
             std::optional<FilterContext> filterContext;
             std::optional<JournalText> journalText;
@@ -1791,12 +1847,17 @@ namespace TES3MP::Native
             {
                 filterContext.emplace(execution, content, resolver, bank, *dialogue, state.runtime.runtime.globals,
                     nullptr, std::string_view{}, std::nullopt, referenceState);
+                filterContext->readOnlyGlobals = readOnlyGlobals;
                 journalText.emplace(*filterContext, stamp);
                 dialogue->setJournalText(*journalText);
             }
             const auto& scripts = bank.scripts;
             for (size_t i = 0; i < scripts.size(); ++i)
             {
+                if (onlyScriptIndex ? (i != *onlyScriptIndex)
+                    : (i > 0 && std::ranges::any_of(definition.activations,
+                           [&](const auto& act) { return act.scriptIndex == i; })))
+                    continue;
                 auto& descriptor = bank.instances[i];
                 if (!descriptor.mRunning) continue;
                 require(prepared.invocations < budget);
@@ -1808,7 +1869,7 @@ namespace TES3MP::Native
                 require(descriptor.mLocals.write(input.runtime.script.mLocals, scripts[i]->declarations()));
                 ++prepared.invocations;
                 auto invocation = scripts[i]->prepareBank(input, execution, content, resolver, bank, descriptor,
-                    referenceState, dialogue ? &*dialogue : nullptr);
+                    referenceState, dialogue ? &*dialogue : nullptr, readOnlyGlobals);
                 result = std::move(invocation.result); result.presentation.clear();
                 if (result.outcome != SharedWorldScript::Outcome::Committed || !result.executed)
                 { prepared.state.clear(); if (!result.sourceWait) prepared.invocations = 0; result.executed = false; return prepared; }
@@ -1875,6 +1936,19 @@ namespace TES3MP::Native
 
     namespace
     {
+        uint64_t activeRelocationScope(const PersonalScripts::State& state, uint64_t character)
+        {
+            for (const auto& instance : state)
+                if (instance.last.character == character && instance.encounterLife && !instance.encounterReturned
+                    && instance.relocation)
+                    return instance.last.physicalScope;
+            for (const auto& instance : state)
+                if (instance.last.character == character && instance.party.partyId && !instance.party.suspended
+                    && instance.party.sharedScope > 1)
+                    return instance.party.sharedScope;
+            return 1;
+        }
+
         bool compatibleForParty(const PersonalScripts::Instance& a, const PersonalScripts::Instance& b)
         {
             const auto sameQuests = std::ranges::equal(a.dialogue.quests, b.dialogue.quests,
@@ -2288,12 +2362,73 @@ namespace TES3MP::Native
             }
             require(found->count <= MaximumItemTransferCount - count);
             found->count += count;
-            const ItemReceipt receipt{physicalScope(before, character), 3, sourceId, 1, true, true, item, count};
+            const uint64_t receiptScope = mStockDialogue ? activeRelocationScope(before, character) : physicalScope(before, character);
+            const ItemReceipt receipt{receiptScope, 3, sourceId, 1, true, true, item, count};
             inst.itemReceipts.push_back(receipt);
             prepared.itemTransfers.push_back({character, story, receipt});
             prepared.image = encode(prepared.state);
             prepared.result.outcome = SharedWorldScript::Outcome::Committed;
             prepared.result.executed = true;
+        }
+        catch (const std::exception& error)
+        {
+            prepared.state.clear();
+            prepared.image.clear();
+            prepared.itemTransfers.clear();
+            prepared.result.outcome = SharedWorldScript::Outcome::Rejected;
+            prepared.result.executed = false;
+            prepared.result.diagnostic = std::string_view(error.what()).substr(0, SharedWorldScript::MaximumDiagnosticBytes);
+        }
+        return prepared;
+    }
+
+    PersonalScripts::Prepared PersonalScripts::prepareForeignContainerTake(const State& before, uint64_t story,
+        uint64_t character, uint64_t containerRef, const ESM::RefId& item, int count,
+        const MWWorld::ESMStore& content) const
+    {
+        Prepared prepared;
+        try
+        {
+            require(story && character && containerRef && count > 0 && count <= MaximumItemTransferCount);
+            validateInventoryItem(content, item);
+            (void)encode(before);
+            const auto tIt = std::ranges::find_if(before, [&](const auto& s) {
+                return s.last.character == character && s.last.story == story;
+            });
+            require(tIt != before.end());
+            const size_t tIdx = size_t(tIt - before.begin());
+            prepared.state = before;
+            auto& inst = prepared.state[tIdx];
+            auto fIt = std::ranges::find_if(inst.foreignStates, [&](const auto& f) {
+                return f.reference == containerRef && f.isContainer;
+            });
+            require(fIt != inst.foreignStates.end());
+            auto itemIt = std::ranges::find(fIt->items, item, &ItemBalance::item);
+            require(itemIt != fIt->items.end() && itemIt->count >= count);
+            itemIt->count -= count;
+            if (itemIt->count == 0) fIt->items.erase(itemIt);
+            require(inst.itemReceipts.size() < MaximumItemReceiptsPerStory);
+            auto found = std::ranges::find(inst.playerItems, item, &ItemBalance::item);
+            if (found == inst.playerItems.end())
+            {
+                require(inst.playerItems.size() < MaximumTrackedItemsPerStory);
+                inst.playerItems.push_back({item, 0});
+                found = std::prev(inst.playerItems.end());
+            }
+            require(found->count <= MaximumItemTransferCount - count);
+            found->count += count;
+            uint64_t step = 1;
+            for (const auto& prev : inst.itemReceipts)
+                if (prev.sourceKind == 4 && prev.sourceId == containerRef && prev.step >= step)
+                    step = prev.step + 1;
+            const uint64_t receiptScope = mStockDialogue ? activeRelocationScope(before, character) : physicalScope(before, character);
+            const ItemReceipt receipt{receiptScope, 4, containerRef, step, true, true, item, count};
+            inst.itemReceipts.push_back(receipt);
+            prepared.itemTransfers.push_back({character, story, receipt});
+            prepared.image = encode(prepared.state);
+            prepared.result.outcome = SharedWorldScript::Outcome::Committed;
+            prepared.result.executed = true;
+            prepared.invocations = 1;
         }
         catch (const std::exception& error)
         {
@@ -2402,11 +2537,12 @@ namespace TES3MP::Native
         std::optional<std::string_view> customClassName, const MWMechanics::NpcStats* speakerStats,
         std::optional<MWScript::DialogueState::Stamp> journalStamp, bool encounterPrepared,
         std::optional<std::span<const ItemBalance>> playerInventory, std::optional<int> clothingModifier,
-        std::span<const ESM::Global> readOnlyGlobals, std::span<const ForeignTarget> foreignTargets) const
+        std::span<const ESM::Global> readOnlyGlobals, std::span<const ForeignTarget> foreignTargets,
+        std::span<const DeathCount> deathCounts) const
     {
         return prepareDialogueImpl(before, execution, topic, choice, disposition, talkedToPlayer, cellName,
             content, resolver, budget, playerStats, customClassName, speakerStats, journalStamp,
-            encounterPrepared, playerInventory, clothingModifier, readOnlyGlobals, true, foreignTargets);
+            encounterPrepared, playerInventory, clothingModifier, readOnlyGlobals, true, foreignTargets, deathCounts);
     }
 
     PersonalScripts::Prepared PersonalScripts::prepareDialogueImpl(const State& before,
@@ -2417,7 +2553,8 @@ namespace TES3MP::Native
         std::optional<MWScript::DialogueState::Stamp> journalStamp, bool encounterPrepared,
         std::optional<std::span<const ItemBalance>> playerInventory, std::optional<int> clothingModifier,
         std::span<const ESM::Global> readOnlyGlobals, bool sealImage,
-        std::span<const ForeignTarget> foreignTargets) const
+        std::span<const ForeignTarget> foreignTargets,
+        std::span<const DeathCount> deathCounts) const
     {
         Prepared prepared; auto& result = prepared.result; result.invocationTick = execution.invocation;
         try
@@ -2428,15 +2565,20 @@ namespace TES3MP::Native
             require(found != mDefinitions.end());
             const auto index = size_t(found - mDefinitions.begin()); const auto& current = before[index];
             const bool stockDialogue = found->stockDialogue;
-            const bool encounters = found->encounter && execution.sourceReference == found->encounter->reference;
-            const bool townGuest = found->encounter && !encounters && mStockDialogue;
+            const bool encounters = found->encounter && !found->containerActivation && !found->activatorSource
+                && execution.sourceReference == found->encounter->reference;
+            const bool townGuest = found->encounter && !encounters
+                && (mStockDialogue || found->containerActivation || found->activatorSource);
             require(!found->encounter || encounters || townGuest);
             const bool activeRelocatedScope = current.encounterLife && current.relocation && !current.encounterReturned;
             const uint64_t expectedScope = activeRelocatedScope
                 ? (current.party.sharedScope ? current.party.sharedScope : index + 2)
                 : 1;
+            const uint64_t activeScope = mStockDialogue
+                ? activeRelocationScope(before, execution.character)
+                : physicalScope(before, execution.character);
             require(mDialogues && execution.campaign == mCampaign && execution.physicalScope == expectedScope
-                && physicalScope(before, execution.character) == expectedScope
+                && activeScope == expectedScope
                 && execution.ownership == MWScript::ExecutionContext::Ownership::Character
                 && execution.sourceReference && execution.sourceLife && execution.causalEvent
                 && choice >= -1 && disposition >= 0 && disposition <= 100 && cellName.size() <= 256);
@@ -2459,14 +2601,16 @@ namespace TES3MP::Native
                 runningExecution.physicalScope = (current.party.sharedScope && !current.encounterReturned)
                     ? current.party.sharedScope
                     : index + 2;
-            const auto origin = encounters ? resolver.resolve(execution, {}, false) : MWWorld::Ptr{};
-            if (encounters) require(origin.hasLiveReference() && origin.getType() == ESM::NPC::sRecordId);
+            const bool scopedScene = encounters || townGuest;
+            const auto origin = scopedScene ? resolver.resolve(execution, {}, false) : MWWorld::Ptr{};
+            if (scopedScene) require(origin.hasLiveReference() && origin.getType() == ESM::NPC::sRecordId);
             struct Scene final : MWScript::ReferenceState
             {
                 MWScript::ExecutionContext expected;
                 MWWorld::Ptr source;
-                bool prepared = false, removed = false, reservedByOther = false;
-                bool relocated = false, activityChanged = false, goodbyeCalled = false;
+                bool prepared = false, removed = false, reservedByOther = false, guestOnly = false;
+                bool relocated = false, activityChanged = false, goodbyeCalled = false, aiSettingChanged = false;
+                bool sneakForced = false;
                 bool relocations = false, activities = false, npcBanks = false;
                 std::string_view playerCellName;
                 std::optional<Instance::Activity> activity;
@@ -2474,6 +2618,33 @@ namespace TES3MP::Native
                 std::array<float, 3> origin{};
                 std::optional<Instance::Relocation> relocation;
                 StoryItemTransaction items;
+                std::span<const DeathCount> deaths;
+                int deathCount(const MWScript::ExecutionContext& execution, const ESM::RefId& actorId) const override
+                {
+                    require(execution == expected && actorId.is<ESM::StringRefId>() && !actorId.empty()
+                        && actorId.getRefIdString().size() <= MWScript::WorldScript::MaximumNameBytes
+                        && actorId.getRefIdString().find('\0') == std::string_view::npos);
+                    const auto foundDeath = std::ranges::find(deaths, actorId, &DeathCount::record);
+                    return foundDeath == deaths.end() ? 0 : foundDeath->count;
+                }
+                void setAiSetting(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr, int setting, int value) override
+                {
+                    validate(execution, ptr);
+                    require(npcBanks && !removed && setting >= 0 && setting <= 3 && value >= 0 && value <= 100);
+                    aiSettingChanged = true;
+                }
+                void setForceSneak(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr, bool sneak) override
+                {
+                    validate(execution, ptr);
+                    require(npcBanks && !removed);
+                    sneakForced = sneak;
+                }
+                bool forceSneak(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr) const override
+                {
+                    validate(execution, ptr);
+                    require(npcBanks);
+                    return sneakForced;
+                }
                 int itemCount(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr, const ESM::RefId& item) const override
                 {
                     require(npcBanks && execution == expected);
@@ -2495,7 +2666,7 @@ namespace TES3MP::Native
                     const std::array<float, 3>& xyz, float yaw, const ESM::RefId& destination) override
                 {
                     validate(execution, ptr);
-                    require(relocations && (!activities || npcBanks) && !removed && !activityChanged
+                    require(!guestOnly && relocations && (!activities || npcBanks) && !removed && !activityChanged
                         && (!activity || npcBanks) && !reservedByOther
                         && (destination.empty() || destination == cell
                             || (npcBanks && items.content && cellExists(*items.content, destination.getRefIdString()))));
@@ -2518,7 +2689,7 @@ namespace TES3MP::Native
                     std::string_view cellName, std::span<const unsigned char> idle = {}) override
                 {
                     validate(execution, ptr);
-                    require(activities && !removed && !relocated && !reservedByOther);
+                    require(!guestOnly && activities && !removed && !relocated && !reservedByOther);
                     const auto& p = source.getRefData().getPosition();
                     const std::array<float, 3> curPos{p.pos[0], p.pos[1], p.pos[2]};
                     require(packageType >= 0 && packageType <= 3 && std::isfinite(duration) && duration >= 0 && duration <= 720);
@@ -2621,7 +2792,7 @@ namespace TES3MP::Native
                 void disable(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr) override
                 {
                     validate(execution, ptr);
-                    require((!activities || npcBanks) && !relocated && !activityChanged
+                    require(!guestOnly && (!activities || npcBanks) && !relocated && !activityChanged
                         && ((!relocation && !activity) || npcBanks) && !reservedByOther);
                     if (!prepared) throw EncounterPreparationRequired{};
                     removed = true;
@@ -2661,11 +2832,15 @@ namespace TES3MP::Native
                 }
             } scopedResolver(resolver, scene, origin, execution);
             scopedResolver.foreign = &foreignAdapters;
-            if (encounters)
+            if (scopedScene)
             {
-                require(execution.sourceReference == found->encounter->reference
-                    && origin.getCellRef().getRefId() == found->encounter->record && origin.getRefData().isEnabled());
-                privateSource.emplace(content, found->encounter->record);
+                if (encounters)
+                    require(execution.sourceReference == found->encounter->reference
+                        && origin.getCellRef().getRefId() == found->encounter->record && origin.getRefData().isEnabled());
+                else
+                    require(origin.getRefData().isEnabled());
+                const ESM::RefId speakerRecord = origin.getCellRef().getRefId();
+                privateSource.emplace(content, speakerRecord);
                 privateSource->getPtr().getCellRef() = origin.getCellRef();
                 ESM::Position sourcePose = origin.getRefData().getPosition();
                 if (activeRelocatedScope)
@@ -2675,11 +2850,13 @@ namespace TES3MP::Native
                 }
                 privateSource->getPtr().getRefData().setPosition(sourcePose);
                 scene.expected = runningExecution; scene.source = privateSource->getPtr();
+                scene.guestOnly = townGuest;
                 scene.prepared = encounterPrepared || activeRelocatedScope;
-                scene.reservedByOther = !reservationAllows(before, execution.sourceLife, execution.character, execution.sourceReference);
+                scene.reservedByOther = encounters && !reservationAllows(before, execution.sourceLife, execution.character, execution.sourceReference);
                 scene.relocations = scene.activities = scene.npcBanks = true;
                 scene.playerCellName = cellName;
                 scene.cell = found->encounter->cell;
+                scene.deaths = deathCounts;
                 if (activeRelocatedScope)
                 {
                     scene.origin = current.relocation->origin;
@@ -2688,25 +2865,26 @@ namespace TES3MP::Native
                 }
                 else
                     std::copy(std::begin(origin.getRefData().getPosition().pos), std::end(origin.getRefData().getPosition().pos), scene.origin.begin());
-                scene.items = {&content, &scopedResolver, found->encounter->record, execution.character, execution.story,
+                scene.items = {&content, &scopedResolver, speakerRecord, execution.character, execution.story,
                     execution.sourceReference, 1, scene.source, &state.playerItems, &state.npcItems, &state.itemReceipts,
                     &prepared.itemTransfers};
             }
 
-            const MWScript::ReferenceResolver& runningResolver = encounters ? scopedResolver : resolver;
+            const MWScript::ReferenceResolver& runningResolver = scopedScene ? scopedResolver : resolver;
             std::optional<MWScript::ReferenceStateRouter> referenceEffects;
-            if (encounters)
+            if (scopedScene)
             {
                 std::vector<MWScript::ReferenceStateRouter::Binding> targets{{scene.source, &scene}};
                 if (auto player = runningResolver.resolve(runningExecution, ESM::RefId::stringRefId("player"), false);
                     player.hasLiveReference())
                     targets.push_back({player, &scene});
                 require(foreignTargets.size() <= MaximumForeignTargetsPerStory);
+                const ESM::RefId speakerRecord = origin.getCellRef().getRefId();
                 std::vector<ESM::RefId> boundForeignIds;
                 for (const auto& ft : foreignTargets)
                 {
                     if (!ft.reference || ft.record.empty() || ft.record == "player"
-                        || ft.record == found->encounter->record
+                        || ft.record == speakerRecord
                         || std::ranges::find(boundForeignIds, ft.record) != boundForeignIds.end())
                         continue;
                     if (ft.isContainer ? !content.get<ESM::Container>().search(ft.record)
@@ -2741,7 +2919,14 @@ namespace TES3MP::Native
                 }
                 referenceEffects.emplace(runningExecution, scene, targets);
             }
+            std::vector<ESM::QuestState> extraQuests;
+            for (const auto& other : before)
+                if (other.last.character == execution.character && other.last.story != execution.story)
+                    for (const auto& q : other.dialogue.quests)
+                        if (std::ranges::find(extraQuests, q.mTopic, &ESM::QuestState::mTopic) == extraQuests.end())
+                            extraQuests.push_back(q);
             MWScript::DialogueState dialogue(runningExecution, state.dialogue, found->dialogues, true, stockDialogue);
+            dialogue.setExtraQuests(extraQuests);
             const bool greeting = stockDialogue && topic == ESM::RefId::stringRefId(StockDialogueGreeting);
             const ESM::Dialogue* record = greeting ? nullptr : &dialogue.record(topic, ESM::Dialogue::Topic);
             Bank bank(runningExecution, *found, state);
@@ -2751,7 +2936,7 @@ namespace TES3MP::Native
             if (playerStats) stats.emplace(*playerStats);
             FilterContext script(runningExecution, content, runningResolver, bank, dialogue, state.runtime.runtime.globals,
                 stats ? &*stats : nullptr, cellName, customClassName, referenceEffects ? &*referenceEffects : nullptr);
-            require(readOnlyGlobals.size() <= 128 && (stockDialogue || readOnlyGlobals.empty()));
+            require(readOnlyGlobals.size() <= 128);
             script.readOnlyGlobals = readOnlyGlobals;
             JournalText journalText(script, journalStamp.value_or(MWScript::DialogueState::Stamp{0, 7, 16}));
             dialogue.setJournalText(journalText);
@@ -2759,10 +2944,11 @@ namespace TES3MP::Native
             const auto actorScript = actor.hasLiveReference() ? actor.getClass().getScript(actor) : ESM::RefId{};
             require(actor.hasLiveReference()
                 && (actorScript.empty() || (stockDialogue && MWWorld::passiveScriptedNpc(actorScript))
+                    || (townGuest && content.get<ESM::Script>().search(actorScript) != nullptr)
                     || std::ranges::any_of(bank.instances, [&](const auto& instance) {
                            return instance.mLocals.getScriptId() == actorScript;
                        })));
-            require(!townGuest || (actorScript.empty() && actor.getCellRef().getRefId() != found->encounter->record));
+            require(!townGuest || actor.getCellRef().getRefId() != found->encounter->record);
             std::optional<MWMechanics::NpcStats> npcStats;
             auto ownedNpc = std::ranges::find(state.npcs, execution.sourceReference, &Instance::Npc::reference);
             if (ownedNpc == state.npcs.end())
@@ -2822,7 +3008,7 @@ namespace TES3MP::Native
             }
             else response = filter.search(*record, false);
             require(response.second != nullptr);
-            require(!townGuest || response.second->mActor == actor.getCellRef().getRefId());
+            require(!townGuest || response.second->mActor.empty() || response.second->mActor == actor.getCellRef().getRefId());
             const auto program = std::ranges::find_if(mResults[index], [&](const auto& value) {
                 return value.topic == topic && value.info == response.second->mId; });
             require(stockDialogue || program != mResults[index].end());
@@ -2840,8 +3026,8 @@ namespace TES3MP::Native
             auto invocation = found->script->executeResult(state.runtime, runningExecution, content, runningResolver,
                 bank, actorBank != bank.instances.end() ? *actorBank : bank.instances.front(), dialogue,
                 stockDialogue ? selectedProgram : program->program, result.trace, npcStats ? &*npcStats : nullptr,
-                referenceEffects ? &*referenceEffects : nullptr);
-            if (stockDialogue)
+                referenceEffects ? &*referenceEffects : nullptr, readOnlyGlobals);
+            if (stockDialogue || found->activatorSource || found->containerActivation || !found->initialTopics.empty())
             {
                 MWDialogue::KeywordSearch keywords;
                 for (const auto& candidate : found->dialogues)
@@ -2872,7 +3058,8 @@ namespace TES3MP::Native
                     || invocation.state.globals != current.runtime.runtime.globals
                     || (npcStats && npcStats->getBaseDisposition() != priorDisposition)
                     || std::ranges::any_of(dialogue.npcDispositions, [](const auto& d) { return d.modified; })
-                    || scene.removed || scene.relocated || scene.activityChanged || !prepared.itemTransfers.empty();
+                    || scene.removed || scene.relocated || scene.activityChanged || scene.aiSettingChanged
+                    || !prepared.itemTransfers.empty();
                 require(progressed);
             }
             if (scene.removed || scene.relocation)
@@ -2963,7 +3150,7 @@ namespace TES3MP::Native
             }
             auto retry = prepareDialogueImpl(before, execution, topic, choice, disposition, talkedToPlayer, cellName,
                 content, resolver, budget - 1, playerStats, customClassName, speakerStats, journalStamp, true,
-                playerInventory, clothingModifier, readOnlyGlobals, sealImage, foreignTargets);
+                playerInventory, clothingModifier, readOnlyGlobals, sealImage, foreignTargets, deathCounts);
             retry.result.trace.executed += result.trace.executed;
             if (retry.result.executed) ++retry.invocations;
             return retry;
@@ -2991,7 +3178,8 @@ namespace TES3MP::Native
         std::optional<MWScript::DialogueState::Stamp> journalStamp,
         std::optional<std::span<const ItemBalance>> playerInventory,
         std::span<const ParticipantContext> partyParticipants, std::optional<int> clothingModifier,
-        std::span<const ESM::Global> readOnlyGlobals, std::span<const ForeignTarget> foreignTargets) const
+        std::span<const ESM::Global> readOnlyGlobals, std::span<const ForeignTarget> foreignTargets,
+        std::span<const DeathCount> deathCounts) const
     {
         Prepared rejected;
         try
@@ -3066,7 +3254,7 @@ namespace TES3MP::Native
             const ESM::RefId topicId = ESM::RefId::stringRefId(request.topic);
             auto prepared = prepareDialogueImpl(effectiveBefore, execution, topicId, request.choice,
                 0, talked, cellName, content, resolver, budget, playerStats, customClassName, speakerStats, journalStamp,
-                false, playerInventory, clothingModifier, readOnlyGlobals, false, foreignTargets);
+                false, playerInventory, clothingModifier, readOnlyGlobals, false, foreignTargets, deathCounts);
             if (prepared.result.outcome != SharedWorldScript::Outcome::Committed || !prepared.result.executed)
                 return prepared;
             auto& state = prepared.state[callerIdx];
@@ -3155,7 +3343,7 @@ namespace TES3MP::Native
                         != prepared.state[pIdx].talkedSpeakers.end();
                     auto pPrepared = prepareDialogueImpl(prepared.state, pExec, topicId, request.choice, 0, pTalked,
                         cellName, content, memberResolver, budget - prepared.invocations, pStats, pCustomClass,
-                        speakerStats, journalStamp, false, pInv, {}, {}, false);
+                        speakerStats, journalStamp, false, pInv, {}, readOnlyGlobals, false, foreignTargets, deathCounts);
                     if (pPrepared.result.outcome != SharedWorldScript::Outcome::Committed || !pPrepared.result.executed)
                         return pPrepared;
                     auto& pState = pPrepared.state[pIdx];
@@ -3286,19 +3474,43 @@ namespace TES3MP::Native
     PersonalScripts::Prepared PersonalScripts::prepareContainerActivation(const State& before, uint64_t character,
         uint64_t reference, const MWWorld::ESMStore& content, size_t budget, MWScript::DialogueState::Stamp stamp) const
     {
-        const auto found = std::ranges::find_if(mDefinitions, [&](const auto& definition) {
-            return definition.containerActivation && definition.character == character
-                && definition.encounter->reference == reference;
-        });
-        if (found == mDefinitions.end() || before.size() != mDefinitions.size() || !budget
-            || !stamp.valid() || physicalScope(before, character) != 1)
+        size_t index = mDefinitions.size();
+        size_t scriptIndex = 0;
+        ESM::RefId actRecord;
+        for (size_t i = 0; i < mDefinitions.size(); ++i)
+        {
+            const auto& definition = mDefinitions[i];
+            if (definition.character != character || !definition.encounter) continue;
+            if (definition.containerActivation && definition.encounter->reference == reference)
+            {
+                index = i;
+                scriptIndex = 0;
+                actRecord = definition.encounter->record;
+                break;
+            }
+            const auto actIt = std::ranges::find(definition.activations, reference,
+                &Definition::ScriptedActivation::reference);
+            if (actIt != definition.activations.end())
+            {
+                index = i;
+                scriptIndex = actIt->scriptIndex;
+                actRecord = actIt->record;
+                break;
+            }
+        }
+        const uint64_t activeScope = mStockDialogue
+            ? activeRelocationScope(before, character)
+            : physicalScope(before, character);
+        if (index == mDefinitions.size() || before.size() != mDefinitions.size() || !budget
+            || !stamp.valid() || activeScope != 1)
             return {};
-        const size_t index = size_t(found - mDefinitions.begin());
+        const auto& found = mDefinitions[index];
         auto execution = before[index].last;
         if (execution.invocation == UINT64_MAX)
             return {};
         ++execution.invocation;
-        execution.sourceReference = reference;
+        execution.causalEvent = 0;
+        execution.sourceReference = found.encounter->reference;
         execution.sourceLife = 1; // Immutable authored placement.
         struct Activation final : MWScript::ReferenceResolver, MWScript::ReferenceState
         {
@@ -3308,7 +3520,14 @@ namespace TES3MP::Native
             Activation(const MWWorld::ESMStore& store, const ESM::RefId& record, const MWScript::ExecutionContext& execution)
                 : source(store, record), expected(execution)
             {
-                require(source.getPtr().getType() == ESM::Container::sRecordId);
+                const bool isCont = source.getPtr().getType() == ESM::Container::sRecordId;
+                bool isCorpse = false;
+                if (source.getPtr().getType() == ESM::NPC::sRecordId)
+                {
+                    const auto* npc = source.getPtr().get<ESM::NPC>()->mBase;
+                    isCorpse = npc->mNpdtType != ESM::NPC::NPC_WITH_AUTOCALCULATED_STATS && npc->mNpdt.mHealth <= 0;
+                }
+                require(isCont || isCorpse);
                 auto& data = source.getPtr().getRefData();
                 (void)data.onActivate();
                 require(!data.activate());
@@ -3331,8 +3550,15 @@ namespace TES3MP::Native
             void enable(const MWScript::ExecutionContext&, const MWWorld::Ptr&) override { require(false); }
             void disable(const MWScript::ExecutionContext&, const MWWorld::Ptr&) override { require(false); }
             bool disabled(const MWScript::ExecutionContext&, const MWWorld::Ptr&) const override { require(false); return false; }
-        } activation(content, found->encounter->record, execution);
-        auto prepared = prepareBank(before, index, execution, content, activation, budget, &activation, stamp);
+        } activation(content, actRecord, execution);
+        std::vector<ESM::QuestState> extraQuests;
+        for (const auto& other : before)
+            if (other.last.character == character && other.last.story != found.story)
+                for (const auto& q : other.dialogue.quests)
+                    if (std::ranges::find(extraQuests, q.mTopic, &ESM::QuestState::mTopic) == extraQuests.end())
+                        extraQuests.push_back(q);
+        auto prepared = prepareBank(before, index, execution, content, activation, budget, &activation, stamp,
+            {}, extraQuests, scriptIndex);
         if (prepared.result.executed && !activation.opened)
             return {};
         return prepared;
@@ -3425,11 +3651,32 @@ namespace TES3MP::Native
                 std::vector<Prepared::StagedItemTransfer> transfers;
                 SourceResolver(const Source& value, const MWWorld::ESMStore& contentStore, bool lifeEvents,
                     bool allowEncounters, bool allowActivities = false, bool allowNpcBanks = false)
-                    : source(value), store(contentStore), reference(contentStore, value.record), playerReference(contentStore, value.record)
+                    : source(value), store(contentStore), reference(contentStore, value.record)
+                    , playerReference(contentStore,
+                          contentStore.get<ESM::NPC>().search(ESM::RefId::stringRefId("player"))
+                              ? ESM::RefId::stringRefId("player")
+                              : value.record)
                     , events(lifeEvents), encounters(allowEncounters), activities(allowActivities), npcBanks(allowNpcBanks)
                     , expectedLife(value.life)
                 {
                     reference.getPtr().getRefData().setPosition(value.position);
+                }
+                int deathCount(const MWScript::ExecutionContext& execution, const ESM::RefId& actorId) const override
+                {
+                    validateScope(execution);
+                    const auto foundDeath = std::ranges::find(source.deathCounts, actorId, &DeathCount::record);
+                    return foundDeath == source.deathCounts.end() ? 0 : foundDeath->count;
+                }
+                void setForceSneak(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr, bool) override
+                {
+                    require(encounters && ptr == resolve(execution, source.record, false) && ptr.getType() == ESM::NPC::sRecordId);
+                    validateScope(execution);
+                }
+                bool forceSneak(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr) const override
+                {
+                    require(encounters && ptr == resolve(execution, source.record, false) && ptr.getType() == ESM::NPC::sRecordId);
+                    validateScope(execution);
+                    return false;
                 }
                 bool eventCredits(const LifeEvent& event, uint64_t character) const
                 {
@@ -3716,7 +3963,9 @@ namespace TES3MP::Native
                 if (current.party.suspended || current.party.helper
                         || (current.party.partyId && !current.party.controller))
                     continue;
-                const auto scope = physicalScope(prepared.state, current.last.character);
+                const auto scope = mStockDialogue
+                    ? activeRelocationScope(prepared.state, current.last.character)
+                    : physicalScope(prepared.state, current.last.character);
                 const uint64_t expectedPrivateScope = current.party.sharedScope ? current.party.sharedScope : i + 2;
                 if (current.encounterReturned
                     || (current.encounterLife ? (!current.relocation || scope != expectedPrivateScope)
@@ -3798,6 +4047,7 @@ namespace TES3MP::Native
                 }
                 std::vector<std::unique_ptr<MWWorld::ManualRef>> foreignRefs;
                 std::vector<std::unique_ptr<ForeignTargetAdapter>> foreignAdapters;
+                std::vector<std::vector<ItemBalance>> mergedForeignItems;
                 struct ForeignDelegatingResolver final : MWScript::ReferenceResolver
                 {
                     const MWScript::ReferenceResolver& upstream;
@@ -3826,6 +4076,7 @@ namespace TES3MP::Native
                         require(source->foreignTargets.size() <= MaximumForeignTargetsPerStory);
                         foreignResolver.emplace(*sourceResolver, foreignAdapters);
                         std::vector<ESM::RefId> boundIds;
+                        mergedForeignItems.reserve(source->foreignTargets.size());
                         for (const auto& ft : source->foreignTargets)
                         {
                             if (!ft.reference || ft.record.empty() || ft.record == "player"
@@ -3858,6 +4109,26 @@ namespace TES3MP::Native
                             adapter->resolver = &*foreignResolver;
                             adapter->content = &content;
                             adapter->binding = ft;
+                            if (!ft.isContainer)
+                            {
+                                std::vector<ItemBalance> items(ft.initialItems.begin(), ft.initialItems.end());
+                                for (size_t j = 0; j < prepared.state.size(); ++j)
+                                {
+                                    if (j == i || prepared.state[j].last.character != execution.character
+                                        || !mDefinitions[j].encounter
+                                        || mDefinitions[j].encounter->reference != ft.reference)
+                                        continue;
+                                    for (const auto& entry : prepared.state[j].npcItems)
+                                    {
+                                        auto it = std::ranges::find(items, entry.item, &ItemBalance::item);
+                                        if (it != items.end()) it->count = entry.count;
+                                        else if (items.size() < MaximumTrackedItemsPerStory)
+                                            items.push_back(entry);
+                                    }
+                                }
+                                mergedForeignItems.push_back(std::move(items));
+                                adapter->binding.initialItems = mergedForeignItems.back();
+                            }
                             adapter->staged = &prepared.state[i].foreignStates;
                             targets.push_back({ptr, adapter.get()});
                             foreignRefs.push_back(std::move(ownedRef));
@@ -3869,8 +4140,16 @@ namespace TES3MP::Native
                 const MWScript::ReferenceResolver& activeResolver = foreignResolver
                     ? static_cast<const MWScript::ReferenceResolver&>(*foreignResolver)
                     : (sourceResolver ? static_cast<const MWScript::ReferenceResolver&>(*sourceResolver) : resolver);
+                std::vector<ESM::QuestState> extraQuests;
+                for (const auto& other : prepared.state)
+                    if (other.last.character == execution.character && other.last.story != execution.story)
+                        for (const auto& q : other.dialogue.quests)
+                            if (std::ranges::find(extraQuests, q.mTopic, &ESM::QuestState::mTopic) == extraQuests.end())
+                                extraQuests.push_back(q);
+                const std::span<const ESM::Global> calGlobals = source ? source->calendarGlobals : std::span<const ESM::Global>{};
                 auto invocation = prepare(prepared.state, execution, content, activeResolver,
-                    MaximumInvocationsPerTransaction - prepared.invocations, referenceEffects ? &*referenceEffects : nullptr);
+                    MaximumInvocationsPerTransaction - prepared.invocations, referenceEffects ? &*referenceEffects : nullptr,
+                    calGlobals, extraQuests);
                 result = std::move(invocation.result);
                 // Personal presentation remains closed; never send it as shared output.
                 result.presentation.clear();

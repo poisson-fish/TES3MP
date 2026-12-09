@@ -10,8 +10,17 @@ def verify_nuccius(result, previous, evidence, command, wait, view, screenshot, 
     gold, ring = ((record_id(name) & 0x3fffffffffffffff) | 0x8000000000000000
                   for name in ("gold_001", "nuccius_ring"))
     navigation = TownNavigation(result, command, wait, screenshot)
-    wait(lambda: all(view(role, story) for role in roles for story in (91, 92)),
-         "both explicit town banks for both characters")
+    def discover_story(role, topic):
+        for row in reversed(evidence.rows(role, "personal_dialogue_presented")):
+            if any(t.casefold() == topic for t in row.get("topics", ())):
+                return row["story"]
+        return None
+
+    wait(lambda: all(discover_story(role, "ring") and discover_story(role, "vodunius nuccius") for role in roles),
+         "both town story banks for both characters")
+    ring_story = discover_story("Alice", "ring")
+    nuccius_story = discover_story("Alice", "vodunius nuccius")
+    stories = (ring_story, nuccius_story)
     for role in roles:
         navigation.dismiss_notices(role)
         command(role, "close")
@@ -23,7 +32,7 @@ def verify_nuccius(result, previous, evidence, command, wait, view, screenshot, 
         return sum(stack["count"] for stack in inventory(role) if stack["item"] == item)
 
     def journal(role):
-        return view(role, 92)["quests"]
+        return view(role, nuccius_story)["quests"]
 
     def pose(role, placement):
         sample = next(row for row in reversed(evidence.rows(role, "native_actor_pose"))
@@ -41,7 +50,7 @@ def verify_nuccius(result, previous, evidence, command, wait, view, screenshot, 
                                      placement=nuccius, rendered=expected))
 
     def silent(role, rows, old):
-        for story in (91, 92):
+        for story in stories:
             updates = [row for row in rows if row["story"] == story]
             if not updates or any(row["response"] or row["messages"]
                     or any(row[key] != old[story][key] for key in ("speaker", "life", "revision", "command",
@@ -50,14 +59,14 @@ def verify_nuccius(result, previous, evidence, command, wait, view, screenshot, 
                 raise RuntimeError(f"{role} replayed dialogue or changed progress on recovery")
 
     def buy(role):
-        old_ring_bank = view(role, 91)
+        old_ring_bank = view(role, ring_story)
         wait(lambda: any(row["placement"] == darvame for row in evidence.rows(role, "native_actor_pose")),
              role + " received Darvame's placement")
         navigation.move(role, lambda: (-8536, -69863, 839), "silt-strider ramp", 65)
         navigation.move(role, lambda: pose(role, darvame), "Darvame", 160)
         command(role, 'dialoguestart "darvame hleran"')
-        command(role, 'dialoguetopic "vodunius nuccius (story 92)"')
-        helper = wait(lambda: (row if (row := view(role, 92))["speaker"] == darvame
+        command(role, f'dialoguetopic "vodunius nuccius (story {nuccius_story})"')
+        helper = wait(lambda: (row if (row := view(role, nuccius_story))["speaker"] == darvame
                       and any(q["topic"].lower() == "ms_nuccius" and q["index"] == 1 for q in row["quests"])
                       else None), role + " Darvame wrote the Nuccius journal")
         screenshot(role, "darvame")
@@ -72,18 +81,18 @@ def verify_nuccius(result, previous, evidence, command, wait, view, screenshot, 
         navigation.move(role, lambda: pose(role, nuccius), "Nuccius", 160)
         command(role, 'facenpc "vodunius nuccius"')
         command(role, 'dialoguestart "vodunius nuccius"')
-        command(role, 'dialoguetopic "vodunius nuccius (story 92)"')
-        offer = wait(lambda: (row if (row := view(role, 92))["speaker"] == nuccius
+        command(role, f'dialoguetopic "vodunius nuccius (story {nuccius_story})"')
+        offer = wait(lambda: (row if (row := view(role, nuccius_story))["speaker"] == nuccius
                      and {choice["id"] for choice in row["choices"]} == {1, 3} else None),
                      role + " Nuccius offered the stock purchase")
         screenshot(role, "purchase-choice")
         command(role, "dialoguechoice 1")
-        completed = wait(lambda: (row if (row := view(role, 92))["speaker"] == nuccius
+        completed = wait(lambda: (row if (row := view(role, nuccius_story))["speaker"] == nuccius
                          and any(q["topic"].lower() == "ms_nuccius" and q["index"] == 100
                                  for q in row["quests"])
                          and not row["choices"] and count(role, gold) == 0 and count(role, ring) == 1 else None),
                          role + " bought Nuccius's ring for 100 gold")
-        if any(view(role, 91)[k] != old_ring_bank[k] for k in ("revision", "command", "quests", "choices")):
+        if any(view(role, ring_story)[k] != old_ring_bank[k] for k in ("revision", "command", "quests", "choices")):
             raise RuntimeError("Nuccius dialogue changed the Fargoth bank")
         screenshot(role, "purchase-complete")
         command(role, "dialogueclose")
@@ -133,7 +142,7 @@ def verify_nuccius(result, previous, evidence, command, wait, view, screenshot, 
         screenshot("Alice", "after-departure")
 
         role = "Alice"
-        old = {story: view(role, story) for story in (91, 92)}
+        old = {story: view(role, story) for story in stories}
         old_inventory = inventory(role)
         starts = len(evidence.rows(role, "personal_dialogue_presented"))
         statuses = len(evidence.rows(role, "phase8_desktop_status"))
@@ -150,5 +159,5 @@ def verify_nuccius(result, previous, evidence, command, wait, view, screenshot, 
         present("Bob", True, "still saw Nuccius after Alice's reconnect")
         screenshot(role, "after-reconnect")
 
-    result["final_views"] = {role: {story: view(role, story) for story in (91, 92)} for role in roles}
+    result["final_views"] = {role: {story: view(role, story) for story in stories} for role in roles}
     result["final_inventory"] = {role: inventory(role) for role in roles}

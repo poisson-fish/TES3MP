@@ -55,7 +55,14 @@ namespace TES3MP::Native
             if (personalState && true)
                 for (size_t s = 0; s < personalState->size(); ++s)
                 {
-                    if (mBinding.mPersonalScripts->definitions()[s].containerActivation) continue;
+                    const auto& def = mBinding.mPersonalScripts->definitions()[s];
+                    if (def.containerActivation) continue;
+                    if (def.activatorSource)
+                    {
+                        if ((*personalState)[s].last.sourceLife > 1)
+                            throw std::invalid_argument("Activator story source receipt exceeds fixed life");
+                        continue;
+                    }
                     const auto* life = storySourceLife(s, (*personalState)[s].last.sourceReference);
                     if (!life || (*personalState)[s].last.sourceLife > life->generation)
                         throw std::invalid_argument("Story source receipt exceeds canonical life");
@@ -63,8 +70,15 @@ namespace TES3MP::Native
             if (personalState && true)
                 for (size_t s = 0; s < personalState->size(); ++s)
                 {
-                    if (mBinding.mPersonalScripts->definitions()[s].containerActivation) continue;
+                    const auto& def = mBinding.mPersonalScripts->definitions()[s];
+                    if (def.containerActivation) continue;
                     const auto& story = (*personalState)[s];
+                    if (def.activatorSource)
+                    {
+                        if (story.deathCursor || story.reservedLife)
+                            throw std::invalid_argument("Activator story cannot carry death cursor or reservation");
+                        continue;
+                    }
                     const auto* life = storySourceLife(s, story.last.sourceReference);
                     if (!life || life->deaths.size() > PersonalScripts::MaximumLifeEvents
                         || story.deathCursor > life->deaths.size())
@@ -114,6 +128,10 @@ namespace TES3MP::Native
                                     && route.item == receipt.item && route.count == receipt.count;
                             }))
                             throw std::invalid_argument("Story acquisition receipt has no admitted source");
+                        if (receipt.sourceKind == 4
+                            && std::ranges::none_of(mBinding.mContainers, [&](const auto& c) { return c.mId.value() == receipt.sourceId; })
+                            && std::ranges::none_of(mBinding.mScriptedActivations, [&](const auto& c) { return c.mId.value() == receipt.sourceId; }))
+                            throw std::invalid_argument("Story foreign container receipt has no admitted source");
                     }
                     for (const auto& receipt : story.rewardReceipts)
                         if (const auto record = MWWorld::inventoryItemRecord(mRuntime.mStore, receipt.item);
@@ -235,6 +253,21 @@ namespace TES3MP::Native
                 if (story.relocation && !mBinding.mNavigatingActor->actorPoseClear(story.last.sourceReference,
                         story.relocation->position, story.relocation->yaw))
                     throw std::invalid_argument("Encounter relocation overlaps admitted geometry");
+            }
+            if (personalState) for (const auto& story : *personalState) for (const auto& foreign : story.foreignStates)
+            {
+                if (foreign.isContainer || !foreign.activity) continue;
+                if (foreign.activity->tick > decoded.tick)
+                    throw std::invalid_argument("Foreign activity clock differs from durable gameplay");
+                if (!foreign.activity->actorImage.empty())
+                {
+                    const auto activityFrame = mBinding.mNavigatingActor->forActor(foreign.reference)
+                        .prepareSelectedRestore(foreign.activity->actorImage, actorDoorFrames(), {}, true);
+                    if (foreign.relocation
+                        && (activityFrame->snapshot().mPosition != foreign.relocation->position
+                            || activityFrame->snapshot().mYaw != foreign.relocation->yaw))
+                        throw std::invalid_argument("Foreign activity frame differs from scoped pose");
+                }
             }
             if (personalState) for (const auto& story : *personalState) for (const auto& npc : story.npcs)
             {

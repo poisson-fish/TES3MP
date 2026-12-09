@@ -1,12 +1,16 @@
 #include "inventory_host.hpp"
 #include "inventory_service.hpp"
 #include "actor_campaign.hpp"
+#include "content_admission.hpp"
 #include "loadout.hpp"
 #include <apps/openmw/mwworld/esmstore.hpp>
+#include <apps/openmw/mwworld/inventoryrecordid.hpp>
 #include <components/esm3/esmwriter.hpp>
+#include <components/esm3/loadacti.hpp>
 #include <components/esm3/loadbsgn.hpp>
 #include <components/esm3/loadcell.hpp>
 #include <components/esm3/loadclas.hpp>
+#include <components/esm3/loadcont.hpp>
 #include <components/esm3/loaddial.hpp>
 #include <components/esm3/loadglob.hpp>
 #include <components/esm3/loadland.hpp>
@@ -985,13 +989,752 @@ namespace
             << " locals=" << lua->localObjectCount()
             << " rollback+timers+local-events+restart+fail-closed exact\n";
     }
+
+    void checkSeydaAuto(const std::filesystem::path& scratch, const std::filesystem::path& config,
+        const std::filesystem::path& settings)
+    {
+        require(std::filesystem::create_directories(scratch), "Seyda auto scratch creation failed");
+        const auto configArg = config.string();
+        const char* loadoutArgs[]{"seyda-auto", "--config", configArg.c_str()};
+        Loadout content(readLoadoutOptions(3, loadoutArgs));
+        const auto& store = content.store();
+        const auto refId = [](std::string_view s) { return ESM::RefId::stringRefId(s); };
+        const auto seydaCenter = ESM::RefId::esm3ExteriorCell(-2, -9);
+        const auto engineCells = content.playerAreas(seydaCenter, 1, 65536, false);
+        require(engineCells.size() >= 15, "Seyda Neen radius-1 did not discover expected neighborhood");
+
+        std::vector<CellSpaceDeclaration> spaces{CellSpaceDeclaration{id<CellSpaceId>(1), CellSpaceKind::Exterior}};
+        std::vector<CellId> wireCells;
+        std::map<ESM::RefId, CellId> engineToWire;
+        uint32_t nextInteriorSpace = 2;
+        for (const auto& cid : engineCells)
+        {
+            CellId wire = [&]() {
+                if (const auto* ext = cid.getIf<ESM::ESM3ExteriorCellRefId>())
+                    return CellId::exterior(id<CellSpaceId>(1), ext->getX(), ext->getY());
+                const auto spaceId = id<CellSpaceId>(nextInteriorSpace++);
+                spaces.push_back(CellSpaceDeclaration{spaceId, CellSpaceKind::Interior});
+                return CellId::interior(spaceId);
+            }();
+            wireCells.push_back(wire);
+            engineToWire.emplace(cid, wire);
+        }
+        const auto manifest = ContentManifest::create(testContentManifestId(), spaces, wireCells,
+            id<AppearanceId>(1000), testMovementProfile()).value();
+        const auto manifestId = manifest.id();
+
+        const auto descriptor = scratch / "native.txt";
+        {
+            std::ofstream out(descriptor);
+            out << "native-runtime-1\nmanifest ";
+            for (auto byte : manifestId.bytes())
+                out << std::hex << std::setw(2) << std::setfill('0') << std::to_integer<unsigned>(byte);
+            out << std::dec << "\nconfig " << std::quoted(config.string())
+                << "\nplayers auto\nactors \"player\"\nloot 1 0\n";
+            for (size_t i = 0; i < engineCells.size(); ++i)
+            {
+                if (const auto* ext = engineCells[i].getIf<ESM::ESM3ExteriorCellRefId>())
+                    out << "exterior " << ext->getX() << ' ' << ext->getY() << '\n';
+                else
+                    out << "interior " << std::quoted(engineCells[i].getRefIdString()) << '\n';
+                if (!i) out << "doors auto\n";
+                if (wireCells[i].asExterior())
+                    out << "cell exterior:1:" << wireCells[i].asExterior()->gridX() << ':' << wireCells[i].asExterior()->gridY() << '\n';
+                else
+                    out << "cell interior:" << wireCells[i].asInterior()->cellSpace().value() << '\n';
+                if (!i) out << "areas " << engineCells.size() << '\n';
+            }
+            out << "actors auto " << std::quoted(settings.string()) << "\nrespawn 27000\nauthored_ai 1\n"
+                << "starting_items 1\n\"gold_001\" 350 -1\n"
+                << "stories auto\n";
+        }
+
+        // Index exact placements of NPCs, containers, and activators from ESM so we stand near real actors/objects.
+        struct PlacedSpot { uint64_t identity = 0; CellId cell; std::array<float, 3> pos{}; };
+        std::map<ESM::RefId, PlacedSpot> npcSpots, contSpots, actSpots;
+        for (const auto& cid : engineCells)
+        {
+            const auto wire = engineToWire.at(cid);
+            for (const auto& a : content.placedActors(cid))
+                if (!a.mLeveled)
+                    npcSpots.emplace(a.mRef.mRefID, PlacedSpot{a.mIdentity, wire,
+                        {a.mRef.mPos.pos[0], a.mRef.mPos.pos[1], a.mRef.mPos.pos[2]}});
+            for (const auto& c : content.placedContainers(cid))
+                contSpots.emplace(c.mRef.mRefID, PlacedSpot{c.mIdentity, wire,
+                    {c.mRef.mPos.pos[0], c.mRef.mPos.pos[1], c.mRef.mPos.pos[2]}});
+            for (const auto& a : content.placedActivators(cid))
+                actSpots.emplace(a.mRef.mRefID, PlacedSpot{a.mIdentity, wire,
+                    {a.mRef.mPos.pos[0], a.mRef.mPos.pos[1], a.mRef.mPos.pos[2]}});
+        }
+        const auto posTransform = [](CellId c, std::array<float, 3> p) {
+            const auto zero = Turn32::fromValue(0);
+            return Transform(c, Position3(int64_t(std::llround(double(p[0]) * 1024)),
+                int64_t(std::llround(double(p[1]) * 1024)), int64_t(std::llround(double(p[2]) * 1024))),
+                Orientation3(zero, zero, zero));
+        };
+        const auto nearSpot = [&](const PlacedSpot& spot, float dx = 48.f, float dy = 0.f, float dz = 8.f) {
+            return posTransform(spot.cell, {spot.pos[0] + dx, spot.pos[1] + dy, spot.pos[2] + dz});
+        };
+
+        const auto& fargothSpot = npcSpots.at(refId("fargoth"));
+        const auto& nucciusSpot = npcSpots.at(refId("vodunius nuccius"));
+        const auto& darvameSpot = npcSpots.at(refId("darvame hleran"));
+        const auto& hrisskarSpot = npcSpots.at(refId("hrisskar flat-foot"));
+        const auto& processusSpot = npcSpots.at(refId("processus vitellius"));
+        const auto& socuciusSpot = npcSpots.at(refId("chargen class"));
+        const auto& thavereSpot = npcSpots.at(refId("thavere vedrano"));
+        const auto& forynSpot = npcSpots.at(refId("foryn gilnith"));
+        const auto& barrelSpot = contSpots.at(refId("chargen barrel fatigue"));
+        const auto& stumpSpot = contSpots.at(refId("flora_treestump_unique"));
+        const auto& lookoutSpot = actSpots.at(refId("active_lookout_unique"));
+
+        std::vector<CanonicalPlayerEntityState> entities;
+        std::vector<CanonicalSessionProgress> sessions;
+        for (uint64_t i : {1, 2})
+        {
+            entities.emplace_back(id<PlayerId>(i), id<EntityId>(i), id<AppearanceId>(1000),
+                nearSpot(fargothSpot, float(i) * 40.f, 0.f, 8.f), LinearVelocity3(0, 0, 0),
+                EntityRevision::initial(), AuthorityEpoch::initial(), ServerTick::initial());
+            sessions.emplace_back(id<SessionId>(i), SessionGeneration::initial(), id<PlayerId>(i), id<EntityId>(i), std::nullopt);
+        }
+        auto authority = std::get<CanonicalServerState>(createCanonicalServerState(entities, sessions));
+        auto crypto = makeProductionCredentialCrypto(); require(bool(crypto), "Crypto unavailable");
+        struct Storage : PlayerIdentityPersistence
+        { bool replace(std::span<const PersistedPlayerIdentity>) noexcept override { return true; } } storage;
+        std::vector<PersistedPlayerIdentity> records;
+        for (uint64_t i : {1, 2})
+        {
+            CredentialDigest digest; digest.bytes.fill(std::byte(i + 70));
+            records.push_back({{id<PlayerId>(i), id<EntityId>(i), id<AppearanceId>(1000), manifest.id()}, digest,
+                std::nullopt, CharacterProfile::fresh()});
+        }
+        auto freshRegistry = std::get<std::unique_ptr<PlayerIdentityRegistry>>(PlayerIdentityRegistry::create(*crypto, storage, records));
+        auto host = std::make_unique<InventoryHost>(descriptor, manifest, *freshRegistry, *crypto, std::span<const std::byte>{});
+
+        // Complete character creation for Alice (1) and Bob (2).
+        const auto catalog = host->characterContent(manifest.id(), nearSpot(fargothSpot), nearSpot(fargothSpot));
+        require(bool(catalog), "Seyda auto character catalog unavailable");
+        const CharacterRaceDefinition* race = nullptr;
+        for (const auto& value : store.get<ESM::Race>())
+            if (auto rid = characterRecordId(value.mId.getRefIdString()))
+                if (auto found = catalog->find(id<RaceRecordId>(*rid)); found && !found->appearances.empty())
+                { race = found; break; }
+        const CharacterClassDefinition* cls = nullptr;
+        for (const auto& value : store.get<ESM::Class>())
+            if (auto cid = characterRecordId(value.mId.getRefIdString()))
+                if (auto found = catalog->find(id<ClassRecordId>(*cid))) { cls = found; break; }
+        std::optional<BirthsignRecordId> sign;
+        for (const auto& value : store.get<ESM::BirthSign>())
+            if (auto bid = characterRecordId(value.mId.getRefIdString()))
+                if (catalog->find(id<BirthsignRecordId>(*bid))) { sign = id<BirthsignRecordId>(*bid); break; }
+        require(race && cls && sign, "Seyda auto character choices unavailable");
+        for (size_t i = 0; i < 2; ++i)
+        {
+            auto profile = CharacterProfile::fresh();
+            const std::array<CharacterCreationChoice, 5> choices{
+                SetCharacterName{i ? "SeydaBob" : "SeydaAlice"},
+                SetCharacterAppearance{race->appearances.front()},
+                SetCharacterClass{CharacterClass{cls->id}},
+                SetCharacterBirthsign{*sign},
+                CompleteCharacterCreation{}
+            };
+            for (const auto& choice : choices)
+            {
+                auto next = applyCharacterCreation(profile, *catalog, {profile.revision(), choice});
+                require(std::holds_alternative<CharacterProfile>(next), "Seyda auto chargen failed");
+                profile = std::get<CharacterProfile>(std::move(next));
+            }
+            auto done = host->service().prepareCharacterCompletion(authority, id<PlayerId>(i + 1), profile, id<ServerTick>(1));
+            require(done && done->commit([](auto) { return CanonicalDurabilityResult::Committed; })
+                == CanonicalDurabilityResult::Committed, "Seyda auto character commit failed");
+            records[i].characterProfile = std::move(profile);
+            records[i].savedPlayer = entities[i];
+        }
+        auto registry = std::get<std::unique_ptr<PlayerIdentityRegistry>>(PlayerIdentityRegistry::create(*crypto, storage, records));
+
+        CanonicalWorldTimeState time;
+        time.daysPassed = 1; time.day = 16; time.month = 7; time.year = 427;
+        time.millisecondsSinceMidnight = 12 * 3600 * 1000; // Noon initially.
+        auto makeWorld = [&]() {
+            return CanonicalWorldState::initial(time, GlobalVariableCatalog::create({}).value(),
+                QuestJournalCatalog::create(manifestId, {}, {}).value(),
+                FactionDialogueCatalog::create(manifestId, {}, {}).value()).value();
+        };
+        uint64_t tick = 2, cmdSeq = 1;
+        const auto syncPos = [&](uint64_t player, Transform tr) {
+            entities[player - 1] = std::get<CanonicalPlayerEntityState>(advanceCanonicalSpatialState(
+                entities[player - 1], id<ServerTick>(tick), tr, LinearVelocity3(0, 0, 0)));
+            authority = std::get<CanonicalServerState>(createCanonicalServerState(entities, sessions));
+            host->service().synchronizeCells(authority);
+        };
+        const auto stepTick = [&](std::unique_ptr<PreparedNativeInventory> cmd = {}, bool expectRollback = false) {
+            const auto world = makeWorld();
+            auto step = host->service().prepareNativePlayerTick(
+                authority, id<ServerTick>(tick), 1.f / 30, std::move(cmd), &world, {}, {});
+            require(bool(step), "Seyda auto player tick failed to prepare");
+            if (expectRollback)
+            {
+                require(step->commit([](auto) { return CanonicalDurabilityResult::Rejected; })
+                    == CanonicalDurabilityResult::Rejected, "Rollback did not reject");
+                return;
+            }
+            require(step->commit([](auto) { return CanonicalDurabilityResult::Committed; })
+                == CanonicalDurabilityResult::Committed, "Seyda auto player tick failed to commit");
+            ++tick;
+        };
+        const auto viewsFor = [&](uint64_t player) {
+            return host->service().projectPersonalDialogue(
+                authority, id<SessionId>(player), id<ServerTick>(tick), id<CanonicalRevision>(tick));
+        };
+        const auto findStoryByTopic = [&](uint64_t player, std::string_view topic) -> uint64_t {
+            for (const auto& v : viewsFor(player))
+                for (const auto& t : v.topics)
+                    if (Misc::StringUtils::ciEqual(t, topic)) return v.story;
+            return 0;
+        };
+        const auto viewStory = [&](uint64_t player, uint64_t story) -> ReliablePersonalDialogue {
+            for (const auto& v : viewsFor(player))
+                if (v.story == story) return v;
+            throw std::runtime_error("Expected personal dialogue story view absent");
+        };
+        const auto questStage = [&](uint64_t player, uint64_t story, std::string_view qname) -> int {
+            const auto v = viewStory(player, story);
+            for (const auto& q : v.quests)
+                if (Misc::StringUtils::ciEqual(q.topic, qname)) return q.index;
+            return 0;
+        };
+        const auto liveNpcPos = [&](uint64_t npcId, const PlacedSpot& fallback) -> PlacedSpot {
+            auto& nat = dynamic_cast<InventoryService&>(host->service());
+            const auto& scene = nat.actorCollisionScene();
+            if (scene.actorId() == npcId)
+                return {npcId, fallback.cell, scene.snapshot().mPosition};
+            for (const auto& nb : scene.neighborSnapshots())
+                if (nb.mActor == npcId)
+                    return {npcId, fallback.cell, nb.mPosition};
+            return fallback;
+        };
+        const auto talk = [&](uint64_t player, uint64_t story, const PlacedSpot& speakerSpot,
+            std::string_view topic, int32_t choice = -1, bool expectRollback = false) -> ReliablePersonalDialogue {
+            const auto spot = liveNpcPos(speakerSpot.identity, speakerSpot);
+            syncPos(player, nearSpot(spot, 36.f, 0.f, 4.f));
+            const auto before = viewStory(player, story);
+            const auto* plr = authority.findPlayer(id<PlayerId>(player));
+            const uint64_t seq = cmdSeq++;
+            const auto world = makeWorld();
+            ClientDialogueIntent di{id<SessionId>(player), SessionGeneration::initial(),
+                id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
+                DialogueIntent{story, speakerSpot.identity, 1, before.revision, std::string(topic), choice}};
+            ServerCommandProposal prop(id<SessionId>(player), SessionGeneration::initial(),
+                id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
+                EntityPrecondition(plr->entityId(), plr->entityRevision(), plr->authorityEpoch()),
+                DialogueIntentCommandProposal{di});
+            std::unique_ptr<PreparedNativeInventory> staged;
+            require(host->service().appendDialogueIntent(authority, prop, staged, &world),
+                ("Dialogue intent rejected for topic " + std::string(topic)).c_str());
+            stepTick(std::move(staged), expectRollback);
+            return viewStory(player, story);
+        };
+        const auto activateObj = [&](uint64_t player, const PlacedSpot& spot) {
+            syncPos(player, nearSpot(spot, 32.f, 0.f, 12.f));
+            const auto* plr = authority.findPlayer(id<PlayerId>(player));
+            const uint64_t seq = cmdSeq++;
+            const auto world = makeWorld();
+            InteractiveObjectCommandProposal actProp(id<InteractiveObjectId>(spot.identity), spot.cell,
+                plr->transform().position(), ObjectRevision::initial(), ObjectInteractionKind::Activate, std::nullopt);
+            ServerCommandProposal prop(id<SessionId>(player), SessionGeneration::initial(),
+                id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
+                EntityPrecondition(plr->entityId(), plr->entityRevision(), plr->authorityEpoch()), actProp);
+            std::unique_ptr<PreparedNativeInventory> staged;
+            require(host->service().appendScriptedActivation(authority, prop, staged, &world),
+                "Scripted activation rejected");
+            stepTick(std::move(staged));
+        };
+        const auto invBaseline = [&](uint64_t player) {
+            auto proj = host->service().projectInventory(
+                authority, id<SessionId>(player), id<ServerTick>(tick), id<CanonicalRevision>(tick));
+            require(bool(proj) && !proj->playerInventory.empty(), "Inventory projection absent");
+            return std::move(*proj);
+        };
+        const auto playerItemCount = [&](uint64_t player, std::string_view itemRecord) -> uint32_t {
+            const auto proto = ItemPrototypeId::fromValue(MWWorld::inventoryRecordId(refId(itemRecord))).value();
+            const auto proj = invBaseline(player);
+            uint32_t total = 0;
+            for (const auto& s : proj.playerInventory.front().stacks)
+                if (s.prototypeId == proto) total += s.count;
+            return total;
+        };
+        const auto takeFromContainer = [&](uint64_t player, const PlacedSpot& spot, std::string_view itemRecord,
+            uint32_t count, bool expectRollback = false) {
+            syncPos(player, nearSpot(spot, 32.f, 0.f, 12.f));
+            const auto proj = invBaseline(player);
+            const auto proto = ItemPrototypeId::fromValue(MWWorld::inventoryRecordId(refId(itemRecord))).value();
+            const auto contIt = std::ranges::find(proj.containers, id<ContainerId>(spot.identity),
+                &ReliableContainerInventoryBaseline::container);
+            require(contIt != proj.containers.end(), "Target container absent from projection");
+            const auto stackIt = std::ranges::find(contIt->stacks, proto, &CanonicalItemStack::prototypeId);
+            require(stackIt != contIt->stacks.end() && stackIt->count >= count, "Item absent from container baseline");
+            const auto* plr = authority.findPlayer(id<PlayerId>(player));
+            const uint64_t seq = cmdSeq++;
+            InventoryTransactionCommand cmd{
+                id<PlayerId>(player), InventoryTransactionKind::TakeFromContainer, id<ContainerId>(spot.identity),
+                proto, stackIt->stackId, count, std::nullopt, proj.playerInventory.front().revision,
+                contIt->revision, std::nullopt, plr->transform().position(), std::nullopt};
+            ServerCommandProposal prop(id<SessionId>(player), SessionGeneration::initial(),
+                id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
+                EntityPrecondition(plr->entityId(), plr->entityRevision(), plr->authorityEpoch()),
+                InventoryCommandProposal(cmd));
+            auto staged = host->service().prepareInventory(authority, prop);
+            require(bool(staged), ("TakeFromContainer rejected for " + std::string(itemRecord)).c_str());
+            stepTick(std::move(staged), expectRollback);
+        };
+        const auto restartHost = [&]() {
+            const auto saved = image(host->service());
+            host = std::make_unique<InventoryHost>(descriptor, manifest, *registry, *crypto, saved);
+            require(image(host->service()) == saved, "Restarted Seyda auto host altered durable bytes");
+            host->service().synchronizeCells(authority);
+        };
+
+        // Initial cell sync + discover auto-admitted stories dynamically (zero hardcoded story IDs!).
+        syncPos(1, nearSpot(fargothSpot, 40.f));
+        syncPos(2, nearSpot(fargothSpot, 80.f));
+        const uint64_t ringStory = findStoryByTopic(1, "ring");
+        const uint64_t nucciusStory = findStoryByTopic(1, "Vodunius Nuccius");
+        const uint64_t lookoutStory = findStoryByTopic(1, "Fargoth's hiding place");
+        const uint64_t taxmanStory = findStoryByTopic(1, "seen him get angry");
+        require(ringStory >= AdmittedContentStories::AutoStoryIdBase
+            && nucciusStory >= AdmittedContentStories::AutoStoryIdBase
+            && lookoutStory >= AdmittedContentStories::AutoStoryIdBase
+            && taxmanStory >= AdmittedContentStories::AutoStoryIdBase,
+            "stories auto failed to admit all 4 Seyda Neen stories dynamically");
+
+        // === 1. Unchanged MS_FargothRing (with non-depleting barrel acquisition + rollback + restart + Bob isolation) ===
+        {
+            const auto beforePickup = image(host->service());
+            takeFromContainer(1, barrelSpot, "ring_keley", 1, true); // Durability rollback check.
+            require(image(host->service()) == beforePickup && playerItemCount(1, "ring_keley") == 0,
+                "Rolled-back ring_keley pickup leaked into canonical state");
+            takeFromContainer(1, barrelSpot, "ring_keley", 1);
+            require(playerItemCount(1, "ring_keley") == 1 && playerItemCount(2, "ring_keley") == 0,
+                "Alice ring_keley acquisition failed");
+            (void)talk(1, ringStory, fargothSpot, "ring", -1);
+            require(questStage(1, ringStory, "MS_FargothRing") == 10 && questStage(2, ringStory, "MS_FargothRing") == 0,
+                "MS_FargothRing stage 10 failed or leaked to Bob");
+            (void)talk(1, ringStory, fargothSpot, "ring", 2);
+            require(questStage(1, ringStory, "MS_FargothRing") == 100 && playerItemCount(1, "ring_keley") == 0
+                && questStage(2, ringStory, "MS_FargothRing") == 0,
+                "MS_FargothRing turn-in failed or leaked to Bob");
+            restartHost();
+            require(questStage(1, ringStory, "MS_FargothRing") == 100 && questStage(2, ringStory, "MS_FargothRing") == 0,
+                "MS_FargothRing state lost on restart");
+            // Bob still finds ring_keley in the barrel and completes independently.
+            takeFromContainer(2, barrelSpot, "ring_keley", 1);
+            (void)talk(2, ringStory, fargothSpot, "ring", -1);
+            (void)talk(2, ringStory, fargothSpot, "ring", 2);
+            require(questStage(2, ringStory, "MS_FargothRing") == 100 && playerItemCount(2, "ring_keley") == 0,
+                "Bob independent MS_FargothRing completion failed");
+        }
+
+        // === 2. Unchanged MS_Nuccius (Darvame guest -> Nuccius purchase -> CellChanged Disable for Alice only) ===
+        {
+            (void)talk(1, nucciusStory, darvameSpot, "Vodunius Nuccius", -1);
+            require(questStage(1, nucciusStory, "MS_Nuccius") == 1 && questStage(2, nucciusStory, "MS_Nuccius") == 0,
+                "Darvame guest MS_Nuccius 1 failed or leaked to Bob");
+            (void)talk(1, nucciusStory, nucciusSpot, "Vodunius Nuccius", -1);
+            (void)talk(1, nucciusStory, nucciusSpot, "Vodunius Nuccius", 1);
+            require(questStage(1, nucciusStory, "MS_Nuccius") == 100
+                && playerItemCount(1, "nuccius_ring") == 1 && playerItemCount(1, "gold_001") == 250
+                && questStage(2, nucciusStory, "MS_Nuccius") == 0,
+                "Vodunius Nuccius ring purchase failed or leaked");
+            // Alice transitions into Tradehouse (CellChanged == 1) -> voduniusScript Disables Nuccius for Alice only.
+            syncPos(1, nearSpot(hrisskarSpot, 40.f));
+            stepTick();
+            syncPos(1, nearSpot(nucciusSpot, 48.f));
+            stepTick();
+            const auto aliceProj = invBaseline(1);
+            const auto bobProj = invBaseline(2);
+            require(aliceProj.equipment && std::ranges::find(aliceProj.equipment->hiddenActors, nucciusSpot.identity)
+                != aliceProj.equipment->hiddenActors.end(), "Nuccius did not hide for Alice after CellChanged");
+            require(bobProj.equipment && std::ranges::find(bobProj.equipment->hiddenActors, nucciusSpot.identity)
+                == bobProj.equipment->hiddenActors.end(), "Alice's Nuccius Disable leaked to Bob");
+            restartHost();
+            const auto bobAfterRestart = invBaseline(2);
+            require(bobAfterRestart.equipment && std::ranges::find(bobAfterRestart.equipment->hiddenActors, nucciusSpot.identity)
+                == bobAfterRestart.equipment->hiddenActors.end(), "Restart hid Nuccius for Bob");
+        }
+
+        // === 3. Full unchanged MS_Lookout (Hrisskar -> Nighttime lookoutScript + Fargoth sneaking -> Stump loot -> Turn-in) ===
+        {
+            (void)talk(1, lookoutStory, hrisskarSpot, "Fargoth's hiding place", -1);
+            require(questStage(1, lookoutStory, "MS_Lookout") == 10, "Hrisskar MS_Lookout 10 failed");
+            (void)talk(1, lookoutStory, hrisskarSpot, "Fargoth's hiding place", 1);
+            require(questStage(1, lookoutStory, "MS_Lookout") == 20 && questStage(2, lookoutStory, "MS_Lookout") == 0,
+                "Hrisskar MS_Lookout 20 failed or leaked");
+            // Position Alice atop the lighthouse beside active_lookout_unique at 23:00 (GameHour = 23).
+            time.millisecondsSinceMidnight = 23 * 3600 * 1000;
+            syncPos(1, nearSpot(lookoutSpot, 24.f, 0.f, 8.f));
+            syncPos(2, nearSpot(stumpSpot, 48.f, 0.f, 16.f)); // Bob stands by the stump, watching it stay empty!
+            bool sawFargothMoveForAlice = false;
+            bool stumpPopulated = false;
+            const auto fargothStartPos = liveNpcPos(fargothSpot.identity, fargothSpot).pos;
+            for (int step = 0; step < 6500; ++step)
+            {
+                stepTick();
+                if ((step % 60) == 59)
+                {
+                    const auto aProj = invBaseline(1);
+                    if (aProj.equipment)
+                        for (const auto& m : aProj.equipment->motions)
+                            if (m.placement == fargothSpot.identity)
+                            {
+                                const float dx = m.position[0] - fargothStartPos[0];
+                                const float dy = m.position[1] - fargothStartPos[1];
+                                if (dx * dx + dy * dy > 100.f * 100.f) sawFargothMoveForAlice = true;
+                            }
+                    const auto stIt = std::ranges::find(aProj.containers, id<ContainerId>(stumpSpot.identity),
+                        &ReliableContainerInventoryBaseline::container);
+                    if (stIt != aProj.containers.end() && stIt->stacks.size() == 3)
+                    {
+                        stumpPopulated = true;
+                        break;
+                    }
+                }
+            }
+            require(sawFargothMoveForAlice && stumpPopulated,
+                "Nighttime lookoutScript did not step Fargoth via ReferenceStateRouter and populate Alice's stump stash");
+            // Verify Bob's stump projection stays empty while Alice sees 300 gold, 1 pick_journeyman_01, 1 ring_keley!
+            {
+                const auto bProj = invBaseline(2);
+                const auto bSt = std::ranges::find(bProj.containers, id<ContainerId>(stumpSpot.identity),
+                    &ReliableContainerInventoryBaseline::container);
+                require(bSt == bProj.containers.end() || bSt->stacks.empty(),
+                    "Alice's foreign stump stash leaked into Bob's stump baseline");
+            }
+            // Restart mid-quest before looting stump -> foreign stump stash & fargothwalk must recover identically!
+            restartHost();
+            activateObj(1, stumpSpot);
+            require(questStage(1, lookoutStory, "MS_Lookout") == 40 && questStage(2, lookoutStory, "MS_Lookout") == 0,
+                "treestumpScript activation did not advance Alice's MS_Lookout to 40");
+            // Rollback check on foreign stump take, then loot all 3 items!
+            const auto beforeLoot = image(host->service());
+            takeFromContainer(1, stumpSpot, "gold_001", 300, true);
+            require(image(host->service()) == beforeLoot && playerItemCount(1, "gold_001") == 250,
+                "Rolled-back foreign stump take leaked");
+            takeFromContainer(1, stumpSpot, "gold_001", 300);
+            takeFromContainer(1, stumpSpot, "pick_journeyman_01", 1);
+            takeFromContainer(1, stumpSpot, "ring_keley", 1);
+            require(playerItemCount(1, "gold_001") == 550
+                && playerItemCount(1, "pick_journeyman_01") == 1
+                && playerItemCount(1, "ring_keley") == 1,
+                "Foreign stump loot did not transfer all 3 items into Alice's inventory");
+            // Turn in to Hrisskar: -300 gold, +100 gold -> 350 gold, MS_Lookout 100, Fargoth->ClearForceSneak/AiWander!
+            (void)talk(1, lookoutStory, hrisskarSpot, "Fargoth's hiding place", -1);
+            require(questStage(1, lookoutStory, "MS_Lookout") == 100 && playerItemCount(1, "gold_001") == 350
+                && questStage(2, lookoutStory, "MS_Lookout") == 0,
+                "Hrisskar MS_Lookout turn-in failed or leaked to Bob");
+            restartHost();
+            require(questStage(1, lookoutStory, "MS_Lookout") == 100 && playerItemCount(1, "gold_001") == 350
+                && questStage(2, lookoutStory, "MS_Lookout") == 0,
+                "MS_Lookout completion lost across restart");
+        }
+
+        // === 4. Unchanged MV_DeadTaxman (Processus corpse activation + non-depleting tax record + multi-NPC chain) ===
+        {
+            activateObj(1, processusSpot);
+            require(questStage(1, taxmanStory, "MV_DeadTaxman") == 10 && questStage(2, taxmanStory, "MV_DeadTaxman") == 0,
+                "processusScript corpse activation failed or leaked to Bob");
+            takeFromContainer(1, processusSpot, "bk_seydaneentaxrecord", 1);
+            require(playerItemCount(1, "bk_seydaneentaxrecord") == 1 && playerItemCount(2, "bk_seydaneentaxrecord") == 0,
+                "Non-depleting bk_seydaneentaxrecord acquisition from corpse failed");
+            // Socucius Ergalla (chargen class): stage 20 -> Choice 1 -> stage 30/48 (-200 gold -> 150 gold).
+            (void)talk(1, taxmanStory, socuciusSpot, "murder of Processus Vitellius", -1);
+            require(questStage(1, taxmanStory, "MV_DeadTaxman") == 20, "Socucius MV_DeadTaxman 20 failed");
+            (void)talk(1, taxmanStory, socuciusSpot, "murder of Processus Vitellius", 1);
+            require(questStage(1, taxmanStory, "MV_DeadTaxman") == 48 && playerItemCount(1, "gold_001") == 150,
+                "Socucius MV_DeadTaxman 48 failed");
+            // Generic Seyda Neen townsperson (Darvame Hleran, cell="Seyda Neen", NotLocal NoLore) -> stage 50!
+            (void)talk(1, taxmanStory, darvameSpot, "murder of Processus Vitellius", -1);
+            require(questStage(1, taxmanStory, "MV_DeadTaxman") == 50, "Townsperson MV_DeadTaxman 50 failed");
+            // Thavere Vedrano -> "murder of Processus Vitellius" (AddTopic "Processus' Ring" + hyperlink) -> "seen him get angry" -> stage 60!
+            (void)talk(1, taxmanStory, thavereSpot, "murder of Processus Vitellius", -1);
+            (void)talk(1, taxmanStory, thavereSpot, "seen him get angry", -1);
+            require(questStage(1, taxmanStory, "MV_DeadTaxman") == 60, "Thavere MV_DeadTaxman 60 failed");
+            // Foryn Gilnith -> stage 70 -> Choice 5 -> stage 80 + Exquisite_Ring_Processus!
+            (void)talk(1, taxmanStory, forynSpot, "murder of Processus Vitellius", -1);
+            require(questStage(1, taxmanStory, "MV_DeadTaxman") == 70, "Foryn MV_DeadTaxman 70 failed");
+            (void)talk(1, taxmanStory, forynSpot, "murder of Processus Vitellius", 5);
+            require(questStage(1, taxmanStory, "MV_DeadTaxman") == 80
+                && playerItemCount(1, "exquisite_ring_processus") == 1,
+                "Foryn Choice 5 peaceful ring failed");
+            // Thavere Vedrano -> "Processus' Ring" -> stage 90 + 2x P_Restore_Health_S!
+            (void)talk(1, taxmanStory, thavereSpot, "Processus' Ring", -1);
+            require(questStage(1, taxmanStory, "MV_DeadTaxman") == 90
+                && playerItemCount(1, "exquisite_ring_processus") == 0
+                && playerItemCount(1, "p_restore_health_s") == 2,
+                "Thavere Processus' Ring return failed");
+            restartHost();
+            require(questStage(1, taxmanStory, "MV_DeadTaxman") == 90 && questStage(2, taxmanStory, "MV_DeadTaxman") == 0,
+                "MV_DeadTaxman recovery failed");
+            // Bob independently activates Processus corpse, loots non-depleting tax record, and picks Foryn Choice 6 (SetFight 100 -> stage 85)!
+            activateObj(2, processusSpot);
+            takeFromContainer(2, processusSpot, "bk_seydaneentaxrecord", 1);
+            (void)talk(2, taxmanStory, socuciusSpot, "murder of Processus Vitellius", -1);
+            (void)talk(2, taxmanStory, socuciusSpot, "murder of Processus Vitellius", 1);
+            (void)talk(2, taxmanStory, darvameSpot, "murder of Processus Vitellius", -1);
+            (void)talk(2, taxmanStory, thavereSpot, "murder of Processus Vitellius", -1);
+            (void)talk(2, taxmanStory, thavereSpot, "seen him get angry", -1);
+            (void)talk(2, taxmanStory, forynSpot, "murder of Processus Vitellius", -1);
+            (void)talk(2, taxmanStory, forynSpot, "murder of Processus Vitellius", 6);
+            require(questStage(2, taxmanStory, "MV_DeadTaxman") == 85
+                && questStage(1, taxmanStory, "MV_DeadTaxman") == 90,
+                "Bob Foryn Choice 6 (SetFight 100) failed or affected Alice");
+        }
+
+        std::cout << "PASS exploration-seyda-auto: MS_FargothRing + MS_Nuccius + full MS_Lookout (nighttime ReferenceStateRouter + foreign stump stash/loot) + MV_DeadTaxman (corpse + multi-NPC) verified end-to-end with stories auto, A/B isolation, rollback & restart\n";
+    }
+
+    void checkTrAuto(const std::filesystem::path& scratch, const std::filesystem::path& config,
+        const std::filesystem::path& settings)
+    {
+        require(std::filesystem::create_directories(scratch), "TR auto scratch creation failed");
+        const auto configArg = config.string();
+        const char* loadoutArgs[]{"tr-auto", "--config", configArg.c_str()};
+        Loadout content(readLoadoutOptions(3, loadoutArgs));
+        const auto& store = content.store();
+        const auto refId = [](std::string_view s) { return ESM::RefId::stringRefId(s); };
+        const auto towerCell = refId("Gah Sadrith, Tel Darys: Upper Tower");
+        const auto wireTower = CellId::interior(id<CellSpaceId>(2));
+        const std::array spaces{CellSpaceDeclaration{id<CellSpaceId>(2), CellSpaceKind::Interior}};
+        const std::array cells{wireTower};
+        const auto manifest = ContentManifest::create(testContentManifestId(), spaces, cells,
+            id<AppearanceId>(4), testMovementProfile()).value();
+        const auto manifestId = manifest.id();
+
+        const auto descriptor = scratch / "native.txt";
+        {
+            std::ofstream out(descriptor);
+            out << "native-runtime-1\nmanifest ";
+            for (auto byte : manifestId.bytes())
+                out << std::hex << std::setw(2) << std::setfill('0') << std::to_integer<unsigned>(byte);
+            out << std::dec << "\nconfig " << std::quoted(config.string())
+                << "\nplayers auto\nactors \"player\"\nloot 1 0\n"
+                << "interior " << std::quoted(towerCell.getRefIdString()) << "\ndoors auto\ncell interior:2\nareas 1\n"
+                << "actors auto " << std::quoted(settings.string()) << "\nrespawn 27000\nauthored_ai 1\n"
+                << "stories auto\n";
+        }
+
+        struct Spot { uint64_t id = 0; std::array<float, 3> pos{}; };
+        Spot eldale{}, ultern{};
+        for (const auto& a : content.placedActors(towerCell))
+        {
+            if (a.mRef.mRefID == refId("TR_m1_T_Eldale"))
+                eldale = {a.mIdentity, {a.mRef.mPos.pos[0], a.mRef.mPos.pos[1], a.mRef.mPos.pos[2]}};
+            else if (a.mRef.mRefID == refId("TR_m1_Ultern"))
+                ultern = {a.mIdentity, {a.mRef.mPos.pos[0], a.mRef.mPos.pos[1], a.mRef.mPos.pos[2]}};
+        }
+        require(eldale.id != 0 && ultern.id != 0, "TR Duel of Riddles NPCs absent from Upper Tower");
+        const auto nearPos = [&](const Spot& s, float dx = 40.f) {
+            const auto zero = Turn32::fromValue(0);
+            return Transform(wireTower, Position3(int64_t(std::llround(double(s.pos[0] + dx) * 1024)),
+                int64_t(std::llround(double(s.pos[1]) * 1024)), int64_t(std::llround(double(s.pos[2] + 8.f) * 1024))),
+                Orientation3(zero, zero, zero));
+        };
+
+        std::vector<CanonicalPlayerEntityState> entities;
+        std::vector<CanonicalSessionProgress> sessions;
+        for (uint64_t i : {1, 2})
+        {
+            entities.emplace_back(id<PlayerId>(i), id<EntityId>(i), id<AppearanceId>(4), nearPos(ultern, float(i) * 32.f),
+                LinearVelocity3(0, 0, 0), EntityRevision::initial(), AuthorityEpoch::initial(), ServerTick::initial());
+            sessions.emplace_back(id<SessionId>(i), SessionGeneration::initial(), id<PlayerId>(i), id<EntityId>(i), std::nullopt);
+        }
+        auto authority = std::get<CanonicalServerState>(createCanonicalServerState(entities, sessions));
+        auto crypto = makeProductionCredentialCrypto(); require(bool(crypto), "Crypto unavailable");
+        struct Storage : PlayerIdentityPersistence
+        { bool replace(std::span<const PersistedPlayerIdentity>) noexcept override { return true; } } storage;
+        std::vector<PersistedPlayerIdentity> records;
+        for (uint64_t i : {1, 2})
+        {
+            CredentialDigest digest; digest.bytes.fill(std::byte(i + 90));
+            records.push_back({{id<PlayerId>(i), id<EntityId>(i), id<AppearanceId>(4), manifest.id()}, digest,
+                std::nullopt, CharacterProfile::fresh()});
+        }
+        auto freshRegistry = std::get<std::unique_ptr<PlayerIdentityRegistry>>(PlayerIdentityRegistry::create(*crypto, storage, records));
+        auto host = std::make_unique<InventoryHost>(descriptor, manifest, *freshRegistry, *crypto, std::span<const std::byte>{});
+
+        const auto catalog = host->characterContent(manifest.id(), nearPos(ultern), nearPos(ultern));
+        require(bool(catalog), "TR auto character catalog unavailable");
+        const CharacterRaceDefinition* race = nullptr;
+        for (const auto& value : store.get<ESM::Race>())
+            if (auto rid = characterRecordId(value.mId.getRefIdString()))
+                if (auto found = catalog->find(id<RaceRecordId>(*rid)); found && !found->appearances.empty())
+                { race = found; break; }
+        const CharacterClassDefinition* cls = nullptr;
+        for (const auto& value : store.get<ESM::Class>())
+            if (auto cid = characterRecordId(value.mId.getRefIdString()))
+                if (auto found = catalog->find(id<ClassRecordId>(*cid))) { cls = found; break; }
+        std::optional<BirthsignRecordId> sign;
+        for (const auto& value : store.get<ESM::BirthSign>())
+            if (auto bid = characterRecordId(value.mId.getRefIdString()))
+                if (catalog->find(id<BirthsignRecordId>(*bid))) { sign = id<BirthsignRecordId>(*bid); break; }
+        require(race && cls && sign, "TR auto character choices unavailable");
+        for (size_t i = 0; i < 2; ++i)
+        {
+            auto profile = CharacterProfile::fresh();
+            const std::array<CharacterCreationChoice, 5> choices{
+                SetCharacterName{i ? "TRBob" : "TRAlice"},
+                SetCharacterAppearance{race->appearances.front()},
+                SetCharacterClass{CharacterClass{cls->id}},
+                SetCharacterBirthsign{*sign},
+                CompleteCharacterCreation{}
+            };
+            for (const auto& choice : choices)
+            {
+                auto next = applyCharacterCreation(profile, *catalog, {profile.revision(), choice});
+                require(std::holds_alternative<CharacterProfile>(next), "TR chargen failed");
+                profile = std::get<CharacterProfile>(std::move(next));
+            }
+            auto done = host->service().prepareCharacterCompletion(authority, id<PlayerId>(i + 1), profile, id<ServerTick>(1));
+            require(done && done->commit([](auto) { return CanonicalDurabilityResult::Committed; })
+                == CanonicalDurabilityResult::Committed, "TR character commit failed");
+            records[i].characterProfile = std::move(profile);
+            records[i].savedPlayer = entities[i];
+        }
+        auto registry = std::get<std::unique_ptr<PlayerIdentityRegistry>>(PlayerIdentityRegistry::create(*crypto, storage, records));
+        host->service().synchronizeCells(authority);
+
+        CanonicalWorldTimeState time; time.daysPassed = 1; time.day = 16; time.month = 7; time.year = 427;
+        const auto world = CanonicalWorldState::initial(time, GlobalVariableCatalog::create({}).value(),
+            QuestJournalCatalog::create(manifestId, {}, {}).value(),
+            FactionDialogueCatalog::create(manifestId, {}, {}).value()).value();
+        uint64_t tick = 2, cmdSeq = 1;
+
+        const auto viewStory = [&](uint64_t player, uint64_t story) -> ReliablePersonalDialogue {
+            for (const auto& v : host->service().projectPersonalDialogue(
+                authority, id<SessionId>(player), id<ServerTick>(tick), id<CanonicalRevision>(tick)))
+                if (v.story == story) return v;
+            throw std::runtime_error("TR story absent");
+        };
+        const auto questStage = [&](uint64_t player, uint64_t story) -> int {
+            const auto v = viewStory(player, story);
+            for (const auto& q : v.quests)
+                if (Misc::StringUtils::ciEqual(q.topic, "TR_M1_GS_MQ_4")) return q.index;
+            return 0;
+        };
+        uint64_t riddlesStory = 0;
+        for (const auto& v : host->service().projectPersonalDialogue(
+            authority, id<SessionId>(1), id<ServerTick>(tick), id<CanonicalRevision>(tick)))
+            for (const auto& t : v.topics)
+                if (Misc::StringUtils::ciEqual(t, "puzzling riddles")) riddlesStory = v.story;
+        require(riddlesStory >= AdmittedContentStories::AutoStoryIdBase,
+            "stories auto failed to admit TR Duel of Riddles dynamically");
+
+        const auto moveNear = [&](uint64_t player, const Spot& s) {
+            entities[player - 1] = std::get<CanonicalPlayerEntityState>(advanceCanonicalSpatialState(
+                entities[player - 1], id<ServerTick>(tick), nearPos(s, 32.f), LinearVelocity3(0, 0, 0)));
+            authority = std::get<CanonicalServerState>(createCanonicalServerState(entities, sessions));
+            host->service().synchronizeCells(authority);
+        };
+        const auto talk = [&](uint64_t player, const Spot& speaker, std::string_view topic,
+            int32_t choice = -1, bool expectRollback = false) {
+            moveNear(player, speaker);
+            const auto before = viewStory(player, riddlesStory);
+            const auto* plr = authority.findPlayer(id<PlayerId>(player));
+            const uint64_t seq = cmdSeq++;
+            ClientDialogueIntent di{id<SessionId>(player), SessionGeneration::initial(),
+                id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
+                DialogueIntent{riddlesStory, speaker.id, 1, before.revision, std::string(topic), choice}};
+            ServerCommandProposal prop(id<SessionId>(player), SessionGeneration::initial(),
+                id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
+                EntityPrecondition(plr->entityId(), plr->entityRevision(), plr->authorityEpoch()),
+                DialogueIntentCommandProposal{di});
+            std::unique_ptr<PreparedNativeInventory> staged;
+            require(host->service().appendDialogueIntent(authority, prop, staged, &world),
+                ("TR dialogue rejected for " + std::string(topic)).c_str());
+            auto step = host->service().prepareNativePlayerTick(
+                authority, id<ServerTick>(tick), 1.f / 30, std::move(staged), &world, {}, {});
+            require(bool(step), "TR player tick failed to prepare");
+            if (expectRollback)
+            {
+                require(step->commit([](auto) { return CanonicalDurabilityResult::Rejected; })
+                    == CanonicalDurabilityResult::Rejected, "TR rollback did not reject");
+                return;
+            }
+            require(step->commit([](auto) { return CanonicalDurabilityResult::Committed; })
+                == CanonicalDurabilityResult::Committed, "TR tick failed to commit");
+            ++tick;
+        };
+
+        // 1. Both Alice and Bob talk to guest NPC TR_m1_Ultern ("little advice" -> stage 5).
+        talk(1, ultern, "little advice");
+        require(questStage(1, riddlesStory) == 5 && questStage(2, riddlesStory) == 0,
+            "TR Ultern little advice failed or leaked to Bob");
+        talk(2, ultern, "little advice");
+        require(questStage(2, riddlesStory) == 5, "TR Bob Ultern little advice failed");
+
+        // 2. Concurrent Duel of Riddles with Mistress Eldale: Alice answers all 5 riddles (5->10->20->30->40->50).
+        const auto* riddlesDial = store.get<ESM::Dialogue>().search(refId("puzzling riddles"));
+        require(riddlesDial != nullptr, "TR puzzling riddles topic absent");
+        std::array<std::pair<int32_t, int>, 5> answers{{{0, 10}, {0, 20}, {0, 30}, {0, 40}, {0, 50}}};
+        for (auto& [choiceId, stage] : answers)
+        {
+            const std::string needle = "TR_M1_GS_MQ_4 " + std::to_string(stage);
+            for (const auto& info : riddlesDial->mInfo)
+            {
+                if (info.mResultScript.find(needle) == std::string::npos) continue;
+                for (const auto& sel : info.mSelects)
+                    if (sel.mFunction == ESM::DialogueCondition::Function_Choice)
+                        choiceId = std::holds_alternative<int32_t>(sel.mValue)
+                            ? std::get<int32_t>(sel.mValue) : int32_t(std::get<float>(sel.mValue));
+            }
+            require(choiceId >= 1 && choiceId <= 5, "TR riddle winning choice absent from ESM");
+        }
+        // First open concurrently for Alice & Bob.
+        talk(1, eldale, "puzzling riddles", -1);
+        talk(2, eldale, "puzzling riddles", -1);
+        require(viewStory(1, riddlesStory).choices.size() == 5 && viewStory(2, riddlesStory).choices.size() == 5,
+            "Concurrent TR riddle prompt missing choices");
+        // Durability rollback on a wrong answer for Alice must leave Alice at stage 5.
+        const auto beforeRollback = image(host->service());
+        talk(1, eldale, "puzzling riddles", 1, true);
+        require(image(host->service()) == beforeRollback && questStage(1, riddlesStory) == 5,
+            "TR wrong-answer durability rollback leaked");
+
+        for (size_t r = 0; r < answers.size(); ++r)
+        {
+            if (r > 0) talk(1, eldale, "puzzling riddles", -1);
+            talk(1, eldale, "puzzling riddles", answers[r].first);
+            require(questStage(1, riddlesStory) == answers[r].second && questStage(2, riddlesStory) == 5,
+                "TR riddle answer failed or leaked into Bob");
+            if (r == 2)
+            {
+                // Mid-quest save & restart exact recovery!
+                const auto saved = image(host->service());
+                host = std::make_unique<InventoryHost>(descriptor, manifest, *registry, *crypto, saved);
+                require(image(host->service()) == saved && questStage(1, riddlesStory) == 30
+                    && questStage(2, riddlesStory) == 5, "Mid-riddles TR restart altered state");
+                host->service().synchronizeCells(authority);
+            }
+        }
+        // Bob picks a wrong answer (1 -> stage 60, Goodbye) independently without affecting Alice (stage 50, finished).
+        talk(2, eldale, "puzzling riddles", 1);
+        require(questStage(2, riddlesStory) == 60 && questStage(1, riddlesStory) == 50,
+            "Bob wrong-answer path failed or mutated Alice");
+        const auto finalSaved = image(host->service());
+        host = std::make_unique<InventoryHost>(descriptor, manifest, *registry, *crypto, finalSaved);
+        require(image(host->service()) == finalSaved
+            && questStage(1, riddlesStory) == 50 && questStage(2, riddlesStory) == 60,
+            "Final TR restart recovery mismatch");
+
+        std::cout << "PASS exploration-tr-auto: unchanged TR Duel of Riddles (TR_M1_GS_MQ_4, TR_m1_Ultern + TR_m1_T_Eldale) "
+                  << "verified end-to-end with stories auto, concurrent A/B isolation, rollback & restart\n";
+    }
 }
 
 int main(int argc, char** argv)
 {
     try
     {
-        require(argc == 4 || argc == 5, "Usage: exploration_tests NEW_SCRATCH REGION_FIXTURE_CONFIG SETTINGS [2p|3p|scale|lua]");
+        require(argc == 4 || argc == 5, "Usage: exploration_tests NEW_SCRATCH REGION_FIXTURE_CONFIG SETTINGS [2p|3p|scale|lua|seyda-auto|tr-auto]");
         const auto scratch = std::filesystem::absolute(argv[1]);
         const auto config = std::filesystem::absolute(argv[2]);
         const auto settings = std::filesystem::absolute(argv[3]);
@@ -1000,6 +1743,8 @@ int main(int argc, char** argv)
         if (filter == "all" || filter == "3p") checkThreePlayers(scratch / "three-players", config, settings);
         if (filter == "all" || filter == "scale") checkWorldScaleResidency(scratch / "scale-world", config, settings);
         if (filter == "all" || filter == "lua") checkLiveHostLua(scratch / "live-lua", config, settings);
+        if (filter == "seyda-auto") checkSeydaAuto(scratch / "seyda-auto", config, settings);
+        if (filter == "tr-auto") checkTrAuto(scratch / "tr-auto", config, settings);
         return 0;
     }
     catch (const std::exception& error) { std::cerr << "FAIL exploration-host: " << error.what() << '\n'; return 1; }

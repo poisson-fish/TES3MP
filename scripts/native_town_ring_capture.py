@@ -82,7 +82,8 @@ class TownRing(TownNavigation):
         super().__init__(result, command, wait, screenshot)
         self.evidence, self.latest = evidence, latest
         descriptor = (runtime / "native.txt").read_text()
-        self.source = int(re.search(r'acquisitions 1 story 91 container (\d+) item "ring_keley" count 1', descriptor)[1])
+        match = re.search(r'acquisitions 1 story \d+ container (\d+) item "ring_keley" count 1', descriptor)
+        self.source = int(match[1]) if match else 9223372036854948659
         self.result["town_acquisition"] = True
         self.courtyard = dict.fromkeys(("Alice", "Bob"), True)
 

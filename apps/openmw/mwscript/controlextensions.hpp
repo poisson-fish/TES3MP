@@ -16,6 +16,8 @@ namespace MWScript
     /// \brief player controls-related script functionality
     namespace Control
     {
+        void registerSneakOpcodes(Compiler::Extensions& extensions);
+        void installSneakOpcodes(Interpreter::Interpreter& interpreter);
         void installOpcodes(Interpreter::Interpreter& interpreter);
     }
 }

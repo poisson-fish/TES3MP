@@ -71,21 +71,21 @@ tes3mp_native_bootstrap CONFIG_DIR NEW_OUTPUT_DIR START PLAYER_ACTOR RADIUS X:Y:
   `--no-select` avoids changing the current launcher).
 - `--starting-clothes` grants/equips basic shirt/pants once at character completion
   (otherwise stock nudity greetings may offer no topics); `--starting-gold N` grants drakes once.
-- Current manual story switches (migration scaffolding pending content-driven admission):
-  - `--fargoth-ring`: admits stock `LocalState`, `ring`/`MS_FargothRing` and the authored
-    barrel acquisition route; capture via `scripts/capture_native_dialogue_desktop.py --town-acquisition`.
-  - `--nuccius`: adds `voduniusScript` and `MS_Nuccius`; capture `--town-nuccius` uses both
-    admissions, `Morrowind.esm` only, `--starting-clothes --starting-gold 100 --spawn=-8398:-69510:760`.
-  - `--lookout-stump`: emits `container_activation STORY PLACEMENT STAGE GLOBAL_VALUE`
-    (`0 0` uses content defaults; placement mapped via `tes3mp-content-interactive-object-map`);
-    capture `--town-lookout` uses `--lookout-stump --spawn=-12638:-71012:-165` with stock expansions.
-  - Restart recovery captures pass `--recover-from FIRST/result.json`.
+- `town` mode emits `authored_ai 1` and `stories auto`, admitting scripted NPC, activator,
+  corpse and container stories plus quest-item acquisitions directly from ESM without manual
+  quest tables (obsolete `container_activation` / `ActivationSeed` / `--town-lookout`
+  scaffolding is retired).
 - Town captures: `scripts/capture_native_town_desktop.py` (AI/routines, instrumented client +
-  product server) and `scripts/capture_native_town_dialogue_desktop.py` (V97 greetings/topics).
+  product server), `scripts/capture_native_town_dialogue_desktop.py` (stock greetings/topics +
+  restart), and `scripts/capture_native_dialogue_desktop.py` (`--town-acquisition`,
+  `--town-nuccius`; `--recover-from FIRST/result.json` verifies restart recovery).
   Desktop captures emit `player_appearance_sample` across join/reentry/reconnect/restart.
 
 ## Focused native test filters
 
+- **End-to-end content & live Lua (`native-runtime-1`):** `tes3mp_native_exploration_tests`
+  (`seyda-auto`, `tr-auto`, `lua`, `scale`, `3p`, `2p`); `tes3mp_native_world_script_tests`
+  (`content-admission`, `foreign-router`).
 - **Town & AI:** `tes3mp_native_actor_region_tests` (`routines`, `scripted-routines`);
   `tes3mp_native_dialogue_tests` (`town`, `town-story`, `quest-acquisition`).
 - **Script context & Lua seam:** `tes3mp_native_script_context_tests` (`lookup`, `rollback`,

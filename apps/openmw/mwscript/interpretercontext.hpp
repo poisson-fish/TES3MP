@@ -131,6 +131,9 @@ namespace MWScript
         void stopCombat(const MWWorld::Ptr& actor) const;
         void setAiSetting(const MWWorld::Ptr& actor, int index, int value) const;
         void cast(const MWWorld::Ptr& caster, const ESM::RefId& spell, const ESM::RefId& target) const;
+        void setForceSneak(const MWWorld::Ptr& actor, bool sneak) const;
+        bool forceSneak(const MWWorld::Ptr& actor) const;
+        int deathCount(const ESM::RefId& actorId) const;
         const MWWorld::ESMStore& getContent() const;
         bool hasExplicitPlayer() const { return mExplicitPlayer; }
         DialogueState* getDialogueState() const;

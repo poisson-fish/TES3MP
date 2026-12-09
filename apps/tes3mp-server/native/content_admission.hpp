@@ -21,7 +21,10 @@ namespace TES3MP::Native
     {
         std::vector<ESM::RefId> globals;
         std::vector<ESM::RefId> companions;
+        std::vector<ESM::RefId> startedCompanions;
         std::vector<ESM::RefId> journals;
+        std::vector<ESM::RefId> writtenJournals;
+        std::vector<ESM::RefId> addedTopics;
         std::vector<ESM::RefId> items;
         std::vector<ESM::RefId> foreignRefs;
         bool hasOnActivate = false;
@@ -38,6 +41,14 @@ namespace TES3MP::Native
         const ESM::Script& primary, size_t maxScripts = PersonalScripts::MaximumScriptsPerBank);
 
     struct BoundNpcPlacement
+    {
+        uint64_t placement = 0;
+        ESM::RefId base;
+        ESM::RefId cell;
+        bool initialCorpse = false;
+    };
+
+    struct BoundActivatorPlacement
     {
         uint64_t placement = 0;
         ESM::RefId base;
@@ -70,10 +81,13 @@ namespace TES3MP::Native
         ESM::RefId sourceBase;
         ESM::RefId sourceCell;
         bool containerActivation = false;
+        bool activatorSource = false;
         std::shared_ptr<const SharedWorldScript> primary;
         std::vector<PersonalScripts::Definition::Member> members;
+        std::vector<PersonalScripts::Definition::ScriptedActivation> activations;
         std::vector<ESM::RefId> globals;
         std::vector<ESM::Dialogue> dialogues;
+        std::vector<ESM::RefId> initialTopics;
         std::vector<ESM::RefId> foreignTargets;
     };
 
@@ -101,7 +115,8 @@ namespace TES3MP::Native
         CredentialCrypto& crypto,
         const std::function<bool(ESM::RefId, uint64_t)>& validateDisableEncounter,
         uint64_t storyIdBase = AdmittedContentStories::AutoStoryIdBase,
-        std::span<const uint64_t> reservedStoryIds = {});
+        std::span<const uint64_t> reservedStoryIds = {},
+        std::span<const BoundActivatorPlacement> activators = {});
 }
 
 #endif

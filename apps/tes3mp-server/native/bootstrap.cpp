@@ -155,7 +155,8 @@ try
             }
             std::cout << '\n';
         }
-        for (const auto& door : loadout.teleportDoors(cell, std::span<const ESM::RefId>{}))
+        const bool allowAdmittedLua = !loadout.store().getLuaScriptsCfg().mScripts.empty();
+        for (const auto& door : loadout.teleportDoors(cell, std::span<const ESM::RefId>{}, allowAdmittedLua))
             std::cout << "door=" << door.mIdentity << " record=" << std::quoted(door.mRef.mRefID.toString())
                 << " destination=" << std::quoted(door.mDestination.toString())
                 << " position=" << door.mRef.mPos.pos[0] << ':' << door.mRef.mPos.pos[1] << ':' << door.mRef.mPos.pos[2]
@@ -180,7 +181,8 @@ try
         {
             const int radius = argc == 5 ? number(argv[4]) : 1;
             if (radius < 0 || radius > 64) throw std::invalid_argument("Exterior radius outside bounds");
-            matches = loadout.playerAreas(startCell(argv[3]), unsigned(radius), 65536);
+            const bool allowAdmittedLua = !loadout.store().getLuaScriptsCfg().mScripts.empty();
+            matches = loadout.playerAreas(startCell(argv[3]), unsigned(radius), 65536, true, allowAdmittedLua);
         }
         else
         {
@@ -214,8 +216,8 @@ try
                 std::cout << " containers=" << containers.size() << " unavailable=" << unsupported
                     << " actors=" << actors.size() << " leveled=" << spawns.size() << " ground=" << items.size();
                 if (inspectArea)
-                    std::cout << " doors=" << loadout.ordinaryDoors(matches[i], 128).size()
-                        << " teleports=" << loadout.teleportDoors(matches[i], matches).size();
+                    std::cout << " doors=" << loadout.ordinaryDoors(matches[i], 128, !loadout.store().getLuaScriptsCfg().mScripts.empty()).size()
+                        << " teleports=" << loadout.teleportDoors(matches[i], matches, !loadout.store().getLuaScriptsCfg().mScripts.empty()).size();
                 size_t scripted = 0, references = 0;
                 std::set<std::string> scripts;
                 world.getCell(matches[i]).forEach([&](const MWWorld::Ptr& ptr) {
@@ -299,7 +301,8 @@ try
         for (int i = 0; i < count; ++i) sharedGlobals.push_back(record(argv[nextArg + 4 + i]));
     }
 
-    const auto cells = singleCell ? std::vector{start} : loadout.playerAreas(start, unsigned(radius), 65536, !authoredAi);
+    const bool allowAdmittedLua = !loadout.store().getLuaScriptsCfg().mScripts.empty();
+    const auto cells = singleCell ? std::vector{start} : loadout.playerAreas(start, unsigned(radius), 65536, !authoredAi, allowAdmittedLua);
     std::optional<ESM::Position> spawnPosition;
     {
         std::string point = argv[6];
@@ -310,7 +313,7 @@ try
             throw std::invalid_argument("Spawn must contain three OpenMW coordinates");
         spawnPosition = position;
     }
-    spawnPosition = loadout.playerSpawn(start, cells, spawnPosition);
+    spawnPosition = loadout.playerSpawn(start, cells, spawnPosition, allowAdmittedLua);
 
     constexpr const char* version = "native-runtime-1";
     std::ostringstream material;
@@ -387,21 +390,27 @@ try
     {
         std::vector<TES3MP::Native::BoundNpcPlacement> npcs;
         std::vector<TES3MP::Native::BoundContainerPlacement> containers;
+        std::vector<TES3MP::Native::BoundActivatorPlacement> activators;
         for (const auto& cell : cells)
         {
             for (const auto& actor : loadout.placedActors(cell))
-                if (!actor.mLeveled && loadout.store().get<ESM::NPC>().search(actor.mRef.mRefID))
-                    npcs.push_back({actor.mIdentity, actor.mRef.mRefID, cell});
+                if (!actor.mLeveled)
+                    if (const auto* npc = loadout.store().get<ESM::NPC>().search(actor.mRef.mRefID))
+                        npcs.push_back({actor.mIdentity, actor.mRef.mRefID, cell,
+                            npc->mNpdtType != ESM::NPC::NPC_WITH_AUTOCALCULATED_STATS && npc->mNpdt.mHealth <= 0});
             for (const auto& container : loadout.placedContainers(cell))
                 containers.push_back({container.mIdentity, container.mRef.mRefID, cell,
                     container.mRef.mIsLocked, !container.mRef.mTrap.empty(), !container.mRef.mKey.empty(), container.mLeveled});
+            for (const auto& act : loadout.placedActivators(cell))
+                activators.push_back({act.mIdentity, act.mRef.mRefID, cell});
         }
         const auto admitted = TES3MP::Native::discoverAdmittedStories(
             loadout.store(), loadout.contentFingerprint(), npcs, containers, sharedScript, *crypto,
             [&loadout](ESM::RefId cell, uint64_t refId) {
                 try { loadout.validateDisableEncounter(cell, refId); return true; }
                 catch (const std::exception&) { return false; }
-            });
+            },
+            TES3MP::Native::AdmittedContentStories::AutoStoryIdBase, {}, activators);
         for (uint64_t placement : admitted.scriptedContainerPlacements)
             client << "tes3mp-content-interactive-object-map=" << placement << '=' << (placement & 0xffffffffu) << '\n';
     }

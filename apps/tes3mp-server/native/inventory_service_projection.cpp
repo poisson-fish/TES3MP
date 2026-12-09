@@ -46,6 +46,62 @@ namespace TES3MP::Native
                 baseline.lockLevel = lock.level;
                 baseline.contactRevision = lock.revision;
             }
+            if (const auto* session = players.findActiveSession(target))
+                if (const auto* stories = personalState(scopeCandidate); stories && !result->playerInventory.empty())
+                {
+                    const auto& header = result->playerInventory.front().header;
+                    const auto contRev = ContainerRevision::fromValue(result->playerInventory.front().revision.value()).value();
+                    std::vector<CellId> visibleCells;
+                    for (const auto& ground : result->groundItems)
+                    {
+                        visibleCells.push_back(ground.cell);
+                        for (const auto& nb : ground.neighbors) visibleCells.push_back(nb.cell);
+                    }
+                    const auto appendForeignStacks = [&](uint64_t containerRef, std::vector<CanonicalItemStack>& dst) {
+                        bool foundState = false;
+                        for (size_t sIdx = 0; sIdx < stories->size(); ++sIdx)
+                        {
+                            const auto& st = (*stories)[sIdx];
+                            if (st.last.character != session->playerId().value()) continue;
+                            for (const auto& f : st.foreignStates)
+                            {
+                                if (!f.isContainer || f.reference != containerRef) continue;
+                                foundState = true;
+                                for (size_t iIdx = 0; iIdx < f.items.size(); ++iIdx)
+                                {
+                                    if (f.items[iIdx].count <= 0) continue;
+                                    const auto protoIt = mItemIds.find(f.items[iIdx].item);
+                                    if (protoIt == mItemIds.end()) continue;
+                                    dst.push_back({makeForeignStackId(uint32_t(sIdx), uint32_t(iIdx)),
+                                        protoIt->second, uint32_t(f.items[iIdx].count), 0xffffffffu, 0, {}});
+                                }
+                            }
+                        }
+                        if (foundState) std::ranges::sort(dst, {}, &CanonicalItemStack::stackId);
+                        return foundState;
+                    };
+                    for (auto& baseline : result->containers)
+                        (void)appendForeignStacks(baseline.container.value(), baseline.stacks);
+                    for (const auto& act : mBinding.mScriptedActivations)
+                    {
+                        if (std::ranges::find(result->containers, act.mId, &ReliableContainerInventoryBaseline::container)
+                            != result->containers.end())
+                            continue;
+                        if (std::ranges::find(visibleCells, act.mCell) == visibleCells.end())
+                            continue;
+                        std::vector<CanonicalItemStack> fStacks;
+                        if (!appendForeignStacks(act.mId.value(), fStacks)) continue;
+                        auto created = ReliableContainerInventoryBaseline::create(
+                            header, act.mId, act.mCell, act.mPosition, contRev, 0, std::move(fStacks), {});
+                        if (std::holds_alternative<ReliableContainerInventoryBaseline>(created))
+                        {
+                            auto baseline = std::get<ReliableContainerInventoryBaseline>(std::move(created));
+                            baseline.lockLevel = 0;
+                            baseline.contactRevision = 1;
+                            result->containers.push_back(std::move(baseline));
+                        }
+                    }
+                }
             for (auto& ground : result->groundItems)
             {
                 ground.doors = areaDoorSnapshots(ground.cell, areaDoors);
@@ -87,22 +143,29 @@ namespace TES3MP::Native
             if (!session) return {};
             auto& view = *result->equipment;
             view.physicalScope = physicalScope(session->playerId(), scopeCandidate);
-            std::erase_if(view.members, [&](const auto& member) {
-                return physicalScope(member.player, scopeCandidate) != view.physicalScope;
-            });
-            std::erase_if(view.appearances, [&](const auto& member) {
-                return physicalScope(member.player, scopeCandidate) != view.physicalScope;
-            });
-            if (view.physicalScope != 1)
+            const auto* stories = personalState(scopeCandidate);
+            const auto* pose = stories ? PersonalScripts::relocation(*stories, session->playerId().value()) : nullptr;
+            const bool townDepartureOnly = view.physicalScope != 1 && !pose
+                && hasTownDeparture(session->playerId(), scopeCandidate);
+            if (!townDepartureOnly)
             {
-                const auto* stories = personalState(scopeCandidate);
+                std::erase_if(view.members, [&](const auto& member) {
+                    return physicalScope(member.player, scopeCandidate) != view.physicalScope
+                        && !hasTownDeparture(member.player, scopeCandidate);
+                });
+                std::erase_if(view.appearances, [&](const auto& member) {
+                    return physicalScope(member.player, scopeCandidate) != view.physicalScope
+                        && !hasTownDeparture(member.player, scopeCandidate);
+                });
+            }
+            if (view.physicalScope != 1 && !townDepartureOnly)
+            {
                 uint64_t encounterRef = mBinding.mNavigatingActor->snapshot().mActor;
                 if (stories)
                     if (const auto activeStory = std::ranges::find_if(*stories, [&](const auto& s) {
                             return s.last.character == session->playerId().value() && s.encounterLife && !s.encounterReturned;
                         }); activeStory != stories->end() && activeStory->last.sourceReference)
                         encounterRef = activeStory->last.sourceReference;
-                const auto* pose = stories ? PersonalScripts::relocation(*stories, session->playerId().value()) : nullptr;
                 if (pose)
                 {
                     // Appearance and one inert destination hull only. No public
@@ -160,6 +223,57 @@ namespace TES3MP::Native
                     view.actors.clear(); view.motions.clear();
                 }
                 result->containers.clear();
+            }
+            else if (stories)
+            {
+                if (townDepartureOnly)
+                {
+                    for (const auto& st : *stories)
+                        if (st.last.character == session->playerId().value() && st.encounterLife
+                            && !st.encounterReturned && !st.relocation && st.last.sourceReference)
+                        {
+                            if (std::ranges::find(view.hiddenActors, st.last.sourceReference) == view.hiddenActors.end())
+                                view.hiddenActors.push_back(st.last.sourceReference);
+                            std::erase_if(view.actors, [&](const auto& a) { return a.actor.value() == st.last.sourceReference; });
+                            std::erase_if(view.motions, [&](const auto& m) { return m.placement == st.last.sourceReference; });
+                        }
+                }
+                for (size_t sIdx = 0; sIdx < stories->size(); ++sIdx)
+                {
+                    const auto& st = (*stories)[sIdx];
+                    if (st.last.character != session->playerId().value()) continue;
+                    for (const auto& f : st.foreignStates)
+                    {
+                        if (f.isContainer) continue;
+                        if (f.disabled)
+                        {
+                            if (std::ranges::find(view.hiddenActors, f.reference) == view.hiddenActors.end())
+                                view.hiddenActors.push_back(f.reference);
+                            std::erase_if(view.actors, [&](const auto& a) { return a.actor.value() == f.reference; });
+                            std::erase_if(view.motions, [&](const auto& m) { return m.placement == f.reference; });
+                        }
+                        else if (f.relocation)
+                        {
+                            std::array<float, 3> velocity{};
+                            if (f.activity && !f.activity->completed && mPersonalScriptState && scopeCandidate
+                                && sIdx < mPersonalScriptState->size())
+                            {
+                                const auto prevIt = std::ranges::find((*mPersonalScriptState)[sIdx].foreignStates,
+                                    f.reference, &PersonalScripts::Instance::ForeignState::reference);
+                                if (prevIt != (*mPersonalScriptState)[sIdx].foreignStates.end() && prevIt->relocation)
+                                    for (size_t axis = 0; axis < 3; ++axis)
+                                        velocity[axis] = (f.relocation->position[axis] - prevIt->relocation->position[axis]) * 30.f;
+                            }
+                            for (auto& motion : view.motions)
+                                if (motion.placement == f.reference)
+                                {
+                                    motion.position = f.relocation->position;
+                                    motion.yaw = f.relocation->yaw;
+                                    motion.velocity = velocity;
+                                }
+                        }
+                    }
+                }
             }
         }
         return result;

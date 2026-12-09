@@ -65,6 +65,7 @@ namespace TES3MP::Native
         std::vector<PlacedInventory> placedContainers(ESM::RefId cell);
         std::vector<PlacedInventory> placedContainers(std::string_view cell)
         { return placedContainers(interiorCell(cell)); }
+        std::vector<PlacedInventory> placedActivators(ESM::RefId cell);
         PlacedInventory resolveContainer(ESM::RefId cell, std::string_view plugin, uint32_t index);
         PlacedInventory resolveContainer(std::string_view cell, std::string_view plugin, uint32_t index)
         { return resolveContainer(interiorCell(cell), plugin, index); }
@@ -83,9 +84,9 @@ namespace TES3MP::Native
             const std::vector<ActorSpawnSelection>* restored = nullptr);
         std::vector<PlacedInventory> resolveActors(std::string_view cell, size_t limit)
         { return resolveActors(interiorCell(cell), limit); }
-        std::vector<PlacedInventory> placedItems(ESM::RefId cell, size_t limit);
-        std::vector<PlacedInventory> placedItems(std::string_view cell, size_t limit)
-        { return placedItems(interiorCell(cell), limit); }
+        std::vector<PlacedInventory> placedItems(ESM::RefId cell, size_t limit, bool skipUnsupported = false);
+        std::vector<PlacedInventory> placedItems(std::string_view cell, size_t limit, bool skipUnsupported = false)
+        { return placedItems(interiorCell(cell), limit, skipUnsupported); }
         struct PlacedDoor
         {
             ESM::CellRef mRef;

@@ -167,11 +167,14 @@ namespace TES3MP::Native
             std::span<const DynamicActorBody> dynamic = {}, std::span<const ESM::RefId> cells = {},
             const ActorGeometryDemand& demand = {});
         ActorGeometryDemand demandFor(std::span<const ESM::RefId> activeCells,
-            const std::map<uint64_t, ESM::RefId>& actorCells = {}) const;
+            const std::map<uint64_t, ESM::RefId>& actorCells = {},
+            std::span<const ESM::RefId> boundCells = {},
+            std::span<const std::span<const char>> extraImages = {}) const;
         ActorGeometryDemand currentDemand(const std::map<uint64_t, ESM::RefId>& actorCells = {}) const;
         static ActorGeometryDemand savedWitnessDemand(std::span<const char> actorImage,
             std::span<const ESM::RefId> activeCells, std::span<const ESM::RefId> boundCells,
-            const std::map<uint64_t, ESM::RefId>& actorCells = {});
+            const std::map<uint64_t, ESM::RefId>& actorCells = {},
+            std::span<const std::span<const char>> extraImages = {});
         InteriorActorScene& forActor(uint64_t actor);
         const InteriorActorScene& forActor(uint64_t actor) const;
         const InteriorActorScene& forCell(ESM::RefId cell) const;

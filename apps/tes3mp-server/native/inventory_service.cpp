@@ -71,10 +71,16 @@ namespace TES3MP::Native
                     throw std::invalid_argument("Quest acquisition story unbound");
             const auto found = std::ranges::find(mBinding.mContainers, route.container,
                 [](const auto& value) { return value.mId.value(); });
-            if (found == mBinding.mContainers.end() || !found->mPlacement
-                || mRuntime.ownerPtr(playerCount() + size_t(found - mBinding.mContainers.begin())).getType() != ESM::Container::sRecordId)
-                throw std::invalid_argument("Quest acquisition requires an authored container placement");
-            const auto& authored = mRuntime.mStore.get<ESM::Container>().find(found->mBase)->mInventory.mList;
+            const auto ownerPtr = found == mBinding.mContainers.end()
+                ? MWWorld::Ptr{}
+                : mRuntime.ownerPtr(playerCount() + size_t(found - mBinding.mContainers.begin()));
+            const bool validContainer = !ownerPtr.isEmpty() && ownerPtr.getType() == ESM::Container::sRecordId;
+            const bool validCorpse = !ownerPtr.isEmpty() && ownerPtr.getType() == ESM::NPC::sRecordId && initialCorpse(ownerPtr);
+            if (found == mBinding.mContainers.end() || !found->mPlacement || (!validContainer && !validCorpse))
+                throw std::invalid_argument("Quest acquisition requires an authored container or corpse placement");
+            const auto& authored = validContainer
+                ? mRuntime.mStore.get<ESM::Container>().find(found->mBase)->mInventory.mList
+                : mRuntime.mStore.get<ESM::NPC>().find(found->mBase)->mInventory.mList;
             const auto entry = std::ranges::find(authored, route.item, &ESM::ContItem::mItem);
             if (std::ranges::count(authored, route.item, &ESM::ContItem::mItem) != 1 || entry->mCount != route.count)
                 throw std::invalid_argument("Quest acquisition source item/count unavailable or ambiguous");
@@ -452,7 +458,17 @@ namespace TES3MP::Native
                     for (size_t j = 0; j < mBinding.mAreas.size(); ++j)
                         if (sharesCellNeighborhood(mBinding.mAreas[i].mCell, mBinding.mAreas[j].mCell)) geometry[j] = true;
                 const auto doors = actorDoorFrames();
-                mBinding.mGeometryActivity(geometry, mBinding.mDynamicActors, collisionWorld(), doors);
+                std::vector<std::span<const char>> activityImages;
+                if (const auto* stories = personalState(nullptr))
+                    for (const auto& story : *stories)
+                    {
+                        if (story.activity && !story.activity->actorImage.empty())
+                            activityImages.push_back(story.activity->actorImage);
+                        for (const auto& foreign : story.foreignStates)
+                            if (!foreign.isContainer && foreign.activity && !foreign.activity->actorImage.empty())
+                                activityImages.push_back(foreign.activity->actorImage);
+                    }
+                mBinding.mGeometryActivity(geometry, mBinding.mDynamicActors, collisionWorld(), doors, activityImages);
             }
             else if (mBinding.mNavigationActivity)
                 mBinding.mNavigationActivity(std::ranges::any_of(active, [](bool value) { return value; }),
@@ -580,12 +596,13 @@ namespace TES3MP::Native
         }
         const auto sharedIndex = container(command.containerId);
         const auto& shared = mBinding.mContainers[sharedIndex];
+        const auto sharedOwner = mRuntime.ownerPtr(sharedIndex + playerCount());
         if (std::ranges::find(mBinding.mScriptedActivations, shared.mId, &InventoryContainerBinding::mId)
-            != mBinding.mScriptedActivations.end())
+                != mBinding.mScriptedActivations.end()
+            && !(actorInventory(sharedOwner) && initialCorpse(sharedOwner)))
             throw std::invalid_argument("Scripted activation container rejects inventory transfer");
         if (areaContainerLock(sharedIndex).level)
             throw std::invalid_argument("Locked native container rejects inventory transfer");
-        const auto sharedOwner = mRuntime.ownerPtr(sharedIndex + playerCount());
         const bool deadActor = combatCorpse(shared.mId.value(), mCombat ? &*mCombat : nullptr);
         if (actorInventory(sharedOwner) && !initialCorpse(sharedOwner) && !deadActor)
             throw std::invalid_argument("Living actor inventory access requires theft/companion services");
@@ -771,12 +788,14 @@ namespace TES3MP::Native
         const CanonicalServerState& players, const ServerCommandProposal& proposal)
     {
         const auto binding = ServerApp::InventoryCommandBinding::fromProposal(players, proposal);
-        if (!binding || physicalScope(binding->player()) != 1) return {};
+        if (!binding || (physicalScope(binding->player()) != 1 && !hasTownDeparture(binding->player()))) return {};
         try
         {
             const auto& input = binding->transaction();
             if (input.kind == InventoryTransactionKind::TakeFromContainer)
             {
+                if (input.stackId && isForeignStackId(*input.stackId))
+                    return prepareForeignContainerPickup(players, *binding);
                 validate(players, *binding);
                 const auto item = mWorld.getPtr({nativeId(*input.stackId).mIndex, nativeId(*input.stackId).mContentFile});
                 if (std::ranges::any_of(mBinding.mQuestItemSources, [&](const auto& route) {
@@ -1539,7 +1558,8 @@ namespace TES3MP::Native
         {
             auto sessions = std::vector(inputPlayers.activeSessions().begin(), inputPlayers.activeSessions().end());
             std::erase_if(sessions, [&](const auto& session) {
-                return !mBinding.mCharacters[actor(session.playerId())] || physicalScope(session.playerId()) != 1;
+                return !mBinding.mCharacters[actor(session.playerId())]
+                    || (physicalScope(session.playerId()) != 1 && !hasTownDeparture(session.playerId()));
             });
             auto state = createCanonicalServerState(inputPlayers.players(), sessions);
             if (!std::holds_alternative<CanonicalServerState>(state)) return {};
@@ -7627,6 +7647,25 @@ namespace TES3MP::Native
                     }
                     sources.push_back(src);
                 }
+                for (const auto& act : mBinding.mScriptedActivators)
+                {
+                    PersonalScripts::Source src{act.mId.value(), 1, 0, act.mBase, true};
+                    src.position.pos[0] = float(double(act.mPosition.x()) / 1024);
+                    src.position.pos[1] = float(double(act.mPosition.y()) / 1024);
+                    src.position.pos[2] = float(double(act.mPosition.z()) / 1024);
+                    sources.push_back(src);
+                }
+            }
+            const auto calendarGlobals = canonicalCalendarGlobals(world);
+            const auto deathCounts = currentDeathCounts(
+                transaction->combat ? &*transaction->combat : (mCombat ? &*mCombat : nullptr),
+                transaction->life ? &*transaction->life : (mLife ? &*mLife : nullptr),
+                !transaction->neighborLives.empty() ? std::span<const ActorCampaignLife>(transaction->neighborLives)
+                                                    : std::span<const ActorCampaignLife>(mNeighborLives));
+            for (auto& src : sources)
+            {
+                src.calendarGlobals = calendarGlobals;
+                src.deathCounts = deathCounts;
             }
             std::vector<PersonalScripts::ForeignTarget> scheduledForeignTargets;
             std::vector<std::vector<PersonalScripts::ItemBalance>> scheduledForeignItems;
@@ -7641,14 +7680,12 @@ namespace TES3MP::Native
                         ? transaction->actor->neighborSnapshots()
                         : mBinding.mNavigatingActor->neighborSnapshots();
                     std::set<ESM::RefId> seenRecords;
-                    for (size_t ci = 0; ci < mBinding.mContainers.size()
-                        && scheduledForeignTargets.size() < PersonalScripts::MaximumForeignTargetsPerStory; ++ci)
-                    {
-                        const auto& c = mBinding.mContainers[ci];
-                        if (!neededForeign.contains(c.mBase) || !seenRecords.insert(c.mBase).second) continue;
+                    const auto addForeign = [&](const InventoryContainerBinding& c, std::optional<size_t> containerIdx) {
+                        if (scheduledForeignTargets.size() >= PersonalScripts::MaximumForeignTargetsPerStory) return;
+                        if (!neededForeign.contains(c.mBase) || !seenRecords.insert(c.mBase).second) return;
                         const bool isCont = mRuntime.mStore.get<ESM::Container>().search(c.mBase) != nullptr;
                         const bool isNpc = !isCont && mRuntime.mStore.get<ESM::NPC>().search(c.mBase) != nullptr;
-                        if (!isCont && !isNpc) continue;
+                        if (!isCont && !isNpc) return;
                         PersonalScripts::ForeignTarget ft;
                         ft.reference = c.mId.value();
                         ft.record = c.mBase;
@@ -7673,18 +7710,25 @@ namespace TES3MP::Native
                             }
                         }
                         std::vector<PersonalScripts::ItemBalance> items;
-                        const auto vals = mRuntime.installedValues(playersCount + ci);
-                        for (const auto& obj : vals.mObjects)
+                        if (containerIdx)
                         {
-                            if (obj.mRef.mCount <= 0) continue;
-                            auto it = std::ranges::find(items, obj.mRef.mRefID, &PersonalScripts::ItemBalance::item);
-                            if (it != items.end()) it->count = std::min(PersonalScripts::MaximumItemTransferCount, it->count + obj.mRef.mCount);
-                            else if (items.size() < PersonalScripts::MaximumTrackedItemsPerStory)
-                                items.push_back({obj.mRef.mRefID, std::min(PersonalScripts::MaximumItemTransferCount, obj.mRef.mCount)});
+                            const auto vals = mRuntime.installedValues(playersCount + *containerIdx);
+                            for (const auto& obj : vals.mObjects)
+                            {
+                                if (obj.mRef.mCount <= 0) continue;
+                                auto it = std::ranges::find(items, obj.mRef.mRefID, &PersonalScripts::ItemBalance::item);
+                                if (it != items.end()) it->count = std::min(PersonalScripts::MaximumItemTransferCount, it->count + obj.mRef.mCount);
+                                else if (items.size() < PersonalScripts::MaximumTrackedItemsPerStory)
+                                    items.push_back({obj.mRef.mRefID, std::min(PersonalScripts::MaximumItemTransferCount, obj.mRef.mCount)});
+                            }
                         }
                         scheduledForeignItems.push_back(std::move(items));
                         scheduledForeignTargets.push_back(ft);
-                    }
+                    };
+                    for (size_t ci = 0; ci < mBinding.mContainers.size(); ++ci)
+                        addForeign(mBinding.mContainers[ci], ci);
+                    for (const auto& act : mBinding.mScriptedActivations)
+                        addForeign(act, std::nullopt);
                     for (size_t fi = 0; fi < scheduledForeignTargets.size(); ++fi)
                         scheduledForeignTargets[fi].initialItems = scheduledForeignItems[fi];
                     for (auto& src : sources) src.foreignTargets = scheduledForeignTargets;
@@ -7709,7 +7753,7 @@ namespace TES3MP::Native
                 transaction->personalScripts = std::move(scripts);
             }
         }
-        if (mBinding.mLuaRuntime && !mPreparingPersonalState)
+        if (mBinding.mLuaRuntime)
         {
             std::vector<uint64_t> activePlayers;
             activePlayers.reserve(playersCount);

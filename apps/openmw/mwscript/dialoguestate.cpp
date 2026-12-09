@@ -73,9 +73,16 @@ namespace MWScript
     }
     int DialogueState::journalIndex(const ESM::RefId& id) const
     {
-        record(id, ESM::Dialogue::Journal);
-        auto found = std::ranges::find(mState.quests, id, &ESM::QuestState::mTopic);
-        return found == mState.quests.end() ? 0 : found->mState;
+        auto foundRec = std::ranges::find(mRecords, id, &ESM::Dialogue::mId);
+        if (foundRec != mRecords.end() && foundRec->mType == ESM::Dialogue::Journal)
+        {
+            auto found = std::ranges::find(mState.quests, id, &ESM::QuestState::mTopic);
+            if (found != mState.quests.end()) return found->mState;
+        }
+        auto extra = std::ranges::find(mExtraQuests, id, &ESM::QuestState::mTopic);
+        if (extra != mExtraQuests.end()) return extra->mState;
+        require(foundRec != mRecords.end() && foundRec->mType == ESM::Dialogue::Journal);
+        return 0;
     }
     ESM::QuestState& DialogueState::quest(const ESM::RefId& id)
     {

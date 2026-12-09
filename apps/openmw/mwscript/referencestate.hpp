@@ -81,6 +81,12 @@ namespace MWScript
         { throw std::invalid_argument("AI setting write lacks staged combat admission"); }
         virtual void cast(const ExecutionContext&, const MWWorld::Ptr&, const ESM::RefId&, const ESM::RefId&)
         { throw std::invalid_argument("Cast lacks staged spellcast admission"); }
+        virtual void setForceSneak(const ExecutionContext&, const MWWorld::Ptr&, bool)
+        { throw std::invalid_argument("ForceSneak lacks staged movement admission"); }
+        virtual bool forceSneak(const ExecutionContext&, const MWWorld::Ptr&) const
+        { throw std::invalid_argument("GetForceSneak lacks staged movement admission"); }
+        virtual int deathCount(const ExecutionContext&, const ESM::RefId&) const
+        { throw std::invalid_argument("Dead query lacks staged lifecycle admission"); }
     };
 }
 #endif

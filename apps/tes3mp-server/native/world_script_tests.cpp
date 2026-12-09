@@ -6,7 +6,9 @@
 #include <apps/openmw/mwclass/classes.hpp>
 #include <apps/openmw/mwmechanics/npcstats.hpp>
 #include <apps/openmw/mwworld/manualref.hpp>
+#include <components/esm3/loadacti.hpp>
 #include <components/esm3/loadcont.hpp>
+#include <components/esm3/loadligh.hpp>
 #include <components/esm3/loadscpt.hpp>
 #include <components/esm3/loadmisc.hpp>
 #include <components/esm3/loadrace.hpp>

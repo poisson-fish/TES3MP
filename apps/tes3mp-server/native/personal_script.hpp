@@ -94,6 +94,7 @@ namespace TES3MP::Native
         struct Definition
         {
             struct Member { std::shared_ptr<const SharedWorldScript> script; bool running = false; };
+            struct ScriptedActivation { uint64_t reference = 0; ESM::RefId record; size_t scriptIndex = 0; };
             uint64_t character = 0, story = 0;
             std::shared_ptr<const SharedWorldScript> script;
             std::vector<Member> members;
@@ -101,13 +102,10 @@ namespace TES3MP::Native
             std::vector<ESM::Dialogue> dialogues;
             std::optional<EncounterBinding> encounter;
             bool stockDialogue = false; // Content catalogue; selected results still require scoped admission.
-            struct ActivationSeed
-            {
-                ESM::QuestState quest;
-                int globalValue;
-            };
             bool containerActivation = false;
-            std::optional<ActivationSeed> activationSeed;
+            bool activatorSource = false;
+            std::vector<ScriptedActivation> activations;
+            std::vector<ESM::RefId> initialTopics;
         };
         struct Instance
         {
@@ -187,6 +185,7 @@ namespace TES3MP::Native
                 ESM::RefId record;
                 bool isContainer = false;
                 bool disabled = false;
+                bool forceSneak = false;
                 std::vector<ItemBalance> items;
                 std::optional<Relocation> relocation;
                 std::optional<Activity> activity;
@@ -214,6 +213,11 @@ namespace TES3MP::Native
             std::string_view cellName;
             bool cellChanged = false;
         };
+        struct DeathCount
+        {
+            ESM::RefId record;
+            int count = 0;
+        };
         struct Source
         {
             uint64_t reference = 0, life = 0, respawnTick = 0;
@@ -231,6 +235,8 @@ namespace TES3MP::Native
             std::span<const PlayerInventory> playerInventories = {};
             std::span<const PlayerLocation> playerLocations = {};
             std::span<const ForeignTarget> foreignTargets = {};
+            std::span<const ESM::Global> calendarGlobals = {};
+            std::span<const DeathCount> deathCounts = {};
         };
         using State = std::vector<Instance>;
         struct Prepared
@@ -275,6 +281,8 @@ namespace TES3MP::Native
         Prepared preparePartyController(const State&, uint64_t story, uint64_t newController) const;
         Prepared prepareQuestItemAcquisition(const State&, uint64_t story, uint64_t character, uint64_t sourceId,
             const ESM::RefId& item, int count, const MWWorld::ESMStore&) const;
+        Prepared prepareForeignContainerTake(const State&, uint64_t story, uint64_t character, uint64_t containerRef,
+            const ESM::RefId& item, int count, const MWWorld::ESMStore&) const;
         Prepared prepareReturn(const State&, uint64_t character, const MWWorld::ESMStore* = nullptr,
             uint64_t sourceLife = 0) const;
         State initial() const;
@@ -283,7 +291,9 @@ namespace TES3MP::Native
         static ReliablePersonalDialogue view(const Instance&, SessionId, SessionGeneration, ServerTick, CanonicalRevision);
         Prepared prepare(const State&, const MWScript::ExecutionContext&, const MWWorld::ESMStore&,
             const MWScript::ReferenceResolver&, size_t budget = MaximumInvocationsPerTransaction,
-            MWScript::ReferenceState* = nullptr) const;
+            MWScript::ReferenceState* = nullptr,
+            std::span<const ESM::Global> readOnlyGlobals = {},
+            std::span<const ESM::QuestState> extraQuests = {}) const;
         Prepared prepareScheduled(const State&, uint64_t worldTick, std::span<const uint64_t> activeCharacters,
             const MWWorld::ESMStore&, const MWScript::ReferenceResolver&, const Source* = nullptr,
             std::span<const Source> sources = {}) const;
@@ -298,7 +308,8 @@ namespace TES3MP::Native
             std::optional<MWScript::DialogueState::Stamp> journalStamp = {}, bool encounterPrepared = false,
             std::optional<std::span<const ItemBalance>> playerInventory = {}, std::optional<int> clothingModifier = {},
             std::span<const ESM::Global> readOnlyGlobals = {},
-            std::span<const ForeignTarget> foreignTargets = {}) const;
+            std::span<const ForeignTarget> foreignTargets = {},
+            std::span<const DeathCount> deathCounts = {}) const;
         Prepared prepareIntent(const State&, uint64_t character, uint64_t command, const DialogueIntent&,
             std::string_view cellName, const MWWorld::ESMStore&, const MWScript::ReferenceResolver&,
             size_t budget = MaximumInvocationsPerTransaction, const MWMechanics::NpcStats* playerStats = nullptr,
@@ -308,7 +319,8 @@ namespace TES3MP::Native
             std::optional<std::span<const ItemBalance>> playerInventory = {},
             std::span<const ParticipantContext> partyParticipants = {}, std::optional<int> clothingModifier = {},
             std::span<const ESM::Global> readOnlyGlobals = {},
-            std::span<const ForeignTarget> foreignTargets = {}) const;
+            std::span<const ForeignTarget> foreignTargets = {},
+            std::span<const DeathCount> deathCounts = {}) const;
 
     private:
         uint64_t mCampaign;
@@ -328,10 +340,14 @@ namespace TES3MP::Native
             const MWMechanics::NpcStats* speakerStats, std::optional<MWScript::DialogueState::Stamp> journalStamp,
             bool encounterPrepared, std::optional<std::span<const ItemBalance>> playerInventory,
             std::optional<int> clothingModifier, std::span<const ESM::Global> readOnlyGlobals, bool sealImage,
-            std::span<const ForeignTarget> foreignTargets = {}) const;
+            std::span<const ForeignTarget> foreignTargets = {},
+            std::span<const DeathCount> deathCounts = {}) const;
         Prepared prepareBank(const State&, size_t, const MWScript::ExecutionContext&, const MWWorld::ESMStore&,
             const MWScript::ReferenceResolver&, size_t budget, MWScript::ReferenceState*,
-            MWScript::DialogueState::Stamp = {0, 7, 16}) const;
+            MWScript::DialogueState::Stamp = {0, 7, 16},
+            std::span<const ESM::Global> readOnlyGlobals = {},
+            std::span<const ESM::QuestState> extraQuests = {},
+            std::optional<size_t> onlyScriptIndex = {}) const;
     };
 }
 #endif

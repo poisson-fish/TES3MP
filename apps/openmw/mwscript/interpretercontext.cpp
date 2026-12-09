@@ -4,9 +4,15 @@
 #include <cmath>
 #include <sstream>
 
+#include <components/compiler/context.hpp>
+#include <components/compiler/errorhandler.hpp>
 #include <components/compiler/locals.hpp>
+#include <components/compiler/quickfileparser.hpp>
+#include <components/compiler/scanner.hpp>
 #include <components/debug/debuglog.hpp>
 #include <components/esm/records.hpp>
+#include <components/esm3/loadscpt.hpp>
+#include <components/misc/strings/algorithm.hpp>
 
 #include "../mwworld/esmstore.hpp"
 
@@ -498,6 +504,27 @@ namespace MWScript
         mReferenceState->cast(*mExecution, caster, spell, target);
     }
 
+    void InterpreterContext::setForceSneak(const MWWorld::Ptr& actor, bool sneak) const
+    {
+        if (!mExecution || !mReferenceState || actor.isEmpty() || !actor.hasLiveReference())
+            throw std::invalid_argument("ForceSneak lacks staged movement admission");
+        mReferenceState->setForceSneak(*mExecution, actor, sneak);
+    }
+
+    bool InterpreterContext::forceSneak(const MWWorld::Ptr& actor) const
+    {
+        if (!mExecution || !mReferenceState || actor.isEmpty() || !actor.hasLiveReference())
+            throw std::invalid_argument("GetForceSneak lacks staged movement admission");
+        return mReferenceState->forceSneak(*mExecution, actor);
+    }
+
+    int InterpreterContext::deathCount(const ESM::RefId& actorId) const
+    {
+        if (!mExecution || !mReferenceState)
+            throw std::invalid_argument("Dead query lacks staged lifecycle admission");
+        return mReferenceState->deathCount(*mExecution, actorId);
+    }
+
     void InterpreterContext::position(const MWWorld::Ptr& reference, const std::array<float, 3>& xyz,
         float yaw, const ESM::RefId& cell) const
     {
@@ -566,16 +593,68 @@ namespace MWScript
 
     std::optional<std::variant<int, float>> InterpreterContext::getDialogueLocal(const ESM::RefId& id, std::string_view name) const
     {
-        auto binding = getScopedScript(id);
-        const char kind = binding.declarations.getType(std::string(name));
-        if (kind == ' ') return {};
-        const auto member = getScopedMember(id, name, kind, true);
-        switch (kind)
+        try
         {
-            case 's': return int(member.locals.mShorts.at(member.index));
-            case 'l': return member.locals.mLongs.at(member.index);
-            case 'f': return member.locals.mFloats.at(member.index);
-            default: throw std::invalid_argument("Invalid dialogue local type");
+            auto binding = getScopedScript(id);
+            const char kind = binding.declarations.getType(std::string(name));
+            if (kind == ' ') return {};
+            const auto member = getScopedMember(id, name, kind, true);
+            switch (kind)
+            {
+                case 's': return int(member.locals.mShorts.at(member.index));
+                case 'l': return member.locals.mLongs.at(member.index);
+                case 'f': return member.locals.mFloats.at(member.index);
+                default: throw std::invalid_argument("Invalid dialogue local type");
+            }
+        }
+        catch (const std::invalid_argument&)
+        {
+            // Non-bank scripts attached to guest speakers (e.g. declarations-only marker scripts
+            // like `nolore` or unrelated CharGen scripts checked for `NotLocal NoLore`):
+            // if the script does not declare `name` at all, the variable is absent (nullopt);
+            // if the script is declarations-only (no executable statements), its local is always 0.
+            // Executable scripts declaring `name` outside the story bank still fail closed.
+            if (!mContent) throw;
+            const auto* sc = mContent->get<ESM::Script>().search(id);
+            if (!sc) throw;
+            struct NullContext final : Compiler::Context
+            {
+                bool canDeclareLocals() const override { return true; }
+                char getGlobalType(const std::string&) const override { return ' '; }
+                std::pair<char, bool> getMemberType(const std::string&, const ESM::RefId&) const override { return {' ', false}; }
+                bool isId(const ESM::RefId&) const override { return false; }
+            } nullCtx;
+            struct NullErrors final : Compiler::ErrorHandler
+            {
+                void report(const std::string&, const Compiler::TokenLoc&, Type) override {}
+                void report(const std::string&, Type) override {}
+            } nullErr;
+            Compiler::Locals locals;
+            Compiler::QuickFileParser parser(nullErr, nullCtx, locals);
+            std::istringstream stream(sc->mScriptText);
+            Compiler::Scanner scanner(nullErr, stream, nullptr);
+            try { scanner.scan(parser); }
+            catch (...) { throw std::invalid_argument("Guest script declarations unavailable"); }
+            const char kind = locals.getType(std::string(name));
+            if (kind == ' ') return {};
+            // Check whether script text contains only begin/end/short/long/float declarations.
+            std::istringstream lines(sc->mScriptText);
+            std::string line;
+            while (std::getline(lines, line))
+            {
+                const auto semi = line.find(';');
+                if (semi != std::string::npos) line.resize(semi);
+                std::istringstream tok(line);
+                std::string word;
+                if (!(tok >> word)) continue;
+                if (!Misc::StringUtils::ciEqual(word, "begin")
+                    && !Misc::StringUtils::ciEqual(word, "end")
+                    && !Misc::StringUtils::ciEqual(word, "short")
+                    && !Misc::StringUtils::ciEqual(word, "long")
+                    && !Misc::StringUtils::ciEqual(word, "float"))
+                    throw;
+            }
+            return kind == 'f' ? std::variant<int, float>(0.f) : std::variant<int, float>(0);
         }
     }
 

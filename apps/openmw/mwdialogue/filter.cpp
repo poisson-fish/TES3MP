@@ -320,6 +320,7 @@ bool MWDialogue::Filter::testSelectStruct(const SelectWrapper& select) const
             case ESM::DialogueCondition::Function_NotLocal:
             case ESM::DialogueCondition::Function_Journal:
             case ESM::DialogueCondition::Function_Item:
+            case ESM::DialogueCondition::Function_Dead:
             case ESM::DialogueCondition::Function_Choice:
             case ESM::DialogueCondition::Function_TalkedToPc:
             case ESM::DialogueCondition::Function_NotId:
@@ -447,7 +448,8 @@ int MWDialogue::Filter::getSelectStructInteger(const SelectWrapper& select) cons
 
         case ESM::DialogueCondition::Function_Dead:
 
-            return MWBase::Environment::get().getMechanicsManager()->countDeaths(select.getId());
+            return mScoped ? mScoped->script.deathCount(select.getId())
+                           : MWBase::Environment::get().getMechanicsManager()->countDeaths(select.getId());
 
         case ESM::DialogueCondition::Function_Choice:
 

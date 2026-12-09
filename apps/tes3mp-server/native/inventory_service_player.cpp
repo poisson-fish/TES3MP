@@ -394,24 +394,106 @@ namespace TES3MP::Native
             for (size_t s = 0; s < stories.size(); ++s)
             {
                 auto& story = stories[s];
+                const auto owner = PlayerId::fromValue(story.last.character).value();
+                const size_t index = actor(owner);
+                const auto* player = inputPlayers.findPlayer(owner);
+                const bool ownerReady = player && transaction->states[index].root && room.hasPlayer(PlayerHullBase + index)
+                    && std::ranges::any_of(inputPlayers.activeSessions(), [&](const auto& session) { return session.playerId() == owner; })
+                    && native->combat && native->combat->actors[index][8][2] > 0;
+                const auto stepForeignActivities = [&]() {
+                    if (!ownerReady) return;
+                    const auto& settings = mRuntime.mStore.get<ESM::GameSetting>();
+                    const float sneakMult = settings.find("fSneakSpeedMultiplier")->mValue.getFloat();
+                    const auto p = transaction->states[index].root->position();
+                    const osg::Vec3f follower(float(double(p.x()) / 1024), float(double(p.y()) / 1024), float(double(p.z()) / 1024));
+                    std::vector<uint64_t> hidden;
+                    const uint64_t ownerScope = PersonalScripts::physicalScope(stories, owner.value());
+                    for (size_t peer = 0; peer < playersCount; ++peer)
+                        if (peer != index && room.hasPlayer(PlayerHullBase + peer)
+                            && PersonalScripts::physicalScope(stories, mBinding.mPlayers[peer].value()) != ownerScope)
+                            hidden.push_back(PlayerHullBase + peer);
+                    for (auto& foreign : story.foreignStates)
+                    {
+                        if (foreign.isContainer || foreign.disabled || !foreign.activity || !foreign.relocation
+                            || foreign.activity->completed || foreign.activity->tick >= tick.value()
+                            || foreign.activity->actorImage.empty())
+                            continue;
+                        const auto fContIt = std::ranges::find(mBinding.mContainers, foreign.reference,
+                            [](const auto& c) { return c.mId.value(); });
+                        if (fContIt == mBinding.mContainers.end()) continue;
+                        auto& fRoom = room.forActor(foreign.reference);
+                        if ((transaction->states[index].root->cell() != fContIt->mCell
+                                && !sharesGameplayArea(transaction->states[index].root->cell(), fContIt->mCell)
+                                && !fRoom.sharesCollisionWorld(room.forPlayer(PlayerHullBase + index)))
+                            || !fRoom.contains(foreign.relocation->position))
+                            continue;
+                        auto& activity = *foreign.activity;
+                        const auto& pose = *foreign.relocation;
+                        const osg::Vec3f leader(pose.position[0], pose.position[1], pose.position[2]);
+                        const auto extents = fRoom.selectedActorHalfExtents();
+                        const float maxExtent = std::max({extents[0], extents[1], extents[2]});
+                        const int pkgType = activity.effectivePackageType();
+                        std::array<float, 3> navTarget = activity.destination;
+                        bool moving = false;
+                        if (pkgType == 0) { moving = true; navTarget = pose.position; }
+                        else if (pkgType == 1) moving = true;
+                        else if (pkgType == 2) moving = MWMechanics::AiEscort::followerInRange(leader, follower, activity.followDistance);
+                        else if (pkgType == 3)
+                        {
+                            constexpr float followDist = 186.f;
+                            moving = (follower - leader).length2() > followDist * followDist;
+                            const std::array<float, 3> followerPos{follower.x(), follower.y(), follower.z()};
+                            navTarget = fRoom.contains(followerPos) ? followerPos : pose.position;
+                        }
+                        const float effectiveSpeed = moving
+                            ? (foreign.forceSneak ? activity.walkSpeed * sneakMult : activity.walkSpeed)
+                            : 0.f;
+                        std::unique_ptr<InteriorActorScene::Prepared> step;
+                        room.withPlayerHulls(activityHulls, [&] { room.withHiddenActors(hidden, [&] {
+                            step = fRoom.prepareScopedNavigation(activity.actorImage,
+                                ActorMovement{.enabled = true,
+                                    .timeScale = world ? float(world->time().timeScaleUnits) / WorldTimeScaleUnitsPerOne : 30.f,
+                                    .wander = activity.wander, .resetRoutine = activity.steps == 0,
+                                    .walkSpeed = effectiveSpeed}, navTarget);
+                        }); });
+                        const auto frame = step->snapshot();
+                        const osg::Vec3f destination(activity.destination[0], activity.destination[1], activity.destination[2]);
+                        if (pkgType == 0)
+                            activity.completed = step->routineCompleted();
+                        else if (pkgType == 2)
+                        {
+                            activity.completed = moving && (step->pathCompleted()
+                                || (osg::Vec3f(frame.mPosition[0], frame.mPosition[1], frame.mPosition[2]) - destination).length2() <= maxExtent * maxExtent);
+                            activity.followDistance = MWMechanics::AiEscort::followDistance(maxExtent, moving);
+                        }
+                        else if (pkgType == 3)
+                        {
+                            constexpr float followDist = 186.f;
+                            activity.completed = (osg::Vec3f(frame.mPosition[0], frame.mPosition[1], frame.mPosition[2]) - destination).length2() <= followDist * followDist;
+                        }
+                        else activity.completed = MWMechanics::AiTravel::destinationReached(
+                            {frame.mPosition[0], frame.mPosition[1], frame.mPosition[2]}, destination, extents[2], effectiveSpeed,
+                            1.f / 30, step->pathCompleted(), activity.destinationTimer);
+                        foreign.relocation->position = frame.mPosition;
+                        foreign.relocation->yaw = frame.mYaw;
+                        foreign.relocation->validate(true);
+                        activity.actorImage.assign(step->image().begin(), step->image().end());
+                        activity.tick = tick.value(); ++activity.steps; changed = true;
+                    }
+                };
+                stepForeignActivities();
                 if (!story.activity || story.encounterReturned || story.activity->completed || story.activity->tick >= tick.value()) continue;
                 if (true && story.party.partyId)
                 {
                     if (story.party.suspended || story.party.helper || !story.party.controller) continue;
                     if (story.party.sharedScope > 1 && story.party.controller != story.last.character) continue;
                 }
-                const auto owner = PlayerId::fromValue(story.last.character).value();
-                const size_t index = actor(owner);
-                const auto* player = inputPlayers.findPlayer(owner);
                 const auto& defs = mBinding.mPersonalScripts->definitions();
                 const uint64_t sourceRef = (s < defs.size() && defs[s].encounter)
                     ? defs[s].encounter->reference : story.last.sourceReference;
                 const auto containerIt = std::ranges::find(mBinding.mContainers, sourceRef,
                     [](const auto& c) { return c.mId.value(); });
-                if (!player || !transaction->states[index].root || !room.hasPlayer(PlayerHullBase + index)
-                    || std::ranges::none_of(inputPlayers.activeSessions(), [&](const auto& session) { return session.playerId() == owner; })
-                    || !native->combat || native->combat->actors[index][8][2] <= 0
-                    || containerIt == mBinding.mContainers.end())
+                if (!ownerReady || containerIt == mBinding.mContainers.end())
                     continue; // Offline/absent owners suspend; never catch up or reset.
                 auto& actorRoom = room.forActor(sourceRef);
                 if ((transaction->states[index].root->cell() != containerIt->mCell
@@ -613,6 +695,94 @@ namespace TES3MP::Native
                         }
                         sources.push_back(src);
                     }
+                    for (const auto& act : mBinding.mScriptedActivators)
+                    {
+                        PersonalScripts::Source src{act.mId.value(), 1, 0, act.mBase, true};
+                        src.position.pos[0] = float(double(act.mPosition.x()) / 1024);
+                        src.position.pos[1] = float(double(act.mPosition.y()) / 1024);
+                        src.position.pos[2] = float(double(act.mPosition.z()) / 1024);
+                        src.playerInventories = playerInventories;
+                        src.playerLocations = playerLocations;
+                        sources.push_back(src);
+                    }
+                }
+                const auto calendarGlobals = canonicalCalendarGlobals(world);
+                const auto deathCounts = currentDeathCounts(
+                    native->combat ? &*native->combat : (mCombat ? &*mCombat : nullptr),
+                    native->life ? &*native->life : (mLife ? &*mLife : nullptr),
+                    !native->neighborLives.empty() ? std::span<const ActorCampaignLife>(native->neighborLives)
+                                                   : std::span<const ActorCampaignLife>(mNeighborLives));
+                for (auto& src : sources)
+                {
+                    src.calendarGlobals = calendarGlobals;
+                    src.deathCounts = deathCounts;
+                }
+                std::vector<PersonalScripts::ForeignTarget> scheduledForeignTargets;
+                std::vector<std::vector<PersonalScripts::ItemBalance>> scheduledForeignItems;
+                {
+                    std::set<ESM::RefId> neededForeign;
+                    for (const auto& def : mBinding.mPersonalScripts->definitions())
+                        if (def.script)
+                            for (const auto& target : def.script->foreignTargets()) neededForeign.insert(target);
+                    if (!neededForeign.empty())
+                    {
+                        const auto neighborFrames = native->actor
+                            ? native->actor->neighborSnapshots()
+                            : mBinding.mNavigatingActor->neighborSnapshots();
+                        std::set<ESM::RefId> seenRecords;
+                        const auto addForeign = [&](const InventoryContainerBinding& c, std::optional<size_t> containerIdx) {
+                            if (scheduledForeignTargets.size() >= PersonalScripts::MaximumForeignTargetsPerStory) return;
+                            if (!neededForeign.contains(c.mBase) || !seenRecords.insert(c.mBase).second) return;
+                            const bool isCont = mRuntime.mStore.get<ESM::Container>().search(c.mBase) != nullptr;
+                            const bool isNpc = !isCont && mRuntime.mStore.get<ESM::NPC>().search(c.mBase) != nullptr;
+                            if (!isCont && !isNpc) return;
+                            PersonalScripts::ForeignTarget ft;
+                            ft.reference = c.mId.value();
+                            ft.record = c.mBase;
+                            ft.isContainer = isCont;
+                            ft.position.pos[0] = float(double(c.mPosition.x()) / 1024);
+                            ft.position.pos[1] = float(double(c.mPosition.y()) / 1024);
+                            ft.position.pos[2] = float(double(c.mPosition.z()) / 1024);
+                            if (isNpc && native->combat)
+                            {
+                                const auto placeIt = std::ranges::find(native->combat->npcPlacements, c.mId.value());
+                                if (placeIt != native->combat->npcPlacements.end())
+                                {
+                                    const size_t k = size_t(placeIt - native->combat->npcPlacements.begin());
+                                    const auto& nLife = k == 0 ? *native->life : native->neighborLives.at(k - 1);
+                                    ft.life = nLife.generation;
+                                    ft.living = !nLife.respawnTick && native->combat->actors.at(playersCount + k)[8][2] > 0;
+                                    const auto nFrame = k == 0
+                                        ? (native->actor ? native->actor->snapshot() : mBinding.mNavigatingActor->snapshot())
+                                        : neighborFrames.at(k - 1);
+                                    std::copy(nFrame.mPosition.begin(), nFrame.mPosition.end(), ft.position.pos);
+                                    ft.position.rot[2] = nFrame.mYaw;
+                                }
+                            }
+                            std::vector<PersonalScripts::ItemBalance> items;
+                            if (containerIdx)
+                            {
+                                const auto vals = mRuntime.installedValues(playersCount + *containerIdx);
+                                for (const auto& obj : vals.mObjects)
+                                {
+                                    if (obj.mRef.mCount <= 0) continue;
+                                    auto it = std::ranges::find(items, obj.mRef.mRefID, &PersonalScripts::ItemBalance::item);
+                                    if (it != items.end()) it->count = std::min(PersonalScripts::MaximumItemTransferCount, it->count + obj.mRef.mCount);
+                                    else if (items.size() < PersonalScripts::MaximumTrackedItemsPerStory)
+                                        items.push_back({obj.mRef.mRefID, std::min(PersonalScripts::MaximumItemTransferCount, obj.mRef.mCount)});
+                                }
+                            }
+                            scheduledForeignItems.push_back(std::move(items));
+                            scheduledForeignTargets.push_back(ft);
+                        };
+                        for (size_t ci = 0; ci < mBinding.mContainers.size(); ++ci)
+                            addForeign(mBinding.mContainers[ci], ci);
+                        for (const auto& act : mBinding.mScriptedActivations)
+                            addForeign(act, std::nullopt);
+                        for (size_t fi = 0; fi < scheduledForeignTargets.size(); ++fi)
+                            scheduledForeignTargets[fi].initialItems = scheduledForeignItems[fi];
+                        for (auto& src : sources) src.foreignTargets = scheduledForeignTargets;
+                    }
                 }
                 auto scripts
                     = mBinding.mPersonalScripts->prepareScheduled(*personalState(transaction.get()),
@@ -633,13 +803,7 @@ namespace TES3MP::Native
                     {
                         bool seededActivity = false;
                         const auto& defs = mBinding.mPersonalScripts->definitions();
-                        for (size_t s = 0; s < scripts.state.size(); ++s)
-                        {
-                            auto& st = scripts.state[s];
-                            if (!st.activity || !st.activity->actorImage.empty()) continue;
-                            const uint64_t srcRef = (s < defs.size() && defs[s].encounter)
-                                ? defs[s].encounter->reference
-                                : st.last.sourceReference;
+                        const auto seedActorActivity = [&](uint64_t srcRef, PersonalScripts::Instance::Activity& act) {
                             const auto placementIt = std::ranges::find(native->combat->npcPlacements, srcRef);
                             const size_t npcIdx = playersCount + (placementIt == native->combat->npcPlacements.end()
                                 ? 0 : size_t(placementIt - native->combat->npcPlacements.begin()));
@@ -655,12 +819,26 @@ namespace TES3MP::Native
                             const float encumbrance = MWClass::normalizedEncumbrance(weight,
                                 spkStats.getAttribute(ESM::Attribute::Strength).getModified() * setting("fEncumbranceStrMult"));
                             if (encumbrance > 1.f) throw std::invalid_argument("Scheduled activity source overencumbered");
-                            st.activity->walkSpeed = MWClass::npcWalkSpeed(
+                            act.walkSpeed = MWClass::npcWalkSpeed(
                                 spkStats.getAttribute(ESM::Attribute::Speed).getModified(),
                                 encumbrance, setting("fMinWalkSpeed"), setting("fMaxWalkSpeed"), setting("fEncumberedMoveEffect"));
-                            st.activity->actorImage = room.forActor(srcRef).selectedImage();
-                            st.activity->validate();
+                            act.actorImage = room.forActor(srcRef).selectedImage();
+                            act.validate();
                             seededActivity = true;
+                        };
+                        for (size_t s = 0; s < scripts.state.size(); ++s)
+                        {
+                            auto& st = scripts.state[s];
+                            if (st.activity && st.activity->actorImage.empty())
+                            {
+                                const uint64_t srcRef = (s < defs.size() && defs[s].encounter)
+                                    ? defs[s].encounter->reference
+                                    : st.last.sourceReference;
+                                seedActorActivity(srcRef, *st.activity);
+                            }
+                            for (auto& f : st.foreignStates)
+                                if (!f.isContainer && f.activity && f.activity->actorImage.empty())
+                                    seedActorActivity(f.reference, *f.activity);
                         }
                         if (seededActivity)
                             scripts.image = mBinding.mPersonalScripts->encode(scripts.state);
@@ -719,12 +897,7 @@ namespace TES3MP::Native
         // V88 additionally stages stock source Enable against the living original
         // life. V90 also clears the private destination hull and retains its pose
         // dormant, without Enable or a source move. Completed banks stay frozen.
-        if (mBinding.mPersonalScripts && true && native->combat
-            && !native->casting && native->projectiles.empty() && !native->target && native->relocations.empty()
-            && std::ranges::none_of(native->timedEffects, [](const auto& effect) { return effect.sourceKind != 3 && effect.sourceKind != 5; })
-            && std::ranges::none_of(native->combat->swings, [](const auto& swing) { return swing && swing->pending(); })
-            && std::ranges::none_of(native->combat->playerCasts, [](const auto& cast) { return bool(cast); })
-            && std::ranges::none_of(native->combat->arrows, [](const auto& arrow) { return !arrow.terminal; }))
+        if (mBinding.mPersonalScripts && true && native->combat && native->relocations.empty())
         {
             for (size_t i = 0; i < playersCount; ++i)
             {
@@ -745,6 +918,22 @@ namespace TES3MP::Native
                 const auto placementIt = std::ranges::find(native->combat->npcPlacements, sourceRef);
                 const size_t npcIndex = placementIt == native->combat->npcPlacements.end()
                     ? 0 : size_t(placementIt - native->combat->npcPlacements.begin());
+                const size_t npcActorIndex = playersCount + npcIndex;
+                if ((npcIndex == 0 && (native->casting || native->target))
+                    || std::ranges::any_of(native->projectiles, [&](const auto& p) {
+                        return (p.casterKind == 1 && p.caster == player.value()) || (p.casterKind == 2 && p.caster == sourceRef);
+                    })
+                    || std::ranges::any_of(native->timedEffects, [&](const auto& effect) {
+                        return (effect.actor == i || effect.actor == npcActorIndex)
+                            && effect.sourceKind != 3 && effect.sourceKind != 5;
+                    })
+                    || (native->combat->swings[i] && native->combat->swings[i]->pending())
+                    || bool(native->combat->playerCasts[i])
+                    || std::ranges::any_of(native->combat->arrows, [&](const auto& arrow) {
+                        return !arrow.terminal && ((arrow.casterKind == 1 && arrow.caster == player.value())
+                            || (arrow.casterKind == 2 && arrow.caster == sourceRef));
+                    }))
+                    continue;
                 const auto* storyLife = !native->life ? nullptr
                     : (npcIndex == 0 ? &*native->life : &native->neighborLives.at(npcIndex - 1));
                 if ((true || true)

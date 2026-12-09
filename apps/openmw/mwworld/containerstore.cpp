@@ -462,7 +462,7 @@ bool MWWorld::ContainerStore::stacks(const ConstPtr& ptr1, const ConstPtr& ptr2,
     if (!ptr1.getClass().getEnchantment(ptr1).empty())
     {
         const ESM::Enchantment* enchantment = store.get<ESM::Enchantment>().find(ptr1.getClass().getEnchantment(ptr1));
-        const float maxCharge = static_cast<float>(MWMechanics::getEnchantmentCharge(*enchantment));
+        const float maxCharge = static_cast<float>(MWMechanics::getEnchantmentCharge(*enchantment, store));
         float enchantCharge1
             = ptr1.getCellRef().getEnchantmentCharge() == -1 ? maxCharge : ptr1.getCellRef().getEnchantmentCharge();
         float enchantCharge2

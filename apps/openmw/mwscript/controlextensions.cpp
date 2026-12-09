@@ -1,5 +1,6 @@
 #include "controlextensions.hpp"
 
+#include <components/compiler/extensions.hpp>
 #include <components/compiler/opcodes.hpp>
 
 #include <components/interpreter/interpreter.hpp>
@@ -82,6 +83,14 @@ namespace MWScript
             void execute(Interpreter::Runtime& runtime) override
             {
                 MWWorld::Ptr ptr = R()(runtime);
+                auto& context = static_cast<InterpreterContext&>(runtime.getContext());
+                if (context.getExecutionContext())
+                {
+                    if (mFlag != MWMechanics::CreatureStats::Flag_ForceSneak)
+                        throw std::invalid_argument("Movement flag lacks staged admission");
+                    context.setForceSneak(ptr, false);
+                    return;
+                }
 
                 ptr.getClass().getCreatureStats(ptr).setMovementFlag(mFlag, false);
             }
@@ -101,6 +110,14 @@ namespace MWScript
             void execute(Interpreter::Runtime& runtime) override
             {
                 MWWorld::Ptr ptr = R()(runtime);
+                auto& context = static_cast<InterpreterContext&>(runtime.getContext());
+                if (context.getExecutionContext())
+                {
+                    if (mFlag != MWMechanics::CreatureStats::Flag_ForceSneak)
+                        throw std::invalid_argument("Movement flag lacks staged admission");
+                    context.setForceSneak(ptr, true);
+                    return;
+                }
 
                 ptr.getClass().getCreatureStats(ptr).setMovementFlag(mFlag, true);
             }
@@ -152,6 +169,12 @@ namespace MWScript
             void execute(Interpreter::Runtime& runtime) override
             {
                 MWWorld::Ptr ptr = R()(runtime);
+                auto& context = static_cast<InterpreterContext&>(runtime.getContext());
+                if (context.getExecutionContext())
+                {
+                    runtime.push(context.forceSneak(ptr));
+                    return;
+                }
 
                 MWMechanics::CreatureStats& stats = ptr.getClass().getCreatureStats(ptr);
                 runtime.push(stats.getMovementFlag(MWMechanics::CreatureStats::Flag_ForceSneak));
@@ -177,6 +200,30 @@ namespace MWScript
                 runtime.push(MWBase::Environment::get().getMechanicsManager()->isSneaking(ptr));
             }
         };
+
+        void registerSneakOpcodes(Compiler::Extensions& extensions)
+        {
+            extensions.registerInstruction(
+                "forcesneak", "", Compiler::Control::opcodeForceSneak, Compiler::Control::opcodeForceSneakExplicit);
+            extensions.registerInstruction("clearforcesneak", "", Compiler::Control::opcodeClearForceSneak,
+                Compiler::Control::opcodeClearForceSneakExplicit);
+            extensions.registerFunction("getforcesneak", 'l', "", Compiler::Control::opcodeGetForceSneak,
+                Compiler::Control::opcodeGetForceSneakExplicit);
+        }
+
+        void installSneakOpcodes(Interpreter::Interpreter& interpreter)
+        {
+            interpreter.installSegment5<OpClearMovementFlag<ImplicitRef>>(
+                Compiler::Control::opcodeClearForceSneak, MWMechanics::CreatureStats::Flag_ForceSneak);
+            interpreter.installSegment5<OpClearMovementFlag<ExplicitRef>>(
+                Compiler::Control::opcodeClearForceSneakExplicit, MWMechanics::CreatureStats::Flag_ForceSneak);
+            interpreter.installSegment5<OpSetMovementFlag<ImplicitRef>>(
+                Compiler::Control::opcodeForceSneak, MWMechanics::CreatureStats::Flag_ForceSneak);
+            interpreter.installSegment5<OpSetMovementFlag<ExplicitRef>>(
+                Compiler::Control::opcodeForceSneakExplicit, MWMechanics::CreatureStats::Flag_ForceSneak);
+            interpreter.installSegment5<OpGetForceSneak<ImplicitRef>>(Compiler::Control::opcodeGetForceSneak);
+            interpreter.installSegment5<OpGetForceSneak<ExplicitRef>>(Compiler::Control::opcodeGetForceSneakExplicit);
+        }
 
         void installOpcodes(Interpreter::Interpreter& interpreter)
         {

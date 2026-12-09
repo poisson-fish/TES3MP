@@ -2,6 +2,7 @@
 #include "aiextensions.hpp"
 #include "cellextensions.hpp"
 #include "containerextensions.hpp"
+#include "controlextensions.hpp"
 #include "transformationextensions.hpp"
 
 #include "interpretercontext.hpp"
@@ -57,15 +58,25 @@ namespace MWScript
                 default: throw std::invalid_argument("Invalid world global type");
             }
         }
-        const ESM::Global* find(const std::vector<ESM::Global>& globals, std::string_view id)
+        const ESM::Global* find(std::span<const ESM::Global> globals, std::string_view id)
         {
             const auto found = std::ranges::find_if(globals,
                 [&](const auto& global) { return ::Misc::StringUtils::ciEqual(global.mId.getRefIdString(), id); });
             return found == globals.end() ? nullptr : &*found;
         }
+        char calendarGlobalType(std::string_view id)
+        {
+            if (::Misc::StringUtils::ciEqual(id, "gamehour") || ::Misc::StringUtils::ciEqual(id, "timescale"))
+                return 'f';
+            if (::Misc::StringUtils::ciEqual(id, "day") || ::Misc::StringUtils::ciEqual(id, "month")
+                || ::Misc::StringUtils::ciEqual(id, "year") || ::Misc::StringUtils::ciEqual(id, "dayspassed"))
+                return 's';
+            return ' ';
+        }
         class Context final : public InterpreterContext
         {
             std::vector<ESM::Global>& mGlobals;
+            std::span<const ESM::Global> mReadOnlyGlobals;
             std::vector<std::string>& mPresentation;
             bool mSourceClock = false;
             ESM::Variant& global(std::string_view id) const
@@ -73,6 +84,12 @@ namespace MWScript
                 const auto* found = find(mGlobals, id);
                 require(found != nullptr, "World global lacks explicit ownership");
                 return mGlobals[found - mGlobals.data()].mValue;
+            }
+            const ESM::Variant& readGlobal(std::string_view id) const
+            {
+                if (const auto* found = find(mGlobals, id)) return found->mValue;
+                if (const auto* borrowed = find(mReadOnlyGlobals, id)) return borrowed->mValue;
+                throw std::invalid_argument("World global lacks explicit ownership");
             }
             void present(std::string_view message)
             {
@@ -90,24 +107,32 @@ namespace MWScript
             Context(Locals& locals, std::vector<ESM::Global>& globals, std::vector<std::string>& presentation,
                 const ExecutionContext& execution, const MWWorld::ESMStore& content, const ReferenceResolver& resolver,
                 ScriptState* bank, DialogueState* dialogue, MWMechanics::NpcStats* sourceNpcStats, ReferenceState* referenceState,
-                bool sourceClock)
-                : InterpreterContext(&locals, execution, content, resolver, nullptr, bank, dialogue, sourceNpcStats, referenceState), mGlobals(globals), mPresentation(presentation), mSourceClock(sourceClock) {}
+                bool sourceClock, std::span<const ESM::Global> readOnlyGlobals = {})
+                : InterpreterContext(&locals, execution, content, resolver, nullptr, bank, dialogue, sourceNpcStats, referenceState)
+                , mGlobals(globals), mReadOnlyGlobals(readOnlyGlobals), mPresentation(presentation), mSourceClock(sourceClock) {}
 
             float getSecondsPassed() const override
             { require(mSourceClock, "Story clock not admitted"); return 1.f / 30; }
 
-            int getGlobalShort(std::string_view id) const override { return global(id).getInteger(); }
-            int getGlobalLong(std::string_view id) const override { return global(id).getInteger(); }
-            float getGlobalFloat(std::string_view id) const override { return global(id).getFloat(); }
+            int getGlobalShort(std::string_view id) const override { return readGlobal(id).getInteger(); }
+            int getGlobalLong(std::string_view id) const override { return readGlobal(id).getInteger(); }
+            float getGlobalFloat(std::string_view id) const override { return readGlobal(id).getFloat(); }
             void setGlobalShort(std::string_view id, int value) override { global(id).setInteger(value); }
             void setGlobalLong(std::string_view id, int value) override { global(id).setInteger(value); }
             void setGlobalFloat(std::string_view id, float value) override { global(id).setFloat(value); }
             char getGlobalType(std::string_view id) const override
-            { const auto* found = find(mGlobals, id); return found ? type(found->mValue) : ' '; }
+            {
+                if (const auto* found = find(mGlobals, id)) return type(found->mValue);
+                if (const auto* borrowed = find(mReadOnlyGlobals, id)) return type(borrowed->mValue);
+                return ' ';
+            }
             std::vector<std::string> getGlobals() const override
             {
                 std::vector<std::string> result;
                 for (const auto& global : mGlobals) result.emplace_back(global.mId.getRefIdString());
+                for (const auto& global : mReadOnlyGlobals)
+                    if (!find(mGlobals, global.mId.getRefIdString()))
+                        result.emplace_back(global.mId.getRefIdString());
                 return result;
             }
             void messageBox(std::string_view message, const std::vector<std::string>& buttons) override
@@ -143,7 +168,11 @@ namespace MWScript
                 , mAllowExplicitNpc(allowExplicitNpc) {}
             bool canDeclareLocals() const override { return true; }
             char getGlobalType(const std::string& id) const override
-            { const auto* found = find(mGlobals, id); return found ? type(found->mValue) : ' '; }
+            {
+                if (const auto* found = find(mGlobals, id)) return type(found->mValue);
+                if (!mReference.empty()) return calendarGlobalType(id);
+                return ' ';
+            }
             std::pair<char, bool> getMemberType(const std::string& name, const ESM::RefId& id) const override
             {
                 for (const auto& [script, locals] : mMembers)
@@ -165,13 +194,23 @@ namespace MWScript
             // Never log source text or let unsupported content expand diagnostics.
             void report(const std::string& message, const Compiler::TokenLoc& loc, Type type) override
             {
+                // Stock Morrowind scripts occasionally write single `=` in `if` comparisons
+                // (e.g. `if ( GetJournalIndex "MS_Lookout" = 20 )`), which OpenMW's scanner
+                // lexes directly as S_cmpEQ. Every other warning remains a hard failure.
+                if (type == WarningMessage && message == "invalid operator =, treating it as ==")
+                    return;
+                if (type == WarningMessage) ++disallowedWarnings;
                 if (first.empty())
                     first = "line " + std::to_string(loc.mLine + 1) + ": " + message.substr(0, 64);
             }
             void report(const std::string& message, Type type) override
-            { if (first.empty()) first = message.substr(0, 64); }
+            {
+                if (type == WarningMessage) ++disallowedWarnings;
+                if (first.empty()) first = message.substr(0, 64);
+            }
         public:
             std::string first;
+            int disallowedWarnings = 0;
         };
         void numeric(const ESM::Variant& value)
         {
@@ -267,6 +306,7 @@ namespace MWScript
                 Stats::registerSpellOpcodes(extensions);
                 Ai::registerCombatOpcodes(extensions);
                 Ai::registerActivityOpcodes(extensions);
+                Control::registerSneakOpcodes(extensions);
                 Transformation::registerPositionOpcodes(extensions, false);
                 Container::registerItemOpcodes(extensions);
             }
@@ -276,14 +316,14 @@ namespace MWScript
         Errors errors;
         // Stock compilation can warn and skip unknown instructions. Admission
         // must not turn an unsupported script into a successful no-op.
-        errors.setWarningsMode(2);
+        errors.setWarningsMode(1);
         Compiler::FileParser parser(errors, context);
         std::istringstream source(script.mScriptText);
         Compiler::Scanner scanner(errors, source, context.getExtensions());
         bool compiled = true;
         try { scanner.scan(parser); }
         catch (const Compiler::SourceException&) { compiled = false; }
-        if (!compiled || !errors.isGood() || errors.countWarnings() != 0)
+        if (!compiled || !errors.isGood() || errors.disallowedWarnings != 0)
             throw std::invalid_argument("World script " + std::string(mId.getRefIdString()) + ": " + errors.first);
         mDeclarations = parser.getLocals();
         mProgram = parser.getProgram();
@@ -300,7 +340,9 @@ namespace MWScript
                          Compiler::Stats::opcodeGetDynamicExplicit, Compiler::Stats::opcodeGetDynamicGetRatioExplicit,
                          Compiler::Stats::opcodeOnDeathExplicit, Compiler::Transformation::opcodeGetPosExplicit,
                          Compiler::Transformation::opcodeGetAngleExplicit, Compiler::Ai::opcodeGetAiPackageDoneExplicit,
-                         Compiler::Ai::opcodeGetCurrentAiPackageExplicit, Compiler::Dialogue::opcodeForceGreetingExplicit})
+                         Compiler::Ai::opcodeGetCurrentAiPackageExplicit, Compiler::Dialogue::opcodeForceGreetingExplicit,
+                         Compiler::Control::opcodeForceSneakExplicit, Compiler::Control::opcodeClearForceSneakExplicit,
+                         Compiler::Control::opcodeGetForceSneakExplicit})
                     if (instruction == Compiler::Generator::segment5(op))
                     {
                         require(i >= 2 && (mProgram.mInstructions[i - 2] >> 24) == 0
@@ -363,13 +405,15 @@ namespace MWScript
     WorldScript::Invocation WorldScript::execute(const State& before, const ExecutionContext& execution,
         const MWWorld::ESMStore& content, const ReferenceResolver& resolver, Interpreter::ExecutionTrace* trace,
         ScriptState* bank, GlobalScriptDesc* caller, DialogueState* dialogue, const Interpreter::Program* result,
-        MWMechanics::NpcStats* sourceNpcStats, ReferenceState* referenceState) const
-    { return executeImpl(before, trace, &execution, &content, &resolver, bank, caller, dialogue, result, sourceNpcStats, referenceState); }
+        MWMechanics::NpcStats* sourceNpcStats, ReferenceState* referenceState,
+        std::span<const ESM::Global> readOnlyGlobals) const
+    { return executeImpl(before, trace, &execution, &content, &resolver, bank, caller, dialogue, result, sourceNpcStats, referenceState, readOnlyGlobals); }
 
     WorldScript::Invocation WorldScript::executeImpl(const State& before, Interpreter::ExecutionTrace* trace,
         const ExecutionContext* execution, const MWWorld::ESMStore* content, const ReferenceResolver* resolver,
         ScriptState* bank, GlobalScriptDesc* caller, DialogueState* dialogue, const Interpreter::Program* program,
-        MWMechanics::NpcStats* sourceNpcStats, ReferenceState* referenceState) const
+        MWMechanics::NpcStats* sourceNpcStats, ReferenceState* referenceState,
+        std::span<const ESM::Global> readOnlyGlobals) const
     {
         validate(before);
         Invocation result{before, {}};
@@ -385,7 +429,7 @@ namespace MWScript
         auto restored = Locals::restore(before.script.mLocals, mId, mDeclarations);
         auto& locals = caller ? caller->mLocals : restored;
         auto context = execution
-            ? std::make_unique<Context>(locals, result.state.globals, result.presentation, *execution, *content, *resolver, bank, dialogue, sourceNpcStats, referenceState, !mSource.empty())
+            ? std::make_unique<Context>(locals, result.state.globals, result.presentation, *execution, *content, *resolver, bank, dialogue, sourceNpcStats, referenceState, !mSource.empty(), readOnlyGlobals)
             : std::make_unique<Context>(locals, result.state.globals, result.presentation);
         Interpreter::Interpreter interpreter;
         Interpreter::installOpcodes(interpreter);
@@ -405,6 +449,7 @@ namespace MWScript
         {
             Misc::installDisableOpcodes(interpreter);
             Misc::installEnableOpcodes(interpreter);
+            Control::installSneakOpcodes(interpreter);
         }
         if (referenceState || !mSource.empty()) Transformation::installPositionOpcodes(interpreter);
         if (referenceState) Ai::installActivityOpcodes(interpreter);
@@ -437,6 +482,7 @@ namespace MWScript
             Container::registerItemOpcodes(extensions);
             Stats::registerSpellOpcodes(extensions);
             Ai::registerCombatOpcodes(extensions);
+            Control::registerSneakOpcodes(extensions);
         }
         require(!restoration || (physical && !reference.empty()), "Restoration lacks bounded source");
         if (restoration || (physical && !mForeignTargets.empty())) Misc::registerEnableOpcodes(extensions);
@@ -450,13 +496,13 @@ namespace MWScript
             for (const auto& local : mDeclarations.get(kind))
                 source += std::string(kind == 's' ? "short " : kind == 'l' ? "long " : "float ") + local + "\n";
         source.append(text); source += "\nend\n";
-        Errors errors; errors.setWarningsMode(2);
+        Errors errors; errors.setWarningsMode(1);
         Compiler::FileParser parser(errors, context);
         std::istringstream stream(source);
         Compiler::Scanner scanner(errors, stream, &extensions);
         try { scanner.scan(parser); }
         catch (const Compiler::SourceException&) { throw std::invalid_argument("Invalid dialogue result: " + errors.first); }
-        if (!errors.isGood() || errors.countWarnings())
+        if (!errors.isGood() || errors.disallowedWarnings != 0)
             throw std::invalid_argument("Invalid dialogue result: " + errors.first);
         // Result blocks cannot introduce or alter the actor's declarations.
         for (const char kind : {'s', 'l', 'f'})

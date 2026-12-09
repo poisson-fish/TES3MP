@@ -205,6 +205,19 @@ namespace TES3MP::Native
         ItemStackId wireId(ESM::RefNum id);
         ItemStackId worldId(ESM::RefNum ref, const InventoryServiceBinding::WorldItems& domain);
         InventoryInstanceId nativeId(ItemStackId id);
+        inline constexpr uint64_t ForeignStackPrefix = 0x7e53000000000000ULL;
+        inline constexpr uint64_t ForeignStackMask = 0xffff000000000000ULL;
+        inline bool isForeignStackId(ItemStackId id) noexcept
+        { return (id.value() & ForeignStackMask) == ForeignStackPrefix; }
+        inline ItemStackId makeForeignStackId(uint32_t storyIndex, uint32_t itemIndex)
+        {
+            return ItemStackId::fromValue(
+                ForeignStackPrefix | (uint64_t(storyIndex & 0xffffu) << 32) | uint64_t(itemIndex + 1)).value();
+        }
+        inline std::pair<uint32_t, uint32_t> decodeForeignStackId(ItemStackId id) noexcept
+        {
+            return { uint32_t((id.value() >> 32) & 0xffffu), uint32_t((id.value() & 0xffffffffu) - 1u) };
+        }
         std::vector<CanonicalItemStack> stacks(const MWWorld::PlainEquipmentValues& values,
             const std::map<ESM::RefId, ItemPrototypeId>& items, const MWWorld::ESMStore& content,
             const InventoryServiceBinding::WorldItems* world = nullptr);

@@ -124,13 +124,15 @@ namespace TES3MP::Native
         float mNavigationSpeed = 120;
         std::function<void(bool, const DynamicActorSet&, const ActorSceneWorld&)> mNavigationActivity;
         std::function<void(const std::vector<bool>&, const DynamicActorSet&,
-            const ActorSceneWorld&, std::span<const ActorSceneDoor>)> mGeometryActivity;
+            const ActorSceneWorld&, std::span<const ActorSceneDoor>,
+            std::span<const std::span<const char>>)> mGeometryActivity;
         std::shared_ptr<const SharedWorldScript> mSharedScript;
         std::shared_ptr<const PersonalScripts> mPersonalScripts;
         std::shared_ptr<NativeLuaRuntime> mLuaRuntime;
         // Explicit content-bound acquisition routes; never supplied by a client.
         std::vector<QuestItemSource> mQuestItemSources;
         std::vector<InventoryContainerBinding> mScriptedActivations;
+        std::vector<InventoryContainerBinding> mScriptedActivators;
         std::vector<StartingItem> mStartingInventory;
         std::vector<std::optional<CharacterProfile>> mCharacters;
         std::vector<std::string> mCharacterResources;
@@ -183,6 +185,12 @@ namespace TES3MP::Native
         class DialogueTransaction;
         std::unique_ptr<PreparedNativeInventory> prepareQuestItemPickup(
             const CanonicalServerState&, const ServerApp::InventoryCommandBinding&);
+        std::unique_ptr<PreparedNativeInventory> prepareForeignContainerPickup(
+            const CanonicalServerState&, const ServerApp::InventoryCommandBinding&);
+        std::vector<ESM::Global> canonicalCalendarGlobals(const CanonicalWorldState* world) const;
+        std::vector<PersonalScripts::DeathCount> currentDeathCounts(
+            const ActorCampaignCombat* combat, const ActorCampaignLife* primaryLife,
+            std::span<const ActorCampaignLife> neighborLives) const;
         const PreparedNativeInventory* unwrapPlayerPhysics(const PreparedNativeInventory*) const;
         const PersonalScripts::State* personalState(const PreparedNativeInventory* = nullptr) const;
         bool hasTownDeparture(PlayerId, const PreparedNativeInventory* = nullptr) const;

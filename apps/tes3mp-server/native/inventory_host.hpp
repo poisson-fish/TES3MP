@@ -37,7 +37,6 @@ namespace TES3MP::Native
     //   shared_script "RECORD" globals COUNT ("GLOBAL")...
     //   personal_scripts COUNT (story ID scripts S (script "RECORD" running 0|1)... globals G ("GLOBAL")... dialogues D ("DIALOGUE")...)...
     //   acquisitions COUNT (story ID container PLACEMENT item "RECORD" count N)...
-    //   container_activation STORY PLACEMENT JOURNAL_INDEX GLOBAL_VALUE
     class InventoryHost
     {
         struct Impl;
@@ -50,7 +49,15 @@ namespace TES3MP::Native
             Transform creation, Transform completion) const;
         ServerApp::NativeInventoryService& service() noexcept;
         ServerApp::NativeEnvironmentService* environment() noexcept;
+        struct LuaRuntimeStatus
+        {
+            size_t admittedScripts = 0;
+            size_t localObjects = 0;
+            uint64_t committedTick = 0;
+            size_t imageBytes = 0;
+        };
         const NativeLuaRuntime* luaRuntime() const noexcept;
+        std::optional<LuaRuntimeStatus> luaRuntimeStatus() const noexcept;
     };
 }
 #endif
