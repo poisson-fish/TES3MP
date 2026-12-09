@@ -72,6 +72,7 @@ namespace TES3MP::ServerApp
         std::filesystem::path scriptPackageContentFile;
         std::int16_t combatDifficulty = 0;
         std::filesystem::path nativeInventoryFile;
+        std::uint64_t saveIntervalMilliseconds = 600'000;
     };
 
     using ConfigParseResult = std::variant<ServerConfig, ConfigError>;

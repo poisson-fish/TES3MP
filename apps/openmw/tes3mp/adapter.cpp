@@ -241,6 +241,7 @@ namespace TES3MP::OpenMWAdapter
                 mInput.clearSessionState();
                 mPresentation.clear();
                 mPersonalDialogue.clear(); mPersonalDialogueDirty.clear();
+                mPendingPersonal.reset();
                 mPendingParty.reset();
                 if (mRuntime)
                     mRuntime->close();
@@ -305,6 +306,7 @@ namespace TES3MP::OpenMWAdapter
                     auto persistent = view;
                     persistent.response.clear();
                     persistent.messages.clear();
+                    persistent.goodbye = false;
                     if (found == mPersonalDialogue.end()) mPersonalDialogue.push_back(std::move(persistent));
                     else *found = std::move(persistent);
                     if (std::ranges::find(mPersonalDialogueDirty, view.story) == mPersonalDialogueDirty.end())
@@ -446,6 +448,12 @@ namespace TES3MP::OpenMWAdapter
                             return;
                         }
                         mPendingPersonal->sequence = *queued.sequence;
+                        if (snapshot && selfEntry(*snapshot))
+                            mPendingPersonal->priorServerTick = selfEntry(*snapshot)->serverTick();
+                        if (const auto found = std::ranges::find(
+                                mPersonalDialogue, mPendingPersonal->intent.story, &ReliablePersonalDialogue::story);
+                            found != mPersonalDialogue.end() && found->serverTick > mPendingPersonal->priorServerTick)
+                            mPendingPersonal->priorServerTick = found->serverTick;
                     }
                     if (!retryDialogueChoice())
                     {
@@ -574,10 +582,11 @@ namespace TES3MP::OpenMWAdapter
                     closeForProviderFailure(ProviderResult::ContentMappingFailed);
                     return;
                 }
-                const bool spatialStateChanged = mPresentationBootstrapPending || advanced.baselineCompleted
-                    || advanced.snapshotApplied || advanced.observationApplied || advanced.equipmentSnapshotApplied;
+                const bool localSpatialChanged = mPresentationBootstrapPending || advanced.baselineCompleted
+                    || advanced.snapshotApplied || advanced.observationApplied;
+                const bool spatialStateChanged = localSpatialChanged || advanced.equipmentSnapshotApplied;
                 std::optional<LocalLocomotionReconciliation> localReconciliation;
-                if (spatialStateChanged && snapshot && mRuntime->session().stateMachine().interestBaselineComplete())
+                if (localSpatialChanged && snapshot && mRuntime->session().stateMachine().interestBaselineComplete())
                 {
                     localReconciliation
                         = mRuntime->reconcileLocalPresentation(firstBaseline || mPresentationBootstrapPending);
@@ -625,6 +634,12 @@ namespace TES3MP::OpenMWAdapter
                 if (mGameRunning && mRuntime->characterLifecycle() == CharacterLifecycle::EstablishedCharacter
                     && spatialStateChanged && snapshot && mRuntime->session().stateMachine().interestBaselineComplete())
                 {
+                    std::uint8_t tailSubsteps = 2;
+                    if (localReconciliation && localReconciliation->physics
+                        && !localReconciliation->physicsReplay.empty())
+                        tailSubsteps = mMotion.latestControlSubsteps(
+                            localReconciliation->physicsReplay.back().inputSequence(), now);
+                    mPresentation.setPendingControlReplaySubsteps(tailSubsteps);
                     const auto applied
                         = mPresentation.applyAuthoritative(*snapshot, mRuntime->session().observedPlayers(),
                             ownsPlayerMovement() || (!mPendingCellTransition && !mDeferredCellTransition && !captured.transition), now,
@@ -836,9 +851,10 @@ namespace TES3MP::OpenMWAdapter
                     const auto& snapshot = mRuntime->session().stateMachine().confirmedSnapshot();
                     const auto ack = snapshot->header().acknowledgedCommandSequence();
                     if (ack && *ack >= mPendingPersonal->sequence
-                        && std::ranges::any_of(advanced.personalDialogue, [&](const auto& view) {
+                        && std::ranges::any_of(mPersonalDialogue, [&](const auto& view) {
                                return view.story == mPendingPersonal->intent.story
-                                   && view.canonicalRevision >= snapshot->header().canonicalRevision();
+                                   && (view.canonicalRevision >= snapshot->header().canonicalRevision()
+                                       || view.serverTick > mPendingPersonal->priorServerTick);
                            }))
                         mPendingPersonal.reset();
                 }
@@ -847,9 +863,10 @@ namespace TES3MP::OpenMWAdapter
                     const auto& snapshot = mRuntime->session().stateMachine().confirmedSnapshot();
                     const auto ack = snapshot->header().acknowledgedCommandSequence();
                     if (ack && *ack >= mPendingParty->sequence
-                        && std::ranges::any_of(advanced.personalDialogue, [&](const auto& view) {
+                        && std::ranges::any_of(mPersonalDialogue, [&](const auto& view) {
                                return view.story == mPendingParty->intent.story
-                                   && view.canonicalRevision >= snapshot->header().canonicalRevision();
+                                   && (view.canonicalRevision >= snapshot->header().canonicalRevision()
+                                       || view.serverTick > mPendingParty->priorServerTick);
                            }))
                         mPendingParty.reset();
                 }
@@ -1243,12 +1260,21 @@ namespace TES3MP::OpenMWAdapter
                 const auto queued = mRuntime->queueDialogueIntent(intent);
                 if (queued.result != ClientRuntimeResult::Accepted || !queued.commandId || !queued.sequence)
                     return false;
-                mPendingPersonal = PendingPersonal{ std::move(intent), *queued.commandId, *queued.sequence };
+                const auto& snapshot = mRuntime->session().stateMachine().confirmedSnapshot();
+                const auto priorTick = snapshot && selfEntry(*snapshot)
+                    && selfEntry(*snapshot)->serverTick() > found->serverTick
+                    ? selfEntry(*snapshot)->serverTick() : found->serverTick;
+                mPendingPersonal = PendingPersonal{ std::move(intent), priorTick, *queued.commandId, *queued.sequence };
                 return true;
             }
             catch (...)
             {
                 return false;
+            }
+
+            bool hasPendingPersonalDialogue() const noexcept override
+            {
+                return mPendingPersonal.has_value();
             }
 
             bool submitPartyCommand(const PartyIntent& intent) noexcept override
@@ -1264,8 +1290,12 @@ namespace TES3MP::OpenMWAdapter
                 const auto queued = mRuntime->queuePartyCommand(intent);
                 if (queued.result != ClientRuntimeResult::Accepted || !queued.commandId || !queued.sequence)
                     return false;
+                const auto& snapshot = mRuntime->session().stateMachine().confirmedSnapshot();
+                const auto priorTick = snapshot && selfEntry(*snapshot)
+                    && selfEntry(*snapshot)->serverTick() > found->serverTick
+                    ? selfEntry(*snapshot)->serverTick() : found->serverTick;
                 mPendingParty = PendingParty{ intent, found->encounter ? found->encounter->partyRevision : 0,
-                    *queued.commandId, *queued.sequence };
+                    priorTick, *queued.commandId, *queued.sequence };
                 return true;
             }
             catch (...)
@@ -1457,6 +1487,7 @@ namespace TES3MP::OpenMWAdapter
                 mInput.clearSessionState();
                 mPresentation.clear();
                 mPersonalDialogue.clear(); mPersonalDialogueDirty.clear();
+                mPendingPersonal.reset();
                 mPendingParty.reset();
                 if (mRuntime)
                     mRuntime->close();
@@ -1555,6 +1586,7 @@ namespace TES3MP::OpenMWAdapter
                 mInput.clearSessionState();
                 mPresentation.clear();
                 mPersonalDialogue.clear(); mPersonalDialogueDirty.clear();
+                mPendingPersonal.reset();
                 mPendingParty.reset();
                 if (mRuntime)
                     mRuntime->close();
@@ -1597,6 +1629,7 @@ namespace TES3MP::OpenMWAdapter
             struct PendingPersonal
             {
                 DialogueIntent intent;
+                ServerTick priorServerTick;
                 CommandId commandId;
                 CommandSequence sequence;
             };
@@ -1605,6 +1638,7 @@ namespace TES3MP::OpenMWAdapter
             {
                 PartyIntent intent;
                 uint64_t priorPartyRevision = 0;
+                ServerTick priorServerTick;
                 CommandId commandId;
                 CommandSequence sequence;
             };

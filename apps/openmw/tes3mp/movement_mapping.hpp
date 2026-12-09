@@ -34,6 +34,7 @@ namespace TES3MP::OpenMWAdapter
             std::optional<CommandSequence> acknowledgement, MonotonicInstant observedAt) noexcept;
         std::optional<LocomotionIntent> next(LinearVelocity3 authoritativeVelocity) const noexcept;
         bool markQueued(CommandSequence sequence, LocomotionIntent intent, MonotonicInstant queuedAt) noexcept;
+        std::uint8_t latestControlSubsteps(LocomotionInputSequence sequence, MonotonicInstant now) const noexcept;
         bool pending() const noexcept { return mPending.has_value(); }
         void clear() noexcept;
 
@@ -56,6 +57,8 @@ namespace TES3MP::OpenMWAdapter
         std::optional<PendingIntent> mPending;
         std::optional<LocomotionIntent> mLastQueued;
         std::optional<MonotonicInstant> mNextControlSampleAt;
+        std::optional<MonotonicInstant> mLastControlQueuedAt;
+        std::optional<CommandSequence> mLastControlSequence;
         std::optional<CommandSequence> mJumpQueuedSequence;
         bool mJumpPending = false, mLastSampleJump = false;
     };

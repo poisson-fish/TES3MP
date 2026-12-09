@@ -75,6 +75,7 @@ namespace MWPhysics
         bool discontinuity = false;
         float* correctionDistance = nullptr; // Optional engine result, never persisted.
         std::span<const ActorReplayBody> bodies;
+        std::uint8_t lastInputSubsteps = 2;
     };
     struct ActorReplayInput
     {

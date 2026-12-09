@@ -239,12 +239,41 @@ namespace TES3MP::Native
             const std::optional<std::string_view> customClassName;
             const Interpreter::Context* journalGlobals = nullptr;
             std::span<const ESM::Global> readOnlyGlobals;
+            std::span<const PersonalScripts::Instance> peerStories;
+            uint64_t peerCharacter = 0;
             FilterContext(const MWScript::ExecutionContext& execution, const MWWorld::ESMStore& content,
                 const MWScript::ReferenceResolver& resolver, Bank& bank, MWScript::DialogueState& dialogue,
                 const std::vector<ESM::Global>& values, MWMechanics::NpcStats* playerStats, std::string_view cell,
                 std::optional<std::string_view> customClass, MWScript::ReferenceState* referenceState = nullptr)
                 : InterpreterContext(nullptr, execution, content, resolver, playerStats, &bank, &dialogue, nullptr, referenceState)
                 , globals(values), cellName(cell), customClassName(customClass) {}
+            std::optional<std::variant<int, float>> getDialogueLocal(
+                const ESM::RefId& id, std::string_view name) const override
+            {
+                if (peerCharacter)
+                {
+                    const auto lookup = [&](const ESM::GlobalScript& gs)
+                        -> std::optional<std::optional<std::variant<int, float>>> {
+                        if (gs.mId != id) return std::nullopt;
+                        for (const auto& [varName, varVal] : gs.mLocals.mVariables)
+                            if (Misc::StringUtils::ciEqual(varName, name))
+                            {
+                                if (varVal.getType() == ESM::VT_Float)
+                                    return std::optional<std::variant<int, float>>(varVal.getFloat());
+                                return std::optional<std::variant<int, float>>(varVal.getInteger());
+                            }
+                        return std::optional<std::variant<int, float>>{};
+                    };
+                    for (const auto& peer : peerStories)
+                    {
+                        if (peer.last.character != peerCharacter) continue;
+                        if (const auto found = lookup(peer.runtime.runtime.script)) return *found;
+                        for (const auto& member : peer.members)
+                            if (const auto found = lookup(member.runtime.script)) return *found;
+                    }
+                }
+                return InterpreterContext::getDialogueLocal(id, name);
+            }
             std::string_view getPCClass() const override
             {
                 if (!customClassName) return InterpreterContext::getPCClass();
@@ -1151,13 +1180,13 @@ namespace TES3MP::Native
                         || (stockDialogue && dialogue.mType == ESM::Dialogue::Greeting)));
                 for (size_t j = 0; j < d; ++j) require(entry.dialogues[j].mId != dialogue.mId);
                 infos += dialogue.mInfo.size();
-                require(stockDialogue ? (infos <= 65536 && dialogue.mInfo.size() <= MWScript::DialogueState::MaximumCatalogueInfos)
+                require(stockDialogue ? (infos <= 131072 && dialogue.mInfo.size() <= MWScript::DialogueState::MaximumCatalogueInfos)
                     : infos <= MWScript::DialogueState::MaximumInfos);
                 std::vector<ESM::RefId> identities;
                 for (const auto& info : dialogue.mInfo)
                 {
                     catalogueBytes += info.mResponse.size() + info.mResultScript.size();
-                    require(!stockDialogue || catalogueBytes <= 32 * 1024 * 1024);
+                    require(!stockDialogue || catalogueBytes <= 64 * 1024 * 1024);
                     require(!info.mId.empty() && info.mId.is<ESM::StringRefId>()
                         && info.mId.getRefIdString().size() <= MWScript::WorldScript::MaximumNameBytes
                         && info.mId.getRefIdString().find('\0') == std::string_view::npos
@@ -1219,7 +1248,7 @@ namespace TES3MP::Native
         {
             if (mStockDialogue)
             {
-                constexpr std::string_view limits = "stock-town-dialogue-2;2048;65536;4096;33554432;selected-result;16-known-topics;stock-greetings;staged-player-stats;canonical-clothing;passive-scripts-only;frozen-globals-128;canonical-calendar;no-quest-writes";
+                constexpr std::string_view limits = "stock-town-dialogue-3;8192;131072;4096;67108864;selected-result;64-known-topics;stock-greetings;staged-player-stats;canonical-clothing;read-only-scripted-npcs;read-only-globals-1024;crime-globals;canonical-calendar;no-quest-writes";
                 binding.insert(binding.end(), limits.begin(), limits.end());
             }
             std::ostringstream output(std::ios::binary); ESM::ESMWriter writer;
@@ -2546,11 +2575,13 @@ namespace TES3MP::Native
         std::optional<MWScript::DialogueState::Stamp> journalStamp, bool encounterPrepared,
         std::optional<std::span<const ItemBalance>> playerInventory, std::optional<int> clothingModifier,
         std::span<const ESM::Global> readOnlyGlobals, std::span<const ForeignTarget> foreignTargets,
-        std::span<const DeathCount> deathCounts) const
+        std::span<const DeathCount> deathCounts, std::optional<int> weatherScriptId, bool playerDetected) const
     {
         return prepareDialogueImpl(before, execution, topic, choice, disposition, talkedToPlayer, cellName,
-            content, resolver, budget, playerStats, customClassName, speakerStats, journalStamp,
-            encounterPrepared, playerInventory, clothingModifier, readOnlyGlobals, true, foreignTargets, deathCounts);
+            content, resolver, budget, playerStats, customClassName, speakerStats,
+            journalStamp.value_or(MWScript::DialogueState::Stamp{0, 7, 16}),
+            encounterPrepared, playerInventory, clothingModifier, readOnlyGlobals, true, foreignTargets, deathCounts,
+            weatherScriptId, playerDetected);
     }
 
     PersonalScripts::Prepared PersonalScripts::prepareDialogueImpl(const State& before,
@@ -2562,7 +2593,8 @@ namespace TES3MP::Native
         std::optional<std::span<const ItemBalance>> playerInventory, std::optional<int> clothingModifier,
         std::span<const ESM::Global> readOnlyGlobals, bool sealImage,
         std::span<const ForeignTarget> foreignTargets,
-        std::span<const DeathCount> deathCounts) const
+        std::span<const DeathCount> deathCounts,
+        std::optional<int> weatherScriptId, bool playerDetected) const
     {
         Prepared prepared; auto& result = prepared.result; result.invocationTick = execution.invocation;
         try
@@ -2927,11 +2959,69 @@ namespace TES3MP::Native
                 }
                 referenceEffects.emplace(runningExecution, scene, targets);
             }
+            struct StockReferenceState final : MWScript::ReferenceState
+            {
+                MWScript::ExecutionContext expected;
+                const MWScript::ReferenceResolver* resolver = nullptr;
+                std::string_view playerCellName;
+                std::optional<std::span<const ItemBalance>> playerInventory;
+                std::span<const DeathCount> deaths;
+                bool goodbyeCalled = false;
+                void enable(const MWScript::ExecutionContext&, const MWWorld::Ptr&) override
+                { throw std::invalid_argument("Stock dialogue cannot enable references"); }
+                void disable(const MWScript::ExecutionContext&, const MWWorld::Ptr&) override
+                { throw std::invalid_argument("Stock dialogue cannot disable references"); }
+                bool disabled(const MWScript::ExecutionContext& exec, const MWWorld::Ptr&) const override
+                { require(exec == expected); return false; }
+                int deathCount(const MWScript::ExecutionContext& exec, const ESM::RefId& actorId) const override
+                {
+                    require(exec == expected && actorId.is<ESM::StringRefId>() && !actorId.empty()
+                        && actorId.getRefIdString().size() <= MWScript::WorldScript::MaximumNameBytes
+                        && actorId.getRefIdString().find('\0') == std::string_view::npos);
+                    const auto foundDeath = std::ranges::find(deaths, actorId, &DeathCount::record);
+                    return foundDeath == deaths.end() ? 0 : foundDeath->count;
+                }
+                int itemCount(const MWScript::ExecutionContext& exec, const MWWorld::Ptr& ptr,
+                    const ESM::RefId& item) const override
+                {
+                    require(exec == expected && resolver);
+                    const auto playerPtr = resolver->resolve(exec, ESM::RefId::stringRefId("player"), false);
+                    if (ptr != playerPtr || !playerInventory) return 0;
+                    const auto foundItem = std::ranges::find(*playerInventory, item, &ItemBalance::item);
+                    return foundItem == playerInventory->end() ? 0 : foundItem->count;
+                }
+                bool pcCell(const MWScript::ExecutionContext& exec, std::string_view name) const override
+                {
+                    require(exec == expected && !name.empty()
+                        && name.size() <= MWScript::ExecutionContext::MaximumReferenceNameBytes
+                        && name.find('\0') == std::string_view::npos);
+                    return !playerCellName.empty()
+                        && Misc::StringUtils::ciCompareLen(name, playerCellName, name.length()) == 0;
+                }
+                void goodbye(const MWScript::ExecutionContext& exec) override
+                {
+                    require(exec == expected);
+                    goodbyeCalled = true;
+                }
+            } stockReferenceState;
+            MWScript::ReferenceState* activeReferenceState = referenceEffects ? static_cast<MWScript::ReferenceState*>(&*referenceEffects) : nullptr;
+            if (!activeReferenceState && stockDialogue)
+            {
+                stockReferenceState.expected = runningExecution;
+                stockReferenceState.resolver = &runningResolver;
+                stockReferenceState.playerCellName = cellName;
+                stockReferenceState.playerInventory = playerInventory;
+                stockReferenceState.deaths = deathCounts;
+                activeReferenceState = &stockReferenceState;
+            }
             std::vector<ESM::QuestState> extraQuests;
             for (const auto& other : before)
                 if (other.last.character == execution.character && other.last.story != execution.story)
                     for (const auto& q : other.dialogue.quests)
-                        if (std::ranges::find(extraQuests, q.mTopic, &ESM::QuestState::mTopic) == extraQuests.end())
+                        if (std::ranges::none_of(found->dialogues, [&](const auto& d) {
+                                return d.mType == ESM::Dialogue::Journal && d.mId == q.mTopic;
+                            })
+                            && std::ranges::find(extraQuests, q.mTopic, &ESM::QuestState::mTopic) == extraQuests.end())
                             extraQuests.push_back(q);
             MWScript::DialogueState dialogue(runningExecution, state.dialogue, found->dialogues, true, stockDialogue);
             dialogue.setExtraQuests(extraQuests);
@@ -2943,15 +3033,21 @@ namespace TES3MP::Native
             std::optional<MWMechanics::NpcStats> stats;
             if (playerStats) stats.emplace(*playerStats);
             FilterContext script(runningExecution, content, runningResolver, bank, dialogue, state.runtime.runtime.globals,
-                stats ? &*stats : nullptr, cellName, customClassName, referenceEffects ? &*referenceEffects : nullptr);
-            require(readOnlyGlobals.size() <= 128);
+                stats ? &*stats : nullptr, cellName, customClassName, activeReferenceState);
+            require(readOnlyGlobals.size() <= (stockDialogue ? 1024u : 128u));
             script.readOnlyGlobals = readOnlyGlobals;
-            JournalText journalText(script, journalStamp.value_or(MWScript::DialogueState::Stamp{0, 7, 16}));
+            if (stockDialogue)
+            {
+                script.peerStories = before;
+                script.peerCharacter = execution.character;
+            }
+            JournalText journalText(script, journalStamp.value_or(MWScript::DialogueState::Stamp{}));
             dialogue.setJournalText(journalText);
             const auto actor = script.resolveReference({});
             const auto actorScript = actor.hasLiveReference() ? actor.getClass().getScript(actor) : ESM::RefId{};
             require(actor.hasLiveReference()
-                && (actorScript.empty() || (stockDialogue && MWWorld::passiveScriptedNpc(actorScript))
+                && (actorScript.empty()
+                    || (stockDialogue && content.get<ESM::Script>().search(actorScript) != nullptr)
                     || (townGuest && content.get<ESM::Script>().search(actorScript) != nullptr)
                     || std::ranges::any_of(bank.instances, [&](const auto& instance) {
                            return instance.mLocals.getScriptId() == actorScript;
@@ -2983,9 +3079,16 @@ namespace TES3MP::Native
                 const auto needsDisposition = [](const auto& candidate) {
                     return std::ranges::any_of(candidate.mInfo, [](const auto& info) { return info.mData.mDisposition != 0; });
                 };
-                if (greeting ? std::ranges::any_of(found->dialogues, [&](const auto& candidate) {
-                        return candidate.mType == ESM::Dialogue::Greeting && needsDisposition(candidate);
-                    }) : needsDisposition(*record))
+                if (stockDialogue
+                        ? std::ranges::any_of(found->dialogues, [&](const auto& candidate) {
+                              return (candidate.mType == ESM::Dialogue::Greeting
+                                         || candidate.mType == ESM::Dialogue::Topic)
+                                  && needsDisposition(candidate);
+                          })
+                        : (greeting ? std::ranges::any_of(found->dialogues, [&](const auto& candidate) {
+                               return candidate.mType == ESM::Dialogue::Greeting && needsDisposition(candidate);
+                           })
+                                    : needsDisposition(*record)))
                 {
                     require(stats && npcStats && actor.getType() == ESM::NPC::sRecordId);
                     const auto player = script.resolveReference(ESM::RefId::stringRefId("player"));
@@ -3002,7 +3105,7 @@ namespace TES3MP::Native
             }
             MWDialogue::Filter::Scoped scoped{ script, dialogue, disposition, cellName,
                 actorScript.empty() ? result.script : actorScript, clothingModifier,
-                npcStats ? &*npcStats : nullptr };
+                npcStats ? &*npcStats : nullptr, weatherScriptId, playerDetected };
             MWDialogue::Filter filter(actor, choice, talkedToPlayer, scoped);
             MWDialogue::Filter::Response response{};
             if (greeting)
@@ -3034,7 +3137,7 @@ namespace TES3MP::Native
             auto invocation = found->script->executeResult(state.runtime, runningExecution, content, runningResolver,
                 bank, actorBank != bank.instances.end() ? *actorBank : bank.instances.front(), dialogue,
                 stockDialogue ? selectedProgram : program->program, result.trace, npcStats ? &*npcStats : nullptr,
-                referenceEffects ? &*referenceEffects : nullptr, readOnlyGlobals);
+                activeReferenceState, readOnlyGlobals);
             if (stockDialogue || found->activatorSource || found->containerActivation || !found->initialTopics.empty())
             {
                 MWDialogue::KeywordSearch keywords;
@@ -3115,9 +3218,12 @@ namespace TES3MP::Native
                     state.npcs.push_back({0, 0, foreign.record, foreign.disposition});
                 }
             }
+            if (stockReferenceState.goodbyeCalled)
+                require(dialogue.choices.empty());
             state.runtime.runtime.globals = std::move(invocation.state.globals);
             state.choices = std::move(dialogue.choices);
             prepared.response = text;
+            prepared.goodbye = scene.goodbyeCalled || stockReferenceState.goodbyeCalled;
             result.presentation = std::move(invocation.presentation);
             ++state.runtime.tick;
             bank.write(state);
@@ -3158,7 +3264,8 @@ namespace TES3MP::Native
             }
             auto retry = prepareDialogueImpl(before, execution, topic, choice, disposition, talkedToPlayer, cellName,
                 content, resolver, budget - 1, playerStats, customClassName, speakerStats, journalStamp, true,
-                playerInventory, clothingModifier, readOnlyGlobals, sealImage, foreignTargets, deathCounts);
+                playerInventory, clothingModifier, readOnlyGlobals, sealImage, foreignTargets, deathCounts,
+                weatherScriptId, playerDetected);
             retry.result.trace.executed += result.trace.executed;
             if (retry.result.executed) ++retry.invocations;
             return retry;
@@ -3187,7 +3294,7 @@ namespace TES3MP::Native
         std::optional<std::span<const ItemBalance>> playerInventory,
         std::span<const ParticipantContext> partyParticipants, std::optional<int> clothingModifier,
         std::span<const ESM::Global> readOnlyGlobals, std::span<const ForeignTarget> foreignTargets,
-        std::span<const DeathCount> deathCounts) const
+        std::span<const DeathCount> deathCounts, std::optional<int> weatherScriptId, bool playerDetected) const
     {
         Prepared rejected;
         try
@@ -3262,7 +3369,8 @@ namespace TES3MP::Native
             const ESM::RefId topicId = ESM::RefId::stringRefId(request.topic);
             auto prepared = prepareDialogueImpl(effectiveBefore, execution, topicId, request.choice,
                 0, talked, cellName, content, resolver, budget, playerStats, customClassName, speakerStats, journalStamp,
-                false, playerInventory, clothingModifier, readOnlyGlobals, false, foreignTargets, deathCounts);
+                false, playerInventory, clothingModifier, readOnlyGlobals, false, foreignTargets, deathCounts,
+                weatherScriptId, playerDetected);
             if (prepared.result.outcome != SharedWorldScript::Outcome::Committed || !prepared.result.executed)
                 return prepared;
             auto& state = prepared.state[callerIdx];
@@ -3352,11 +3460,12 @@ namespace TES3MP::Native
                     const auto pClothing = ctxIt != partyParticipants.end() ? ctxIt->clothingModifier : std::optional<int>{};
                     auto pPrepared = prepareDialogueImpl(prepared.state, pExec, topicId, request.choice, 0, pTalked,
                         cellName, content, memberResolver, budget - prepared.invocations, pStats, pCustomClass,
-                        speakerStats, journalStamp, false, pInv, pClothing, readOnlyGlobals, false, foreignTargets, deathCounts);
+                        speakerStats, journalStamp, false, pInv, pClothing, readOnlyGlobals, false, foreignTargets, deathCounts,
+                        weatherScriptId, playerDetected);
                     if (pPrepared.result.outcome != SharedWorldScript::Outcome::Committed || !pPrepared.result.executed)
                         return pPrepared;
                     prepared.peerOutputs.push_back({pChar, std::move(pPrepared.response),
-                        std::move(pPrepared.result.presentation)});
+                        std::move(pPrepared.result.presentation), pPrepared.goodbye});
                     auto& pState = pPrepared.state[pIdx];
                     const auto& cState = prepared.state[callerIdx];
                     pState.dialogueRevision = prepared.state[pIdx].dialogueRevision + 1;
@@ -3442,7 +3551,7 @@ namespace TES3MP::Native
             }
             auto output = view(prepared.state[callerIdx], *SessionId::fromValue(1), SessionGeneration::initial(),
                 ServerTick::initial(), CanonicalRevision::initial());
-            output.response = prepared.response; output.messages = prepared.result.presentation;
+            output.response = prepared.response; output.messages = prepared.result.presentation; output.goodbye = prepared.goodbye;
             require(!encodeReliablePersonalDialogue(output).empty());
             prepared.image = encode(prepared.state);
             return prepared;

@@ -139,9 +139,24 @@ namespace TES3MP::OpenMWAdapter
             const auto remaining = now >= phase ? interval - (now - phase) % interval : interval;
             mNextControlSampleAt = MonotonicInstant::fromNanoseconds(
                 now + std::min(remaining, std::numeric_limits<uint64_t>::max() - now));
+            mLastControlQueuedAt = queuedAt;
+            mLastControlSequence = sequence;
         }
         if (intent.controls() && intent.controls()->jump && !mJumpQueuedSequence) mJumpQueuedSequence = sequence;
         return true;
+    }
+
+    std::uint8_t MotionIntentTracker::latestControlSubsteps(
+        LocomotionInputSequence sequence, MonotonicInstant now) const noexcept
+    {
+        if (!mLastControlQueuedAt || !mLastControlSequence || sequence.value() != mLastControlSequence->value())
+            return 2;
+        if (now <= *mLastControlQueuedAt)
+            return 0;
+        constexpr std::uint64_t substepNs = 16'666'667;
+        const std::uint64_t elapsedNs = now.nanoseconds() - mLastControlQueuedAt->nanoseconds();
+        const std::uint64_t steps = (elapsedNs + substepNs / 2) / substepNs;
+        return static_cast<std::uint8_t>(std::min<std::uint64_t>(steps, 2));
     }
 
     void MotionIntentTracker::clear() noexcept
@@ -150,6 +165,8 @@ namespace TES3MP::OpenMWAdapter
         mPending.reset();
         mLastQueued.reset();
         mNextControlSampleAt.reset();
+        mLastControlQueuedAt.reset();
+        mLastControlSequence.reset();
         mJumpQueuedSequence.reset();
         mJumpPending = mLastSampleJump = false;
     }

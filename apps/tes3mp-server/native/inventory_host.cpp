@@ -72,6 +72,8 @@ namespace TES3MP::Native
         Startup startup(const std::filesystem::path& path, const ContentManifest& manifest,
             const PlayerIdentityRegistry& players)
         {
+            if (Log::sMinDebugLevel > Debug::Info)
+                Log::sMinDebugLevel = Debug::Info;
             auto text = readDescriptor(path);
             std::istringstream in(text);
             const auto key = [&](const char* expected) {

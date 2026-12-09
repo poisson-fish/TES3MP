@@ -305,7 +305,31 @@ bool MWDialogue::Filter::testSelectStruct(const SelectWrapper& select) const
             case ESM::DialogueCondition::Function_PcBlightDisease:
             case ESM::DialogueCondition::Function_PcCorprus:
             case ESM::DialogueCondition::Function_PcVampire:
-            case ESM::DialogueCondition::Function_Reputation: return true;
+            case ESM::DialogueCondition::Function_Reputation:
+            case ESM::DialogueCondition::Function_NotCell:
+            case ESM::DialogueCondition::Function_SameSex:
+            case ESM::DialogueCondition::Function_SameRace:
+            case ESM::DialogueCondition::Function_SameFaction:
+            case ESM::DialogueCondition::Function_PcExpelled:
+            case ESM::DialogueCondition::Function_FactionRankDifference:
+            case ESM::DialogueCondition::Function_RankRequirement:
+            case ESM::DialogueCondition::Function_FacReactionLowest:
+            case ESM::DialogueCondition::Function_FacReactionHighest:
+            case ESM::DialogueCondition::Function_Level:
+            case ESM::DialogueCondition::Function_Health_Percent:
+            case ESM::DialogueCondition::Function_Fight:
+            case ESM::DialogueCondition::Function_Hello:
+            case ESM::DialogueCondition::Function_Alarm:
+            case ESM::DialogueCondition::Function_Flee:
+            case ESM::DialogueCondition::Function_FriendHit:
+            case ESM::DialogueCondition::Function_Alarmed:
+            case ESM::DialogueCondition::Function_Attacked:
+            case ESM::DialogueCondition::Function_Detected:
+            case ESM::DialogueCondition::Function_ShouldAttack:
+            case ESM::DialogueCondition::Function_Werewolf:
+            case ESM::DialogueCondition::Function_PcWerewolfKills:
+            case ESM::DialogueCondition::Function_CreatureTarget:
+            case ESM::DialogueCondition::Function_Weather: return true;
             default: return false;
         }
     };
@@ -335,13 +359,20 @@ bool MWDialogue::Filter::testSelectStruct(const SelectWrapper& select) const
         // If not currently in a choice, we reject all conditions that test against choices.
         return false;
 
-    if (select.getFunction() == ESM::DialogueCondition::Function_Weather
-        && !(MWBase::Environment::get().getWorld()->isCellExterior()
+    if (select.getFunction() == ESM::DialogueCondition::Function_Weather)
+    {
+        if (mScoped)
+        {
+            if (!mScoped->weatherScriptId)
+                return false;
+        }
+        else if (!(MWBase::Environment::get().getWorld()->isCellExterior()
             || MWBase::Environment::get().getWorld()->isCellQuasiExterior()))
-        // Reject weather conditions in interior cells
-        // Note that the original engine doesn't include the "|| isCellQuasiExterior()" check, which could be considered
-        // a bug.
-        return false;
+            // Reject weather conditions in interior cells
+            // Note that the original engine doesn't include the "|| isCellQuasiExterior()" check, which could be considered
+            // a bug.
+            return false;
+    }
 
     switch (select.getType())
     {
@@ -372,8 +403,14 @@ bool MWDialogue::Filter::testSelectStructNumeric(const SelectWrapper& select) co
             {
                 auto& script = mScoped->script;
                 const auto kind = script.getGlobalType(select.getName());
-                if (kind == ' ') throw std::invalid_argument("Dialogue global lacks story ownership: "
-                    + std::string(select.getName()).substr(0, 128));
+                if (kind == ' ')
+                {
+                    if (mScoped->dialogue.catalogue()
+                        && !script.getContent().get<ESM::Global>().search(ESM::RefId::stringRefId(select.getName())))
+                        return true; // Match stock OpenMW: ignore filter if global does not exist in content.
+                    throw std::invalid_argument("Dialogue global lacks story ownership: "
+                        + std::string(select.getName()).substr(0, 128));
+                }
                 const auto value = kind == 'f' ? script.getGlobalFloat(select.getName())
                     : static_cast<float>(kind == 's' ? script.getGlobalShort(select.getName()) : script.getGlobalLong(select.getName()));
                 return select.selectCompare(value);
@@ -416,6 +453,12 @@ bool MWDialogue::Filter::testSelectStructNumeric(const SelectWrapper& select) co
 
         case ESM::DialogueCondition::Function_Health_Percent:
         {
+            if (mScoped)
+            {
+                if (!mScoped->speakerStats)
+                    throw std::invalid_argument("Dialogue speaker stats are not staged");
+                return select.selectCompare(static_cast<int>(mScoped->speakerStats->getHealth().getRatio() * 100));
+            }
             return select.selectCompare(
                 static_cast<int>(mActor.getClass().getCreatureStats(mActor).getHealth().getRatio() * 100));
         }
@@ -464,6 +507,18 @@ int MWDialogue::Filter::getSelectStructInteger(const SelectWrapper& select) cons
             if (argument < 0 || argument > 3)
             {
                 throw std::runtime_error("AiSetting index is out of range");
+            }
+            if (mScoped)
+            {
+                if (mScoped->speakerStats)
+                    return mScoped->speakerStats->getAiSetting(static_cast<MWMechanics::AiSetting>(argument))
+                        .getModified(false);
+                if (mActor.getClass().isNpc())
+                {
+                    const auto& ai = mActor.get<ESM::NPC>()->mBase->mAiData;
+                    return argument == 0 ? ai.mHello : argument == 1 ? ai.mFight : argument == 2 ? ai.mFlee : ai.mAlarm;
+                }
+                return 0;
             }
 
             return mActor.getClass()
@@ -518,6 +573,11 @@ int MWDialogue::Filter::getSelectStructInteger(const SelectWrapper& select) cons
         }
         case ESM::DialogueCondition::Function_FriendHit:
         {
+            if (mScoped)
+            {
+                const int hits = mScoped->speakerStats ? mScoped->speakerStats->getFriendlyHits() : 0;
+                return hits > 4 ? 4 : hits;
+            }
             int hits = mActor.getClass().getCreatureStats(mActor).getFriendlyHits();
 
             return hits > 4 ? 4 : hits;
@@ -551,6 +611,27 @@ int MWDialogue::Filter::getSelectStructInteger(const SelectWrapper& select) cons
             if (faction.empty())
                 return 0;
 
+            if (mScoped)
+            {
+                const auto& stats = mScoped->script.getPlayerStats();
+                const int rank = stats.getFactionRank(faction);
+                if (rank < 0 || rank >= 9)
+                    return 0;
+                const auto* fact = mScoped->script.getContent().get<ESM::Faction>().search(faction);
+                if (!fact)
+                    return 0;
+                int result = 0;
+                if (stats.hasSkillsForRank(faction, rank + 1)
+                    && stats.getAttribute(ESM::Attribute::indexToRefId(fact->mData.mAttribute[0])).getBase()
+                        >= fact->mData.mRankData[rank + 1].mAttribute1
+                    && stats.getAttribute(ESM::Attribute::indexToRefId(fact->mData.mAttribute[1])).getBase()
+                        >= fact->mData.mRankData[rank + 1].mAttribute2)
+                    result += 1;
+                if (stats.getFactionReputation(faction) >= fact->mData.mRankData.at(rank + 1).mFactReputation)
+                    result += 2;
+                return result;
+            }
+
             int rank = getFactionRank(player, faction);
 
             if (rank >= 9)
@@ -569,6 +650,9 @@ int MWDialogue::Filter::getSelectStructInteger(const SelectWrapper& select) cons
 
         case ESM::DialogueCondition::Function_Level:
 
+            if (mScoped)
+                return mScoped->speakerStats ? mScoped->speakerStats->getLevel()
+                    : (mActor.getClass().isNpc() ? mActor.get<ESM::NPC>()->mBase->mNpdt.mLevel : 1);
             return mActor.getClass().getCreatureStats(mActor).getLevel();
 
         case ESM::DialogueCondition::Function_PcReputation:
@@ -577,7 +661,7 @@ int MWDialogue::Filter::getSelectStructInteger(const SelectWrapper& select) cons
 
         case ESM::DialogueCondition::Function_Weather:
 
-            return MWBase::Environment::get().getWorld()->getCurrentWeatherScriptId();
+            return mScoped ? *mScoped->weatherScriptId : MWBase::Environment::get().getWorld()->getCurrentWeatherScriptId();
 
         case ESM::DialogueCondition::Function_Reputation:
             if (!mActor.getClass().isNpc())
@@ -596,7 +680,7 @@ int MWDialogue::Filter::getSelectStructInteger(const SelectWrapper& select) cons
             if (faction.empty())
                 return 0;
 
-            int rank = getFactionRank(player, faction);
+            int rank = mScoped ? mScoped->script.getPlayerStats().getFactionRank(faction) : getFactionRank(player, faction);
             int npcRank = mActor.getClass().getPrimaryFactionRank(mActor);
             return rank - npcRank;
         }
@@ -617,6 +701,22 @@ int MWDialogue::Filter::getSelectStructInteger(const SelectWrapper& select) cons
 
             int value = 0;
 
+            if (mScoped)
+            {
+                const auto* fact = mScoped->script.getContent().get<ESM::Faction>().search(factionId);
+                if (!fact)
+                    return 0;
+                const auto& playerStats = mScoped->script.getPlayerStats();
+                for (const auto& [playerFaction, _] : playerStats.getFactionRanks())
+                {
+                    const auto found = fact->mReactions.find(playerFaction);
+                    const int reaction = found == fact->mReactions.end() ? 0 : found->second;
+                    if (low ? reaction < value : reaction > value)
+                        value = reaction;
+                }
+                return value;
+            }
+
             MWMechanics::NpcStats& playerStats = player.getClass().getNpcStats(player);
 
             std::map<ESM::RefId, int>::const_iterator playerFactionIt = playerStats.getFactionRanks().begin();
@@ -634,6 +734,8 @@ int MWDialogue::Filter::getSelectStructInteger(const SelectWrapper& select) cons
         case ESM::DialogueCondition::Function_CreatureTarget:
 
         {
+            if (mScoped)
+                return 0;
             MWWorld::Ptr target;
             mActor.getClass().getCreatureStats(mActor).getAiSequence().getCombatTarget(target);
             if (!target.isEmpty())
@@ -676,23 +778,29 @@ bool MWDialogue::Filter::getSelectStructBoolean(const SelectWrapper& select) con
 
         case ESM::DialogueCondition::Function_NotCell:
         {
-            std::string_view actorCell = MWBase::Environment::get().getWorld()->getCellName(mActor.getCell());
+            std::string_view actorCell = mScoped ? mScoped->cellName
+                : MWBase::Environment::get().getWorld()->getCellName(mActor.getCell());
             return !Misc::StringUtils::ciStartsWith(actorCell, select.getCellName());
         }
         case ESM::DialogueCondition::Function_SameSex:
+        {
             if (!mActor.getClass().isNpc())
                 return false;
-            return (player.get<ESM::NPC>()->mBase->mFlags & ESM::NPC::Female)
+            const auto resolvedPlayer = mScoped ? mScoped->script.resolveReferenceName("player") : player;
+            return (resolvedPlayer.get<ESM::NPC>()->mBase->mFlags & ESM::NPC::Female)
                 == (mActor.get<ESM::NPC>()->mBase->mFlags & ESM::NPC::Female);
-
+        }
         case ESM::DialogueCondition::Function_SameRace:
+        {
             if (!mActor.getClass().isNpc())
                 return false;
-            return mActor.get<ESM::NPC>()->mBase->mRace == player.get<ESM::NPC>()->mBase->mRace;
-
+            const auto resolvedPlayer = mScoped ? mScoped->script.resolveReferenceName("player") : player;
+            return mActor.get<ESM::NPC>()->mBase->mRace == resolvedPlayer.get<ESM::NPC>()->mBase->mRace;
+        }
         case ESM::DialogueCondition::Function_SameFaction:
 
-            return player.getClass().getNpcStats(player).isInFaction(mActor.getClass().getPrimaryFaction(mActor));
+            return (mScoped ? mScoped->script.getPlayerStats() : player.getClass().getNpcStats(player))
+                .isInFaction(mActor.getClass().getPrimaryFaction(mActor));
 
         case ESM::DialogueCondition::Function_PcCommonDisease:
 
@@ -717,7 +825,8 @@ bool MWDialogue::Filter::getSelectStructBoolean(const SelectWrapper& select) con
             if (faction.empty())
                 return false;
 
-            return player.getClass().getNpcStats(player).getExpelled(faction);
+            return (mScoped ? mScoped->script.getPlayerStats() : player.getClass().getNpcStats(player))
+                .getExpelled(faction);
         }
 
         case ESM::DialogueCondition::Function_PcVampire:
@@ -734,22 +843,28 @@ bool MWDialogue::Filter::getSelectStructBoolean(const SelectWrapper& select) con
 
         case ESM::DialogueCondition::Function_Alarmed:
 
-            return mActor.getClass().getCreatureStats(mActor).isAlarmed();
+            return mScoped ? (mScoped->speakerStats ? mScoped->speakerStats->isAlarmed() : false)
+                           : mActor.getClass().getCreatureStats(mActor).isAlarmed();
 
         case ESM::DialogueCondition::Function_Detected:
 
-            return MWBase::Environment::get().getMechanicsManager()->awarenessCheck(player, mActor);
+            return mScoped ? mScoped->playerDetected
+                           : MWBase::Environment::get().getMechanicsManager()->awarenessCheck(player, mActor);
 
         case ESM::DialogueCondition::Function_Attacked:
 
-            return mActor.getClass().getCreatureStats(mActor).getAttacked();
+            return mScoped ? (mScoped->speakerStats ? mScoped->speakerStats->getAttacked() : false)
+                           : mActor.getClass().getCreatureStats(mActor).getAttacked();
 
         case ESM::DialogueCondition::Function_ShouldAttack:
 
-            return MWBase::Environment::get().getMechanicsManager()->isAggressive(mActor, MWMechanics::getPlayer());
+            return mScoped ? false
+                           : MWBase::Environment::get().getMechanicsManager()->isAggressive(mActor, MWMechanics::getPlayer());
 
         case ESM::DialogueCondition::Function_Werewolf:
 
+            if (mScoped)
+                return mActor.getClass().isNpc() && mScoped->speakerStats && mScoped->speakerStats->isWerewolf();
             return mActor.getClass().isNpc() && mActor.getClass().getNpcStats(mActor).isWerewolf();
 
         default:

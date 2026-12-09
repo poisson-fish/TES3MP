@@ -3457,7 +3457,7 @@ namespace TES3MP::Native
             previous->setWorldTransform(candidate);
             scenes[i]->mImpl->mWorld.updateSingleAabb(previous);
             parent->mNeighbor = !active.empty() && !active[i]
-                ? scenes[i + 1]->prepareRestore(scenes[i + 1]->image(), doors)
+                ? scenes[i + 1]->prepareRetained(doors)
                 : scenes[i + 1]->prepareNavigation(movements[i], doors, destinations[i]);
             if ((active.empty() || active[i]) && !fleeEnemies.empty() && fleeEnemies[i]
                 && (!destinations[i] || parent->mNeighbor->pathUnavailable()))
@@ -3520,6 +3520,24 @@ namespace TES3MP::Native
         return std::unique_ptr<Prepared>(new Prepared(std::make_unique<Prepared::State>(Prepared::State{
             mImpl->mLifetime, mImpl->mActorId, std::move(frame), std::move(path), std::move(contacts),
             std::move(bytes), {doors.begin(), doors.end()}, std::move(travel)})));
+    }
+
+    std::unique_ptr<InteriorActorScene::Prepared> InteriorActorScene::prepareRetained(
+        std::span<const ActorSceneDoor> doors) const
+    {
+        if (!mImpl) throw std::logic_error("Actor scene is unloaded");
+        const auto localDoors = mImpl->localDoors(doors);
+        mImpl->validateDoors(localDoors);
+        auto frame = std::make_unique<MWPhysics::ActorFrameData>(*mImpl->mActor);
+        auto path = mImpl->mPath;
+        auto contacts = mImpl->mContacts;
+        auto travel = mImpl->mTravel;
+        travel.landingFall = 0.f;
+        travel.drowning = false;
+        auto bytes = mImpl->encode(*frame, path, contacts, travel);
+        return std::unique_ptr<Prepared>(new Prepared(std::make_unique<Prepared::State>(Prepared::State{
+            mImpl->mLifetime, mImpl->mActorId, std::move(frame), std::move(path), std::move(contacts),
+            std::move(bytes), {localDoors.begin(), localDoors.end()}, std::move(travel)})));
     }
     bool InteriorActorScene::canInstall(const Prepared& prepared) const noexcept
     {

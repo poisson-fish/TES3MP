@@ -276,21 +276,48 @@ namespace TES3MP::Native
                 });
             });
             auto after = step->snapshot();
+            const auto quanta = [](float value) { return int64_t(std::llround(double(value) * 1024)); };
+            Position3 position(quanta(after.mPosition[0]), quanta(after.mPosition[1]), quanta(after.mPosition[2]));
+            auto cell = movementCell(state.root->cell(), position);
+            bool boundaryBlocked = false;
+            if (!cell)
+            {
+                if (!worldDomain(state.root->cell()))
+                    throw std::invalid_argument("Player moved outside bound exploration domain");
+                boundaryBlocked = true;
+                auto heldMovement = movement;
+                heldMovement.jumpRequested = false;
+                scene->withPlayerHulls(hulls, [&] {
+                    scene->withHiddenActors(hidden, [&] {
+                        const auto prepare = [&] { step = body.prepareControlled(heldMovement,
+                            {0.f, 0.f, 0.f}, radians(state.controls.pitch), radians(state.facing),
+                            actorDoorFrames(command.get())); };
+                        if (pose) scene->withActorPose(encounterRef, pose->position, pose->yaw, prepare);
+                        else prepare();
+                    });
+                });
+                after = step->snapshot();
+                position = Position3(quanta(after.mPosition[0]), quanta(after.mPosition[1]), quanta(after.mPosition[2]));
+                cell = movementCell(state.root->cell(), position);
+                if (!cell)
+                {
+                    step = body.prepareRetained(actorDoorFrames(command.get()));
+                    after = step->snapshot();
+                    position = Position3(quanta(after.mPosition[0]), quanta(after.mPosition[1]), quanta(after.mPosition[2]));
+                    cell = state.root->cell();
+                }
+            }
             const bool swimming = body.isSwimming(PlayerHullBase + i);
             const float vertical = swimming || movement.levitating ? float(state.controls.vertical) : 0.f;
             const float speedFactor = std::min(1.f, std::sqrt(float(state.controls.right) * state.controls.right
                 + float(state.controls.forward) * state.controls.forward + vertical * vertical) / 1024.f);
-            after.mFatigueCost = inert ? 0.f : MWClass::movementFatigueCost(encumbrance,
+            after.mFatigueCost = (inert || boundaryBlocked) ? 0.f : MWClass::movementFatigueCost(encumbrance,
                 state.mode == LocomotionMode::Sneak, swimming, running,
                 speedFactor, seconds, setting);
-            if (movement.jumpRequested && previous.mGrounded && !movement.levitating
+            if (!boundaryBlocked && movement.jumpRequested && previous.mGrounded && !movement.levitating
                 && !swimming && movement.jumpSpeed > 0.f)
                 after.mFatigueCost += MWClass::jumpFatigueCost(encumbrance, setting);
             controlledFrames.emplace_back(i, after);
-            const auto quanta = [](float value) { return int64_t(std::llround(double(value) * 1024)); };
-            const Position3 position(quanta(after.mPosition[0]), quanta(after.mPosition[1]), quanta(after.mPosition[2]));
-            const auto cell = movementCell(state.root->cell(), position);
-            if (!cell) throw std::invalid_argument("Player moved outside bound exploration domain");
             state.root = Transform(*cell, position, Orientation3(state.controls.pitch, Turn32::fromValue(0), state.facing));
             if (*cell != player->transform().cell()) ++state.epoch;
             state.image.assign(step->image().begin(), step->image().end());
@@ -300,7 +327,8 @@ namespace TES3MP::Native
                 ? LocomotionMode::Jump : state.mode;
             transaction->motions.push_back({player->playerId(), *state.root, velocity, physicalMode,
                 {after.mInertia, after.mLastStuckPosition, after.mFallHeight, after.mBreath,
-                    after.mStuckFrames, after.mGrounded, after.mSlope, after.mWalkingOnWater, state.sequence, state.controls.jump, inert}});
+                    after.mStuckFrames, after.mGrounded, after.mSlope, after.mWalkingOnWater, state.sequence, state.controls.jump,
+                    inert || boundaryBlocked}});
             auto found = std::ranges::find(players, player->playerId(), &CanonicalPlayerEntityState::playerId);
             *found = CanonicalPlayerEntityState(player->playerId(), player->entityId(), player->appearanceId(),
                 *state.root, velocity, player->entityRevision(), player->authorityEpoch(), tick, physicalMode);
@@ -670,9 +698,20 @@ namespace TES3MP::Native
                             playerLocations.push_back({mBinding.mPlayers[i].value(), plrPos, playerCellNameStorage[i], cellChanged});
                         }
                     const size_t nPlacements = native->combat->npcPlacements.size();
-                    sources.reserve(nPlacements);
-                    sourceStats.reserve(nPlacements);
-                    privateSourceStats.reserve(nPlacements);
+                    std::set<uint64_t> neededPlacements;
+                    bool needsDefaultSource = false;
+                    for (const auto& def : mBinding.mPersonalScripts->definitions())
+                    {
+                        if (def.encounter && !def.stockDialogue && !def.containerActivation)
+                            neededPlacements.insert(def.encounter->reference);
+                        else if (!def.encounter)
+                            needsDefaultSource = true;
+                    }
+                    if (needsDefaultSource && nPlacements > 0)
+                        neededPlacements.insert(native->combat->npcPlacements[0]);
+                    sources.reserve(neededPlacements.size());
+                    sourceStats.reserve(neededPlacements.size());
+                    privateSourceStats.reserve(neededPlacements.size());
                     lifeEvents.resize(nPlacements);
                     const auto neighborFrames = native->actor
                         ? native->actor->neighborSnapshots()
@@ -680,6 +719,7 @@ namespace TES3MP::Native
                     for (size_t k = 0; k < nPlacements; ++k)
                     {
                         const uint64_t placementId = native->combat->npcPlacements[k];
+                        if (!neededPlacements.contains(placementId)) continue;
                         const auto ownerIt = std::ranges::find(mBinding.mContainers, placementId,
                             [](const auto& c) { return c.mId.value(); });
                         if (ownerIt == mBinding.mContainers.end())
@@ -869,7 +909,7 @@ namespace TES3MP::Native
                     {
                         EquipmentSessionValues values;
                         std::ignore = stagedWeaponCore(
-                            native->wear, native->command.get(), native->charges, native->respawn.get(), {}, &values, nullptr);
+                            native->wear, native->command.get(), native->charges, native->respawn.get(), {}, &values, nullptr, false);
                         if (native->loot)
                             for (size_t i = 0; i < values.mContainers.size() + playersCount; ++i)
                                 if (native->loot->replaces(i))

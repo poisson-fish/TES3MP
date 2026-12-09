@@ -1384,9 +1384,14 @@ namespace TES3MP::ServerApp
                         if (!connection || !newPlayer || (!changedCell && !refreshInventoryBaselines && !(mWiring->nativeInventory && mWiring->nativeInventory->hasActorMotion()))
                             || !supportsInventory(*connection))
                             continue;
+                        const bool equipmentOnly = !changedCell && !refreshInventoryBaselines
+                            && mWiring->nativeInventory && mWiring->nativeInventory->hasActorMotion();
                         auto baseline = mWiring->nativeInventory
-                            ? mWiring->nativeInventory->projectInventory(prepared.candidateState(), target.sessionId(),
-                                batch.scheduledTick().value(), prepared.candidateRevision(), prepared.candidateNativeInventory())
+                            ? (equipmentOnly
+                                ? mWiring->nativeInventory->projectEquipmentMotion(prepared.candidateState(), target.sessionId(),
+                                    batch.scheduledTick().value(), prepared.candidateRevision(), prepared.candidateNativeInventory())
+                                : mWiring->nativeInventory->projectInventory(prepared.candidateState(), target.sessionId(),
+                                    batch.scheduledTick().value(), prepared.candidateRevision(), prepared.candidateNativeInventory()))
                             : projectInventoryInterestBaseline(prepared.candidateState(),
                                 prepared.candidateInventory() ? *prepared.candidateInventory() : *mWiring->inventory,
                                 target.sessionId(), batch.scheduledTick().value(), prepared.candidateRevision());
@@ -1395,7 +1400,7 @@ namespace TES3MP::ServerApp
                             mFailure = "inventory baseline projection failed";
                             return false;
                         }
-                        if (!changedCell && !refreshInventoryBaselines && mWiring->nativeInventory && mWiring->nativeInventory->hasActorMotion())
+                        if (equipmentOnly)
                         { baseline->playerInventory.clear(); baseline->containers.clear(); baseline->groundItems.clear(); }
                         inventoryBaselines.emplace_back(*connection, std::move(*baseline));
                     }
@@ -1721,6 +1726,7 @@ namespace TES3MP::ServerApp
                         auto stable = view;
                         stable.response.clear();
                         stable.messages.clear();
+                        stable.goodbye = false;
                         auto comparison = stable;
                         if (found != personalViewsCandidate.end())
                         {
@@ -1730,7 +1736,7 @@ namespace TES3MP::ServerApp
                         const bool feedback
                             = std::ranges::find(dialogueFeedback, target.sessionId()) != dialogueFeedback.end();
                         if (found == personalViewsCandidate.end() || comparison != found->second
-                            || !view.response.empty() || !view.messages.empty() || feedback)
+                            || !view.response.empty() || !view.messages.empty() || view.goodbye || feedback)
                         {
                             personalViewsCandidate.insert_or_assign(key, std::move(stable));
                             personal.emplace_back(*connection, std::move(view));

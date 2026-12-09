@@ -44,8 +44,10 @@ durable origins/queues/clocks/RNG; combat and Command interrupt without resettin
 **V79 player physics.** Capability 38 admits independently sequenced latest-wins
 controls/acknowledgements while inventory/combat remain reliable. Two stock 60 Hz steps
 run per 30 Hz commit; bursts buy no simulation and inputs expire after 12 ticks. Clients
-restore frames and replay bounded input through stock physics against live and inert
-hulls. Blend 67ms; snap at 256 units or epoch changes. At 100ms ±25ms/10% loss,
+sync pending async physics worker results before restoring frames, replay bounded input
+through stock physics (matching the latest unacked control's elapsed 0–2 substeps) against
+cached live and inert hulls (up to 128), and decouple equipment-only updates from spatial
+reconciliation. Blend 67ms; snap at 256 units or epoch changes. At 100ms ±25ms/10% loss,
 reconciliation budgets allow max 35 / mean 8 units with one fixed-step tolerance
 (excluding discontinuities).
 
@@ -190,4 +192,5 @@ two-player test limits.
 - Leveled actors select deterministically in placement order and persist without recovery rerolls; clients suppress local spawning.
 - Container locks/contact and stack revisions stay separate; normalize unlocked FLTV to zero while preserving other authored bytes.
 - Profile revisions bind coherent character installation; motion cannot raise inventory floors; live bindings renew resume-token expiry while disconnect stops renewal.
+- Native 30 Hz commits buffer in memory between periodic atomic flushes (`save_interval_ms`, default `600000` ms / 10 min; `0` flushes every tick) and flush atomically on initial save creation, player disconnect, established roster change, and clean shutdown.
 - Preserve session authentication, stale/retry rejection, bounded traffic and secret-free evidence. Direct-IP encryption lacks server identity authentication.

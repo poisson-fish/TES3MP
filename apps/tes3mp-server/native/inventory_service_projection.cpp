@@ -8,6 +8,20 @@ namespace TES3MP::Native
         const CanonicalServerState& players, SessionId target, ServerTick tick, CanonicalRevision revision,
         const PreparedNativeInventory* candidate) const
     {
+        return projectInventoryImpl(players, target, tick, revision, candidate, false);
+    }
+
+    std::optional<ServerApp::InventoryInterestDelivery> InventoryService::projectEquipmentMotion(
+        const CanonicalServerState& players, SessionId target, ServerTick tick, CanonicalRevision revision,
+        const PreparedNativeInventory* candidate) const
+    {
+        return projectInventoryImpl(players, target, tick, revision, candidate, true);
+    }
+
+    std::optional<ServerApp::InventoryInterestDelivery> InventoryService::projectInventoryImpl(
+        const CanonicalServerState& players, SessionId target, ServerTick tick, CanonicalRevision revision,
+        const PreparedNativeInventory* candidate, bool equipmentOnly) const
+    {
         const auto* scopeCandidate = candidate;
         candidate = unwrapPlayerPhysics(candidate);
         const auto* moving = dynamic_cast<const ActorTransaction*>(candidate);
@@ -36,8 +50,8 @@ namespace TES3MP::Native
             moving ? std::span<const ItemCharge>(moving->charges) : std::span<const ItemCharge>{},
             moving && moving->combat ? &*moving->combat : nullptr,
             moving ? moving->respawn.get() : nullptr, moving ? moving->loot.get() : nullptr,
-            moving && moving->membership ? moving->membership.get() : nullptr, actorFrames);
-        if (result)
+            moving && moving->membership ? moving->membership.get() : nullptr, actorFrames, equipmentOnly);
+        if (result && !equipmentOnly)
         {
             for (auto& baseline : result->containers)
             {
@@ -661,7 +675,7 @@ namespace TES3MP::Native
         const ActorCampaignCombat* stagedCombat,
         const EquipmentRuntime::PreparedRespawn* respawn,
         const EquipmentRuntime::PreparedProjectileLoot* loot, const InventoryServiceBinding* stagedBinding,
-        std::span<const ActorSceneSnapshot> actorFrames) const
+        std::span<const ActorSceneSnapshot> actorFrames, bool equipmentOnly) const
     try
     {
         const auto& binding = stagedBinding ? *stagedBinding : mBinding;
@@ -704,23 +718,26 @@ namespace TES3MP::Native
             }
             return state;
         };
-        const auto installed = values(index);
-        const auto items = stacks(installed, mItemIds, mRuntime.mStore);
-        std::vector<EquipmentBinding> equipment;
-        static_assert(static_cast<int>(EquipmentSlot::Count) == InventoryStore::Slots);
-        for (int slot = 0; slot < InventoryStore::Slots; ++slot)
-            if (installed.mSlots[slot].isSet())
-                equipment.push_back({static_cast<EquipmentSlot>(slot), wireId(installed.mSlots[slot])});
         const auto commandVersion = loot ? loot->revision() : respawn ? respawn->revision()
             : world ? world->revision() : equipped ? equipped->candidate().mRevision
             : candidate ? candidate->candidate().mRevision : mWorld.getPtrRegistryRevision();
         const auto version = commandVersion + (loot ? 0 : wear.size() + charges.size());
         const InventoryBaselineHeader header{ target, session->sessionGeneration(), tick, revision, 0, 1 };
         ServerApp::InventoryInterestDelivery result{ .targetSession = target };
-        auto inventory = ReliablePlayerInventoryBaseline::create(header, player->playerId(),
-            InventoryRevision::fromValue(version).value(), items, equipment);
-        if (!std::holds_alternative<ReliablePlayerInventoryBaseline>(inventory)) return std::nullopt;
-        result.playerInventory.push_back(std::get<ReliablePlayerInventoryBaseline>(std::move(inventory)));
+        if (!equipmentOnly)
+        {
+            const auto installed = values(index);
+            const auto items = stacks(installed, mItemIds, mRuntime.mStore);
+            std::vector<EquipmentBinding> equipment;
+            static_assert(static_cast<int>(EquipmentSlot::Count) == InventoryStore::Slots);
+            for (int slot = 0; slot < InventoryStore::Slots; ++slot)
+                if (installed.mSlots[slot].isSet())
+                    equipment.push_back({static_cast<EquipmentSlot>(slot), wireId(installed.mSlots[slot])});
+            auto inventory = ReliablePlayerInventoryBaseline::create(header, player->playerId(),
+                InventoryRevision::fromValue(version).value(), items, equipment);
+            if (!std::holds_alternative<ReliablePlayerInventoryBaseline>(inventory)) return std::nullopt;
+            result.playerInventory.push_back(std::get<ReliablePlayerInventoryBaseline>(std::move(inventory)));
+        }
         const auto publicSlots = [&](const PlainEquipmentValues& state) {
             std::array<std::optional<ItemPrototypeId>, static_cast<size_t>(EquipmentSlot::Count)> slots{};
             for (int slot = 0; slot < InventoryStore::Slots; ++slot)
@@ -764,8 +781,9 @@ namespace TES3MP::Native
             const bool ownerActor = mRuntime.mStore.find(shared.mBase) == ESM::NPC::sRecordId
                 || mRuntime.mStore.find(shared.mBase) == ESM::Creature::sRecordId;
             const bool corpse = i + playersCount < mRuntime.ownerCount() && initialCorpse(mRuntime.ownerPtr(i + playersCount));
-            const auto sharedValues = values(i + playersCount);
             if (visibleCell != sharedCell && !(ownerActor && !corpse && !deadActor && visibleCell == shared.mCell)) continue;
+            if (equipmentOnly && !deadActor && !(ownerActor && !corpse)) continue;
+            const auto sharedValues = values(i + playersCount);
             if (deadActor)
                 actors.push_back({shared.mId, publicSlots(sharedValues)});
             if (ownerActor && !corpse && !deadActor)
@@ -775,6 +793,7 @@ namespace TES3MP::Native
                 actors.push_back({shared.mId, publicSlots(sharedValues)});
                 continue;
             }
+            if (equipmentOnly) continue;
             std::vector<EquipmentBinding> slots;
             for (int slot = 0; slot < InventoryStore::Slots; ++slot)
                 if (sharedValues.mSlots[slot].isSet())
@@ -785,50 +804,53 @@ namespace TES3MP::Native
             if (!std::holds_alternative<ReliableContainerInventoryBaseline>(baseline)) return std::nullopt;
             result.containers.push_back(std::get<ReliableContainerInventoryBaseline>(std::move(baseline)));
         }
-        std::vector<GroundItemInterestMember> groundItems;
-        std::vector<uint64_t> placements;
-        std::vector<GroundItemPresentation> presentation;
-        const auto* domain = worldDomain(visibleCell);
-        if (domain)
+        if (!equipmentOnly)
         {
-            for (const auto& [id, ref] : domain->mPlacements) placements.push_back(id);
-            const auto state = cellWorldValues(visibleCell, world);
-            for (const auto& stack : stacks(state, mItemIds, mRuntime.mStore, domain))
+            std::vector<GroundItemInterestMember> groundItems;
+            std::vector<uint64_t> placements;
+            std::vector<GroundItemPresentation> presentation;
+            const auto* domain = worldDomain(visibleCell);
+            if (domain)
             {
-                const auto& ref = std::ranges::find_if(state.mObjects, [&](const auto& value) {
-                    return worldId(value.mRef.mRefNum, *domain) == stack.stackId;
-                })->mRef;
-                groundItems.push_back({stack, worldPosition(ref), WorldItemRevision::fromValue(version).value()});
-                presentation.push_back({stack.stackId, {ref.mPos.rot[0], ref.mPos.rot[1], ref.mPos.rot[2]}, ref.mScale});
+                for (const auto& [id, ref] : domain->mPlacements) placements.push_back(id);
+                const auto state = cellWorldValues(visibleCell, world);
+                for (const auto& stack : stacks(state, mItemIds, mRuntime.mStore, domain))
+                {
+                    const auto& ref = std::ranges::find_if(state.mObjects, [&](const auto& value) {
+                        return worldId(value.mRef.mRefNum, *domain) == stack.stackId;
+                    })->mRef;
+                    groundItems.push_back({stack, worldPosition(ref), WorldItemRevision::fromValue(version).value()});
+                    presentation.push_back({stack.stackId, {ref.mPos.rot[0], ref.mPos.rot[1], ref.mPos.rot[2]}, ref.mScale});
+                }
             }
-        }
-        std::optional<NativeDoorSnapshot> doorView;
-        std::vector<uint64_t> teleports;
-        if (binding.mTeleportDoors)
-            for (const auto& teleport : *binding.mTeleportDoors)
-                if (teleport.mCell == visibleCell) teleports.push_back(teleport.mId);
-        std::ranges::sort(teleports);
-        std::vector<NativeActorSpawn> spawns = domain ? domain->mActorSpawns : std::vector<NativeActorSpawn>{};
-        if (binding.mNavigatingActor)
-        {
-            const auto records = MWWorld::actorRecords(mRuntime.mStore);
-            for (const auto& body : binding.mDynamicActors.bodies)
+            std::optional<NativeDoorSnapshot> doorView;
+            std::vector<uint64_t> teleports;
+            if (binding.mTeleportDoors)
+                for (const auto& teleport : *binding.mTeleportDoors)
+                    if (teleport.mCell == visibleCell) teleports.push_back(teleport.mId);
+            std::ranges::sort(teleports);
+            std::vector<NativeActorSpawn> spawns = domain ? domain->mActorSpawns : std::vector<NativeActorSpawn>{};
+            if (binding.mNavigatingActor)
             {
-                const auto owner = std::ranges::find(binding.mContainers, body.collision.actor,
-                    [](const auto& entry) { return entry.mId.value(); });
-                if (owner == binding.mContainers.end() || owner->mCell != visibleCell) continue;
-                const auto record = std::ranges::find(records, body.collision.record,
-                    [](const auto& entry) { return entry.second; });
-                if (record == records.end()) throw std::invalid_argument("Dynamic actor record absent from loadout");
-                spawns.push_back({body.collision.actor, record->first});
+                const auto records = MWWorld::actorRecords(mRuntime.mStore);
+                for (const auto& body : binding.mDynamicActors.bodies)
+                {
+                    const auto owner = std::ranges::find(binding.mContainers, body.collision.actor,
+                        [](const auto& entry) { return entry.mId.value(); });
+                    if (owner == binding.mContainers.end() || owner->mCell != visibleCell) continue;
+                    const auto record = std::ranges::find(records, body.collision.record,
+                        [](const auto& entry) { return entry.second; });
+                    if (record == records.end()) throw std::invalid_argument("Dynamic actor record absent from loadout");
+                    spawns.push_back({body.collision.actor, record->first});
+                }
+                std::ranges::sort(spawns, {}, &NativeActorSpawn::placement);
             }
-            std::ranges::sort(spawns, {}, &NativeActorSpawn::placement);
+            auto ground = ReliableGroundItemBaseline::create(header, visibleCell, groundItems, placements, presentation,
+                domain != nullptr, doorView, teleports, areaDoorSnapshots(visibleCell, nullptr), {},
+                spawns);
+            if (!std::holds_alternative<ReliableGroundItemBaseline>(ground)) return std::nullopt;
+            result.groundItems.push_back(std::get<ReliableGroundItemBaseline>(std::move(ground)));
         }
-        auto ground = ReliableGroundItemBaseline::create(header, visibleCell, groundItems, placements, presentation,
-            domain != nullptr, doorView, teleports, areaDoorSnapshots(visibleCell, nullptr), {},
-            spawns);
-        if (!std::holds_alternative<ReliableGroundItemBaseline>(ground)) return std::nullopt;
-        result.groundItems.push_back(std::get<ReliableGroundItemBaseline>(std::move(ground)));
         std::vector<PublicEquipmentMember> visible;
         std::vector<PublicPlayerAppearance> appearances;
         for (size_t i = 0; i < playersCount; ++i)
@@ -848,14 +870,16 @@ namespace TES3MP::Native
                     || std::abs(int64_t(exterior->gridX()) - visibleCell.asExterior()->gridX()) > 1
                     || std::abs(int64_t(exterior->gridY()) - visibleCell.asExterior()->gridY()) > 1) continue;
                 auto neighbor = project(players, target, tick, revision, candidate, equipped, world, door,
-                    domain->mCell, moving, wear, charges, stagedCombat, respawn, loot, stagedBinding, actorFrames);
-                if (!neighbor || neighbor->groundItems.size() != 1 || !neighbor->equipment) return std::nullopt;
-                result.groundItems.front().neighbors.push_back(std::move(neighbor->groundItems.front()));
+                    domain->mCell, moving, wear, charges, stagedCombat, respawn, loot, stagedBinding, actorFrames, equipmentOnly);
+                if (!neighbor || (!equipmentOnly && neighbor->groundItems.size() != 1) || !neighbor->equipment) return std::nullopt;
+                if (!equipmentOnly)
+                    result.groundItems.front().neighbors.push_back(std::move(neighbor->groundItems.front()));
                 actors.insert(actors.end(), neighbor->equipment->actors.begin(), neighbor->equipment->actors.end());
                 visible.insert(visible.end(), neighbor->equipment->members.begin(), neighbor->equipment->members.end());
                 appearances.insert(appearances.end(), neighbor->equipment->appearances.begin(), neighbor->equipment->appearances.end());
             }
-            std::ranges::sort(result.groundItems.front().neighbors, {}, &ReliableGroundItemBaseline::cell);
+            if (!equipmentOnly)
+                std::ranges::sort(result.groundItems.front().neighbors, {}, &ReliableGroundItemBaseline::cell);
         }
         std::ranges::sort(visible, {}, &PublicEquipmentMember::player);
         std::ranges::sort(appearances, {}, &PublicPlayerAppearance::player);

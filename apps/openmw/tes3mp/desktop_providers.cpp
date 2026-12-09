@@ -1178,6 +1178,7 @@ namespace TES3MP::OpenMWAdapter
         using ReflectionKey = std::tuple<uint8_t, uint64_t, uint64_t, uint8_t, uint64_t, uint64_t, uint64_t, std::string>;
         std::vector<ReflectionKey> presentedReflections;
         std::optional<uint64_t> playerPhysicsCorrection;
+        std::uint8_t pendingControlReplaySubsteps = 2;
 
         void clear() noexcept
         {
@@ -1664,32 +1665,54 @@ namespace TES3MP::OpenMWAdapter
                 return ProviderResult::PresentationFailed;
 
             const Transform& localRoot = localReconciliation ? localReconciliation->root : self->transform();
-            playerPhysicsCorrection.reset();
+            if (localReconciliation) playerPhysicsCorrection.reset();
             auto* targetCell = resolveCell(localRoot.cell(), content);
             if (!targetCell)
                 return ProviderResult::ContentMappingFailed;
 
             auto world = MWBase::Environment::get().getWorld();
+            auto scene = MWBase::Environment::get().getWorldScene();
             const auto selfPosition = toOpenMW(localRoot);
             auto player = world->getPlayerPtr();
+            const bool seamlessExterior = player.getCell() && targetCell
+                && player.getCell()->isExterior() && targetCell->isExterior()
+                && player.getCell()->getCell()->getWorldSpace() == targetCell->getCell()->getWorldSpace()
+                && scene && scene->isCellActive(*targetCell);
             if (!allowLocalCellCorrection && player.getCell() != targetCell)
             {
-                clear();
+                if (!seamlessExterior)
+                    clear();
                 return ProviderResult::Accepted;
             }
             if (allowLocalCellCorrection && player.getCell() != targetCell)
             {
-                clear();
-                world->setLeveledActorAuthority(true);
-                world->changeToCell(targetCell->getCell()->getId(), selfPosition, false, false);
-                player = world->getPlayerPtr();
-                // With adjustPlayerPos disabled, changing cells retains the old
-                // position. Install the confirmed pose before creating remotes;
-                // otherwise exterior streaming unloads their new cell again.
-                world->moveObject(player, selfPosition.asVec3());
-                world->rotateObject(player, selfPosition.asRotationVec3());
-                targetCell = player.getCell();
-                sessionBootstrapPending = false;
+                if (seamlessExterior)
+                {
+                    world->setLeveledActorAuthority(true);
+                    if (!(localReconciliation && localReconciliation->physics)
+                        || sessionBootstrapPending || localReconciliation->hardDiscontinuity)
+                    {
+                        world->moveObject(player, selfPosition.asVec3());
+                        world->rotateObject(player, selfPosition.asRotationVec3());
+                        player = world->getPlayerPtr();
+                        targetCell = player.getCell();
+                        sessionBootstrapPending = false;
+                    }
+                }
+                else
+                {
+                    clear();
+                    world->setLeveledActorAuthority(true);
+                    world->changeToCell(targetCell->getCell()->getId(), selfPosition, false, false);
+                    player = world->getPlayerPtr();
+                    // With adjustPlayerPos disabled, changing cells retains the old
+                    // position. Install the confirmed pose before creating remotes;
+                    // otherwise exterior streaming unloads their new cell again.
+                    world->moveObject(player, selfPosition.asVec3());
+                    world->rotateObject(player, selfPosition.asRotationVec3());
+                    targetCell = player.getCell();
+                    sessionBootstrapPending = false;
+                }
             }
             else if (player.getCell() == targetCell)
             {
@@ -1705,7 +1728,7 @@ namespace TES3MP::OpenMWAdapter
                     sessionBootstrapPending = false;
                 }
                 const auto& local = player.getRefData().getPosition();
-                if (!localReconciliation || !localReconciliation->physics)
+                if (localReconciliation && !localReconciliation->physics)
                     (void)metrics.tryRecord({ MovementMetricKey::LocalCorrectionDistanceQuanta,
                     movementCorrectionDistanceQuanta(localRoot.position(),
                         static_cast<double>(local.pos[0]) * PositionScale,
@@ -1783,6 +1806,7 @@ namespace TES3MP::OpenMWAdapter
                         bodies.push_back({&remote.actor->ptr(), {motion.position[0], motion.position[1], motion.position[2]}, motion.yaw});
                     }
                 frame.bodies = bodies;
+                frame.lastInputSubsteps = pendingControlReplaySubsteps;
                 if (!world->reconcilePlayerMovement(frame, replay)) return ProviderResult::PresentationFailed;
                 if (!localReconciliation->hardDiscontinuity)
                 {
@@ -1818,7 +1842,9 @@ namespace TES3MP::OpenMWAdapter
                 desired[desiredCount++].emplace(observed.entityId);
                 auto found = remotes.find(observed.entityId);
                 const auto position = toOpenMW(entry->transform());
-                if (found == remotes.end() || found->second.cell != remoteCell || found->second.appearance != appearance)
+                if (found == remotes.end() || found->second.cell != remoteCell
+                    || found->second.appearance != appearance
+                    || !found->second.actor->ptr().getRefData().getBaseNode())
                 {
                     if (found != remotes.end())
                         erase(found);
@@ -4039,6 +4065,11 @@ namespace TES3MP::OpenMWAdapter
     {
         try { return mImpl->setPlayerAppearances(characterBodies, appearances); }
         catch (...) { return ProviderResult::ContentMappingFailed; }
+    }
+
+    void DesktopPresentation::setPendingControlReplaySubsteps(std::uint8_t substeps) noexcept
+    {
+        mImpl->pendingControlReplaySubsteps = substeps;
     }
 
     ProviderResult DesktopPresentation::applyAuthoritative(const LatestWinsSnapshot& snapshot,

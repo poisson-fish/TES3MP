@@ -57,6 +57,17 @@ namespace MWDialogue
 {
     namespace
     {
+        bool matchesActorCell(const ESM::DialInfo& info, const MWWorld::Ptr& actor)
+        {
+            if (info.mCell.empty())
+                return true;
+            if (!actor.isInCell() || !actor.getCell())
+                return false;
+            const auto world = MWBase::Environment::get().getWorld();
+            const std::string_view cell = world ? world->getCellName(actor.getCell()) : std::string_view{};
+            return !cell.empty() && Misc::StringUtils::ciStartsWith(cell, info.mCell.getRefIdString());
+        }
+
         bool personalTopicForActor(std::string_view topic, const MWWorld::Ptr& actor)
         {
             if (!actor.hasLiveReference())
@@ -65,7 +76,23 @@ namespace MWDialogue
             const auto* record = dialogues.search(ESM::RefId::stringRefId(topic));
             return record && record->mType == ESM::Dialogue::Topic
                 && std::ranges::any_of(record->mInfo, [&](const auto& info) {
-                    return info.mActor == actor.getCellRef().getRefId() && Filter::matchesActor(actor, info);
+                    return (info.mActor == actor.getCellRef().getRefId()
+                               || (info.mActor.empty() && !info.mCell.empty()))
+                        && Filter::matchesActor(actor, info) && matchesActorCell(info, actor);
+                });
+        }
+
+        bool stockTopicForActor(std::string_view topic, const MWWorld::Ptr& actor)
+        {
+            if (!actor.hasLiveReference())
+                return false;
+            const auto& dialogues = MWBase::Environment::get().getESMStore()->get<ESM::Dialogue>();
+            const auto* record = dialogues.search(ESM::RefId::stringRefId(topic));
+            if (!record)
+                return true;
+            return record->mType == ESM::Dialogue::Topic
+                && std::ranges::any_of(record->mInfo, [&](const auto& info) {
+                    return Filter::matchesActor(actor, info) && matchesActorCell(info, actor);
                 });
         }
     }
@@ -92,6 +119,8 @@ namespace MWDialogue
         mPersonalTopics.clear();
         mPersonalStory = 0;
         mPersonalRevision = UINT64_MAX;
+        mPersonalAwaitingGreeting = false;
+        mQueuedPersonalTopic.reset();
         mKnownTopics.clear();
         mTalkedTo = false;
         mOriginalDisposition = 0;
@@ -167,23 +196,40 @@ namespace MWDialogue
         const auto speaker = multiplayer->dialogueSpeaker(mActor);
         if (!speaker || view.speaker != speaker->first || view.life != speaker->second)
             return;
-        MWBase::Environment::get().getJournal()->selectPersonalJournal(view.story);
+        if (view.story != TES3MP::StockDialogueStory || !view.quests.empty() || !view.entries.empty())
+            MWBase::Environment::get().getJournal()->selectPersonalJournal(view.story);
         mLastTopic = ESM::RefId::stringRefId(view.topic);
         mChoices.clear();
         for (const auto& choice : view.choices)
             mChoices.emplace_back(choice.text, choice.id);
         mIsInChoice = !mChoices.empty();
+        if (!view.response.empty() || !view.choices.empty() || view.goodbye)
+            mPersonalAwaitingGreeting = false;
+        if (!view.response.empty() || view.goodbye)
+            mGoodbye = view.goodbye;
         if (mPersonalCallback && !view.response.empty())
             mPersonalCallback->addResponse(view.topic == TES3MP::StockDialogueGreeting ? "" : view.topic, view.response);
-        if (mPersonalCallback && mPersonalRevision != view.revision && !view.quests.empty())
-        {
-            std::string progress;
-            for (const auto& quest : view.quests)
-                progress
-                    += quest.topic + ": " + std::to_string(quest.index) + (quest.finished ? " (finished)" : "") + "\n";
-            mPersonalCallback->addResponse("Journal", progress);
-        }
         mPersonalRevision = view.revision;
+    }
+
+    void DialogueManager::pollPersonalDialogue()
+    {
+        auto* multiplayer = MWBase::Environment::get().getMultiplayerCoordinator();
+        if (!multiplayer || !multiplayer->ownsPersonalDialogue() || mActor.isEmpty() || !mQueuedPersonalTopic
+            || multiplayer->hasPendingPersonalDialogue())
+            return;
+        auto queued = std::move(*mQueuedPersonalTopic);
+        mQueuedPersonalTopic.reset();
+        if (mGoodbye || mIsInChoice)
+            return;
+        const auto speaker = multiplayer->dialogueSpeaker(mActor);
+        if (speaker && multiplayer->submitPersonalDialogue(queued.story, *speaker, queued.topic, -1))
+        {
+            mPersonalAwaitingGreeting = false;
+            mPersonalStory = queued.story;
+            if (queued.story != TES3MP::StockDialogueStory)
+                MWBase::Environment::get().getJournal()->selectPersonalJournal(queued.story);
+        }
     }
 
     bool DialogueManager::startDialogue(const MWWorld::Ptr& actor, ResponseCallback* callback)
@@ -197,6 +243,8 @@ namespace MWDialogue
             mPersonalCallback = callback;
             mPersonalStory = 0;
             mPersonalRevision = UINT64_MAX;
+            mPersonalAwaitingGreeting = false;
+            mQueuedPersonalTopic.reset();
             mLastTopic = {};
             mChoices.clear();
             mIsInChoice = false;
@@ -204,24 +252,32 @@ namespace MWDialogue
             const auto views = multiplayer->personalDialogue();
             if (views.empty())
                 return false;
-            auto selected = views.begin();
-            const auto stock = std::ranges::find(views, TES3MP::StockDialogueStory, &TES3MP::ReliablePersonalDialogue::story);
+            const auto speaker = multiplayer->dialogueSpeaker(actor);
+            const auto pendingChoice = std::ranges::find_if(views, [&](const auto& view) {
+                return view.speaker == speaker->first && view.life == speaker->second && !view.choices.empty();
+            });
+            if (pendingChoice != views.end())
+            {
+                mPersonalStory = pendingChoice->story;
+                if (mPersonalStory != TES3MP::StockDialogueStory)
+                    MWBase::Environment::get().getJournal()->selectPersonalJournal(mPersonalStory);
+                presentPersonalDialogue(*pendingChoice);
+                return true;
+            }
+            const auto stock
+                = std::ranges::find(views, TES3MP::StockDialogueStory, &TES3MP::ReliablePersonalDialogue::story);
             if (stock != views.end())
             {
-                selected = std::ranges::find_if(views, [&](const auto& view) {
-                    return view.story != TES3MP::StockDialogueStory
-                        && std::ranges::any_of(view.topics, [&](const auto& topic) {
-                            return personalTopicForActor(topic, actor);
-                        });
-                });
-                if (selected == views.end()) selected = stock;
+                mPersonalStory = TES3MP::StockDialogueStory;
+                if (!multiplayer->submitPersonalDialogue(
+                        mPersonalStory, *speaker, TES3MP::StockDialogueGreeting, -1))
+                    return false;
+                mPersonalAwaitingGreeting = true;
+                return true;
             }
-            mPersonalStory = selected->story;
+            mPersonalStory = views.front().story;
             MWBase::Environment::get().getJournal()->selectPersonalJournal(mPersonalStory);
-            if (mPersonalStory == TES3MP::StockDialogueStory)
-                return multiplayer->submitPersonalDialogue(mPersonalStory, *multiplayer->dialogueSpeaker(actor),
-                    TES3MP::StockDialogueGreeting, -1);
-            presentPersonalDialogue(*selected);
+            presentPersonalDialogue(views.front());
             return true;
         }
         updateGlobals();
@@ -493,7 +549,10 @@ namespace MWDialogue
             std::list<std::string> topics;
             mPersonalTopics.clear();
             const auto views = multiplayer->personalDialogue();
-            const auto stock = std::ranges::find(views, TES3MP::StockDialogueStory, &TES3MP::ReliablePersonalDialogue::story);
+            const auto stock
+                = std::ranges::find(views, TES3MP::StockDialogueStory, &TES3MP::ReliablePersonalDialogue::story);
+            std::vector<std::pair<uint64_t, std::string>> eligible;
+            std::unordered_map<std::string, size_t> counts;
             for (const auto& view : views)
                 for (const auto& topic : view.topics)
                 {
@@ -501,19 +560,36 @@ namespace MWDialogue
                     {
                         if (view.story != TES3MP::StockDialogueStory && !personalTopicForActor(topic, mActor))
                             continue;
-                        if (view.story == TES3MP::StockDialogueStory && personalTopicForActor(topic, mActor)
-                            && std::ranges::any_of(views, [&](const auto& bank) {
-                                return bank.story != TES3MP::StockDialogueStory
-                                    && std::ranges::find(bank.topics, topic) != bank.topics.end();
-                            }))
-                            continue;
+                        if (view.story == TES3MP::StockDialogueStory)
+                        {
+                            if (!stockTopicForActor(topic, mActor))
+                                continue;
+                            if (personalTopicForActor(topic, mActor)
+                                && std::ranges::any_of(views, [&](const auto& bank) {
+                                    return bank.story != TES3MP::StockDialogueStory
+                                        && std::ranges::any_of(bank.topics, [&](const auto& bankTopic) {
+                                            return Misc::StringUtils::ciEqual(bankTopic, topic);
+                                        });
+                                }))
+                                continue;
+                        }
                     }
-                    const auto label = views.size() > 1
-                        ? topic + " (story " + std::to_string(view.story) + ")"
-                        : topic;
-                    mPersonalTopics.emplace(Misc::StringUtils::lowerCase(label), std::pair{ view.story, topic });
-                    topics.push_back(label);
+                    ++counts[Misc::StringUtils::lowerCase(topic)];
+                    eligible.emplace_back(view.story, topic);
                 }
+            std::set<std::string> emitted;
+            for (const auto& [story, topic] : eligible)
+            {
+                const auto lower = Misc::StringUtils::lowerCase(topic);
+                const auto suffixed = topic + " (story " + std::to_string(story) + ")";
+                const auto label = counts[lower] > 1 ? suffixed : topic;
+                const auto lowerLabel = Misc::StringUtils::lowerCase(label);
+                mPersonalTopics.emplace(lowerLabel, std::pair{ story, topic });
+                mPersonalTopics.emplace(Misc::StringUtils::lowerCase(suffixed), std::pair{ story, topic });
+                if (emitted.insert(lowerLabel).second)
+                    topics.push_back(label);
+            }
+            topics.sort(Misc::StringUtils::ciLess);
             return topics;
         }
         updateActorKnownTopics();
@@ -558,20 +634,32 @@ namespace MWDialogue
             });
             if (pending != views.end())
             {
+                mPersonalAwaitingGreeting = false;
+                mQueuedPersonalTopic.reset();
                 mPersonalStory = story;
-                MWBase::Environment::get().getJournal()->selectPersonalJournal(story);
+                if (story != TES3MP::StockDialogueStory)
+                    MWBase::Environment::get().getJournal()->selectPersonalJournal(story);
                 mPersonalCallback = callback;
                 mPersonalRevision = UINT64_MAX;
                 auto restored = *pending;
                 restored.response.clear();
                 restored.messages.clear();
+                restored.goodbye = false;
                 presentPersonalDialogue(restored);
                 return;
             }
             if (speaker && multiplayer->submitPersonalDialogue(story, *speaker, topic, -1))
             {
+                mPersonalAwaitingGreeting = false;
+                mQueuedPersonalTopic.reset();
                 mPersonalStory = story;
-                MWBase::Environment::get().getJournal()->selectPersonalJournal(story);
+                if (story != TES3MP::StockDialogueStory)
+                    MWBase::Environment::get().getJournal()->selectPersonalJournal(story);
+                mPersonalCallback = callback;
+            }
+            else if (speaker && multiplayer->hasPendingPersonalDialogue())
+            {
+                mQueuedPersonalTopic = QueuedPersonalTopic{ story, topic };
                 mPersonalCallback = callback;
             }
             return;
@@ -599,6 +687,8 @@ namespace MWDialogue
         if (multiplayer)
         {
             mPersonalCallback = nullptr;
+            mPersonalAwaitingGreeting = false;
+            mQueuedPersonalTopic.reset();
             return;
         }
         // Apply disposition change to NPC's base disposition if we **think** we need to change something

@@ -53,26 +53,60 @@ transport types.
   `Duel of Riddles`), `CellChanged` physical split (`MS_Nuccius`), kick, leader disconnect /
   auto-suspend / controller handoff without retroactive rewards (`MV_DeadTaxman`), dissolve
   (`MS_Lookout`), shared kill XP, and exact restart recovery without duplicate items/rewards.
+- **30 Hz movement & tick-budget hardening:** profiled 9-area Seyda Neen steady ticks down
+  from **35.35 ms** to **10.74 ms** (budget 33.33 ms) via O(1) spell/enchantment caches
+  ([inventory_service_helpers.cpp](../../apps/tes3mp-server/native/inventory_service_helpers.cpp)),
+  non-recursive inactive actor retain ([actor_scene.cpp](../../apps/tes3mp-server/native/actor_scene.cpp)),
+  guarded dynamic-actor/personal-script prep and motion-only `projectEquipmentMotion`
+  ([inventory_service_projection.cpp](../../apps/tes3mp-server/native/inventory_service_projection.cpp)),
+  and configurable periodic disk autosave (`save_interval_ms`, default 10 min, atomic flush on
+  disconnect/roster-change/shutdown in
+  [canonical_persistence_file.cpp](../../apps/tes3mp-server/canonical_persistence_file.cpp)).
+  Eliminated client rubberbanding causes by syncing async Bullet physics before reconcile
+  ([physicssystem.cpp](../../apps/openmw/mwphysics/physicssystem.cpp),
+  [mtphysics.cpp](../../apps/openmw/mwphysics/mtphysics.cpp)), replaying exact 0–2 substeps
+  for the latest unacked control ([movement_mapping.cpp](../../apps/openmw/tes3mp/movement_mapping.cpp)),
+  caching up to 128 prediction hulls, lifting reducer control intake above 2 players, and
+  decoupling equipment-only updates from spatial reconciliation
+  ([adapter.cpp](../../apps/openmw/tes3mp/adapter.cpp),
+  [desktop_providers.cpp](../../apps/openmw/tes3mp/desktop_providers.cpp)).
+
+- **Dialogue, exterior-border & server-log hardening (`stock-town-dialogue-3`):**
+  fixed empty in-game NPC dialogue boxes by computing crime globals and `CharGenState = -1`,
+  staging globals across candidate discovered topics, supporting scripted NPCs and read-only
+  stock catalogue conditions (`NotCell`, `SameSex`/`SameRace`/`SameFaction`, `Weather`,
+  `Item`, `Dead`, `Goodbye`, AI/level/disposition, peer-story/unowned locals), checking
+  eye-level counter LOS + hull reach, lifting wire/client topic/quest/journal bounds to 64
+  with wire v5 `Goodbye` ([filter.cpp](../../apps/openmw/mwdialogue/filter.cpp),
+  [personal_script.cpp](../../apps/tes3mp-server/native/personal_script.cpp),
+  [inventory_service_stories.cpp](../../apps/tes3mp-server/native/inventory_service_stories.cpp),
+  [personal_dialogue.cpp](../../components/tes3mp/protocol/personal_dialogue.cpp),
+  [dialoguemanagerimp.cpp](../../apps/openmw/mwdialogue/dialoguemanagerimp.cpp),
+  [dialogue.cpp](../../apps/openmw/mwgui/dialogue.cpp),
+  [journalimp.cpp](../../apps/openmw/mwdialogue/journalimp.cpp)); prevented exterior
+  cell-border `clear()`/`changeToCell()` thrashing in
+  [desktop_providers.cpp](../../apps/openmw/tes3mp/desktop_providers.cpp); and capped server
+  OpenMW logs at `Debug::Info` in
+  [inventory_host.cpp](../../apps/tes3mp-server/native/inventory_host.cpp).
 
 ## Verified evidence
 
-- **Builds (`EXIT=0`):** `tes3mp_server`, `openmw`, `openmw_tes3mp_adapter_tests`,
-  `tes3mp_server_app_tests`, `tes3mp_protocol_frame_tests`,
-  `tes3mp_server_command_reducer_tests`, `tes3mp_native_exploration_tests`,
-  `tes3mp_native_dialogue_tests`, `tes3mp_native_loadout_tests`
-  (`build/logs/s8-build-final.log`, `build/logs/s8-exp-build3.log`, `build/logs/s8-lt-build.log`).
-- **Slice 8 end-to-end & narrow tests (all `EXIT=0`):**
-  - `tes3mp_native_exploration_tests ... seyda-party` (`build/logs/s8-seyda-party.log`).
-  - `tes3mp_native_exploration_tests ... tr-party` (`build/logs/s8-tr-party-final.log`).
-  - `openmw_tes3mp_adapter_tests personal-dialogue` (`build/logs/s8-adapter-personal.log`).
-  - `tes3mp_server_app_tests personal-dialogue-ingress` (`build/logs/s8-server-app-ingress.log`).
-  - `tes3mp_protocol_frame_tests` (`build/logs/s8-protocol-frame.log`),
-    `tes3mp_server_command_reducer_tests` (`build/logs/s8-reducer.log`).
-  - Regressions: `tes3mp_native_dialogue_tests parties` (`build/logs/s8-dt-parties-final.log`),
-    `tes3mp_native_loadout_tests story-parties` (`build/logs/s8-lt-story-parties.log`),
-    `tes3mp_native_loadout_tests story-departure` (`build/logs/s8-lt-story-departure.log`).
-- **Retained Slice 7 proofs (all `EXIT=0`):** `seyda-auto`, `tr-auto`, `lua`, live desktop
-  `complete` + `restart` (`s7-live-lua-*.log`), `content-admission`, `foreign-router`.
+- **Builds (`EXIT=0`):** `tes3mp_server`, `openmw`, `tes3mp_protocol_frame_tests`,
+  `openmw_tes3mp_adapter_tests`, `tes3mp_native_dialogue_tests`,
+  `tes3mp_native_exploration_tests` (`build/logs/build-dialogue-fixes-4.log`,
+  `build/logs/build-disp-fix.log`).
+- **Dialogue, codec, journal & Seyda Neen regressions (all `EXIT=0`):**
+  `tes3mp_protocol_frame_tests` (`build/logs/test-protocol-frame.log`),
+  `openmw_tes3mp_adapter_tests` (`personal-dialogue`, `player-physics`;
+  `build/logs/test-adapter-personal-dialogue-3.log`, `build/logs/test-adapter-player-physics.log`),
+  `tes3mp_native_dialogue_tests` (`town`, `town-story`, `journal`, `player-stats`, `parties`;
+  `build/logs/test-dialogue-*-final.log`), and `tes3mp_native_exploration_tests ... seyda-greetings`
+  (10 Seyda Neen NPCs including Fargoth, Arrille across-counter LOS, Socucius Ergalla,
+  Imperial guard, and 19 discovered topics; `build/logs/test-exploration-seyda-greetings-final.log`).
+- **Retained M5 / movement / Slice 7–8 proofs (all `EXIT=0`):** `seyda-auto`, `tr-auto`,
+  `seyda-party`, `tr-party`, `lua`, `2p`, `save-interval`, `player-controls`,
+  `player-appearances`, `story-parties`, `story-departure`, `content-admission`,
+  `foreign-router`, live desktop `complete` + `restart`.
 - **Doc gates:** `test_active_document_set_stays_small_and_unambiguous`
   (`build/logs/docs-budget.log`) and `test_active_local_links_resolve`
   (`build/logs/docs-links.log`).

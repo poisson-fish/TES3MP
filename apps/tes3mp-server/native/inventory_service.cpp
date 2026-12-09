@@ -2214,7 +2214,7 @@ namespace TES3MP::Native
             if (!equipmentValues)
             {
                 equipmentValues.emplace();
-                (void)stagedWeaponCore({}, command.get(), {}, respawn.get(), {}, &*equipmentValues);
+                (void)stagedWeaponCore({}, command.get(), {}, respawn.get(), {}, &*equipmentValues, nullptr, false);
             }
             flushEquipmentWear();
             const bool alive = combat->actors[index][8][2] > 0;
@@ -4944,7 +4944,7 @@ namespace TES3MP::Native
                         if (!equipmentValues)
                         {
                             equipmentValues.emplace();
-                            (void)stagedWeaponCore({}, command.get(), {}, respawn.get(), {}, &*equipmentValues);
+                            (void)stagedWeaponCore({}, command.get(), {}, respawn.get(), {}, &*equipmentValues, nullptr, false);
                         }
                         flushEquipmentWear();
                         if (!mRuntime.stageEquipmentSelection(*equipmentValues, combatOwner(index), item, slot))
@@ -6687,8 +6687,7 @@ namespace TES3MP::Native
             }
             if (movingNeighbor || step)
             {
-                if (!step) step = mBinding.mNavigatingActor->prepareSelectedRestore(
-                    mBinding.mNavigatingActor->selectedImage(), doors);
+                if (!step) step = mBinding.mNavigatingActor->prepareRetained(doors);
                 mBinding.mNavigatingActor->prepareNeighborNavigation(*step, movements, doors, destinations, fleeEnemies, neighborActive);
                 pendingNeighbors = step->neighborSnapshots();
             }
@@ -7308,101 +7307,120 @@ namespace TES3MP::Native
                 if (body.casting && body.casting->targetKind && !living({body.casting->target,
                     body.casting->targetKind, body.casting->targetLife})) body.casting.reset();
             }
-            EquipmentSessionValues values;
-            (void)stagedWeaponCore(wear, command.get(), charges, respawn.get(), recoveries, &values,
-                equipmentValues ? &*equipmentValues : nullptr);
-            // Keep the already-composed soul/equipment image when one exists.
-            if (loot)
-                for (size_t owner = 0; owner < mRuntime.ownerCount(); ++owner)
-                    (owner < playersCount ? values.mActors[owner] : values.mContainers[owner - playersCount]) = loot->values(owner);
-            auto counter = values.mActors[0].mLastGenerated;
-            std::map<uint64_t, PlainEquipmentValues> inventories;
-            for (size_t i = 0; i < mBinding.mDynamicActors.bodies.size(); ++i)
-                inventories.emplace(mBinding.mDynamicActors.bodies[i].collision.actor,
-                    values.mContainers.at(mBinding.mStaticContainers + i));
             // Snapshot sources: a summon cannot cast recursively in its creation tick.
             const auto sources = timedEffects;
+            bool anyNewSummon = false;
             for (const auto& effect : sources)
             {
                 const auto id = ESM::MagicEffect::indexToRefId(int(effect.effectIndex));
                 if (!MWMechanics::isSummoningEffect(id) || !living(actorIdentity(size_t(effect.actor)))) continue;
                 const auto source = sourceIdentity(effect);
                 if (actors.ownership.find(source)) continue;
-                const auto record = MWMechanics::getSummonedCreature(id, mRuntime.mStore);
-                if (record.empty()) continue;
-                actors.ownership.stageSpawn(source, record, [&](uint64_t actor, ESM::RefId selected, ActorCasterIdentity) {
-                    uint64_t created = 0;
-                    MWMechanics::createSummon<uint64_t>(selected, [&](ESM::RefId base, uint64_t& result) {
-                        auto random = combat->rng;
-                        auto inventory = mRuntime.stageActorInventory(base, counter, random);
-                        std::array<float, 3> origin{};
-                        float yaw = 0;
-                        if (effect.actor < playersCount)
-                        {
-                            const auto* player = sharedPlayer(mBinding.mPlayers[effect.actor]);
-                            if (!player || (true ? !worldDomain(player->transform().cell())
-                                : player->transform().cell() != actorCell(before)))
-                                throw std::invalid_argument("Summon owner outside bound actor processing cell");
-                            const auto& p = player->transform().position();
-                            origin = {float(double(p.x()) / 1024), float(double(p.y()) / 1024), float(double(p.z()) / 1024)};
-                            yaw = float(double(player->transform().orientation().z().value()) * (2.0 * std::numbers::pi / 4294967296.0));
-                        }
-                        else
-                        {
-                            const auto frame = effect.actor == playersCount ? (step ? step->snapshot() : before)
-                                : step ? step->neighborSnapshots().at(effect.actor - (playersCount + 1))
-                                    : mBinding.mNavigatingActor->neighborSnapshots().at(effect.actor - (playersCount + 1));
-                            origin = frame.mPosition; yaw = frame.mYaw;
-                        }
-                        const auto point = MWMechanics::summonSpawnPoint(osg::Vec3f(origin[0], origin[1], origin[2]),
-                            yaw, 0, 120.f, true, [&](const osg::Vec3f& to, const osg::Vec3f& from) {
-                                return sceneForIndex(size_t(effect.actor)).lineOfSight(
-                                    {from.x(), from.y(), from.z()}, {to.x(), to.y(), to.z()});
-                            });
-                        DynamicActorSet::Body body{{actor, base, {point.x(), point.y(), point.z()}, yaw}, inventory.mActor};
-                        if (true) body.collision.cell = mBinding.mEngineCells.at(effect.actor < playersCount
-                            ? sharedPlayer(mBinding.mPlayers[size_t(effect.actor)])->transform().cell()
-                            : actorCell(effect.actor == playersCount ? before : committedNeighbors.at(size_t(effect.actor) - (playersCount + 1))));
-                        // Validate collision/animation resources before remembering a successful body.
-                        std::vector<DynamicActorBody> collision;
-                        for (const auto& prior : actors.bodies) collision.push_back(prior.collision);
-                        collision.push_back(body.collision);
-                        auto validation = mBinding.mCreateActorSet(collision);
-                        validation->replaceWorld(collisionWorld(worldTransfer ? &worldTransfer->prepared : nullptr));
-                        const auto hitResources = validation->bindHitAnimations(base, true);
-                        std::istringstream animation(hitResources.resourceIdentity);
-                        body.animationResources = Files::getHash("native-summon-animation", animation);
-                        validation->validateActorAnimations(base);
-                        const auto* creature = mRuntime.mStore.get<ESM::Creature>().search(base);
-                        const auto& spells = creature ? creature->mSpells : mRuntime.mStore.get<ESM::NPC>().find(base)->mSpells;
-                        if (std::ranges::any_of(spells.mList, [&](auto id) {
-                            const auto* spell = mRuntime.mStore.get<ESM::Spell>().search(id);
-                            return spell && (spell->mData.mType == ESM::Spell::ST_Spell || spell->mData.mType == ESM::Spell::ST_Power);
-                        })) (void)validation->bindCastAnimations(base);
-                        for (const auto& item : inventory.mObjects)
-                            if (const auto* weapon = mRuntime.mStore.get<ESM::Weapon>().search(item.mRef.mRefID))
-                            {
-                                const auto type = MWMechanics::getWeaponType(weapon->mData.mType)->mWeaponClass;
-                                if (type == ESM::WeaponType::Melee)
-                                    for (const auto mode : {"chop", "slash", "thrust"}) (void)validation->bindWeaponMeleeAnimation(base, weapon, mode);
-                                else if (type == ESM::WeaponType::Ranged || type == ESM::WeaponType::Thrown)
-                                    (void)validation->bindWeaponMeleeAnimation(base, weapon, "shoot");
-                            }
-                        actors.collisionResources = DynamicActorSet::resources(*validation);
-                        actors.bodies.push_back(body);
-                        inventories.emplace(actor, std::move(inventory));
-                        counter = inventories.at(actor).mLastGenerated;
-                        combat->rng = random;
-                        result = actor;
-                    }, [](uint64_t) {}, [&](uint64_t id) { created = id; }, [](const std::exception& error) {
-                        std::fprintf(stderr, "Native summon placement failed: %.180s\n", error.what());
-                    });
-                    return created != 0;
-                });
+                if (!MWMechanics::getSummonedCreature(id, mRuntime.mStore).empty())
+                { anyNewSummon = true; break; }
             }
-            actors.validate();
-            if (actors.image() != mBinding.mDynamicActors.image())
+            const bool mayChangeMembership = !removed.empty() || anyNewSummon || !mBinding.mDynamicActors.bodies.empty();
+            EquipmentSessionValues values;
+            std::map<uint64_t, PlainEquipmentValues> inventories;
+            if (!removed.empty() || anyNewSummon)
             {
+                (void)stagedWeaponCore(wear, command.get(), charges, respawn.get(), recoveries, &values,
+                    equipmentValues ? &*equipmentValues : nullptr, false);
+                // Keep the already-composed soul/equipment image when one exists.
+                if (loot)
+                    for (size_t owner = 0; owner < mRuntime.ownerCount(); ++owner)
+                        (owner < playersCount ? values.mActors[owner] : values.mContainers[owner - playersCount]) = loot->values(owner);
+                auto counter = values.mActors[0].mLastGenerated;
+                for (size_t i = 0; i < mBinding.mDynamicActors.bodies.size(); ++i)
+                    inventories.emplace(mBinding.mDynamicActors.bodies[i].collision.actor,
+                        values.mContainers.at(mBinding.mStaticContainers + i));
+                if (anyNewSummon)
+                for (const auto& effect : sources)
+                {
+                    const auto id = ESM::MagicEffect::indexToRefId(int(effect.effectIndex));
+                    if (!MWMechanics::isSummoningEffect(id) || !living(actorIdentity(size_t(effect.actor)))) continue;
+                    const auto source = sourceIdentity(effect);
+                    if (actors.ownership.find(source)) continue;
+                    const auto record = MWMechanics::getSummonedCreature(id, mRuntime.mStore);
+                    if (record.empty()) continue;
+                    actors.ownership.stageSpawn(source, record, [&](uint64_t actor, ESM::RefId selected, ActorCasterIdentity) {
+                        uint64_t created = 0;
+                        MWMechanics::createSummon<uint64_t>(selected, [&](ESM::RefId base, uint64_t& result) {
+                            auto random = combat->rng;
+                            auto inventory = mRuntime.stageActorInventory(base, counter, random);
+                            std::array<float, 3> origin{};
+                            float yaw = 0;
+                            if (effect.actor < playersCount)
+                            {
+                                const auto* player = sharedPlayer(mBinding.mPlayers[effect.actor]);
+                                if (!player || (true ? !worldDomain(player->transform().cell())
+                                    : player->transform().cell() != actorCell(before)))
+                                    throw std::invalid_argument("Summon owner outside bound actor processing cell");
+                                const auto& p = player->transform().position();
+                                origin = {float(double(p.x()) / 1024), float(double(p.y()) / 1024), float(double(p.z()) / 1024)};
+                                yaw = float(double(player->transform().orientation().z().value()) * (2.0 * std::numbers::pi / 4294967296.0));
+                            }
+                            else
+                            {
+                                const auto frame = effect.actor == playersCount ? (step ? step->snapshot() : before)
+                                    : step ? step->neighborSnapshots().at(effect.actor - (playersCount + 1))
+                                        : mBinding.mNavigatingActor->neighborSnapshots().at(effect.actor - (playersCount + 1));
+                                origin = frame.mPosition; yaw = frame.mYaw;
+                            }
+                            const auto point = MWMechanics::summonSpawnPoint(osg::Vec3f(origin[0], origin[1], origin[2]),
+                                yaw, 0, 120.f, true, [&](const osg::Vec3f& to, const osg::Vec3f& from) {
+                                    return sceneForIndex(size_t(effect.actor)).lineOfSight(
+                                        {from.x(), from.y(), from.z()}, {to.x(), to.y(), to.z()});
+                                });
+                            DynamicActorSet::Body body{{actor, base, {point.x(), point.y(), point.z()}, yaw}, inventory.mActor};
+                            if (true) body.collision.cell = mBinding.mEngineCells.at(effect.actor < playersCount
+                                ? sharedPlayer(mBinding.mPlayers[size_t(effect.actor)])->transform().cell()
+                                : actorCell(effect.actor == playersCount ? before : committedNeighbors.at(size_t(effect.actor) - (playersCount + 1))));
+                            // Validate collision/animation resources before remembering a successful body.
+                            std::vector<DynamicActorBody> collision;
+                            for (const auto& prior : actors.bodies) collision.push_back(prior.collision);
+                            collision.push_back(body.collision);
+                            auto validation = mBinding.mCreateActorSet(collision);
+                            validation->replaceWorld(collisionWorld(worldTransfer ? &worldTransfer->prepared : nullptr));
+                            const auto hitResources = validation->bindHitAnimations(base, true);
+                            std::istringstream animation(hitResources.resourceIdentity);
+                            body.animationResources = Files::getHash("native-summon-animation", animation);
+                            validation->validateActorAnimations(base);
+                            const auto* creature = mRuntime.mStore.get<ESM::Creature>().search(base);
+                            const auto& spells = creature ? creature->mSpells : mRuntime.mStore.get<ESM::NPC>().find(base)->mSpells;
+                            if (std::ranges::any_of(spells.mList, [&](auto id) {
+                                const auto* spell = mRuntime.mStore.get<ESM::Spell>().search(id);
+                                return spell && (spell->mData.mType == ESM::Spell::ST_Spell || spell->mData.mType == ESM::Spell::ST_Power);
+                            })) (void)validation->bindCastAnimations(base);
+                            for (const auto& item : inventory.mObjects)
+                                if (const auto* weapon = mRuntime.mStore.get<ESM::Weapon>().search(item.mRef.mRefID))
+                                {
+                                    const auto type = MWMechanics::getWeaponType(weapon->mData.mType)->mWeaponClass;
+                                    if (type == ESM::WeaponType::Melee)
+                                        for (const auto mode : {"chop", "slash", "thrust"}) (void)validation->bindWeaponMeleeAnimation(base, weapon, mode);
+                                    else if (type == ESM::WeaponType::Ranged || type == ESM::WeaponType::Thrown)
+                                        (void)validation->bindWeaponMeleeAnimation(base, weapon, "shoot");
+                                }
+                            actors.collisionResources = DynamicActorSet::resources(*validation);
+                            actors.bodies.push_back(body);
+                            inventories.emplace(actor, std::move(inventory));
+                            counter = inventories.at(actor).mLastGenerated;
+                            combat->rng = random;
+                            result = actor;
+                        }, [](uint64_t) {}, [&](uint64_t id) { created = id; }, [](const std::exception& error) {
+                            std::fprintf(stderr, "Native summon placement failed: %.180s\n", error.what());
+                        });
+                        return created != 0;
+                    });
+                }
+                for (auto& value : values.mActors) value.mLastGenerated = counter;
+                for (auto& value : values.mContainers) value.mLastGenerated = counter;
+                if (values.mWorldItems) values.mWorldItems->mLastGenerated = counter;
+            }
+            if (mayChangeMembership) actors.validate();
+            if (mayChangeMembership && actors.image() != mBinding.mDynamicActors.image())
+            {
+                auto counter = values.mActors.empty() ? ESM::RefNum{} : values.mActors[0].mLastGenerated;
                 membership = std::make_unique<InventoryServiceBinding>(mBinding);
                 const bool bodiesChanged = !removed.empty() || actors.bodies.size() != mBinding.mDynamicActors.bodies.size();
                 if (bodiesChanged) bindDynamicActorSet(*membership, actors);
@@ -7616,9 +7634,20 @@ namespace TES3MP::Native
                 if (!transaction->life || !transaction->combat || transaction->combat->npcPlacements.empty())
                     throw std::invalid_argument("Story wait source snapshot absent");
                 const size_t nPlacements = transaction->combat->npcPlacements.size();
-                sources.reserve(nPlacements);
-                sourceStats.reserve(nPlacements);
-                privateSourceStats.reserve(nPlacements);
+                std::set<uint64_t> neededPlacements;
+                bool needsDefaultSource = false;
+                for (const auto& def : mBinding.mPersonalScripts->definitions())
+                {
+                    if (def.encounter && !def.stockDialogue && !def.containerActivation)
+                        neededPlacements.insert(def.encounter->reference);
+                    else if (!def.encounter)
+                        needsDefaultSource = true;
+                }
+                if (needsDefaultSource && nPlacements > 0)
+                    neededPlacements.insert(transaction->combat->npcPlacements[0]);
+                sources.reserve(neededPlacements.size());
+                sourceStats.reserve(neededPlacements.size());
+                privateSourceStats.reserve(neededPlacements.size());
                 lifeEvents.resize(nPlacements);
                 const auto neighborFrames = transaction->actor
                     ? transaction->actor->neighborSnapshots()
@@ -7626,6 +7655,7 @@ namespace TES3MP::Native
                 for (size_t k = 0; k < nPlacements; ++k)
                 {
                     const uint64_t placementId = transaction->combat->npcPlacements[k];
+                    if (!neededPlacements.contains(placementId)) continue;
                     const auto ownerIt = std::ranges::find(mBinding.mContainers, placementId,
                         [](const auto& c) { return c.mId.value(); });
                     if (ownerIt == mBinding.mContainers.end())
@@ -7792,7 +7822,7 @@ namespace TES3MP::Native
             {
                 EquipmentSessionValues values;
                 std::ignore = stagedWeaponCore(
-                    transaction->wear, transaction->command.get(), transaction->charges, transaction->respawn.get(), {}, &values, nullptr);
+                    transaction->wear, transaction->command.get(), transaction->charges, transaction->respawn.get(), {}, &values, nullptr, false);
                 if (transaction->loot)
                     for (size_t i = 0; i < values.mContainers.size() + playersCount; ++i)
                         if (transaction->loot->replaces(i))

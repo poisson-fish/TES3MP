@@ -755,7 +755,7 @@ namespace MWPhysics
         const ActorReplayState& state, std::span<const ActorReplayInput> inputs)
     {
         const auto found = mActors.find(ptr.mRef);
-        if (found == mActors.end() || inputs.size() > 128 || state.bodies.size() > 39) return {};
+        if (found == mActors.end() || inputs.size() > 128 || state.bodies.size() > 128) return {};
         const auto bounded = [](float value) { return std::isfinite(value) && std::abs(value) <= 1e7f; };
         for (int axis = 0; axis < 3; ++axis)
             if (!bounded(state.position[axis]) || !bounded(state.inertia[axis]) || !bounded(state.lastStuckPosition[axis])) return {};
@@ -787,43 +787,99 @@ namespace MWPhysics
             .mHalfExtentsZ = actor->getHalfExtents().z(), .mStuckFrames = state.stuckFrames,
             .mFlying = world->isFlying(ptr), .mWasOnGround = state.grounded,
             .mWaterCollision = waterWalking, .mIsPlayer = true};
-        std::vector<std::unique_ptr<btCollisionShape>> hulls;
-        std::vector<std::unique_ptr<btCollisionObject>> obstacles;
-        std::vector<btCollisionObject*> bodies;
+        // Sync any completed async worker results from the previous frame before
+        // computing prediction offsets or installing the reconciled frame so
+        // prepareWork() later in this frame cannot clobber freshly reconciled
+        // inertia, ground state, stuck state, or visual position.
+        mTaskScheduler->syncPendingSimulation();
+
+        struct DesiredBody
+        {
+            const MWWorld::Ptr* actor;
+            osg::Vec3f position;
+            float yaw;
+            osg::Vec3f scale;
+        };
+        std::vector<DesiredBody> desiredBodies;
+        desiredBodies.reserve(state.bodies.size());
         for (const auto& body : state.bodies)
         {
             if (!body.actor || body.actor->isEmpty() || !body.actor->getClass().isActor()
                 || !bounded(body.position.length()) || !bounded(body.yaw)) return {};
             if (mActors.contains(body.actor->mRef)) continue;
-            const auto shape = actorModelShape(*body.actor,
-                VFS::Path::Normalized(body.actor->getClass().getCorrectedModel(*body.actor)));
-            if (!shape) return {};
-            const auto box = actorCollisionBox(*shape, body.actor->getClass().isNpc());
-            auto hull = makeActorShape(box.mExtents, box.mCenter, DetourNavigator::CollisionShapeType::Cylinder);
             const float scale = body.actor->getCellRef().getScale();
             osg::Vec3f collisionScale(scale, scale, scale);
             body.actor->getClass().adjustScale(*body.actor, collisionScale, false);
             for (int axis = 0; axis < 3; ++axis)
                 if (!std::isfinite(collisionScale[axis]) || collisionScale[axis] <= 0.f || collisionScale[axis] > 100.f) return {};
-            hull.mShape->setLocalScaling(Misc::Convert::toBullet(collisionScale));
-            const auto rotation = hull.mRotationallyInvariant ? osg::Quat() : osg::Quat(body.yaw, osg::Vec3f(0,0,1));
-            auto object = std::make_unique<btCollisionObject>();
-            object->setCollisionShape(hull.mShape.get());
-            object->setWorldTransform(btTransform(Misc::Convert::toBullet(rotation),
-                Misc::Convert::toBullet(body.position + rotation * osg::componentMultiply(box.mCenter, collisionScale))));
-            object->setCollisionFlags(btCollisionObject::CF_KINEMATIC_OBJECT);
-            bodies.push_back(object.get()); obstacles.push_back(std::move(object)); hulls.push_back(std::move(hull.mShape));
+            desiredBodies.push_back({body.actor, body.position, body.yaw, collisionScale});
         }
+
+        bool samePredictionSet = desiredBodies.size() == mPredictionEntries.size();
+        for (std::size_t i = 0; samePredictionSet && i < desiredBodies.size(); ++i)
+            if (desiredBodies[i].actor->mRef != mPredictionEntries[i].ref
+                || desiredBodies[i].scale != mPredictionEntries[i].scale)
+                samePredictionSet = false;
+
         actor->setCanWaterWalk(waterWalking);
-        // The same inert hulls constrain replay and subsequent live prediction.
-        // Replace them after workers finish, before releasing their old shapes.
-        mTaskScheduler->replacePredictionBodies(mPredictionBodies, bodies);
-        mPredictionObjects = std::move(obstacles);
-        mPredictionShapes = std::move(hulls);
-        mPredictionBodies = std::move(bodies);
+        if (samePredictionSet)
+        {
+            if (!mPredictionBodies.empty())
+            {
+                std::vector<btTransform> transforms;
+                transforms.reserve(mPredictionBodies.size());
+                for (std::size_t i = 0; i < desiredBodies.size(); ++i)
+                {
+                    const auto& entry = mPredictionEntries[i];
+                    const auto rotation = entry.rotationallyInvariant
+                        ? osg::Quat() : osg::Quat(desiredBodies[i].yaw, osg::Vec3f(0, 0, 1));
+                    transforms.emplace_back(Misc::Convert::toBullet(rotation),
+                        Misc::Convert::toBullet(desiredBodies[i].position
+                            + rotation * osg::componentMultiply(entry.center, entry.scale)));
+                }
+                mTaskScheduler->updatePredictionBodyTransforms(mPredictionBodies, transforms);
+            }
+        }
+        else
+        {
+            std::vector<PredictionBodyEntry> entries;
+            std::vector<std::unique_ptr<btCollisionShape>> hulls;
+            std::vector<std::unique_ptr<btCollisionObject>> obstacles;
+            std::vector<btCollisionObject*> bodies;
+            entries.reserve(desiredBodies.size());
+            hulls.reserve(desiredBodies.size());
+            obstacles.reserve(desiredBodies.size());
+            bodies.reserve(desiredBodies.size());
+            for (const auto& body : desiredBodies)
+            {
+                const auto shape = actorModelShape(*body.actor,
+                    VFS::Path::Normalized(body.actor->getClass().getCorrectedModel(*body.actor)));
+                if (!shape) return {};
+                const auto box = actorCollisionBox(*shape, body.actor->getClass().isNpc());
+                auto hull = makeActorShape(box.mExtents, box.mCenter, DetourNavigator::CollisionShapeType::Cylinder);
+                hull.mShape->setLocalScaling(Misc::Convert::toBullet(body.scale));
+                const auto rotation = hull.mRotationallyInvariant ? osg::Quat() : osg::Quat(body.yaw, osg::Vec3f(0, 0, 1));
+                auto object = std::make_unique<btCollisionObject>();
+                object->setCollisionShape(hull.mShape.get());
+                object->setWorldTransform(btTransform(Misc::Convert::toBullet(rotation),
+                    Misc::Convert::toBullet(body.position + rotation * osg::componentMultiply(box.mCenter, body.scale))));
+                object->setCollisionFlags(btCollisionObject::CF_KINEMATIC_OBJECT);
+                entries.push_back({body.actor->mRef, body.scale, box.mCenter, hull.mRotationallyInvariant});
+                bodies.push_back(object.get());
+                obstacles.push_back(std::move(object));
+                hulls.push_back(std::move(hull.mShape));
+            }
+            // The same inert hulls constrain replay and subsequent live prediction.
+            // Replace them after workers finish, before releasing their old shapes.
+            mTaskScheduler->replacePredictionBodies(mPredictionBodies, bodies);
+            mPredictionEntries = std::move(entries);
+            mPredictionObjects = std::move(obstacles);
+            mPredictionShapes = std::move(hulls);
+            mPredictionBodies = std::move(bodies);
+        }
         mPredictionOwner = ptr.mRef;
         mPredictionCell = ptr.getCell();
-        mTaskScheduler->replayMovement(frame, inputs, actor->getCollisionOffset());
+        mTaskScheduler->replayMovement(frame, inputs, actor->getCollisionOffset(), state.lastInputSubsteps);
         if (state.correctionDistance) *state.correctionDistance = (frame.mPosition - actor->getPosition()).length();
         actor->installPredictionFrame(frame, state.discontinuity);
         mTaskScheduler->updateSingleAabb(actor, true);
@@ -833,6 +889,7 @@ namespace MWPhysics
     void PhysicsSystem::clearPredictionBodies()
     {
         if (!mPredictionBodies.empty()) mTaskScheduler->replacePredictionBodies(mPredictionBodies, {});
+        mPredictionEntries.clear();
         mPredictionBodies.clear();
         mPredictionObjects.clear();
         mPredictionShapes.clear();

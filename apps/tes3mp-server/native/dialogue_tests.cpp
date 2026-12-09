@@ -293,6 +293,89 @@ namespace
                 && unavailablePolicy.encode(state) == before && frozen.mValue.getInteger() == 42,
                 "Town conversation changed quest state or a frozen global");
         }
+        {
+            // Expanded stock catalogue conditions, scripted NPC greetings, Goodbye propagation, and >16 topics.
+            ESM::Script npcScript; npcScript.blank(); npcScript.mId = id("town_npc_script_91");
+            npcScript.mScriptText = "begin town_npc_script_91\nshort unowned_flag\nend\n";
+            fixture.content.insertStatic(npcScript);
+            ESM::NPC scriptedNpc; scriptedNpc.blank(); scriptedNpc.mId = id("scripted_villager_91");
+            scriptedNpc.mRace = id("imperial"); scriptedNpc.mScript = npcScript.mId;
+            scriptedNpc.mNpdtType = ESM::NPC::NPC_DEFAULT;
+            scriptedNpc.mNpdt.mLevel = 4;
+            scriptedNpc.mAiData.mHello = 30; scriptedNpc.mAiData.mFight = 30;
+            scriptedNpc.mAiData.mFlee = 30; scriptedNpc.mAiData.mAlarm = 50;
+            fixture.content.insertStatic(scriptedNpc);
+            ESM::NPC playerNpc; playerNpc.blank(); playerNpc.mId = id("imperial_traveler_91");
+            playerNpc.mRace = id("imperial");
+            fixture.content.insertStatic(playerNpc);
+            ESM::Miscellaneous coin; coin.blank(); coin.mId = id("coin_token_91");
+            fixture.content.insertStatic(coin);
+            MWWorld::ManualRef scriptedActor(fixture.content, scriptedNpc.mId);
+            MWWorld::ManualRef imperialPlayer(fixture.content, playerNpc.mId);
+
+            ESM::Dialogue richGreeting; richGreeting.blank(); richGreeting.mId = id("greeting 1");
+            richGreeting.mType = ESM::Dialogue::Greeting;
+            ESM::DialInfo richHello; richHello.blank(); richHello.mId = id("rich_hello_91");
+            richHello.mActor = scriptedNpc.mId;
+            richHello.mResponse = "Stormy greetings, fellow Imperial.";
+            richHello.mResultScript = "Goodbye";
+            richHello.mSelects = {
+                condition(ESM::DialogueCondition::Function_Local, "unowned_flag", 0),
+                condition(ESM::DialogueCondition::Function_SameRace, "", 1),
+                condition(ESM::DialogueCondition::Function_NotCell, "Balmora", 1),
+                condition(ESM::DialogueCondition::Function_Weather, "", 4),
+                condition(ESM::DialogueCondition::Function_Item, "coin_token_91", 2),
+                condition(ESM::DialogueCondition::Function_Dead, "fallen_bandit_91", 1),
+                condition(ESM::DialogueCondition::Function_Global, "undefined_mod_global_91", 1),
+            };
+            richGreeting.mInfo.push_back(richHello);
+            auto expandedDefs = definitions;
+            for (auto& def : expandedDefs)
+            {
+                def.dialogues = {richGreeting};
+                for (int t = 0; t < 20; ++t)
+                {
+                    ESM::Dialogue extraTopic; extraTopic.blank();
+                    extraTopic.mId = id("town_topic_" + std::to_string(t));
+                    extraTopic.mStringId = "town_topic_" + std::to_string(t);
+                    extraTopic.mType = ESM::Dialogue::Topic;
+                    ESM::DialInfo info; info.blank(); info.mId = id("town_topic_info_" + std::to_string(t));
+                    info.mResponse = "Known topic " + std::to_string(t);
+                    extraTopic.mInfo.push_back(info);
+                    def.dialogues.push_back(extraTopic);
+                }
+            }
+            PersonalScripts richPolicy(7, expandedDefs, crypto);
+            auto richState = richPolicy.initial();
+            for (int t = 0; t < 20; ++t)
+                richState[0].dialogue.topics.push_back(id("town_topic_" + std::to_string(t)));
+            const std::array<PersonalScripts::ItemBalance, 1> inv{{{coin.mId, 2}}};
+            const std::array<PersonalScripts::DeathCount, 1> deaths{{{id("fallen_bandit_91"), 1}}};
+            const auto runRich = [&](std::optional<int> weatherId) {
+                auto exec = richState[0].last; ++exec.invocation;
+                exec.causalEvent = richState[0].eventCursor + 1;
+                exec.sourceReference = 41; exec.sourceLife = 3;
+                Resolver resolver; resolver.actor = scriptedActor.getPtr(); resolver.player = imperialPlayer.getPtr();
+                resolver.expected = exec;
+                return richPolicy.prepareIntent(richState, 11, 1,
+                    {StockDialogueStory, 41, 3, richState[0].dialogueRevision, std::string(StockDialogueGreeting), -1},
+                    "Seyda Neen", fixture.content, resolver, 16, &playerStats, {}, &speakerStats, JournalDate,
+                    std::span<const PersonalScripts::ItemBalance>(inv), {}, 0, readOnlyGlobals, {},
+                    std::span<const PersonalScripts::DeathCount>(deaths), weatherId, true);
+            };
+            require(!runRich(0).result.executed, "Mismatched weather passed Function_Weather");
+            const auto matched = runRich(4);
+            require(matched.result.executed && matched.response == richHello.mResponse && matched.goodbye,
+                matched.result.diagnostic.c_str());
+            auto view = PersonalScripts::view(matched.state[0], *SessionId::fromValue(1),
+                SessionGeneration::initial(), ServerTick::initial(), CanonicalRevision::initial());
+            view.response = matched.response;
+            view.goodbye = matched.goodbye;
+            const auto wireBytes = encodeReliablePersonalDialogue(view);
+            require(!wireBytes.empty() && wireBytes[0] == std::byte{5}
+                && decodeReliablePersonalDialogue(wireBytes) == view && view.topics.size() == 20,
+                "Stock Goodbye + 20 topics failed wire v5 round-trip");
+        }
         std::cout << "town dialogue: stock greetings, keyword discovery, independent characters, selected-result rollback and recovery\n";
     }
     void containerActivation(CredentialCrypto& crypto)
@@ -1563,6 +1646,26 @@ namespace
         rejects([&] { presentation.installPersonalJournal(other, fixture.content); }, "Unknown client journal INFO accepted");
         require(presentation.getEntries().front().getText().starts_with("Beren"), "Invalid journal installation was not atomic");
         presentation.clear(); require(presentation.getEntries().empty(), "Session cleanup retained private journal");
+        // Installing empty StockDialogueStory first must not mask a later quest story, and >8 (up to 64) stories fit.
+        auto emptyStock = view;
+        emptyStock.story = StockDialogueStory;
+        emptyStock.quests.clear();
+        emptyStock.entries.clear();
+        presentation.installPersonalJournal(emptyStock, fixture.content);
+        require(presentation.getEntries().empty(), "Empty stock journal had entries");
+        for (uint64_t s = 1; s < MaximumClientPersonalDialogueStories; ++s)
+        {
+            auto extra = view;
+            extra.story = 100 + s;
+            presentation.installPersonalJournal(extra, fixture.content);
+        }
+        require(presentation.getEntries().size() == 2,
+            "Non-empty quest story did not supersede empty StockDialogueStory selection");
+        auto overflow = view;
+        overflow.story = 999;
+        rejects([&] { presentation.installPersonalJournal(overflow, fixture.content); },
+            "Client journal exceeded MaximumClientPersonalDialogueStories bound");
+        presentation.clear();
         std::cout << "journal: stock authenticated expansion, result-time globals, authoritative calendar; private text/date "
             "isolation, waits/bounds/late rollback, duplicate semantics, durable recovery and silent stock journal installation\n";
     }

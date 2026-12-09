@@ -42,6 +42,19 @@ namespace TES3MP::ServerApp
         virtual std::optional<InventoryInterestDelivery> projectInventory(const CanonicalServerState& players,
             SessionId target, ServerTick tick, CanonicalRevision revision,
             const PreparedNativeInventory* candidate = nullptr) const = 0;
+        virtual std::optional<InventoryInterestDelivery> projectEquipmentMotion(const CanonicalServerState& players,
+            SessionId target, ServerTick tick, CanonicalRevision revision,
+            const PreparedNativeInventory* candidate = nullptr) const
+        {
+            auto baseline = projectInventory(players, target, tick, revision, candidate);
+            if (baseline)
+            {
+                baseline->playerInventory.clear();
+                baseline->containers.clear();
+                baseline->groundItems.clear();
+            }
+            return baseline;
+        }
         virtual std::optional<LatestWinsCombatSnapshot> projectCombat(const CanonicalServerState&,
             SessionId, ServerTick, CanonicalRevision, const PreparedNativeInventory* = nullptr) const { return {}; }
         virtual std::optional<ReliableCombatEventBatch> projectCombatEvents(const CanonicalServerState&,

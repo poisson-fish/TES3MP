@@ -334,6 +334,7 @@ namespace TES3MP::Native
         void restore(std::span<const char> bytes);
         std::unique_ptr<Prepared> prepareRestore(std::span<const char> bytes, std::span<const ActorSceneDoor> doors = {},
             std::span<const uint64_t> removed = {}, bool scoped = false);
+        std::unique_ptr<Prepared> prepareRetained(std::span<const ActorSceneDoor> doors = {}) const;
         std::unique_ptr<Prepared> prepareSelectedRestore(std::span<const char> bytes,
             std::span<const ActorSceneDoor> doors = {}, std::span<const uint64_t> removed = {}, bool scoped = false);
         std::unique_ptr<Prepared> prepareNeighborRestore(std::span<const char> bytes,

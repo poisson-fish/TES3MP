@@ -152,6 +152,7 @@ namespace TES3MP::OpenMWAdapter
         void configure(DesktopContentMapping mapping);
         ProviderResult setPlayerAppearances(bool characterBodies,
             std::span<const PublicPlayerAppearance> appearances) noexcept override;
+        void setPendingControlReplaySubsteps(std::uint8_t substeps) noexcept override;
         ProviderResult applyAuthoritative(const LatestWinsSnapshot& snapshot,
             std::span<const ObservedPlayer> observedPlayers, bool allowLocalCellCorrection, MonotonicInstant receivedAt,
             const std::optional<LocalLocomotionReconciliation>& localReconciliation = std::nullopt) noexcept override;

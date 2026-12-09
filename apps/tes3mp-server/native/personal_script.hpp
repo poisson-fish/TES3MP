@@ -253,12 +253,14 @@ namespace TES3MP::Native
                 uint64_t character = 0;
                 std::string response;
                 std::vector<std::string> messages;
+                bool goodbye = false;
             };
             State state;
             std::vector<char> image;
             SharedWorldScript::Result result;
             size_t invocations = 0; // Budget charge: member calls, or one stopped-bank receipt.
             std::string response;
+            bool goodbye = false;
             std::vector<StagedItemTransfer> itemTransfers;
             std::vector<PeerOutput> peerOutputs;
         };
@@ -317,7 +319,9 @@ namespace TES3MP::Native
             std::optional<std::span<const ItemBalance>> playerInventory = {}, std::optional<int> clothingModifier = {},
             std::span<const ESM::Global> readOnlyGlobals = {},
             std::span<const ForeignTarget> foreignTargets = {},
-            std::span<const DeathCount> deathCounts = {}) const;
+            std::span<const DeathCount> deathCounts = {},
+            std::optional<int> weatherScriptId = std::nullopt,
+            bool playerDetected = true) const;
         Prepared prepareIntent(const State&, uint64_t character, uint64_t command, const DialogueIntent&,
             std::string_view cellName, const MWWorld::ESMStore&, const MWScript::ReferenceResolver&,
             size_t budget = MaximumInvocationsPerTransaction, const MWMechanics::NpcStats* playerStats = nullptr,
@@ -328,7 +332,9 @@ namespace TES3MP::Native
             std::span<const ParticipantContext> partyParticipants = {}, std::optional<int> clothingModifier = {},
             std::span<const ESM::Global> readOnlyGlobals = {},
             std::span<const ForeignTarget> foreignTargets = {},
-            std::span<const DeathCount> deathCounts = {}) const;
+            std::span<const DeathCount> deathCounts = {},
+            std::optional<int> weatherScriptId = std::nullopt,
+            bool playerDetected = true) const;
 
     private:
         uint64_t mCampaign;
@@ -349,7 +355,9 @@ namespace TES3MP::Native
             bool encounterPrepared, std::optional<std::span<const ItemBalance>> playerInventory,
             std::optional<int> clothingModifier, std::span<const ESM::Global> readOnlyGlobals, bool sealImage,
             std::span<const ForeignTarget> foreignTargets = {},
-            std::span<const DeathCount> deathCounts = {}) const;
+            std::span<const DeathCount> deathCounts = {},
+            std::optional<int> weatherScriptId = std::nullopt,
+            bool playerDetected = true) const;
         Prepared prepareBank(const State&, size_t, const MWScript::ExecutionContext&, const MWWorld::ESMStore&,
             const MWScript::ReferenceResolver&, size_t budget, MWScript::ReferenceState*,
             MWScript::DialogueState::Stamp = {0, 7, 16},

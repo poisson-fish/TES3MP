@@ -1718,7 +1718,7 @@ namespace TES3MP::Native
         const PreparedNativeInventory* command, std::span<const ItemCharge> charges,
         const EquipmentRuntime::PreparedRespawn* respawn,
         std::span<const ProjectileRecovery> recoveries, EquipmentSessionValues* stagedValues,
-        const EquipmentSessionValues* equipmentEffects) const
+        const EquipmentSessionValues* equipmentEffects, bool encodeCore) const
     {
         const size_t playersCount = playerCount();
         if (wear.size() > mRuntime.ownerCount() * MWWorld::InventoryStore::Slots
@@ -1861,8 +1861,8 @@ namespace TES3MP::Native
         for (auto& value : values.mActors) value.mLastGenerated = counter;
         for (auto& value : values.mContainers) value.mLastGenerated = counter;
         if (values.mWorldItems) values.mWorldItems->mLastGenerated = counter;
-        if (stagedValues) *stagedValues = values;
-        mRuntime.encodeSession(std::move(values), core);
+        if (stagedValues) *stagedValues = encodeCore ? values : std::move(values);
+        if (encodeCore) mRuntime.encodeSession(std::move(values), core);
         return core;
     }
 

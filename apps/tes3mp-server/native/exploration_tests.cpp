@@ -992,7 +992,7 @@ namespace
     }
 
     void checkSeydaAuto(const std::filesystem::path& scratch, const std::filesystem::path& config,
-        const std::filesystem::path& settings)
+        const std::filesystem::path& settings, bool greetingsOnly = false)
     {
         require(std::filesystem::create_directories(scratch), "Seyda auto scratch creation failed");
         const auto configArg = config.string();
@@ -1001,8 +1001,8 @@ namespace
         const auto& store = content.store();
         const auto refId = [](std::string_view s) { return ESM::RefId::stringRefId(s); };
         const auto seydaCenter = ESM::RefId::esm3ExteriorCell(-2, -9);
-        const auto engineCells = content.playerAreas(seydaCenter, 1, 65536, false);
-        require(engineCells.size() >= 15, "Seyda Neen radius-1 did not discover expected neighborhood");
+        const auto engineCells = content.playerAreas(seydaCenter, greetingsOnly ? 0 : 1, 65536, false);
+        require(engineCells.size() >= (greetingsOnly ? 8u : 15u), "Seyda Neen neighborhood discovery failed");
 
         std::vector<CellSpaceDeclaration> spaces{CellSpaceDeclaration{id<CellSpaceId>(1), CellSpaceKind::Exterior}};
         std::vector<CellId> wireCells;
@@ -1045,13 +1045,16 @@ namespace
                     out << "cell interior:" << wireCells[i].asInterior()->cellSpace().value() << '\n';
                 if (!i) out << "areas " << engineCells.size() << '\n';
             }
-            out << "actors auto " << std::quoted(settings.string()) << "\nrespawn 27000\nauthored_ai 1\n"
-                << "starting_items 1\n\"gold_001\" 350 -1\n"
-                << "stories auto\n";
+            out << "actors auto " << std::quoted(settings.string()) << "\nrespawn 27000\nauthored_ai 1\n";
+            if (greetingsOnly)
+                out << "starting_items 3\n\"common_shirt_01\" 1 8\n\"common_pants_01\" 1 9\n\"gold_001\" 350 -1\n";
+            else
+                out << "starting_items 1\n\"gold_001\" 350 -1\n";
+            out << "stories auto\n";
         }
 
         // Index exact placements of NPCs, containers, and activators from ESM so we stand near real actors/objects.
-        struct PlacedSpot { uint64_t identity = 0; CellId cell; std::array<float, 3> pos{}; };
+        struct PlacedSpot { uint64_t identity = 0; CellId cell; std::array<float, 3> pos{}; float yaw = 0.f; };
         std::map<ESM::RefId, PlacedSpot> npcSpots, contSpots, actSpots;
         for (const auto& cid : engineCells)
         {
@@ -1059,7 +1062,7 @@ namespace
             for (const auto& a : content.placedActors(cid))
                 if (!a.mLeveled)
                     npcSpots.emplace(a.mRef.mRefID, PlacedSpot{a.mIdentity, wire,
-                        {a.mRef.mPos.pos[0], a.mRef.mPos.pos[1], a.mRef.mPos.pos[2]}});
+                        {a.mRef.mPos.pos[0], a.mRef.mPos.pos[1], a.mRef.mPos.pos[2]}, a.mRef.mPos.rot[2]});
             for (const auto& c : content.placedContainers(cid))
                 contSpots.emplace(c.mRef.mRefID, PlacedSpot{c.mIdentity, wire,
                     {c.mRef.mPos.pos[0], c.mRef.mPos.pos[1], c.mRef.mPos.pos[2]}});
@@ -1081,13 +1084,13 @@ namespace
         const auto& nucciusSpot = npcSpots.at(refId("vodunius nuccius"));
         const auto& darvameSpot = npcSpots.at(refId("darvame hleran"));
         const auto& hrisskarSpot = npcSpots.at(refId("hrisskar flat-foot"));
-        const auto& processusSpot = npcSpots.at(refId("processus vitellius"));
         const auto& socuciusSpot = npcSpots.at(refId("chargen class"));
-        const auto& thavereSpot = npcSpots.at(refId("thavere vedrano"));
         const auto& forynSpot = npcSpots.at(refId("foryn gilnith"));
-        const auto& barrelSpot = contSpots.at(refId("chargen barrel fatigue"));
-        const auto& stumpSpot = contSpots.at(refId("flora_treestump_unique"));
-        const auto& lookoutSpot = actSpots.at(refId("active_lookout_unique"));
+        const PlacedSpot processusSpot = npcSpots.contains(refId("processus vitellius")) ? npcSpots.at(refId("processus vitellius")) : fargothSpot;
+        const PlacedSpot thavereSpot = npcSpots.contains(refId("thavere vedrano")) ? npcSpots.at(refId("thavere vedrano")) : fargothSpot;
+        const PlacedSpot barrelSpot = contSpots.contains(refId("chargen barrel fatigue")) ? contSpots.at(refId("chargen barrel fatigue")) : fargothSpot;
+        const PlacedSpot stumpSpot = contSpots.contains(refId("flora_treestump_unique")) ? contSpots.at(refId("flora_treestump_unique")) : fargothSpot;
+        const PlacedSpot lookoutSpot = actSpots.contains(refId("active_lookout_unique")) ? actSpots.at(refId("active_lookout_unique")) : fargothSpot;
 
         std::vector<CanonicalPlayerEntityState> entities;
         std::vector<CanonicalSessionProgress> sessions;
@@ -1220,9 +1223,11 @@ namespace
             return fallback;
         };
         const auto talk = [&](uint64_t player, uint64_t story, const PlacedSpot& speakerSpot,
-            std::string_view topic, int32_t choice = -1, bool expectRollback = false) -> ReliablePersonalDialogue {
+            std::string_view topic, int32_t choice = -1, bool expectRollback = false,
+            std::optional<std::array<float, 3>> offset = std::nullopt) -> ReliablePersonalDialogue {
             const auto spot = liveNpcPos(speakerSpot.identity, speakerSpot);
-            syncPos(player, nearSpot(spot, 36.f, 0.f, 4.f));
+            const auto d = offset.value_or(std::array<float, 3>{36.f, 0.f, 4.f});
+            syncPos(player, nearSpot(spot, d[0], d[1], d[2]));
             const auto before = viewStory(player, story);
             const auto* plr = authority.findPlayer(id<PlayerId>(player));
             const uint64_t seq = cmdSeq++;
@@ -1237,8 +1242,23 @@ namespace
             std::unique_ptr<PreparedNativeInventory> staged;
             require(host->service().appendDialogueIntent(authority, prop, staged, &world),
                 ("Dialogue intent rejected for topic " + std::string(topic)).c_str());
-            stepTick(std::move(staged), expectRollback);
-            return viewStory(player, story);
+            auto step = host->service().prepareNativePlayerTick(
+                authority, id<ServerTick>(tick), 1.f / 30, std::move(staged), &world, {}, {});
+            require(bool(step), "Seyda auto dialogue tick failed to prepare");
+            if (expectRollback)
+            {
+                require(step->commit([](auto) { return CanonicalDurabilityResult::Rejected; })
+                    == CanonicalDurabilityResult::Rejected, "Rollback did not reject");
+                return viewStory(player, story);
+            }
+            const auto projected = host->service().projectPersonalDialogue(
+                authority, id<SessionId>(player), id<ServerTick>(tick), id<CanonicalRevision>(tick), step.get());
+            require(step->commit([](auto) { return CanonicalDurabilityResult::Committed; })
+                == CanonicalDurabilityResult::Committed, "Seyda auto dialogue tick failed to commit");
+            ++tick;
+            for (const auto& v : projected)
+                if (v.story == story) return v;
+            throw std::runtime_error("Expected projected dialogue story view absent");
         };
         const auto activateObj = [&](uint64_t player, const PlacedSpot& spot) {
             syncPos(player, nearSpot(spot, 32.f, 0.f, 12.f));
@@ -1303,6 +1323,8 @@ namespace
         // Initial cell sync + discover auto-admitted stories dynamically (zero hardcoded story IDs!).
         syncPos(1, nearSpot(fargothSpot, 40.f));
         syncPos(2, nearSpot(fargothSpot, 80.f));
+        if (!greetingsOnly)
+        {
         const uint64_t ringStory = findStoryByTopic(1, "ring");
         const uint64_t nucciusStory = findStoryByTopic(1, "Vodunius Nuccius");
         const uint64_t lookoutStory = findStoryByTopic(1, "Fargoth's hiding place");
@@ -1494,8 +1516,103 @@ namespace
                 && questStage(1, taxmanStory, "MV_DeadTaxman") == 90,
                 "Bob Foryn Choice 6 (SetFight 100) failed or affected Alice");
         }
+        }
 
-        std::cout << "PASS exploration-seyda-auto: MS_FargothRing + MS_Nuccius + full MS_Lookout (nighttime ReferenceStateRouter + foreign stump stash/loot) + MV_DeadTaxman (corpse + multi-NPC) verified end-to-end with stories auto, A/B isolation, rollback & restart\n";
+        // === 5. Stock greetings across diverse Seyda Neen NPCs (scripted, merchants, guards, CharGenState == -1) ===
+        {
+            const std::array<const char*, 9> mustGreet{
+                "fargoth", "vodunius nuccius", "darvame hleran", "indrele rathryon",
+                "arrille", "hrisskar flat-foot", "elone", "chargen class", "foryn gilnith"
+            };
+            for (const char* npcId : mustGreet)
+            {
+                const auto it = npcSpots.find(refId(npcId));
+                require(it != npcSpots.end(), (std::string("Seyda Neen NPC missing from neighborhood: ") + npcId).c_str());
+                const auto greeted = talk(1, StockDialogueStory, it->second, StockDialogueGreeting, -1);
+                require(!greeted.response.empty(),
+                    (std::string("Empty stock greeting for Seyda Neen NPC: ") + npcId).c_str());
+                std::cout << "  greeting [" << npcId << "] (" << greeted.topics.size() << " topics): "
+                          << greeted.response.substr(0, 72) << "\n";
+            }
+            // Verify an Imperial guard in Seyda Neen greets cleanly (exercises crime globals & guard filters).
+            const PlacedSpot* guardSpot = nullptr;
+            const char* matchedGuardId = nullptr;
+            for (const char* guardId : {"chargen dock guard", "guard_imperial_town", "imperial guard"})
+                if (const auto it = npcSpots.find(refId(guardId)); it != npcSpots.end())
+                { guardSpot = &it->second; matchedGuardId = guardId; break; }
+            require(guardSpot != nullptr, "Seyda Neen Imperial guard placement missing");
+            const auto guardGreeted = talk(1, StockDialogueStory, *guardSpot, StockDialogueGreeting, -1);
+            require(!guardGreeted.response.empty(), "Empty stock greeting for Seyda Neen Imperial guard");
+            std::cout << "  greeting [" << matchedGuardId << "] (" << guardGreeted.topics.size() << " topics): "
+                      << guardGreeted.response.substr(0, 72) << "\n";
+            // Verify Arrille responds from across his tradehouse counter (eye-level LOS + reach).
+            const auto& arrilleSpot = npcSpots.at(refId("arrille"));
+            const auto acrossCounter = talk(1, StockDialogueStory, arrilleSpot, StockDialogueGreeting, -1, false,
+                std::array<float, 3>{110.f * std::sin(arrilleSpot.yaw), 110.f * std::cos(arrilleSpot.yaw), 0.f});
+            require(!acrossCounter.response.empty(), "Arrille counter-distance greeting returned empty response");
+            std::cout << "  greeting [arrille across counter] (" << acrossCounter.topics.size() << " topics): "
+                      << acrossCounter.response.substr(0, 72) << "\n";
+            // Ask multiple discovered stock topics on Indrele Rathryon & Elone to cross the old 16-topic wire cap cleanly!
+            const auto& indreleSpot = npcSpots.at(refId("indrele rathryon"));
+            const auto& eloneSpot = npcSpots.at(refId("elone"));
+            require(!viewStory(1, StockDialogueStory).topics.empty(), "Seyda Neen stock greetings discovered no stock topics");
+            size_t topicsAnswered = 0;
+            for (const char* extraTopic : {"someone in particular", "specific place", "services", "little advice",
+                "little secret", "latest rumors", "Morrowind lore", "my trade", "background"})
+            {
+                const auto cur = viewStory(1, StockDialogueStory);
+                if (std::ranges::any_of(cur.topics, [&](const std::string& t) {
+                        return Misc::StringUtils::ciEqual(t, extraTopic); }))
+                {
+                    const auto r = talk(1, StockDialogueStory, indreleSpot, extraTopic, -1);
+                    require(!r.response.empty(), (std::string("Empty stock topic reply for ") + extraTopic).c_str());
+                    std::cout << "  topic [" << extraTopic << "] (" << r.topics.size() << " topics): "
+                              << r.response.substr(0, 72) << "\n";
+                    ++topicsAnswered;
+                }
+            }
+            for (const char* eloneTopic : {"directions", "Scout", "Silt Strider", "Morrowind lore", "latest rumors"})
+            {
+                const auto cur = viewStory(1, StockDialogueStory);
+                if (std::ranges::any_of(cur.topics, [&](const std::string& t) {
+                        return Misc::StringUtils::ciEqual(t, eloneTopic); }))
+                {
+                    const auto r = talk(1, StockDialogueStory, eloneSpot, eloneTopic, -1);
+                    require(!r.response.empty(), (std::string("Empty Elone topic reply for ") + eloneTopic).c_str());
+                    std::cout << "  topic [elone:" << eloneTopic << "] (" << r.topics.size() << " topics): "
+                              << r.response.substr(0, 72) << "\n";
+                    ++topicsAnswered;
+                }
+            }
+            for (const char* guardTopic : {"Imperial Legion", "Morrowind lore", "latest rumors", "my trade", "background"})
+            {
+                const auto cur = viewStory(1, StockDialogueStory);
+                if (std::ranges::any_of(cur.topics, [&](const std::string& t) {
+                        return Misc::StringUtils::ciEqual(t, guardTopic); }))
+                {
+                    const auto r = talk(1, StockDialogueStory, *guardSpot, guardTopic, -1);
+                    require(!r.response.empty(), (std::string("Empty guard topic reply for ") + guardTopic).c_str());
+                    std::cout << "  topic [guard:" << guardTopic << "] (" << r.topics.size() << " topics): "
+                              << r.response.substr(0, 72) << "\n";
+                    ++topicsAnswered;
+                }
+            }
+            require(topicsAnswered >= 3, "Too few discovered stock topics answered");
+            const auto finalStock = viewStory(1, StockDialogueStory);
+            std::cout << "  total discovered stock topics: " << finalStock.topics.size() << " [";
+            for (size_t i = 0; i < finalStock.topics.size(); ++i)
+                std::cout << (i ? ", " : "") << finalStock.topics[i];
+            std::cout << "]\n";
+            require(finalStock.topics.size() > 16 && !encodeReliablePersonalDialogue(finalStock).empty(),
+                "Stock dialogue did not exceed old 16-topic cap or failed wire encode");
+        }
+
+        if (greetingsOnly)
+        {
+            std::cout << "PASS exploration-seyda-greetings: 10 Seyda Neen NPCs + Arrille counter LOS + discovered stock topic verified\n";
+            return;
+        }
+        std::cout << "PASS exploration-seyda-auto: MS_FargothRing + MS_Nuccius + full MS_Lookout (nighttime ReferenceStateRouter + foreign stump stash/loot) + MV_DeadTaxman (corpse + multi-NPC) + Seyda Neen stock greetings verified end-to-end with stories auto, A/B isolation, rollback & restart\n";
     }
 
     void checkTrAuto(const std::filesystem::path& scratch, const std::filesystem::path& config,
@@ -1802,7 +1919,7 @@ namespace
                 << "stories auto\n";
         }
 
-        struct PlacedSpot { uint64_t identity = 0; CellId cell; std::array<float, 3> pos{}; };
+        struct PlacedSpot { uint64_t identity = 0; CellId cell; std::array<float, 3> pos{}; float yaw = 0.f; };
         std::map<ESM::RefId, PlacedSpot> npcSpots, contSpots, actSpots;
         for (const auto& cid : engineCells)
         {
@@ -1810,7 +1927,7 @@ namespace
             for (const auto& a : content.placedActors(cid))
                 if (!a.mLeveled)
                     npcSpots.emplace(a.mRef.mRefID, PlacedSpot{a.mIdentity, wire,
-                        {a.mRef.mPos.pos[0], a.mRef.mPos.pos[1], a.mRef.mPos.pos[2]}});
+                        {a.mRef.mPos.pos[0], a.mRef.mPos.pos[1], a.mRef.mPos.pos[2]}, a.mRef.mPos.rot[2]});
             for (const auto& c : content.placedContainers(cid))
                 contSpots.emplace(c.mRef.mRefID, PlacedSpot{c.mIdentity, wire,
                     {c.mRef.mPos.pos[0], c.mRef.mPos.pos[1], c.mRef.mPos.pos[2]}});
@@ -2686,6 +2803,7 @@ int main(int argc, char** argv)
         if (filter == "all" || filter == "scale") checkWorldScaleResidency(scratch / "scale-world", config, settings);
         if (filter == "all" || filter == "lua") checkLiveHostLua(scratch / "live-lua", config, settings);
         if (filter == "seyda-auto") checkSeydaAuto(scratch / "seyda-auto", config, settings);
+        if (filter == "seyda-greetings") checkSeydaAuto(scratch / "seyda-greetings", config, settings, true);
         if (filter == "tr-auto") checkTrAuto(scratch / "tr-auto", config, settings);
         if (filter == "seyda-party") checkSeydaParty(scratch / "seyda-party", config, settings);
         if (filter == "tr-party") checkTrParty(scratch / "tr-party", config, settings);

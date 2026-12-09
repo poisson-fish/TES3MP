@@ -129,8 +129,9 @@ namespace TES3MP
                 || !textValid(e.sourceName, 128)) return false;
         }
         if (!v.story || bool(v.speaker) != bool(v.life) || bool(v.revision) != bool(v.command)
-            || !textValid(v.topic, 128) || !textValid(v.response, 4096) || v.choices.size() > 8 || v.quests.size() > 16
-            || v.entries.size() > 64 || v.topics.size() > 16 || v.messages.size() > 8)
+            || !textValid(v.topic, 128) || !textValid(v.response, 4096) || v.choices.size() > 8 || v.quests.size() > 64
+            || v.entries.size() > 64 || v.topics.size() > 64 || v.messages.size() > 8
+            || (v.goodbye && !v.choices.empty()))
             return false;
         for (size_t i = 0; i < v.choices.size(); ++i)
             if (v.choices[i].id < 0 || !textValid(v.choices[i].text, 256, false)
@@ -140,7 +141,8 @@ namespace TES3MP
         if (v.revision && (!v.speaker || v.topic.empty()))
             return false;
         if (!v.revision
-            && (v.speaker || !v.topic.empty() || !v.choices.empty() || !v.response.empty() || !v.messages.empty()))
+            && (v.speaker || !v.topic.empty() || !v.choices.empty() || !v.response.empty() || !v.messages.empty()
+                || v.goodbye))
             return false;
         for (size_t i = 0; i < v.quests.size(); ++i)
             if (!textValid(v.quests[i].topic, 128, false)
@@ -242,7 +244,8 @@ namespace TES3MP
             && (v.encounter->partyId || v.encounter->partyRevision || v.encounter->controller
                 || v.encounter->controllerRevision || v.encounter->physicalScope > 1 || v.encounter->helper
                 || v.encounter->separated);
-        Writer w(partyStatus ? 4 : v.encounter ? 3 : 2);
+        const unsigned version = v.goodbye ? 5u : partyStatus ? 4u : v.encounter ? 3u : 2u;
+        Writer w(version);
         for (auto n : { v.targetSessionId.value(), v.targetSessionGeneration.value(), v.serverTick.value(),
                  v.canonicalRevision.value(), v.story, v.revision, v.speaker, v.life, v.command })
             w.word(n);
@@ -277,7 +280,26 @@ namespace TES3MP
         w.word(v.messages.size());
         for (const auto& m : v.messages)
             w.string(m);
-        if (v.encounter)
+        if (version == 5u)
+        {
+            w.word(v.encounter.has_value());
+            if (v.encounter)
+            {
+                const auto& e = *v.encounter;
+                for (auto n : {e.reference, e.life, e.waitSince, e.respawnTick, e.reservedLife}) w.word(n);
+                w.string(e.sourceName);
+                w.word(partyStatus);
+                if (partyStatus)
+                {
+                    for (auto n : {e.partyId, e.partyRevision, e.controller, e.controllerRevision, e.physicalScope})
+                        w.word(n);
+                    w.word(e.helper);
+                    w.word(e.separated);
+                }
+            }
+            w.word(v.goodbye);
+        }
+        else if (v.encounter)
         {
             const auto& e = *v.encounter;
             for (auto n : {e.reference, e.life, e.waitSince, e.respawnTick, e.reservedLife}) w.word(n);
@@ -298,7 +320,7 @@ namespace TES3MP
     try
     {
         const unsigned version = bytes.empty() ? 0u : std::to_integer<unsigned>(bytes[0]);
-        if (version < 2 || version > 4)
+        if (version < 2 || version > 5)
             return {};
         Reader r(bytes, MaximumPersonalDialogueBytes, version);
         ReliablePersonalDialogue v{ r.strong<SessionId>(), r.strong<SessionGeneration>(), r.strong<ServerTick>(),
@@ -312,7 +334,7 @@ namespace TES3MP
         v.response = r.string(4096);
         for (size_t n = r.count(8); n--;)
             v.choices.push_back({ r.string(256), r.integer() });
-        for (size_t n = r.count(16); n--;)
+        for (size_t n = r.count(64); n--;)
         {
             auto t = r.string(128);
             auto i = r.integer();
@@ -321,11 +343,35 @@ namespace TES3MP
         }
         for (size_t n = r.count(64); n--;)
             v.entries.push_back({ r.string(128), r.string(128), r.string(4096), r.integer(), r.integer(), r.integer() });
-        for (size_t n = r.count(16); n--;)
+        for (size_t n = r.count(64); n--;)
             v.topics.push_back(r.string(128));
         for (size_t n = r.count(8); n--;)
             v.messages.push_back(r.string(256));
-        if (version >= 3)
+        if (version == 5)
+        {
+            if (r.count(1))
+            {
+                DialogueEncounterStatus e{r.word(), r.word(), r.word(), r.word(), r.word(), r.string(128)};
+                if (r.count(1))
+                {
+                    e.partyId = r.word();
+                    e.partyRevision = r.word();
+                    e.controller = r.word();
+                    e.controllerRevision = r.word();
+                    e.physicalScope = r.word();
+                    e.helper = bool(r.count(1));
+                    e.separated = bool(r.count(1));
+                    if (!(e.partyId || e.partyRevision || e.controller || e.controllerRevision || e.physicalScope > 1
+                            || e.helper || e.separated))
+                        return {};
+                }
+                v.encounter = std::move(e);
+            }
+            v.goodbye = bool(r.count(1));
+            if (!v.goodbye)
+                return {};
+        }
+        else if (version >= 3)
         {
             DialogueEncounterStatus e{r.word(), r.word(), r.word(), r.word(), r.word(), r.string(128)};
             if (version == 4)

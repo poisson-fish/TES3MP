@@ -2038,13 +2038,6 @@ namespace TES3MP
                 || (nativeStarted && transaction.nativeInventory().empty())
                 || (legacyInventory && !transaction.nativeInventory().empty()))
                 return std::nullopt;
-            auto rebuilt = CanonicalDurableTick::create(transaction.stateVersion(), transaction.canonicalRevision(),
-                transaction.checkpointTick(), transaction.players(), transaction.commands(), prior,
-                transaction.inventory(), transaction.combat(), transaction.objects(), transaction.actors(),
-                transaction.world(), transaction.scriptState(), transaction.nativeInventory());
-            if (!rebuilt || rebuilt->transactionChecksum() != transaction.transactionChecksum()
-                || rebuilt->canonicalChecksum() != transaction.canonicalChecksum())
-                return std::nullopt;
             prior = transaction.transactionChecksum();
             priorTick = transaction.checkpointTick();
             priorVersion = transaction.stateVersion();

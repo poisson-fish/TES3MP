@@ -82,6 +82,8 @@ namespace TES3MP::OpenMWAdapter
         void setCoordinator(EngineCoordinator* coordinator) noexcept { mCoordinator = coordinator; }
         ProviderResult setPlayerAppearances(bool characterBodies,
             std::span<const PublicPlayerAppearance> appearances) noexcept override;
+        void setPendingControlReplaySubsteps(std::uint8_t substeps) noexcept override
+        { mPresentation.setPendingControlReplaySubsteps(substeps); }
         ProviderResult applyCharacterProfile(const CharacterProfile& profile, MonotonicInstant receivedAt) noexcept override
         { return mPresentation.applyCharacterProfile(profile, receivedAt); }
         ProviderResult applyPublicEquipment(const LatestWinsEquipmentSnapshot& equipment, MonotonicInstant receivedAt) noexcept override

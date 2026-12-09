@@ -74,6 +74,7 @@ namespace TES3MP
         std::vector<DialogueEntry> entries;
         std::vector<std::string> topics, messages;
         std::optional<DialogueEncounterStatus> encounter;
+        bool goodbye = false;
         bool operator==(const ReliablePersonalDialogue&) const = default;
     };
     inline constexpr size_t MaximumPersonalDialogueBytes = 32768;

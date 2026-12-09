@@ -828,18 +828,39 @@ namespace MWPhysics
         return (*it)->getUserPointer();
     }
 
+    void PhysicsTaskScheduler::syncPendingSimulation()
+    {
+        waitForWorkers();
+        MaybeExclusiveLock lock(mSimulationMutex, mLockingPolicy);
+        syncWithMainThread();
+    }
+
     void PhysicsTaskScheduler::replacePredictionBodies(std::span<btCollisionObject* const> previous,
         std::span<btCollisionObject* const> next)
     {
-        if (previous.size() > 39 || next.size() > 39) throw std::invalid_argument("Prediction body capacity exceeded");
+        if (previous.size() > 128 || next.size() > 128) throw std::invalid_argument("Prediction body capacity exceeded");
         waitForWorkers();
         MaybeExclusiveLock lock(mCollisionWorldMutex, mLockingPolicy);
         for (auto* body : previous) mCollisionWorld->removeCollisionObject(body);
         for (auto* body : next) mCollisionWorld->addCollisionObject(body, CollisionType_Actor, CollisionType_Actor);
     }
 
+    void PhysicsTaskScheduler::updatePredictionBodyTransforms(std::span<btCollisionObject* const> bodies,
+        std::span<const btTransform> transforms)
+    {
+        if (bodies.size() > 128 || bodies.size() != transforms.size())
+            throw std::invalid_argument("Prediction body transform update invalid");
+        waitForWorkers();
+        MaybeExclusiveLock lock(mCollisionWorldMutex, mLockingPolicy);
+        for (std::size_t i = 0; i < bodies.size(); ++i)
+        {
+            bodies[i]->setWorldTransform(transforms[i]);
+            mCollisionWorld->updateSingleAabb(bodies[i]);
+        }
+    }
+
     void PhysicsTaskScheduler::replayMovement(ActorFrameData& frame, std::span<const ActorReplayInput> inputs,
-        const osg::Vec3f& hullOffset)
+        const osg::Vec3f& hullOffset, int lastInputSubsteps)
     {
         if (inputs.size() > 128) throw std::invalid_argument("Player replay capacity exceeded");
         waitForWorkers();
@@ -860,12 +881,16 @@ namespace MWPhysics
             btCollisionWorld& world; btCollisionObject& body; btTransform transform;
             ~RestoreBody() { body.setWorldTransform(transform); world.updateSingleAabb(&body); }
         } restore{*mCollisionWorld, *frame.mCollisionObject, transform};
-        for (const auto& input : inputs)
+        const int clampedLast = std::clamp(lastInputSubsteps, 0, 2);
+        for (std::size_t idx = 0; idx < inputs.size(); ++idx)
         {
+            const auto& input = inputs[idx];
+            const int substeps = (idx + 1 == inputs.size()) ? clampedLast : 2;
+            if (substeps <= 0) continue;
             auto direction = input.axes;
             if (direction.length2() > 1.f) direction.normalize();
             frame.mRotation = input.rotation;
-            for (int substep = 0; substep < 2; ++substep)
+            for (int substep = 0; substep < substeps; ++substep)
             {
                 const bool swimming = frame.mPosition.z() < frame.mSwimLevel;
                 const float speed = frame.mFlying ? input.flySpeed : swimming ? input.swimSpeed : input.walkSpeed;

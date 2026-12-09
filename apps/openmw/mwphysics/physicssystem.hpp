@@ -279,8 +279,16 @@ namespace MWPhysics
 
         ActorMap mActors;
         void clearPredictionBodies();
+        struct PredictionBodyEntry
+        {
+            const MWWorld::LiveCellRefBase* ref = nullptr;
+            osg::Vec3f scale;
+            osg::Vec3f center;
+            bool rotationallyInvariant = true;
+        };
         const MWWorld::LiveCellRefBase* mPredictionOwner = nullptr;
         const MWWorld::CellStore* mPredictionCell = nullptr;
+        std::vector<PredictionBodyEntry> mPredictionEntries;
         std::vector<std::unique_ptr<btCollisionShape>> mPredictionShapes;
         std::vector<std::unique_ptr<btCollisionObject>> mPredictionObjects;
         std::vector<btCollisionObject*> mPredictionBodies;

@@ -35,6 +35,8 @@ namespace MWDialogue
             ESM::RefId localScript; // Explicit story bank for a source-free dialogue owner.
             std::optional<int> clothingModifier;
             const MWMechanics::NpcStats* speakerStats = nullptr;
+            std::optional<int> weatherScriptId;
+            bool playerDetected = true;
         };
     private:
         MWWorld::Ptr mActor;

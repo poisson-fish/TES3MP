@@ -176,6 +176,7 @@ namespace TES3MP::OpenMWAdapter
         {
             return ProviderResult::Accepted;
         }
+        virtual void setPendingControlReplaySubsteps(std::uint8_t) noexcept {}
         virtual ProviderResult applyAuthoritative(const LatestWinsSnapshot& snapshot,
             std::span<const ObservedPlayer> observedPlayers, bool allowLocalCellCorrection, MonotonicInstant receivedAt,
             const std::optional<LocalLocomotionReconciliation>& localReconciliation = std::nullopt) noexcept = 0;

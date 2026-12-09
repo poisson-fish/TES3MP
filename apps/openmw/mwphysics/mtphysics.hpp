@@ -52,9 +52,13 @@ namespace MWPhysics
             unsigned int frameNumber, osg::Stats& stats);
 
         void resetSimulation(const ActorMap& actors);
+        void syncPendingSimulation();
         void replacePredictionBodies(std::span<btCollisionObject* const> previous,
             std::span<btCollisionObject* const> next);
-        void replayMovement(ActorFrameData&, std::span<const ActorReplayInput>, const osg::Vec3f& hullOffset);
+        void updatePredictionBodyTransforms(std::span<btCollisionObject* const> bodies,
+            std::span<const btTransform> transforms);
+        void replayMovement(ActorFrameData&, std::span<const ActorReplayInput>, const osg::Vec3f& hullOffset,
+            int lastInputSubsteps = 2);
 
         // Thread safe wrappers
         void rayTest(const btVector3& rayFromWorld, const btVector3& rayToWorld,

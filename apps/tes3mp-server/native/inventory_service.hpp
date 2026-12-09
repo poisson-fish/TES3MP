@@ -280,7 +280,8 @@ namespace TES3MP::Native
             std::span<const ItemCharge> charges = {},
             const EquipmentRuntime::PreparedRespawn* respawn = nullptr,
             std::span<const ProjectileRecovery> recoveries = {},
-            EquipmentSessionValues* stagedValues = nullptr, const EquipmentSessionValues* equipmentEffects = nullptr) const;
+            EquipmentSessionValues* stagedValues = nullptr, const EquipmentSessionValues* equipmentEffects = nullptr,
+            bool encodeCore = true) const;
         PlainEquipmentValues combatEquipmentValues(size_t owner, const PreparedNativeInventory* command) const;
         EquipmentBytes replaceAreaCore(std::span<const char> area, std::span<const char> core) const;
         ServerApp::NativeTravelDiagnostics mTravelDiagnostics;
@@ -529,6 +530,12 @@ namespace TES3MP::Native
         std::optional<ServerApp::InventoryInterestDelivery> projectInventory(const CanonicalServerState& players,
             SessionId target, ServerTick tick, CanonicalRevision revision,
             const PreparedNativeInventory* candidate = nullptr) const override;
+        std::optional<ServerApp::InventoryInterestDelivery> projectEquipmentMotion(const CanonicalServerState& players,
+            SessionId target, ServerTick tick, CanonicalRevision revision,
+            const PreparedNativeInventory* candidate = nullptr) const override;
+        std::optional<ServerApp::InventoryInterestDelivery> projectInventoryImpl(const CanonicalServerState& players,
+            SessionId target, ServerTick tick, CanonicalRevision revision,
+            const PreparedNativeInventory* candidate, bool equipmentOnly) const;
         std::optional<LatestWinsCombatSnapshot> projectCombat(const CanonicalServerState& players,
             SessionId target, ServerTick tick, CanonicalRevision revision,
             const PreparedNativeInventory* candidate = nullptr) const override;
@@ -547,7 +554,8 @@ namespace TES3MP::Native
             const EquipmentRuntime::PreparedRespawn* respawn = nullptr,
             const EquipmentRuntime::PreparedProjectileLoot* loot = nullptr,
             const InventoryServiceBinding* stagedBinding = nullptr,
-            std::span<const ActorSceneSnapshot> actorFrames = {}) const;
+            std::span<const ActorSceneSnapshot> actorFrames = {},
+            bool equipmentOnly = false) const;
     };
 }
 #endif

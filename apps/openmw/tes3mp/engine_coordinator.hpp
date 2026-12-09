@@ -62,6 +62,7 @@ namespace TES3MP::OpenMWAdapter
         {
             return false;
         }
+        virtual bool hasPendingPersonalDialogue() const noexcept { return false; }
         virtual bool submitPartyCommand(const PartyIntent&) noexcept { return false; }
         virtual bool ownsPlayerLives() const noexcept { return false; }
         virtual bool ownsPlayerMovement() const noexcept { return false; }

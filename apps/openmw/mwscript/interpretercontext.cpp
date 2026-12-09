@@ -637,6 +637,8 @@ namespace MWScript
             catch (...) { throw std::invalid_argument("Guest script declarations unavailable"); }
             const char kind = locals.getType(std::string(name));
             if (kind == ' ') return {};
+            if (mDialogueState && mDialogueState->catalogue())
+                return kind == 'f' ? std::variant<int, float>(0.f) : std::variant<int, float>(0);
             // Check whether script text contains only begin/end/short/long/float declarations.
             std::istringstream lines(sc->mScriptText);
             std::string line;

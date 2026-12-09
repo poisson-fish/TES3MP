@@ -450,6 +450,8 @@ namespace TES3MP::OpenMWAdapter
             bool submitPersonalDialogue(uint64_t story, std::pair<uint64_t, uint64_t> speaker, std::string_view topic,
                 int choice) noexcept override
             { return mSession && mSession->submitPersonalDialogue(story, speaker, topic, choice); }
+            bool hasPendingPersonalDialogue() const noexcept override
+            { return mSession && mSession->hasPendingPersonalDialogue(); }
             bool submitPartyCommand(const PartyIntent& intent) noexcept override
             { return mSession && mSession->submitPartyCommand(intent); }
 

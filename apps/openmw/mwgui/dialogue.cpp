@@ -879,7 +879,19 @@ namespace MWGui
         checkReferenceAvailable();
         const auto* native = MWBase::Environment::get().getMultiplayerCoordinator();
         if (native && native->ownsPersonalDialogue() && !mPtr.isEmpty())
+        {
+            auto dialogueManager = MWBase::Environment::get().getDialogueManager();
+            dialogueManager->pollPersonalDialogue();
+            if (dialogueManager->isAwaitingPersonalGreeting() && !native->hasPendingPersonalDialogue())
+            {
+                Log(Debug::Warning) << "Closing dialogue: no greeting returned for " << mPtr.getCellRef().getRefId();
+                dialogueManager->goodbyeSelected();
+                MWBase::Environment::get().getWindowManager()->removeGuiMode(MWGui::GM_Dialogue);
+                resetReference();
+                return;
+            }
             updateTopics();
+        }
 
         if (mPendingMultiplayerChoice)
         {

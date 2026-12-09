@@ -556,9 +556,11 @@ namespace
         }
         TES3MP::OpenMWAdapter::ProviderResult applyAuthoritative(const TES3MP::LatestWinsSnapshot&,
             std::span<const TES3MP::ObservedPlayer> observed, bool allowLocalCellCorrection, TES3MP::MonotonicInstant,
-            const std::optional<TES3MP::LocalLocomotionReconciliation>&) noexcept override
+            const std::optional<TES3MP::LocalLocomotionReconciliation>& reconciliation) noexcept override
         {
             ++calls;
+            if (reconciliation)
+                ++localReconciliations;
             appearanceBeforeMotion = appearanceConfigured;
             motionAppearances = publicAppearances;
             lastObservedPlayers = observed.size();
@@ -680,6 +682,7 @@ namespace
             objectRevisions.clear();
         }
         unsigned calls = 0;
+        unsigned localReconciliations = 0;
         bool characterBodies = false, appearanceConfigured = false, appearanceBeforeMotion = false;
         std::vector<TES3MP::PublicPlayerAppearance> publicAppearances, motionAppearances;
         std::size_t lastObservedPlayers = 0;
@@ -926,6 +929,7 @@ void teleportPresentation(bool pickupBarrier = false, bool doorProgress = false,
                 return *request;
             };
             require(submit());
+            require(coordinator->hasPendingPersonalDialogue());
             coordinator->frame(.01f);
             const auto firstRequest = lastRequest();
             const auto own = view;
@@ -935,14 +939,14 @@ void teleportPresentation(bool pickupBarrier = false, bool doorProgress = false,
             view.serverTick = value<ServerTick>(5);
             view.canonicalRevision = value<CanonicalRevision>(5);
             send();
-            require(!submit());
+            require(coordinator->hasPendingPersonalDialogue() && !submit());
             view.story = 72;
             view.revision = 9;
             view.command = 999;
             view.serverTick = value<ServerTick>(5);
             view.canonicalRevision = value<CanonicalRevision>(5);
             send();
-            require(!submit()); // Another story's progression cannot release this request.
+            require(coordinator->hasPendingPersonalDialogue() && !submit()); // Another story's progression cannot release this request.
             view = own;
             view.revision = 2;
             view.command = firstRequest.commandId.value();
@@ -950,7 +954,8 @@ void teleportPresentation(bool pickupBarrier = false, bool doorProgress = false,
             view.canonicalRevision = value<CanonicalRevision>(6);
             view.response.clear();
             send();
-            require(submit());
+            require(!coordinator->hasPendingPersonalDialogue() && submit());
+            require(coordinator->hasPendingPersonalDialogue());
             coordinator->frame(.01f);
             const auto retried = lastRequest();
             require(retried.intent.revision == 2 && retried.commandId != firstRequest.commandId);
@@ -965,12 +970,25 @@ void teleportPresentation(bool pickupBarrier = false, bool doorProgress = false,
             view.serverTick = value<ServerTick>(7);
             view.canonicalRevision = value<CanonicalRevision>(7);
             send();
-            require(!submit());
+            require(coordinator->hasPendingPersonalDialogue() && !submit());
             view = receipt;
             view.serverTick = value<ServerTick>(7);
             view.canonicalRevision = value<CanonicalRevision>(7);
             send();
-            require(submit());
+            require(!coordinator->hasPendingPersonalDialogue() && submit());
+            // Out-of-order rejection: feedback arrives before the acking snapshot (and snapshot advances past it).
+            coordinator->frame(.01f);
+            const auto outOfOrder = lastRequest();
+            view = receipt;
+            view.serverTick = value<ServerTick>(8);
+            view.canonicalRevision = value<CanonicalRevision>(8);
+            send();
+            require(coordinator->hasPendingPersonalDialogue());
+            wire->enqueue(MessageClass::LatestWinsSnapshot, MessageKind::LatestWinsSnapshot,
+                encodeLatestWinsSnapshot(selfSnapshot(generation, false, 9, 9, outOfOrder.commandSequence.value())),
+                TransportChannel::LatestWins);
+            coordinator->frame(.01f);
+            require(!coordinator->hasPendingPersonalDialogue());
             // Party command wire submission: sends ClientPartyCommand, blocks duplicate while pending,
             // releases on higher partyRevision, and also releases on ack + same-revision rejection view.
             const auto lastPartyRequest = [&] {
@@ -988,12 +1006,13 @@ void teleportPresentation(bool pickupBarrier = false, bool doorProgress = false,
             const PartyIntent enrollIntent{ 71, 501, 1, 1, PartyCommandKind::Enroll, false };
             require(coordinator->submitPartyCommand(enrollIntent));
             require(!coordinator->submitPartyCommand(enrollIntent)); // Pending blocks duplicate.
+            clockObserver->nanoseconds += 300'000'000;
             coordinator->frame(.01f);
             const auto firstParty = lastPartyRequest();
             require(firstParty.intent == enrollIntent);
             view.encounter = DialogueEncounterStatus{ 41, 3, 0, 0, 0, "fargoth", 501, 1, 1, 1, 1, false, false };
-            view.serverTick = value<ServerTick>(8);
-            view.canonicalRevision = value<CanonicalRevision>(8);
+            view.serverTick = value<ServerTick>(10);
+            view.canonicalRevision = value<CanonicalRevision>(10);
             send();
             const PartyIntent dissolveIntent{ 71, 0, 0, 0, PartyCommandKind::Dissolve, false };
             require(coordinator->submitPartyCommand(dissolveIntent));
@@ -1003,10 +1022,10 @@ void teleportPresentation(bool pickupBarrier = false, bool doorProgress = false,
             require(secondParty.intent == dissolveIntent);
             // Rejection path: snapshot ack + unchanged partyRevision still clears pending party command.
             wire->enqueue(MessageClass::LatestWinsSnapshot, MessageKind::LatestWinsSnapshot,
-                encodeLatestWinsSnapshot(selfSnapshot(generation, false, 9, 9, secondParty.commandSequence.value())),
+                encodeLatestWinsSnapshot(selfSnapshot(generation, false, 11, 11, secondParty.commandSequence.value())),
                 TransportChannel::LatestWins);
-            view.serverTick = value<ServerTick>(9);
-            view.canonicalRevision = value<CanonicalRevision>(9);
+            view.serverTick = value<ServerTick>(11);
+            view.canonicalRevision = value<CanonicalRevision>(11);
             send();
             require(coordinator->submitPartyCommand(dissolveIntent));
             return;
@@ -1220,8 +1239,10 @@ void teleportPresentation(bool pickupBarrier = false, bool doorProgress = false,
                 std::pair{8u, std::optional<uint64_t>(1)}, std::pair{9u, std::optional<uint64_t>{}}})
         {
             const auto before = presentation.publicEquipmentUpdates;
+            const auto reconcilesBefore = presentation.localReconciliations;
             sendOutfit(revision, item);
             require(presentation.publicEquipmentUpdates > before && presentation.inventories == installedInventories);
+            require(presentation.localReconciliations == reconcilesBefore);
             require(presentation.lastPublicEquipment.front().slots[3]
                 == (item ? std::optional(value<ItemPrototypeId>(*item)) : std::nullopt));
         }
@@ -1631,6 +1652,44 @@ int main(int argc, char** argv)
         badParty = view;
         badParty.encounter->physicalScope = 0;
         require(encodeReliablePersonalDialogue(badParty).empty());
+        // Wire version 5 carries Goodbye; >16 topics/quests (up to 64) round-trip cleanly.
+        {
+            auto v5 = view;
+            v5.choices.clear();
+            v5.goodbye = true;
+            v5.topics.clear();
+            v5.quests.clear();
+            for (int i = 0; i < 24; ++i)
+            {
+                v5.topics.push_back("topic_" + std::to_string(i));
+                v5.quests.push_back({ "quest_" + std::to_string(i), i * 10, i % 2 == 0 });
+            }
+            v5.entries.clear();
+            const auto encodedV5 = encodeReliablePersonalDialogue(v5);
+            require(!encodedV5.empty() && encodedV5[0] == std::byte{ 5 }
+                && decodeReliablePersonalDialogue(encodedV5) == v5);
+            for (size_t n = 0; n < encodedV5.size(); ++n)
+                require(!decodeReliablePersonalDialogue(std::span(encodedV5).first(n)));
+            auto trailingV5 = encodedV5;
+            trailingV5.push_back(std::byte{ 0 });
+            require(!decodeReliablePersonalDialogue(trailingV5));
+            auto badGoodbyeChoice = view;
+            badGoodbyeChoice.goodbye = true;
+            require(encodeReliablePersonalDialogue(badGoodbyeChoice).empty()); // Goodbye forbids pending choices.
+            auto badGoodbyeRev = v5;
+            badGoodbyeRev.revision = 0;
+            badGoodbyeRev.command = 0;
+            badGoodbyeRev.speaker = 0;
+            badGoodbyeRev.life = 0;
+            badGoodbyeRev.topic.clear();
+            badGoodbyeRev.response.clear();
+            badGoodbyeRev.messages.clear();
+            require(encodeReliablePersonalDialogue(badGoodbyeRev).empty()); // Goodbye forbids revision 0.
+            auto tooManyTopics = v5;
+            while (tooManyTopics.topics.size() <= 64)
+                tooManyTopics.topics.push_back("extra_" + std::to_string(tooManyTopics.topics.size()));
+            require(encodeReliablePersonalDialogue(tooManyTopics).empty()); // 65 topics exceeds 64 bound.
+        }
         // ClientPartyCommand codec bounds and all 5 party command kinds.
         const std::array<PartyIntent, 6> validPartyIntents{{
             { 71, 501, 1, 1, PartyCommandKind::Enroll, false },
@@ -1725,6 +1784,11 @@ int main(int argc, char** argv)
         tracker.sample(held, now(0));
         require(tracker.next({0, 0, 0}) == held);
         require(tracker.markQueued(value<CommandSequence>(1), held, now(0)));
+        require(tracker.latestControlSubsteps(value<LocomotionInputSequence>(1), now(0)) == 0);
+        require(tracker.latestControlSubsteps(value<LocomotionInputSequence>(1), now(16'666'667)) == 1);
+        require(tracker.latestControlSubsteps(value<LocomotionInputSequence>(1), now(33'333'334)) == 2);
+        require(tracker.latestControlSubsteps(value<LocomotionInputSequence>(1), now(50'000'000)) == 2);
+        require(tracker.latestControlSubsteps(value<LocomotionInputSequence>(99), now(0)) == 2);
         tracker.sample(stopped, now(10'000'000));
         require(!tracker.next({0, 0, 0})); // Multiple render samples cannot buy replay time.
         tracker.sample(held, now(33'333'334));

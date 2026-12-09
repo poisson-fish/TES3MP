@@ -1303,9 +1303,114 @@ namespace TES3MP::ServerApp::Testing
     }
 }
 #else
+namespace
+{
+    void saveIntervalPersistence()
+    {
+        using namespace TES3MP::ServerApp;
+        const auto base = parseServerConfig(validConfig);
+        assert(std::holds_alternative<ServerConfig>(base));
+        assert(std::get<ServerConfig>(base).saveIntervalMilliseconds == 600'000);
+
+        const auto custom = parseServerConfig(std::string(validConfig) + "save_interval_ms = 120000\n");
+        assert(std::holds_alternative<ServerConfig>(custom)
+            && std::get<ServerConfig>(custom).saveIntervalMilliseconds == 120'000);
+        const auto zeroInterval = parseServerConfig(std::string(validConfig) + "save_interval_ms = 0\n");
+        assert(std::holds_alternative<ServerConfig>(zeroInterval)
+            && std::get<ServerConfig>(zeroInterval).saveIntervalMilliseconds == 0);
+        assert(std::holds_alternative<ConfigError>(
+            parseServerConfig(std::string(validConfig) + "save_interval_ms = 86400001\n")));
+
+        const auto dir = std::filesystem::temp_directory_path() / "tes3mp-save-interval-test";
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+        std::filesystem::create_directories(dir);
+        const auto savePath = dir / "world-v2";
+        const auto scriptCatalog = ServerScriptStateCatalog::create({}).value();
+        const auto scriptState = CanonicalScriptState::initial(scriptCatalog).value();
+        std::array<std::byte, 32> cfgBytes{}; cfgBytes[0] = std::byte{7};
+        const auto identity = CanonicalPersistenceIdentity::create(
+            testContentManifestId(), ServerConfigurationId::fromBytes(cfgBytes).value(), {}, scriptCatalog, {}).value();
+        auto opened = CanonicalPersistenceFile::open(savePath, identity);
+        assert(std::holds_alternative<std::unique_ptr<CanonicalPersistenceFile>>(opened));
+        auto file = std::move(std::get<std::unique_ptr<CanonicalPersistenceFile>>(opened));
+        file->setFlushIntervalMilliseconds(600'000);
+
+        NullMetricSink metrics;
+        NullStructuredEventSink events;
+        Observability observability(metrics, events);
+        const auto cell = CellId::interior(id<CellSpaceId>(7));
+        const auto zero = Turn32::fromValue(0);
+        const auto manifest = std::get<ServerConfig>(base).contentManifest;
+        struct NoopCollision final : ServerCollisionQuery
+        {
+            std::optional<ServerCollisionResult> resolve(const ServerCollisionRequest& request) noexcept override
+            { return ServerCollisionResult{request.currentRoot.position(), LinearVelocity3(0, 0, 0)}; }
+        } collision;
+        const auto makePub = [&](uint64_t tick, bool activeSession) {
+            std::vector<CanonicalPlayerEntityState> players{
+                CanonicalPlayerEntityState(id<PlayerId>(1), id<EntityId>(1), id<AppearanceId>(100),
+                    Transform(cell, Position3(int64_t(tick) * 1024, 0, 0), Orientation3(zero, zero, zero)),
+                    LinearVelocity3(0, 0, 0), EntityRevision::initial(), AuthorityEpoch::initial(), id<ServerTick>(tick))
+            };
+            std::vector<CanonicalSessionProgress> sessions;
+            if (activeSession)
+                sessions.emplace_back(id<SessionId>(1), SessionGeneration::initial(), id<PlayerId>(1), id<EntityId>(1), std::nullopt);
+            auto state = std::get<CanonicalServerState>(createCanonicalServerState(players, sessions));
+            CanonicalCommandReducer reducer(std::move(state), id<CanonicalStateVersion>(tick),
+                id<CanonicalRevision>(tick), id<ServerTick>(tick), observability, CanonicalSinkBundle{}, manifest, collision);
+            return reducer.latestPublication();
+        };
+        const auto world = fixtureWeatherWorld();
+        const std::vector<std::byte> img1(64, std::byte{0x11});
+        const std::vector<std::byte> img2(64, std::byte{0x22});
+        const std::vector<std::byte> img3(64, std::byte{0x33});
+
+        // First commit on a brand-new save creates the file immediately.
+        assert(file->commit(makePub(1, true), id<CanonicalRevision>(1), {}, nullptr, nullptr, nullptr, nullptr,
+            &world, &scriptState, img1) == CanonicalDurabilityResult::Committed);
+        assert(std::filesystem::exists(savePath));
+        assert(file->prefix().latest() && file->prefix().latest()->checkpointTick() == id<ServerTick>(1));
+
+        // Routine tick within save_interval_ms defers disk I/O in memory.
+        assert(file->commit(makePub(2, true), id<CanonicalRevision>(2), {}, nullptr, nullptr, nullptr, nullptr,
+            &world, &scriptState, img2) == CanonicalDurabilityResult::Committed);
+        assert(file->prefix().latest()->checkpointTick() == id<ServerTick>(1));
+
+        // Explicit flush writes the deferred commit atomically to disk.
+        assert(file->flush());
+        assert(file->prefix().latest()->checkpointTick() == id<ServerTick>(2));
+        {
+            auto reopened = CanonicalPersistenceFile::open(savePath, identity);
+            assert(std::holds_alternative<std::unique_ptr<CanonicalPersistenceFile>>(reopened));
+            const auto& r = *std::get<std::unique_ptr<CanonicalPersistenceFile>>(reopened);
+            assert(r.restoredCheckpointTick() == id<ServerTick>(2));
+            assert(std::ranges::equal(r.prefix().latest()->nativeInventory(), img2));
+        }
+
+        // Player disconnect (active session count drops) flushes immediately.
+        assert(file->commit(makePub(3, false), id<CanonicalRevision>(3), {}, nullptr, nullptr, nullptr, nullptr,
+            &world, &scriptState, img3) == CanonicalDurabilityResult::Committed);
+        assert(file->prefix().latest()->checkpointTick() == id<ServerTick>(3));
+        {
+            auto reopened = CanonicalPersistenceFile::open(savePath, identity);
+            assert(std::holds_alternative<std::unique_ptr<CanonicalPersistenceFile>>(reopened));
+            const auto& r = *std::get<std::unique_ptr<CanonicalPersistenceFile>>(reopened);
+            assert(r.restoredCheckpointTick() == id<ServerTick>(3));
+            assert(std::ranges::equal(r.prefix().latest()->nativeInventory(), img3));
+        }
+        std::filesystem::remove_all(dir, ec);
+        std::cout << "PASS save-interval: config bounds, deferred native ticks, explicit flush, and disconnect flush\n";
+    }
+}
 int main(int argc, char** argv)
 {
     using namespace TES3MP::ServerApp;
+    if (argc == 2 && std::string_view(argv[1]) == "save-interval")
+    {
+        saveIntervalPersistence();
+        return 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "personal-dialogue-ingress")
     {
         personalDialogueIngress();

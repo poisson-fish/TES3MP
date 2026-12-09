@@ -2179,7 +2179,8 @@ namespace TES3MP
         // command candidate before one durability callback and publication.
         if (!mNativeInventory) return true;
         const bool hadCommand = static_cast<bool>(prepared.mNativeInventory);
-        if (playerControls.size() > 2 || (!playerControls.empty() && !prepared.mPlayerMovementCommands.empty())) return false;
+        if (playerControls.size() > MaximumCanonicalPlayerEntities
+            || (!playerControls.empty() && !prepared.mPlayerMovementCommands.empty())) return false;
         auto door = mNativeInventory->prepareNativePlayerTick(*prepared.mState, tick, seconds,
             std::move(prepared.mNativeInventory), prepared.mWorld ? &*prepared.mWorld : mDurableWorld, waitRest,
             playerControls.empty() ? std::span<const ServerCommandProposal>(prepared.mPlayerMovementCommands) : playerControls);

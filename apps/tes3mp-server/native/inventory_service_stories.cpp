@@ -1,4 +1,5 @@
 #include "inventory_service_internal.hpp"
+#include <apps/openmw/mwworld/regionalweather.hpp>
 #include <components/esm3/loadacti.hpp>
 
 namespace TES3MP::Native
@@ -173,12 +174,18 @@ namespace TES3MP::Native
                      dy = double(position.y()) / 1024 - frame.mPosition[1],
                      dz = double(position.z()) / 1024 - frame.mPosition[2];
         // Stock activation distance is content-owned; client coordinates never authorize access.
-        const double reach = double(interactionReach(session->playerId(), false)) / 1024;
+        // Client activation measures camera-to-bounds while server coordinates are actor origins;
+        // allow combined actor hull radii (~64 units) and check eye-level LOS first so counters/desks don't block talk.
+        const double reach = double(interactionReach(session->playerId(), false)) / 1024 + 64.0;
+        const std::array<float, 3> playerChest{
+            float(double(position.x()) / 1024), float(double(position.y()) / 1024),
+            float(double(position.z()) / 1024) + 64.f };
+        const std::array<float, 3> npcChest{ frame.mPosition[0], frame.mPosition[1], frame.mPosition[2] + 64.f };
+        const std::array<float, 3> playerEye{ playerChest[0], playerChest[1], playerChest[2] + 48.f };
+        const std::array<float, 3> npcEye{ npcChest[0], npcChest[1], npcChest[2] + 48.f };
+        const auto& visibility = collisionScene(player->transform().cell());
         if (dx * dx + dy * dy + dz * dz > reach * reach
-            || !collisionScene(player->transform().cell())
-                .lineOfSight({ float(double(position.x()) / 1024), float(double(position.y()) / 1024),
-                                 float(double(position.z()) / 1024) + 64.f },
-                    { frame.mPosition[0], frame.mPosition[1], frame.mPosition[2] + 64.f }))
+            || (!visibility.lineOfSight(playerEye, npcEye) && !visibility.lineOfSight(playerChest, npcChest)))
             return reject("speaker reach or sight");
         const auto ptr = mRuntime.mContainers.at(size_t(owner - mBinding.mContainers.begin()))->mReference->getPtr();
         if (!ptr.hasLiveReference() || ptr.getType() != ESM::NPC::sRecordId
@@ -269,10 +276,16 @@ namespace TES3MP::Native
         if (const auto* custom = std::get_if<CustomClassDefinition>(&*mBinding.mCharacters[self]->characterClass()))
             customClassName = custom->name;
         auto speakerStats = loadCombatStats(mRuntime.mStore, mCombat->actors[npc], mTimedEffects, npc);
-        speakerStats.setReputation(ptr.get<ESM::NPC>()->mBase->mNpdt.mReputation);
+        const auto& speakerBase = *ptr.get<ESM::NPC>()->mBase;
+        speakerStats.setLevel(speakerBase.mNpdt.mLevel);
+        speakerStats.setReputation(speakerBase.mNpdt.mReputation);
+        speakerStats.setAiSetting(MWMechanics::AiSetting::Hello, speakerBase.mAiData.mHello);
+        speakerStats.setAiSetting(MWMechanics::AiSetting::Fight, speakerBase.mAiData.mFight);
+        speakerStats.setAiSetting(MWMechanics::AiSetting::Flee, speakerBase.mAiData.mFlee);
+        speakerStats.setAiSetting(MWMechanics::AiSetting::Alarm, speakerBase.mAiData.mAlarm);
         // PersonalScripts restores the story-owned base into this detached
         // snapshot. Public combat/Charm and NPC crime reactions keep their writer.
-        speakerStats.setBaseDisposition(ptr.get<ESM::NPC>()->mBase->mNpdt.mDisposition);
+        speakerStats.setBaseDisposition(speakerBase.mNpdt.mDisposition);
         speakerStats.getMagicEffects().add(MWMechanics::EffectKey(ESM::MagicEffect::Charm),
             MWMechanics::EffectParam(committedDisposition(mRuntime.mStore,
                 ptr.getCellRef().getRefId(), mTimedEffects, npc).charm));
@@ -374,10 +387,34 @@ namespace TES3MP::Native
                 return value.character == session->playerId().value() && value.story == request.story;
             });
             if (definition == definitions.end()) return reject("town definition unavailable");
+            const int bounty = stats.getBounty();
+            const int playerGold = inventory->count(MWWorld::ContainerStore::sGoldId);
+            const auto* discGmst = mRuntime.mStore.get<ESM::GameSetting>().search("fCrimeGoldDiscountMult");
+            const auto* turnGmst = mRuntime.mStore.get<ESM::GameSetting>().search("fCrimeGoldTurnInMult");
+            const float discountMult = discGmst ? discGmst->mValue.getFloat() : 0.5f;
+            const float turnInMult = turnGmst ? turnGmst->mValue.getFloat() : 0.5f;
+            int crimeDiscount = static_cast<int>(bounty * discountMult);
+            int crimeTurnIn = static_cast<int>(bounty * turnInMult);
+            if (bounty > 0)
+            {
+                crimeDiscount = std::max(1, crimeDiscount);
+                crimeTurnIn = std::max(1, crimeTurnIn);
+            }
+            const auto findStoryGlobal = [&](const ESM::RefId& id) -> const ESM::Global* {
+                for (const auto& peer : prior->state)
+                {
+                    if (peer.last.character != session->playerId().value() || peer.last.story == request.story)
+                        continue;
+                    const auto g = std::ranges::find(peer.runtime.runtime.globals, id, &ESM::Global::mId);
+                    if (g != peer.runtime.runtime.globals.end())
+                        return &*g;
+                }
+                return nullptr;
+            };
             for (const auto& record : definition->dialogues)
             {
-                if (request.topic == StockDialogueGreeting ? record.mType != ESM::Dialogue::Greeting
-                    : record.mId != ESM::RefId::stringRefId(request.topic)) continue;
+                if (record.mType != ESM::Dialogue::Greeting && record.mType != ESM::Dialogue::Topic) continue;
+                if (record.mType == ESM::Dialogue::Greeting && request.topic != StockDialogueGreeting) continue;
                 for (const auto& info : record.mInfo)
                 {
                     if (!MWDialogue::Filter::matchesActor(resolver.ptr, info)) continue;
@@ -387,12 +424,23 @@ namespace TES3MP::Native
                         const auto id = ESM::RefId::stringRefId(select.mVariable);
                         if (std::ranges::find(readOnlyGlobals, id, &ESM::Global::mId) != readOnlyGlobals.end()) continue;
                         const auto* global = mRuntime.mStore.get<ESM::Global>().search(id);
-                        if (!global) return reject("town global absent from content");
-                        if (readOnlyGlobals.size() == 128) return reject("town global read budget");
+                        if (!global) continue;
+                        if (readOnlyGlobals.size() == 1024) return reject("town global read budget");
                         auto value = *global;
-                        if (id == "pchascrimegold" || id == "pchasgolddiscount" || id == "crimegolddiscount"
-                            || id == "crimegoldturnin" || id == "pchasturnin")
-                            return reject("town crime dialogue globals unavailable");
+                        if (const auto* ownedGlobal = findStoryGlobal(id))
+                            value = *ownedGlobal;
+                        else if (id == "pchascrimegold")
+                            value.mValue.setInteger((bounty <= playerGold) ? 1 : 0);
+                        else if (id == "pchasgolddiscount")
+                            value.mValue.setInteger((crimeDiscount <= playerGold) ? 1 : 0);
+                        else if (id == "crimegolddiscount")
+                            value.mValue.setInteger(crimeDiscount);
+                        else if (id == "crimegoldturnin")
+                            value.mValue.setInteger(crimeTurnIn);
+                        else if (id == "pchasturnin")
+                            value.mValue.setInteger((crimeTurnIn <= playerGold) ? 1 : 0);
+                        else if (id == "chargenstate")
+                            value.mValue.setInteger(-1);
                         if (value.mValue.getType() == ESM::VT_Float && !std::isfinite(value.mValue.getFloat()))
                             return reject("town global is nonfinite");
                         readOnlyGlobals.push_back(std::move(value));
@@ -467,10 +515,27 @@ namespace TES3MP::Native
         }
         const auto deathCounts = currentDeathCounts(
             mCombat ? &*mCombat : nullptr, mLife ? &*mLife : nullptr, mNeighborLives);
+        std::optional<int> weatherScriptId;
+        if (cell.isExterior() || cell.isQuasiExterior())
+        {
+            int resolvedWeather = 0;
+            if (!cell.getRegion().empty())
+                if (const auto regionId = WeatherRegionId::fromValue(MWWorld::environmentRecordId(cell.getRegion())))
+                    if (const auto* regionWeather = world->findWeather(*regionId))
+                        for (size_t wi = 0; wi < MWWorld::WeatherNames.size(); ++wi)
+                            if (regionWeather->currentWeather.value()
+                                == MWWorld::environmentRecordId(ESM::RefId::stringRefId(MWWorld::WeatherNames[wi])))
+                            {
+                                resolvedWeather = static_cast<int>(wi);
+                                break;
+                            }
+            weatherScriptId = resolvedWeather;
+        }
         auto prepared = mBinding.mPersonalScripts->prepareIntent(prior->state, session->playerId().value(),
             proposal.commandId().value(), request, cell.getCellName(mRuntime.mStore), mRuntime.mStore, resolver,
             PersonalScripts::MaximumInvocationsPerTransaction - prior->invocations, &stats, customClassName, &speakerStats,
-            journalStamp, stagedPlayerInventory, partyParticipants, clothingModifier, readOnlyGlobals, foreignTargets, deathCounts);
+            journalStamp, stagedPlayerInventory, partyParticipants, clothingModifier, readOnlyGlobals, foreignTargets,
+            deathCounts, weatherScriptId, true);
         if (prepared.result.outcome != SharedWorldScript::Outcome::Committed)
             return reject(prepared.result.diagnostic.c_str());
         if (prepared.result.executed && !prepared.itemTransfers.empty())
@@ -579,12 +644,14 @@ namespace TES3MP::Native
                 prepared.itemTransfers.begin(), prepared.itemTransfers.end());
             const std::string callerResponse = std::move(prepared.response);
             const std::vector<std::string> callerMessages = std::move(prepared.result.presentation);
+            const bool callerGoodbye = prepared.goodbye;
             ReliablePersonalDialogue output{ proposal.sessionId(), proposal.sessionGeneration(), ServerTick::initial(),
                 CanonicalRevision::initial() };
             output.story = request.story;
             output.revision = request.revision + 1;
             output.response = callerResponse;
             output.messages = callerMessages;
+            output.goodbye = callerGoodbye;
             prior->outputs.push_back(std::move(output));
             if (true)
             {
@@ -609,11 +676,13 @@ namespace TES3MP::Native
                         {
                             peerOutput.response = ownOut->response;
                             peerOutput.messages = ownOut->messages;
+                            peerOutput.goodbye = ownOut->goodbye;
                         }
                         else
                         {
                             peerOutput.response = callerResponse;
                             peerOutput.messages = callerMessages;
+                            peerOutput.goodbye = callerGoodbye;
                         }
                         prior->outputs.push_back(std::move(peerOutput));
                     }
@@ -1188,6 +1257,7 @@ namespace TES3MP::Native
                         {
                             view.response = output.response;
                             view.messages = output.messages;
+                            view.goodbye = output.goodbye;
                         }
                 if (encodeReliablePersonalDialogue(view).empty())
                     throw std::invalid_argument("Invalid personal dialogue projection");

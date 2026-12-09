@@ -137,7 +137,7 @@ namespace MWScript
         const MWWorld::ESMStore& getContent() const;
         bool hasExplicitPlayer() const { return mExplicitPlayer; }
         DialogueState* getDialogueState() const;
-        std::optional<std::variant<int, float>> getDialogueLocal(const ESM::RefId& script, std::string_view name) const;
+        virtual std::optional<std::variant<int, float>> getDialogueLocal(const ESM::RefId& script, std::string_view name) const;
 
         // Stock script lifecycle calls; scoped calls only change an admitted
         // source-free instance's staged running flag, never invoke it inline.

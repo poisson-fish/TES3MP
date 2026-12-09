@@ -1,4 +1,5 @@
 #include "inventory_service_internal.hpp"
+#include <unordered_map>
 
 namespace TES3MP::Native
 {
@@ -157,27 +158,67 @@ namespace TES3MP::Native
 
         const ESM::Enchantment* enchantmentBySource(const MWWorld::ESMStore& content, uint64_t source)
         {
-            const ESM::Enchantment* result = nullptr;
             const auto& records = content.get<ESM::Enchantment>();
-            for (auto it = records.begin(); it != records.end(); ++it)
-                if (spellRecordId(it->mId) == source)
+            const size_t count = records.getSize();
+            const ESM::Enchantment* first = count ? &*records.begin() : nullptr;
+            struct Cache
+            {
+                const MWWorld::ESMStore* store = nullptr;
+                size_t count = 0;
+                const ESM::Enchantment* first = nullptr;
+                std::unordered_map<uint64_t, const ESM::Enchantment*> bySource;
+            };
+            static thread_local Cache cache;
+            if (cache.store != &content || cache.count != count || cache.first != first)
+            {
+                cache.store = &content;
+                cache.count = count;
+                cache.first = first;
+                cache.bySource.clear();
+                cache.bySource.reserve(count * 2 + 16);
+                for (auto it = records.begin(); it != records.end(); ++it)
                 {
-                    if (result) return nullptr;
-                    result = &*it;
+                    const uint64_t id = spellRecordId(it->mId);
+                    auto [slot, inserted] = cache.bySource.emplace(id, &*it);
+                    if (!inserted) slot->second = nullptr;
                 }
-            return result;
+            }
+            const auto found = cache.bySource.find(source);
+            return found == cache.bySource.end() ? nullptr : found->second;
         }
 
         const ESM::Spell* spellBySource(const MWWorld::ESMStore& content, uint64_t source)
         {
-            const ESM::Spell* result = nullptr;
-            for (const auto& spell : content.get<ESM::Spell>())
-                if (spellRecordId(spell.mId) == source)
+            const auto& records = content.get<ESM::Spell>();
+            const size_t count = records.getSize();
+            const ESM::Spell* first = count ? &*records.begin() : nullptr;
+            static const ESM::Spell* const ambiguous = reinterpret_cast<const ESM::Spell*>(uintptr_t{1});
+            struct Cache
+            {
+                const MWWorld::ESMStore* store = nullptr;
+                size_t count = 0;
+                const ESM::Spell* first = nullptr;
+                std::unordered_map<uint64_t, const ESM::Spell*> bySource;
+            };
+            static thread_local Cache cache;
+            if (cache.store != &content || cache.count != count || cache.first != first)
+            {
+                cache.store = &content;
+                cache.count = count;
+                cache.first = first;
+                cache.bySource.clear();
+                cache.bySource.reserve(count * 2 + 16);
+                for (const auto& spell : records)
                 {
-                    if (result) throw std::invalid_argument("Native spell identity ambiguous");
-                    result = &spell;
+                    const uint64_t id = spellRecordId(spell.mId);
+                    auto [slot, inserted] = cache.bySource.emplace(id, &spell);
+                    if (!inserted) slot->second = ambiguous;
                 }
-            return result;
+            }
+            const auto found = cache.bySource.find(source);
+            if (found == cache.bySource.end()) return nullptr;
+            if (found->second == ambiguous) throw std::invalid_argument("Native spell identity ambiguous");
+            return found->second;
         }
 
         bool fatigueKnockout(const MWMechanics::CreatureStats& stats, bool stockBase)

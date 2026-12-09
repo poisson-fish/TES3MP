@@ -128,7 +128,7 @@ namespace TES3MP::ServerApp
         if (!validUtf8(text))
             return error(ConfigErrorCode::InvalidUtf8);
 
-        std::array<bool, 23> seen{};
+        std::array<bool, 24> seen{};
         std::string bindAddress;
         std::uint16_t port = 0;
         std::uint64_t tick = 0;
@@ -152,6 +152,7 @@ namespace TES3MP::ServerApp
         std::filesystem::path scriptPackageContentPath;
         std::filesystem::path playerIdentityPath;
         std::int16_t combatDifficulty = 0;
+        std::uint64_t saveIntervalMilliseconds = 600'000;
         std::size_t lineNumber = 0;
         std::size_t begin = 0;
         while (begin <= text.size())
@@ -216,6 +217,8 @@ namespace TES3MP::ServerApp
                     slot = 21;
                 else if (key == "native_inventory_file")
                     slot = 22;
+                else if (key == "save_interval_ms")
+                    slot = 23;
                 else
                     return error(ConfigErrorCode::UnknownKey, lineNumber, key);
                 if (seen[slot])
@@ -365,6 +368,13 @@ namespace TES3MP::ServerApp
                         return error(ConfigErrorCode::InvalidValue, lineNumber, key);
                     nativeInventoryPath = std::filesystem::u8path(value);
                 }
+                else if (slot == 23)
+                {
+                    const auto parsed = unsignedValue(value, 86'400'000);
+                    if (!parsed)
+                        return error(ConfigErrorCode::InvalidValue, lineNumber, key);
+                    saveIntervalMilliseconds = *parsed;
+                }
             }
             if (end == std::string_view::npos)
                 break;
@@ -390,7 +400,8 @@ namespace TES3MP::ServerApp
             std::move(configuredSpawnPositions), std::move(collisionContentPath), std::move(actorContentPath),
             std::move(interactiveObjectContentPath), std::move(inventoryContentPath), std::move(combatContentPath),
             std::move(playerIdentityPath), std::move(characterContentPath), std::move(worldContentPath),
-            std::move(scriptPackageContentPath), combatDifficulty, std::move(nativeInventoryPath) };
+            std::move(scriptPackageContentPath), combatDifficulty, std::move(nativeInventoryPath),
+            saveIntervalMilliseconds };
     }
 
     PasswordLoadResult loadJoinPassword(const std::filesystem::path& path)

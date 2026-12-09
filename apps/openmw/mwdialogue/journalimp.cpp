@@ -117,10 +117,15 @@ namespace MWDialogue
             staged.quests.at(topic).insertEntry(saved);
             if (!entry.text.empty()) staged.entries.emplace_back(saved);
         }
-        if (mPersonalJournals.size() >= 8 && !mPersonalJournals.contains(view.story))
+        if (mPersonalJournals.size() >= TES3MP::MaximumClientPersonalDialogueStories
+            && !mPersonalJournals.contains(view.story))
             throw std::invalid_argument("Private journal story bound");
+        const bool hasProgress = !view.quests.empty() || !view.entries.empty();
         mPersonalJournals.insert_or_assign(view.story, std::move(staged));
-        if (!mPersonalStory) mPersonalStory = view.story;
+        if (!mPersonalStory
+            || (mPersonalStory == TES3MP::StockDialogueStory && view.story != TES3MP::StockDialogueStory
+                && hasProgress))
+            mPersonalStory = view.story;
     }
 
     void Journal::selectPersonalJournal(uint64_t story)

@@ -53,6 +53,8 @@ namespace MWBase
         DialogueManager() {}
 
         virtual void presentPersonalDialogue(const TES3MP::ReliablePersonalDialogue&) {}
+        virtual bool isAwaitingPersonalGreeting() const { return false; }
+        virtual void pollPersonalDialogue() {}
         virtual void clear() = 0;
 
         virtual ~DialogueManager() {}

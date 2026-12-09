@@ -412,6 +412,7 @@ int main(int argc, char** argv)
     }
     auto persistenceFile
         = std::move(std::get<std::unique_ptr<TES3MP::ServerApp::CanonicalPersistenceFile>>(persistenceFileResult));
+    persistenceFile->setFlushIntervalMilliseconds(config.saveIntervalMilliseconds);
     auto restoredState = persistenceFile->restoredState();
     if (restoredState)
     {
@@ -873,6 +874,11 @@ int main(int argc, char** argv)
     if (!application.stop())
     {
         std::cerr << application.failure() << '\n';
+        return 3;
+    }
+    if (!persistenceFile->flush())
+    {
+        std::cerr << "canonical persistence final flush failed\n";
         return 3;
     }
 #ifdef TES3MP_WITH_OPENMW_INVENTORY
