@@ -150,6 +150,7 @@ namespace TES3MP::Native
                         neighbor.mPosition, velocity, neighbor.mYaw});
                 }
             }
+            std::ranges::sort(result->equipment->motions, {}, &NativeActorMotion::placement);
         }
         if (result && result->equipment)
         {
