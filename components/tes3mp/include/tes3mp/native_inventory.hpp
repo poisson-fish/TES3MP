@@ -34,6 +34,8 @@ namespace TES3MP
         virtual std::span<const std::pair<PlayerId, Transform>> playerRelocations() const { return {}; }
         virtual std::span<const NativePlayerMotion> playerMotions() const { return {}; }
         virtual bool changesInventory() const noexcept { return true; }
+        virtual bool changesDoorsOnly() const noexcept { return false; }
+        virtual std::span<const CellId> changedDoorCells() const noexcept { return {}; }
         virtual bool waitRestApplied() const noexcept { return false; }
         virtual std::optional<std::pair<PlayerId, std::uint64_t>> requestedPlayerRespawn() const { return {}; }
         virtual CanonicalDurabilityResult commit(const NativeInventoryCommit& durability) noexcept = 0;

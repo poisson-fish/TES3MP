@@ -345,7 +345,8 @@ namespace TES3MP::ServerApp
             || (mPrefix.latest() && mPrefix.latest()->inventory() && !nativeInventory.empty()))
             return CanonicalDurabilityResult::Rejected;
         if (!scriptState
-            || !CanonicalScriptState::restore(mPrefix.identity().scriptStateCatalog(), scriptState->variables()))
+            || ((!scriptState->variables().empty() || !mPrefix.identity().scriptStateCatalog().entries().empty())
+                && !CanonicalScriptState::restore(mPrefix.identity().scriptStateCatalog(), scriptState->variables())))
             return CanonicalDurabilityResult::Rejected;
         std::vector<CanonicalPlayerEntityState> durablePlayers;
         durablePlayers.reserve(candidate->state().players().size());

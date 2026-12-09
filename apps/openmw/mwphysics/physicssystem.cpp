@@ -617,8 +617,11 @@ namespace MWPhysics
         const MWMechanics::MagicEffects& effects = ptr.getClass().getCreatureStats(ptr).getMagicEffects();
         const bool canWaterWalk = effects.getOrDefault(ESM::MagicEffect::WaterWalking).getMagnitude() > 0;
 
-        auto actor = std::make_shared<Actor>(
-            ptr, shape, mTaskScheduler.get(), canWaterWalk, Settings::game().mActorCollisionShapeType);
+        const auto* multiplayer = MWBase::Environment::get().getMultiplayerCoordinator();
+        const auto shapeType = (ptr == MWMechanics::getPlayer() && multiplayer && multiplayer->ownsPlayerMovement())
+            ? DetourNavigator::CollisionShapeType::Cylinder
+            : Settings::game().mActorCollisionShapeType;
+        auto actor = std::make_shared<Actor>(ptr, shape, mTaskScheduler.get(), canWaterWalk, shapeType);
 
         mActors.emplace(ptr.mRef, std::move(actor));
     }
@@ -882,6 +885,8 @@ namespace MWPhysics
         mTaskScheduler->replayMovement(frame, inputs, actor->getCollisionOffset(), state.lastInputSubsteps);
         if (state.correctionDistance) *state.correctionDistance = (frame.mPosition - actor->getPosition()).length();
         actor->installPredictionFrame(frame, state.discontinuity);
+        if (state.discontinuity)
+            mTimeAccum = 0.f;
         mTaskScheduler->updateSingleAabb(actor, true);
         return actor->getSimulationPosition();
     }

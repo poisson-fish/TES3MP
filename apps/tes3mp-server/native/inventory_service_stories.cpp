@@ -28,7 +28,7 @@ namespace TES3MP::Native
             || !world || !world->time().daysPassed || *world->time().daysPassed > INT32_MAX)
             return false;
         auto* prior = dynamic_cast<DialogueTransaction*>(candidate.get());
-        if (candidate && (!prior || &prior->service != this || prior->before != mActorImage))
+        if (candidate && (!prior || &prior->service != this || prior->beforeGeneration != mActorImageGeneration))
             return false;
         try
         {
@@ -93,7 +93,7 @@ namespace TES3MP::Native
             int(world->time().month), int(world->time().day)};
         if (!journalStamp.valid()) return reject("journal calendar invalid");
         auto* prior = dynamic_cast<DialogueTransaction*>(candidate.get());
-        if (candidate && (!prior || &prior->service != this || prior->before != mActorImage))
+        if (candidate && (!prior || &prior->service != this || prior->beforeGeneration != mActorImageGeneration))
             return reject("transaction unavailable");
         const auto* payload = std::get_if<DialogueIntentCommandProposal>(&proposal.payload());
         const auto* session = players.findActiveSession(proposal.sessionId());
@@ -705,7 +705,7 @@ namespace TES3MP::Native
         if (!hasPersonalDialogue() || !mPersonalScriptState || mRuntime.mFailedClosed || inventoryImage().empty())
             return reject("authority unavailable");
         auto* prior = dynamic_cast<DialogueTransaction*>(candidate.get());
-        if (candidate && (!prior || &prior->service != this || prior->before != mActorImage))
+        if (candidate && (!prior || &prior->service != this || prior->beforeGeneration != mActorImageGeneration))
             return reject("transaction unavailable");
         if (prior && prior->partyCommands >= 8)
             return reject("party command tick budget");
@@ -889,8 +889,10 @@ namespace TES3MP::Native
             return false;
         const auto prepared = mBinding.mPersonalScripts->preparePartyEnroll(
             *mPersonalScriptState, story, partyId, controller.value(), character.value(), helper);
-        return commitPersonalPartyChange(prepared, mBinding, mPersonalScriptState, mPersonalScriptImage, mActorImage,
+        const bool committed = commitPersonalPartyChange(prepared, mBinding, mPersonalScriptState, mPersonalScriptImage, mActorImage,
             mRuntime.mFailedClosed, persist);
+        if (committed) ++mActorImageGeneration;
+        return committed;
     }
 
     bool InventoryService::applyPartyLeave(uint64_t story, PlayerId actorPlayer, PlayerId targetPlayer, bool dissolve,
@@ -901,8 +903,10 @@ namespace TES3MP::Native
             return false;
         const auto prepared = mBinding.mPersonalScripts->preparePartyLeave(
             *mPersonalScriptState, story, actorPlayer.value(), targetPlayer.value(), dissolve);
-        return commitPersonalPartyChange(prepared, mBinding, mPersonalScriptState, mPersonalScriptImage, mActorImage,
+        const bool committed = commitPersonalPartyChange(prepared, mBinding, mPersonalScriptState, mPersonalScriptImage, mActorImage,
             mRuntime.mFailedClosed, persist);
+        if (committed) ++mActorImageGeneration;
+        return committed;
     }
 
     bool InventoryService::applyPartyDisconnect(uint64_t story, PlayerId player, const NativeInventoryCommit& persist)
@@ -912,8 +916,10 @@ namespace TES3MP::Native
             return false;
         const auto prepared
             = mBinding.mPersonalScripts->preparePartyDisconnect(*mPersonalScriptState, story, player.value());
-        return commitPersonalPartyChange(prepared, mBinding, mPersonalScriptState, mPersonalScriptImage, mActorImage,
+        const bool committed = commitPersonalPartyChange(prepared, mBinding, mPersonalScriptState, mPersonalScriptImage, mActorImage,
             mRuntime.mFailedClosed, persist);
+        if (committed) ++mActorImageGeneration;
+        return committed;
     }
 
     bool InventoryService::applyPartyResume(uint64_t story, PlayerId player, bool asHelper,
@@ -924,8 +930,10 @@ namespace TES3MP::Native
             return false;
         const auto prepared
             = mBinding.mPersonalScripts->preparePartyResume(*mPersonalScriptState, story, player.value(), asHelper);
-        return commitPersonalPartyChange(prepared, mBinding, mPersonalScriptState, mPersonalScriptImage, mActorImage,
+        const bool committed = commitPersonalPartyChange(prepared, mBinding, mPersonalScriptState, mPersonalScriptImage, mActorImage,
             mRuntime.mFailedClosed, persist);
+        if (committed) ++mActorImageGeneration;
+        return committed;
     }
 
     bool InventoryService::applyPartyController(uint64_t story, PlayerId newController,
@@ -936,8 +944,10 @@ namespace TES3MP::Native
             return false;
         const auto prepared
             = mBinding.mPersonalScripts->preparePartyController(*mPersonalScriptState, story, newController.value());
-        return commitPersonalPartyChange(prepared, mBinding, mPersonalScriptState, mPersonalScriptImage, mActorImage,
+        const bool committed = commitPersonalPartyChange(prepared, mBinding, mPersonalScriptState, mPersonalScriptImage, mActorImage,
             mRuntime.mFailedClosed, persist);
+        if (committed) ++mActorImageGeneration;
+        return committed;
     }
 
     bool InventoryService::hasLockedQuestProvenance(PlayerId player, const ESM::RefId& item) const
@@ -1142,7 +1152,7 @@ namespace TES3MP::Native
         rejected.invocationTick = execution.invocation;
         rejected.diagnostic = "Personal invocation lacks a current admitted host transaction";
         if (!transaction || &transaction->service != this) return rejected;
-        if (transaction->consumed || transaction->personalInvalid || transaction->before != mActorImage
+        if (transaction->consumed || transaction->personalInvalid || transaction->beforeGeneration != mActorImageGeneration
             || inventoryImage().empty() || !mBinding.mPersonalScripts
             || (dialogue && true))
         { transaction->personalInvalid = true; return rejected; }
@@ -1191,7 +1201,7 @@ namespace TES3MP::Native
     {
         const auto* transaction = dynamic_cast<const ActorTransaction*>(unwrapPlayerPhysics(candidate));
         if (!transaction || &transaction->service != this || transaction->consumed || transaction->personalInvalid
-            || transaction->before != mActorImage || !transaction->sharedScript) return {};
+            || transaction->beforeGeneration != mActorImageGeneration || !transaction->sharedScript) return {};
         return transaction->sharedScript->result;
     }
 
@@ -1223,7 +1233,7 @@ namespace TES3MP::Native
         const auto* staged = dynamic_cast<const ActorTransaction*>(unwrapPlayerPhysics(candidate));
         if (candidate
             && (!staged || &staged->service != this || staged->consumed || staged->personalInvalid
-                || staged->before != mActorImage))
+                || staged->beforeGeneration != mActorImageGeneration))
             return result;
         const auto& state = staged && staged->personalScripts ? staged->personalScripts->state : *mPersonalScriptState;
         for (const auto& instance : state)
@@ -1259,8 +1269,6 @@ namespace TES3MP::Native
                             view.messages = output.messages;
                             view.goodbye = output.goodbye;
                         }
-                if (encodeReliablePersonalDialogue(view).empty())
-                    throw std::invalid_argument("Invalid personal dialogue projection");
                 result.push_back(std::move(view));
             }
         return result;

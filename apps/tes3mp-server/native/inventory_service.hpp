@@ -106,6 +106,9 @@ namespace TES3MP::Native
         std::map<uint64_t, BoundCastAnimations> mDynamicCasts;
         std::function<std::shared_ptr<InteriorActorScene>(std::span<const DynamicActorBody>)> mCreateActorSet;
         std::function<void(InteriorActorScene&, std::span<const DynamicActorBody>)> mBindPhysicsPlayers;
+        std::function<std::unique_ptr<InteriorActorScene::StagedPlayers>(InteriorActorScene&,
+            std::span<const DynamicActorBody>, std::span<const ActorSceneDoor>,
+            std::span<const std::span<const char>>, std::span<const uint64_t>)> mPrepareStagedPlayers;
         std::vector<CellId> mCollisionCells;
         std::function<std::optional<Transform>(const Transform&, ESM::RefId)> mIntervention;
         size_t mNeighborLimit = MaximumCampaignActors;
@@ -170,6 +173,9 @@ namespace TES3MP::Native
         std::string magicVisualRecord(uint64_t sourceKind, uint64_t effectSource) const;
         EquipmentBytes mImage;
         EquipmentBytes mActorImage;
+        uint64_t mActorImageGeneration = 0;
+        std::vector<uint8_t> mConstantReconciled;
+        std::vector<uint8_t> mPassiveReconciled;
         std::optional<SharedWorldScript::State> mSharedScriptState;
         EquipmentBytes mSharedScriptImage;
         std::optional<PersonalScripts::State> mPersonalScriptState;
@@ -323,6 +329,8 @@ namespace TES3MP::Native
             const std::function<void(const EquipmentSessionValues&)>& validate = {});
         float mDoorStepSeconds = 1.f / 30.f;
         std::vector<bool> mActiveAreas;
+        std::vector<bool> mActiveGeometry;
+        std::vector<size_t> mWarmInteriors;
         const InventoryServiceBinding::WorldItems* worldDomain(CellId cell) const;
         uint32_t worldIndex(CellId cell) const;
         PlainEquipmentValues cellWorldValues(CellId cell,

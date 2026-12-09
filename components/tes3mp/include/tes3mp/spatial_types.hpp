@@ -90,6 +90,13 @@ namespace TES3MP
         std::variant<InteriorCell, ExteriorCell> mValue;
     };
 
+    constexpr bool sameExteriorWorldspace(const CellId& first, const CellId& second) noexcept
+    {
+        const auto* a = first.asExterior();
+        const auto* b = second.asExterior();
+        return a && b && a->worldspace() == b->worldspace();
+    }
+
     constexpr bool sharesCellNeighborhood(const CellId& first, const CellId& second) noexcept
     {
         if (first == second) return true;

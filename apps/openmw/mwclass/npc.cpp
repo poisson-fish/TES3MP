@@ -1,4 +1,4 @@
-﻿#include "npc.hpp"
+#include "npc.hpp"
 #include "npcmodel.hpp"
 #include "npcmovement.hpp"
 
@@ -53,6 +53,7 @@
 #include "../mwworld/actionopen.hpp"
 #include "../mwworld/actiontalk.hpp"
 #include "../mwworld/cellstore.hpp"
+#include "../tes3mp/engine_coordinator.hpp"
 #include "../mwworld/customdata.hpp"
 #include "../mwworld/esmstore.hpp"
 #include "../mwworld/failedaction.hpp"
@@ -708,7 +709,17 @@ namespace MWClass
         const MWMechanics::MagicEffects& mageffects = stats.getMagicEffects();
 
         const float normalizedEncumbrance = getNormalizedEncumbrance(ptr);
-        const bool running = MWBase::Environment::get().getMechanicsManager()->isRunning(ptr);
+        const auto* multiplayer = MWBase::Environment::get().getMultiplayerCoordinator();
+        const bool authoritativePlayer
+            = ptr == MWMechanics::getPlayer() && multiplayer && multiplayer->ownsPlayerMovement();
+        const bool flying = world->isFlying(ptr);
+        const bool swimming = world->isSwimming(ptr);
+        const bool running = authoritativePlayer
+            ? (stats.getStance(MWMechanics::CreatureStats::Stance_Run) && !flying)
+            : MWBase::Environment::get().getMechanicsManager()->isRunning(ptr);
+        const bool sneaking = authoritativePlayer
+            ? (stats.getStance(MWMechanics::CreatureStats::Stance_Sneak) && !flying && !swimming)
+            : MWBase::Environment::get().getMechanicsManager()->isSneaking(ptr);
 
         float moveSpeed;
         if (normalizedEncumbrance > 1.0f)
@@ -720,9 +731,9 @@ namespace MWClass
                 gmst.fMinFlySpeed->mValue.getFloat(), gmst.fMaxFlySpeed->mValue.getFloat(),
                 gmst.fEncumberedMoveEffect->mValue.getFloat());
         }
-        else if (world->isSwimming(ptr))
+        else if (swimming)
             moveSpeed = getSwimSpeed(ptr);
-        else if (running && !MWBase::Environment::get().getMechanicsManager()->isSneaking(ptr))
+        else if (running && !sneaking)
             moveSpeed = getRunSpeed(ptr);
         else
             moveSpeed = getWalkSpeed(ptr);

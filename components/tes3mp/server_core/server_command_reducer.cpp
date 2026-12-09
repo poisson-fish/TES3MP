@@ -2197,7 +2197,9 @@ namespace TES3MP
                 seen.push_back(motion.player);
                 auto found = std::ranges::find(players, motion.player, &CanonicalPlayerEntityState::playerId);
                 if (found == players.end() || !mContentManifest.contains(motion.root.cell())) return false;
-                const auto epoch = found->transform().cell() == motion.root.cell()
+                const bool sameCellOrExterior = found->transform().cell() == motion.root.cell()
+                    || sameExteriorWorldspace(found->transform().cell(), motion.root.cell());
+                const auto epoch = sameCellOrExterior
                     ? std::optional(found->authorityEpoch()) : found->authorityEpoch().next();
                 const auto version = prepared.mStateVersion.next();
                 const auto advanced = advanceCanonicalSpatialState(*found, tick, motion.root, motion.velocity, motion.mode);

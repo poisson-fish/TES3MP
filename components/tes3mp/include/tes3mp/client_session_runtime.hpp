@@ -98,7 +98,7 @@ namespace TES3MP
     class ClientSessionRuntime
     {
     public:
-        static constexpr std::size_t MaximumInboundMessagesPerDrain = 32;
+        static constexpr std::size_t MaximumInboundMessagesPerDrain = 128;
 
         static ClientRuntimeCreateResult create(TransportRuntime& transport, MonotonicClock& clock,
             SessionTimeoutPolicy timeoutPolicy, SessionGeneration generation, OutboundQueuePolicy outboundPolicy);

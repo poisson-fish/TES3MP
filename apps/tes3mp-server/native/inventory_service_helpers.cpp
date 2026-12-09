@@ -70,6 +70,41 @@ namespace TES3MP::Native
                 : actor.get<ESM::Creature>()->mBase->mSpells;
             if (authored.mList.size() > MaximumAiMagicSources)
                 throw std::invalid_argument("Native actor spell source budget exceeded");
+            if (content && actor.getType() == ESM::NPC::sRecordId)
+            {
+                const auto* npc = actor.get<ESM::NPC>()->mBase;
+                // Cache stock ESM NPC spell lists (including autoCalcNpcSpells);
+                // skip caching for dynamically-constructed player mCharacterBody pointers.
+                if (npc && npc == content->get<ESM::NPC>().search(npc->mId))
+                {
+                    static std::map<std::pair<const MWWorld::ESMStore*, const ESM::NPC*>, ESM::SpellList> sCache;
+                    const auto key = std::pair{content, npc};
+                    if (const auto found = sCache.find(key); found != sCache.end())
+                        return found->second;
+                    auto result = authored;
+                    const auto* race = content->get<ESM::Race>().find(npc->mRace);
+                    if (npc->mNpdtType == ESM::NPC::NPC_WITH_AUTOCALCULATED_STATS)
+                    {
+                        MWMechanics::NpcStats stats(*content);
+                        stats.initializeAutoStats(*npc, *content,
+                            content->get<ESM::GameSetting>().find("fNPCbaseMagickaMult")->mValue.getFloat());
+                        const auto calculated = MWMechanics::autoCalcNpcSpells(stats.getSkills(), stats.getAttributes(), race, *content);
+                        if (calculated.size() > MaximumAiMagicSources - result.mList.size())
+                            throw std::invalid_argument("Native calculated spell source budget exceeded");
+                        result.mList.insert(result.mList.end(), calculated.begin(), calculated.end());
+                    }
+                    if (race->mPowers.mList.size() > MaximumAiMagicSources - result.mList.size())
+                        throw std::invalid_argument("Native racial spell source budget exceeded");
+                    result.mList.insert(result.mList.end(), race->mPowers.mList.begin(), race->mPowers.mList.end());
+                    std::ranges::sort(result.mList, [](const auto& a, const auto& b) { return a < b; });
+                    result.mList.erase(std::unique(result.mList.begin(), result.mList.end()), result.mList.end());
+                    if (result.mList.size() > MaximumAiMagicSources)
+                        throw std::invalid_argument("Native actor spell source budget exceeded");
+                    if (sCache.size() < 4096)
+                        sCache.emplace(key, result);
+                    return result;
+                }
+            }
             auto result = authored;
             if (content && actor.getType() == ESM::NPC::sRecordId)
             {

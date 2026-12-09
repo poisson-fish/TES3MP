@@ -2284,7 +2284,8 @@ namespace MWMechanics
             else
                 mAnimation->setBodyPitchRadians(0);
 
-            if (inwater && isPlayer && !isFirstPersonPlayer && Settings::game().mSwimUpwardCorrection)
+            if (inwater && isPlayer && !isFirstPersonPlayer && !authoritativeMovement
+                && Settings::game().mSwimUpwardCorrection)
             {
                 const float swimUpwardCoef = Settings::game().mSwimUpwardCoef;
                 vec.z() = std::abs(vec.y()) * swimUpwardCoef;
@@ -2663,8 +2664,14 @@ namespace MWMechanics
         if (mHitState != CharState_None || mDeathState != CharState_None)
             return true;
 
-        if (Settings::game().mPlayerMovementIgnoresAnimation && mPtr == getPlayer())
-            return false;
+        if (mPtr == getPlayer())
+        {
+            if (Settings::game().mPlayerMovementIgnoresAnimation)
+                return false;
+            const auto* multiplayer = MWBase::Environment::get().getMultiplayerCoordinator();
+            if (multiplayer && multiplayer->ownsPlayerMovement())
+                return false;
+        }
 
         if (mInJump)
             return false;

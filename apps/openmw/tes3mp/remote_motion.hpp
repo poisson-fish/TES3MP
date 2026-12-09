@@ -178,7 +178,7 @@ namespace TES3MP::OpenMWAdapter
         };
 
         bool observe(RemoteMotionSample sample, MonotonicInstant receivedAt) noexcept;
-        void resetTo(const RemoteMotionSample& sample, MonotonicInstant receivedAt) noexcept;
+        void resetTo(const RemoteMotionSample& sample, MonotonicInstant receivedAt, bool countHardSnap = true) noexcept;
         void adaptPlaybackDelay(const RemoteMotionSample& sample, MonotonicInstant receivedAt) noexcept;
         void advanceCursor(MonotonicInstant now) noexcept;
         std::optional<ResolvedPose> resolve() const noexcept;

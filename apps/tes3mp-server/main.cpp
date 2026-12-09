@@ -36,6 +36,16 @@
 #include <variant>
 #include <vector>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 namespace
 {
     volatile std::sig_atomic_t stopRequested = 0;
@@ -43,6 +53,62 @@ namespace
     {
         stopRequested = 1;
     }
+
+#ifdef _WIN32
+    class HighResSleeper
+    {
+    public:
+        HighResSleeper() noexcept
+        {
+#ifdef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+            mTimer = CreateWaitableTimerExW(
+                nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+#endif
+            if (!mTimer)
+                mTimer = CreateWaitableTimerW(nullptr, TRUE, nullptr);
+        }
+        ~HighResSleeper() noexcept
+        {
+            if (mTimer)
+                CloseHandle(mTimer);
+        }
+        HighResSleeper(const HighResSleeper&) = delete;
+        HighResSleeper& operator=(const HighResSleeper&) = delete;
+
+        void sleepUntil(std::chrono::steady_clock::time_point deadline) const noexcept
+        {
+            const auto now = std::chrono::steady_clock::now();
+            if (deadline <= now)
+                return;
+            if (!mTimer)
+            {
+                std::this_thread::sleep_until(deadline);
+                return;
+            }
+            const auto remaining100ns = std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - now).count() / 100;
+            if (remaining100ns <= 0)
+                return;
+            LARGE_INTEGER due{};
+            due.QuadPart = -remaining100ns;
+            if (SetWaitableTimer(mTimer, &due, 0, nullptr, nullptr, FALSE))
+                WaitForSingleObject(mTimer, INFINITE);
+            else
+                std::this_thread::sleep_until(deadline);
+        }
+
+    private:
+        HANDLE mTimer = nullptr;
+    };
+#else
+    class HighResSleeper
+    {
+    public:
+        void sleepUntil(std::chrono::steady_clock::time_point deadline) const noexcept
+        {
+            std::this_thread::sleep_until(deadline);
+        }
+    };
+#endif
 
     class SteadyMonotonicClock final : public TES3MP::MonotonicClock
     {
@@ -656,6 +722,8 @@ int main(int argc, char** argv)
     // burst rotates these streams at ~7 Hz despite 30 Hz commits.
     auto outboundPolicy = TES3MP::OutboundQueuePolicy{};
     outboundPolicy.latestRateBurst = 4;
+    outboundPolicy.consecutiveBlockLimit = 32;
+    outboundPolicy.blockedDeadlineMilliseconds = 5000;
     auto queues = TES3MP::OutboundQueueSet::create(
         outboundPolicy, TES3MP::ServerApp::Phase7ConnectionCapacity, queueTelemetry);
     const auto timeoutNanoseconds = config.disconnectGraceMilliseconds * 1'000'000;
@@ -844,13 +912,14 @@ int main(int argc, char** argv)
     std::signal(SIGINT, requestStop);
     std::signal(SIGTERM, requestStop);
     std::cout << "server started\n" << std::flush;
+    HighResSleeper sleeper;
     while (stopRequested == 0)
     {
         // Native simulation emits one tick per pump so controls can be polled
-        // between catch-up ticks. Polling only every 33 ms leaves no room to
-        // recover timer overshoot and slows authoritative player physics.
+        // between catch-up ticks. Use high-resolution 2 ms polling when idle
+        // and skip sleeping while catching up overdue ticks.
         const auto pollMilliseconds = nativeInventory
-            ? std::min(config.tickIntervalMilliseconds, uint64_t{5}) : config.tickIntervalMilliseconds;
+            ? std::min(config.tickIntervalMilliseconds, uint64_t{2}) : config.tickIntervalMilliseconds;
         const auto wakeDeadline = std::chrono::steady_clock::now()
             + std::chrono::milliseconds(pollMilliseconds);
         if (!application.pump(intake.nextTick()))
@@ -869,7 +938,8 @@ int main(int argc, char** argv)
                       << std::endl;
         // Tick work consumes the polling interval. Adding a full interval after
         // simulation and durability forces healthy ticks into catch-up bursts.
-        std::this_thread::sleep_until(wakeDeadline);
+        if (!application.hasOverdueTicks())
+            sleeper.sleepUntil(wakeDeadline);
     }
     if (!application.stop())
     {

@@ -44,7 +44,7 @@ namespace TES3MP::OpenMWAdapter
 
         std::optional<OutboundQueuePolicy> outboundPolicy()
         {
-            return OutboundQueuePolicy::create(64, 512 * 1024, 8, 4, 8, 1, 4, 1, 8, 250);
+            return OutboundQueuePolicy::create(128, 1024 * 1024, 32, 8, 32, 1, 8, 1, 32, 2000);
         }
 
         std::filesystem::path applicationDirectory() noexcept

@@ -133,6 +133,7 @@ namespace TES3MP::Native
         MWWorld::ESMStore mStore;
         std::vector<int> mVersions;
         std::vector<std::filesystem::path> mFiles;
+        mutable std::string mContentFingerprint;
     };
 
     // No record report is written until loading and engine normalization finish.

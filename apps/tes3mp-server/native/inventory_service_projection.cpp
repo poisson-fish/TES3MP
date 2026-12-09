@@ -25,7 +25,7 @@ namespace TES3MP::Native
         const auto* scopeCandidate = candidate;
         candidate = unwrapPlayerPhysics(candidate);
         const auto* moving = dynamic_cast<const ActorTransaction*>(candidate);
-        if (moving && (&moving->service != this || moving->consumed || moving->before != mActorImage
+        if (moving && (&moving->service != this || moving->consumed || moving->beforeGeneration != mActorImageGeneration
             || (moving->actor && !moving->membership
                 && !(moving->memberScene ? moving->memberScene : mBinding.mNavigatingActor)->canInstall(*moving->actor)))) return {};
         if (moving) candidate = moving->command.get();
@@ -305,7 +305,7 @@ namespace TES3MP::Native
         if (!player) return {};
         const auto* moving = dynamic_cast<const ActorTransaction*>(unwrapPlayerPhysics(candidate));
         const auto& binding = moving && moving->membership ? *moving->membership : mBinding;
-        if (candidate && (!moving || &moving->service != this || moving->consumed || moving->before != mActorImage))
+        if (candidate && (!moving || &moving->service != this || moving->consumed || moving->beforeGeneration != mActorImageGeneration))
             return {};
         const auto& combat = moving && moving->combat ? *moving->combat : *mCombat;
         const size_t playersCount = binding.mPlayers.size();
@@ -598,7 +598,7 @@ namespace TES3MP::Native
         if (!true || !candidate) return {};
         const auto* staged = dynamic_cast<const ActorTransaction*>(unwrapPlayerPhysics(candidate));
         const auto* session = players.findActiveSession(target);
-        if (!staged || &staged->service != this || staged->consumed || staged->before != mActorImage
+        if (!staged || &staged->service != this || staged->consumed || staged->beforeGeneration != mActorImageGeneration
             || !session || staged->tick != tick.value()
             || (staged->playerHits.empty() && staged->actorHits.empty() && staged->spellCasts.empty()
                 && staged->magicImpactCues.empty())) return {};

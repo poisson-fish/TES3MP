@@ -258,6 +258,7 @@ namespace TES3MP::Native
             }
             mActorImage = sealActor(mImage, mBinding.mNavigatingActor->image(), mActorTick, mActorVelocity,
                 mMelee, mMeleeTarget, mMeleeContacted, mCombat, mLife, mNeighborLives, mProjectiles, mTimedEffects);
+            ++mActorImageGeneration;
             installActorPosition();
         }
         if (mImage.size() > MaximumNativeInventoryImageBytes)
@@ -451,12 +452,51 @@ namespace TES3MP::Native
             for (const auto& flight : mProjectiles) if (flight.cell) active[worldIndex(*flight.cell)] = true;
             if (mCombat) for (const auto& flight : mCombat->arrows)
                 if (!flight.terminal && flight.cell) active[worldIndex(*flight.cell)] = true;
+        }
+        std::vector<bool> geometry = active;
+        const bool anyActive = std::ranges::any_of(active, [](bool v) { return v; });
+        if (mBinding.mNavigatingActor && mBinding.mGeometryActivity)
+        {
+            for (size_t i = 0; i < mBinding.mAreas.size(); ++i) if (active[i] && mBinding.mAreas[i].mCell.asExterior())
+                for (size_t j = 0; j < mBinding.mAreas.size(); ++j)
+                    if (sharesCellNeighborhood(mBinding.mAreas[i].mCell, mBinding.mAreas[j].mCell)) geometry[j] = true;
+            if (!anyActive)
+                mWarmInteriors.clear();
+            else
+            {
+                // Keep up to 4 recently visited interiors warm in Bullet/Detour
+                // while players remain online (0 terrain heightfields; cleared
+                // completely on all-disconnect) so entering/exiting buildings is
+                // instantaneous instead of rebuilding meshes on every doorway.
+                constexpr size_t MaxWarmInteriors = 4;
+                for (size_t i = 0; i < mBinding.mAreas.size(); ++i)
+                    if (active[i] && mBinding.mAreas[i].mCell.asInterior())
+                    {
+                        std::erase(mWarmInteriors, i);
+                        mWarmInteriors.insert(mWarmInteriors.begin(), i);
+                    }
+                if (mWarmInteriors.size() > MaxWarmInteriors)
+                    mWarmInteriors.resize(MaxWarmInteriors);
+                size_t activeGeometryCount = 0;
+                for (bool v : geometry) if (v) ++activeGeometryCount;
+                for (size_t idx : mWarmInteriors)
+                {
+                    if (idx < geometry.size() && !geometry[idx] && activeGeometryCount < 96)
+                    {
+                        geometry[idx] = true;
+                        ++activeGeometryCount;
+                    }
+                }
+            }
+        }
+        const bool areasUnchanged = (active == mActiveAreas);
+        const bool geometryUnchanged = (geometry == mActiveGeometry)
+            && (!mBinding.mNavigatingActor
+                || (anyActive ? mBinding.mNavigatingActor->loaded() : !mBinding.mNavigatingActor->loaded()));
+        if (!geometryUnchanged && mBinding.mNavigatingActor)
+        {
             if (mBinding.mGeometryActivity)
             {
-                auto geometry = active;
-                for (size_t i = 0; i < mBinding.mAreas.size(); ++i) if (active[i] && mBinding.mAreas[i].mCell.asExterior())
-                    for (size_t j = 0; j < mBinding.mAreas.size(); ++j)
-                        if (sharesCellNeighborhood(mBinding.mAreas[i].mCell, mBinding.mAreas[j].mCell)) geometry[j] = true;
                 const auto doors = actorDoorFrames();
                 std::vector<std::span<const char>> activityImages;
                 if (const auto* stories = personalState(nullptr))
@@ -471,19 +511,20 @@ namespace TES3MP::Native
                 mBinding.mGeometryActivity(geometry, mBinding.mDynamicActors, collisionWorld(), doors, activityImages);
             }
             else if (mBinding.mNavigationActivity)
-                mBinding.mNavigationActivity(std::ranges::any_of(active, [](bool value) { return value; }),
-                    mBinding.mDynamicActors, collisionWorld());
+                mBinding.mNavigationActivity(anyActive, mBinding.mDynamicActors, collisionWorld());
         }
-        if (mBinding.mAreaActivity) mBinding.mAreaActivity(active);
+        if (!areasUnchanged && mBinding.mAreaActivity) mBinding.mAreaActivity(active);
         for (size_t i = 0; i < mAreaDoors.size(); ++i)
-            std::erase_if(mAreaDoors[i].reports, [&](const auto& entry) {
-                const auto& report = entry.second;
-                const auto* session = players.findActiveSession(report.session);
-                const auto* player = session ? players.findPlayer(session->playerId()) : nullptr;
-                return !player || session->sessionGeneration() != report.generation
-                    || player->transform().cell() != mBinding.mDoors[i].mCell;
-            });
+            if (!mAreaDoors[i].reports.empty())
+                std::erase_if(mAreaDoors[i].reports, [&](const auto& entry) {
+                    const auto& report = entry.second;
+                    const auto* session = players.findActiveSession(report.session);
+                    const auto* player = session ? players.findPlayer(session->playerId()) : nullptr;
+                    return !player || session->sessionGeneration() != report.generation
+                        || player->transform().cell() != mBinding.mDoors[i].mCell;
+                });
         mActiveAreas = std::move(active);
+        mActiveGeometry = std::move(geometry);
     }
 
     size_t InventoryService::container(std::optional<ContainerId> id) const
@@ -704,6 +745,7 @@ namespace TES3MP::Native
             effects.mInventoryUpdates = 0;
             effects.mNotifications.clear();
         }
+        mConstantReconciled.clear();
     }
 
 
@@ -1548,7 +1590,7 @@ namespace TES3MP::Native
         {
             command.release();
             dialogue.reset(value);
-            if (&value->service != this || value->before != mActorImage)
+            if (&value->service != this || value->beforeGeneration != mActorImageGeneration)
                 return {};
         }
         struct ScopeRestore
@@ -2874,24 +2916,56 @@ namespace TES3MP::Native
                 const auto remaining = effect.expiresTick > tick.value() ? effect.expiresTick - tick.value() : 0;
                 effect.expiresTick = remaining <= skippedTicks ? tick.value() : effect.expiresTick - skippedTicks;
             }
-        const auto beforeExpiry = timedEffects;
-        std::erase_if(timedEffects, [tick](const auto& effect) { return effect.expiresTick <= tick.value(); });
+        const bool hadTimedEffects = !timedEffects.empty();
+        std::vector<ActorCampaignTimedEffect> beforeExpiry;
+        std::vector<uint8_t> expiredActors;
+        bool anyExpired = false;
+        if (hadTimedEffects)
+        {
+            const bool willExpire = std::ranges::any_of(timedEffects, [tick](const auto& effect) {
+                return effect.expiresTick <= tick.value();
+            });
+            if (willExpire)
+            {
+                beforeExpiry = timedEffects;
+                expiredActors.assign(combat ? combat->actors.size() : 0, 0);
+                for (const auto& effect : timedEffects)
+                    if (effect.expiresTick <= tick.value() && effect.actor < expiredActors.size())
+                        expiredActors[effect.actor] = 1;
+                std::erase_if(timedEffects, [tick](const auto& effect) { return effect.expiresTick <= tick.value(); });
+                anyExpired = true;
+            }
+        }
+        const size_t effectsBeforeSync = timedEffects.size();
         syncEquipmentMagic();
-        if (combat && true)
+        const bool equipmentMagicChanged = anyExpired || (timedEffects.size() != effectsBeforeSync);
+        if (combat && anyExpired)
             for (size_t actor = 0; actor < combat->actors.size(); ++actor)
-                updateResources(actor, beforeExpiry, timedEffects, true);
+                if (expiredActors[actor])
+                    updateResources(actor, beforeExpiry, timedEffects, true);
+        const bool inventoryMaybeChanged = (command && !command->changesDoorsOnly()) || !wear.empty()
+            || !charges.empty() || bool(respawn) || equipmentMagicChanged;
+        std::vector<uint8_t> nextConstantReconciled = (inventoryMaybeChanged || mConstantReconciled.size() != (combat ? combat->actors.size() : 0))
+            ? std::vector<uint8_t>(combat ? combat->actors.size() : 0, 0) : mConstantReconciled;
         if (true && combat)
         {
             for (size_t actorIndex = 0; actorIndex < combat->actors.size(); ++actorIndex)
             {
                 if (actorIndex < playersCount && ((true && !mBinding.mCharacters[actorIndex])
-                    || (true && combat->actors[actorIndex][8][2] <= 0))) continue;
+                    || (true && combat->actors[actorIndex][8][2] <= 0)))
+                {
+                    nextConstantReconciled[actorIndex] = 0;
+                    continue;
+                }
+                if (nextConstantReconciled[actorIndex])
+                    continue;
                 const size_t owner = combatOwner(actorIndex);
                 auto values = candidateEquipmentValues(owner);
                 for (const auto& change : wear)
                     if (change.owner == owner && !change.condition)
                         values.mSlots[change.slot] = {};
                 Misc::Rng::Generator rng{combat->rng};
+                const auto initialRng = rng;
                 const auto previous = timedEffects;
                 if (reconcileConstants(values, actorIndex, candidateCasterIdentity(actorIndex), tick.value(), mRuntime.mStore,
                         true, timedEffects, &rng, true,
@@ -2900,16 +2974,28 @@ namespace TES3MP::Native
                         actorIndex == playersCount && aiUndead, levitationEnabled, true,
                         true, (true && !hasStoryEncounters()), true, passiveResistance))
                     updateResources(actorIndex, previous, timedEffects, true);
-                combat->rng = uint32_t(std::stoul(Misc::Rng::serialize(rng)));
+                if (rng != initialRng)
+                    combat->rng = uint32_t(std::stoul(Misc::Rng::serialize(rng)));
+                nextConstantReconciled[actorIndex] = 1;
             }
         }
+        const bool conditionsChanged = combat && mCombat && combat->conditions != mCombat->conditions;
+        std::vector<uint8_t> nextPassiveReconciled = (conditionsChanged || mPassiveReconciled.size() != (combat ? combat->actors.size() : 0))
+            ? std::vector<uint8_t>(combat ? combat->actors.size() : 0, 0) : mPassiveReconciled;
         if ((true || true) && combat)
             for (size_t actorIndex = 0; actorIndex < combat->actors.size(); ++actorIndex)
             {
-                Misc::Rng::Generator rng{combat->rng};
-                const auto previous = timedEffects;
                 if (actorIndex < playersCount && ((true && !mBinding.mCharacters[actorIndex])
-                    || (true && combat->actors[actorIndex][8][2] <= 0))) continue;
+                    || (true && combat->actors[actorIndex][8][2] <= 0)))
+                {
+                    nextPassiveReconciled[actorIndex] = 0;
+                    continue;
+                }
+                if (nextPassiveReconciled[actorIndex])
+                    continue;
+                Misc::Rng::Generator rng{combat->rng};
+                const auto initialRng = rng;
+                const auto previous = timedEffects;
                 if (reconcilePassiveActorEffects(mRuntime.ownerPtr(combatOwner(actorIndex)),
                         actorIndex, magicCaster(actorIndex).identity, tick.value(), mRuntime.mStore,
                         timedEffects, &rng, true, true,
@@ -2917,7 +3003,9 @@ namespace TES3MP::Native
                         actorIndex == playersCount && aiUndead, levitationEnabled, true,
                         true, (true && !hasStoryEncounters()), true, true))
                     updateResources(actorIndex, previous, timedEffects, true);
-                combat->rng = uint32_t(std::stoul(Misc::Rng::serialize(rng)));
+                if (rng != initialRng)
+                    combat->rng = uint32_t(std::stoul(Misc::Rng::serialize(rng)));
+                nextPassiveReconciled[actorIndex] = 1;
             }
         const auto acquireCondition = [&](size_t index, const ESM::Spell& spell, Misc::Rng::Generator& rng,
             bool authored, MWMechanics::NpcStats* contactStats = nullptr) {
@@ -4800,8 +4888,9 @@ namespace TES3MP::Native
                 for (size_t i = 0; i < mBinding.mStaticNeighbors; ++i)
                 {
                     const size_t index = i + playersCount + 1;
+                    if (!npcAreaActive(index)) continue;
                     DynamicActorSet::Body body;
-                    const auto frame = victimScene(index);
+                    const auto& frame = beforeNeighbors.at(i);
                     body.collision = {frame.mActor, mRuntime.ownerPtr(combatOwner(index)).getCellRef().getRefId(), frame.mPosition, frame.mYaw};
                     body.casting = combat->neighborCasts.at(i);
                     const auto disposition = committedDisposition(mRuntime.mStore, body.collision.record, timedEffects, index);
@@ -7604,6 +7693,8 @@ namespace TES3MP::Native
         transaction->memberScene = std::move(memberScene);
         transaction->memberBaselines = std::move(memberBaselines);
         transaction->skippedTime = waitRest.has_value();
+        transaction->constantReconciled = std::move(nextConstantReconciled);
+        transaction->passiveReconciled = std::move(nextPassiveReconciled);
         if (mBinding.mSharedScript)
         {
             transaction->sharedScript = mBinding.mSharedScript->prepare(*mSharedScriptState, mSharedScriptState->tick + 1);

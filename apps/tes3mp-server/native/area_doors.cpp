@@ -190,12 +190,22 @@ namespace TES3MP::Native
         std::vector<bool> blocked;
         std::vector<bool> avoid;
         std::vector<ContainerLock> locks;
+        std::vector<CellId> doorCells;
+        bool locksChanged = false;
         bool consumed = false;
         explicit AreaDoorTransaction(InventoryService& owner) : service(owner), before(owner.mImage)
         {
             for (const auto& door : owner.mAreaDoors)
             { states.push_back(door.state); motions.push_back(door.motion); blocked.push_back(door.blocked); avoid.push_back(false); }
             locks = owner.mContainerLocks;
+        }
+        bool changesDoorsOnly() const noexcept override
+        { return !command && !locksChanged && !doorCells.empty(); }
+        std::span<const CellId> changedDoorCells() const noexcept override { return doorCells; }
+        void noteDoorCell(CellId cell)
+        {
+            if (std::ranges::find(doorCells, cell) == doorCells.end())
+                doorCells.push_back(cell);
         }
         CanonicalDurabilityResult commit(const NativeInventoryCommit& persist) noexcept override
         {
@@ -271,6 +281,7 @@ namespace TES3MP::Native
             if (transaction->motions[index] == std::numeric_limits<uint64_t>::max()) return false;
             transaction->states[index] = std::make_shared<const ESM::DoorState>(change.mState);
             ++transaction->motions[index];
+            transaction->noteDoorCell(mBinding.mDoors[index].mCell);
             transaction->image = sealInventory(mCoreImage, transaction->states, transaction->locks);
         }
         return true;
@@ -306,6 +317,7 @@ namespace TES3MP::Native
             if (lock.revision >= UINT64_MAX - 1) return false;
             lock.level = next;
             ++lock.revision;
+            transaction->locksChanged = true;
             transaction->image = sealInventory(mCoreImage, transaction->states, transaction->locks);
         }
         return true;
@@ -354,6 +366,7 @@ namespace TES3MP::Native
             result->blocked[i] = !activation && blocked && state.mDoorState != 0;
             result->states[i] = std::make_shared<const ESM::DoorState>(std::move(next.mState));
             result->motions[i] += uint64_t(activation);
+            result->noteDoorCell(cell);
             changed = true;
         }
         if (!changed) return {};

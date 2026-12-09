@@ -3702,8 +3702,7 @@ namespace TES3MP::Native
                 require(std::find(activeCharacters.begin(), activeCharacters.begin() + i, activeCharacters[i])
                     == activeCharacters.begin() + i);
             }
-            // Validate the complete candidate before executing any instance.
-            (void)encode(before);
+            // Candidate instances are validated on commit/encode.
             const std::span<const Source> allSources = !sources.empty() ? sources
                 : (source ? std::span<const Source>(source, 1) : std::span<const Source>{});
             const auto hasActorSource = [&](size_t defIndex) {

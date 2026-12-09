@@ -81,7 +81,7 @@ namespace
 
     int sendFlags(TES3MP::TransportChannel channel)
     {
-        return channel == TES3MP::TransportChannel::ReliableOrdered ? k_nSteamNetworkingSend_Reliable
+        return channel == TES3MP::TransportChannel::ReliableOrdered ? k_nSteamNetworkingSend_ReliableNoNagle
                                                                     : k_nSteamNetworkingSend_UnreliableNoDelay;
     }
 
@@ -421,13 +421,16 @@ namespace
             if (!selectedPort)
                 return { TES3MP::TransportResult::RuntimeFailed, std::nullopt };
             address.m_port = *selectedPort;
-            std::array<SteamNetworkingConfigValue_t, 4> options;
+            std::array<SteamNetworkingConfigValue_t, 8> options;
             options[0].SetInt32(k_ESteamNetworkingConfig_Unencrypted, 0);
             options[1].SetInt64(k_ESteamNetworkingConfig_ConnectionUserData, static_cast<std::int64_t>(*generation));
             options[2].SetInt32(k_ESteamNetworkingConfig_RecvMaxMessageSize,
                 static_cast<std::int32_t>(std::max(TES3MP::ReliableOrderedMaximumMessageBytes, TES3MP::LatestWinsMaximumMessageBytes)));
-            options[3].SetInt32(k_ESteamNetworkingConfig_RecvBufferMessages,
-                static_cast<std::int32_t>(TES3MP::TransportRuntime::MaxMessagesPerReceive));
+            options[3].SetInt32(k_ESteamNetworkingConfig_RecvBufferMessages, 512);
+            options[4].SetInt32(k_ESteamNetworkingConfig_SendRateMin, 4 * 1024 * 1024);
+            options[5].SetInt32(k_ESteamNetworkingConfig_SendRateMax, 16 * 1024 * 1024);
+            options[6].SetInt32(k_ESteamNetworkingConfig_SendBufferSize, 4 * 1024 * 1024);
+            options[7].SetInt32(k_ESteamNetworkingConfig_NagleTime, 0);
             const HSteamListenSocket handle = SteamAPI_ISteamNetworkingSockets_CreateListenSocketIP(
                 sockets(), address, static_cast<int>(options.size()), options.data());
             if (handle == k_HSteamListenSocket_Invalid)
@@ -639,8 +642,14 @@ namespace
                 const auto maximumBytes
                     = channel ? TES3MP::maximumTransportMessageBytes(*channel) : std::optional<std::size_t>{};
                 const bool isReliable = value != nullptr && (value->m_nFlags & k_nSteamNetworkingSend_Reliable) != 0;
-                const bool expectedReliability
-                    = channel && ((*channel == TES3MP::TransportChannel::ReliableOrdered) == isReliable);
+                // GNS 1.6.0 automatically upgrades unreliable sends larger than
+                // k_cbMaxUnreliableMsgSizeSend (16,500 bytes) to reliable.
+                const bool gnsOversizedUnreliableUpgrade
+                    = value != nullptr && isReliable && value->m_cbSize > 16500
+                    && channel && *channel != TES3MP::TransportChannel::ReliableOrdered;
+                const bool expectedReliability = channel
+                    && (((*channel == TES3MP::TransportChannel::ReliableOrdered) == isReliable)
+                        || gnsOversizedUnreliableUpgrade);
                 if (value == nullptr || value->m_cbSize <= 0 || value->m_pData == nullptr || !maximumBytes
                     || static_cast<std::size_t>(value->m_cbSize) > *maximumBytes || !expectedReliability)
                 {
@@ -1008,13 +1017,16 @@ namespace
             if (!address.ParseString(launch.address.host.c_str()))
                 return false;
             address.m_port = launch.address.port;
-            std::array<SteamNetworkingConfigValue_t, 4> options;
+            std::array<SteamNetworkingConfigValue_t, 8> options;
             options[0].SetInt32(k_ESteamNetworkingConfig_Unencrypted, 0);
             options[1].SetInt64(k_ESteamNetworkingConfig_ConnectionUserData, static_cast<std::int64_t>(*generation));
             options[2].SetInt32(k_ESteamNetworkingConfig_RecvMaxMessageSize,
                 static_cast<std::int32_t>(std::max(TES3MP::ReliableOrderedMaximumMessageBytes, TES3MP::LatestWinsMaximumMessageBytes)));
-            options[3].SetInt32(k_ESteamNetworkingConfig_RecvBufferMessages,
-                static_cast<std::int32_t>(TES3MP::TransportRuntime::MaxMessagesPerReceive));
+            options[3].SetInt32(k_ESteamNetworkingConfig_RecvBufferMessages, 512);
+            options[4].SetInt32(k_ESteamNetworkingConfig_SendRateMin, 4 * 1024 * 1024);
+            options[5].SetInt32(k_ESteamNetworkingConfig_SendRateMax, 16 * 1024 * 1024);
+            options[6].SetInt32(k_ESteamNetworkingConfig_SendBufferSize, 4 * 1024 * 1024);
+            options[7].SetInt32(k_ESteamNetworkingConfig_NagleTime, 0);
             const HSteamNetConnection handle = SteamAPI_ISteamNetworkingSockets_ConnectByIPAddress(
                 sockets(), address, static_cast<int>(options.size()), options.data());
             if (handle == k_HSteamNetConnection_Invalid)
@@ -1110,8 +1122,11 @@ namespace
 
         bool configureChannels(HSteamNetConnection handle)
         {
-            const std::array<int, TransportLaneCount> priorities{ 0, 0, 0, 0 };
-            const std::array<std::uint16_t, TransportLaneCount> weights{ 1, 1, 1, 1 };
+            // Lower priority integer = higher scheduling priority in GNS.
+            // Prioritize latency-critical movement snapshots and player controls
+            // over bulk reliable baselines so cell transitions never starve motion.
+            const std::array<int, TransportLaneCount> priorities{ 2, 0, 1, 0 };
+            const std::array<std::uint16_t, TransportLaneCount> weights{ 1, 4, 2, 4 };
             return SteamAPI_ISteamNetworkingSockets_ConfigureConnectionLanes(
                        sockets(), handle, TransportLaneCount, priorities.data(), weights.data())
                 == k_EResultOK;

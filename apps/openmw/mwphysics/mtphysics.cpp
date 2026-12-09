@@ -889,11 +889,13 @@ namespace MWPhysics
             if (substeps <= 0) continue;
             auto direction = input.axes;
             if (direction.length2() > 1.f) direction.normalize();
+            const float strafeScale = std::abs(direction.x()) > std::abs(direction.y()) * 2.f ? 0.75f : 1.f;
             frame.mRotation = input.rotation;
             for (int substep = 0; substep < substeps; ++substep)
             {
                 const bool swimming = frame.mPosition.z() < frame.mSwimLevel;
-                const float speed = frame.mFlying ? input.flySpeed : swimming ? input.swimSpeed : input.walkSpeed;
+                const float speed
+                    = (frame.mFlying ? input.flySpeed : swimming ? input.swimSpeed : input.walkSpeed) * strafeScale;
                 frame.mMovement = MWMechanics::jumpMovement(direction * speed, input.jumpSpeed,
                     input.jump && substep == 0, frame.mIsOnGround, swimming, frame.mFlying, input.sneak, input.airControl);
                 frame.mMovement.x() *= input.xyScale; frame.mMovement.y() *= input.xyScale;

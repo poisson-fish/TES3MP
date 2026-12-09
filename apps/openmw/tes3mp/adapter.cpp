@@ -243,6 +243,9 @@ namespace TES3MP::OpenMWAdapter
                 mPersonalDialogue.clear(); mPersonalDialogueDirty.clear();
                 mPendingPersonal.reset();
                 mPendingParty.reset();
+                mPendingDiscontinuityResyncAt.reset();
+                mAppliedInventoryRevision.reset();
+                mAppliedInventoryCell.reset();
                 if (mRuntime)
                     mRuntime->close();
             }
@@ -598,14 +601,19 @@ namespace TES3MP::OpenMWAdapter
                             // Drop old-cell semantic targets and reset desktop
                             // velocity sampling across the discontinuous move.
                             mInput.clearSessionState();
+                            mAppliedInventoryRevision.reset();
+                            mAppliedInventoryCell.reset();
+                            mPendingDiscontinuityResyncAt.reset();
                             mMinimumActorBaselineRevision = snapshot->header().canonicalRevision();
                             mMinimumObjectBaselineRevision = snapshot->header().canonicalRevision();
                             const auto& inv = mRuntime->session().stateMachine().confirmedPlayerInventoryBaseline();
                             const auto& ground = mRuntime->session().stateMachine().confirmedGroundItemBaseline();
                             const auto& equip = mRuntime->session().stateMachine().confirmedEquipmentSnapshot();
+                            const auto& interest = mRuntime->session().stateMachine().confirmedInterestBaseline();
                             const auto* self = selfEntry(*snapshot);
-                            const bool destinationInventoryReady = inv && ground && equip && self
+                            const bool destinationInventoryReady = inv && ground && equip && interest && self
                                 && ground->cell == self->transform().cell()
+                                && inv->header.canonicalRevision >= interest->canonicalRevision()
                                 && ground->header.canonicalRevision == inv->header.canonicalRevision
                                 && equip->canonicalRevision >= inv->header.canonicalRevision
                                 && mRuntime->session().stateMachine().inventoryReplicationComplete();
@@ -614,21 +622,63 @@ namespace TES3MP::OpenMWAdapter
                                 : snapshot->header().canonicalRevision();
                             // A delayed spatial snapshot can be newer than the
                             // destination's one-shot inventory baseline. Request
-                            // a coherent current image instead of waiting forever
-                            // behind that snapshot's revision floor.
+                            // a coherent image immediately if the destination
+                            // baseline is already stale; otherwise wait briefly
+                            // for the in-flight reliable destination baselines
+                            // before requesting a full resync.
+                            const bool destinationInventoryStale = inv && ground && self
+                                && ground->cell == self->transform().cell()
+                                && ground->header.canonicalRevision == inv->header.canonicalRevision
+                                && ground->header.canonicalRevision < snapshot->header().canonicalRevision();
                             if (inventoryNegotiated(*mRuntime) && !destinationInventoryReady && !mAwaitingResync)
                             {
-                                if (mRuntime->requestResync(ResyncReason::EntityRevisionMismatch)
-                                    != ClientRuntimeResult::Accepted)
+                                if (destinationInventoryStale)
                                 {
-                                    closeTerminal(ConnectionStatus::TransportFailed);
-                                    return;
+                                    if (mRuntime->requestResync(ResyncReason::EntityRevisionMismatch)
+                                        != ClientRuntimeResult::Accepted)
+                                    {
+                                        closeTerminal(ConnectionStatus::TransportFailed);
+                                        return;
+                                    }
+                                    mAwaitingResync = true;
+                                    mResyncPlayerBaseline = mResyncActorBaseline = mResyncObjectBaseline = false;
+                                    mResyncInventory = mResyncCombat = mResyncWeather = mResyncWorldTime = false;
                                 }
-                                mAwaitingResync = true;
-                                mResyncPlayerBaseline = mResyncActorBaseline = mResyncObjectBaseline = false;
-                                mResyncInventory = mResyncCombat = mResyncWeather = mResyncWorldTime = false;
+                                else
+                                    mPendingDiscontinuityResyncAt = sessionDeadline(now, 250'000'000);
                             }
                         }
+                    }
+                }
+                if (mPendingDiscontinuityResyncAt && mGameRunning && snapshot
+                    && mRuntime->session().stateMachine().interestBaselineComplete())
+                {
+                    const auto& inv = mRuntime->session().stateMachine().confirmedPlayerInventoryBaseline();
+                    const auto& ground = mRuntime->session().stateMachine().confirmedGroundItemBaseline();
+                    const auto& equip = mRuntime->session().stateMachine().confirmedEquipmentSnapshot();
+                    const auto& interest = mRuntime->session().stateMachine().confirmedInterestBaseline();
+                    const auto* self = selfEntry(*snapshot);
+                    const bool destinationInventoryReady = inv && ground && equip && interest && self
+                        && ground->cell == self->transform().cell()
+                        && inv->header.canonicalRevision >= interest->canonicalRevision()
+                        && ground->header.canonicalRevision == inv->header.canonicalRevision
+                        && equip->canonicalRevision >= inv->header.canonicalRevision
+                        && (!mMinimumInventoryRevision || inv->header.canonicalRevision >= *mMinimumInventoryRevision)
+                        && mRuntime->session().stateMachine().inventoryReplicationComplete();
+                    if (destinationInventoryReady || mAwaitingResync)
+                        mPendingDiscontinuityResyncAt.reset();
+                    else if (now >= *mPendingDiscontinuityResyncAt)
+                    {
+                        mPendingDiscontinuityResyncAt.reset();
+                        if (mRuntime->requestResync(ResyncReason::EntityRevisionMismatch)
+                            != ClientRuntimeResult::Accepted)
+                        {
+                            closeTerminal(ConnectionStatus::TransportFailed);
+                            return;
+                        }
+                        mAwaitingResync = true;
+                        mResyncPlayerBaseline = mResyncActorBaseline = mResyncObjectBaseline = false;
+                        mResyncInventory = mResyncCombat = mResyncWeather = mResyncWorldTime = false;
                     }
                 }
                 if (mGameRunning && mRuntime->characterLifecycle() == CharacterLifecycle::EstablishedCharacter
@@ -712,11 +762,18 @@ namespace TES3MP::OpenMWAdapter
                         return;
                     }
                 }
+                const bool inventoryBaselineChanged = mPresentationBootstrapPending
+                    || advanced.inventoryReplicationCompleted || advanced.playerInventoryApplied
+                    || advanced.containerInventoryApplied || advanced.groundItemsApplied;
+                const bool pendingUnappliedInventory = playerInventory && groundItems
+                    && (!mAppliedInventoryRevision
+                        || *mAppliedInventoryRevision != playerInventory->header.canonicalRevision
+                        || mAppliedInventoryCell != groundItems->cell);
                 if (mGameRunning
-                    && (mPresentationBootstrapPending || advanced.inventoryReplicationCompleted
-                        || advanced.playerInventoryApplied || advanced.containerInventoryApplied
-                        || advanced.groundItemsApplied || advanced.equipmentSnapshotApplied
-                        || advanced.baselineCompleted || advanced.snapshotApplied)
+                    && (inventoryBaselineChanged
+                        || ((advanced.equipmentSnapshotApplied || advanced.baselineCompleted
+                                || advanced.snapshotApplied)
+                            && pendingUnappliedInventory))
                     && !mPendingCellTransition && !mDeferredCellTransition && !captured.transition && playerInventory
                     && groundItems && equipment && playerBaseline && snapshot
                     && selfEntry(*snapshot) && groundItems->cell == selfEntry(*snapshot)->transform().cell()
@@ -737,6 +794,9 @@ namespace TES3MP::OpenMWAdapter
                         closeForProviderFailure(applied);
                         return;
                     }
+                    mAppliedInventoryRevision = playerInventory->header.canonicalRevision;
+                    mAppliedInventoryCell = groundItems->cell;
+                    mPendingDiscontinuityResyncAt.reset();
                 }
                 // Ground baselines are already complete, committed, session-bound
                 // images. Door motion must not starve behind newer private inventory,
@@ -1428,6 +1488,9 @@ namespace TES3MP::OpenMWAdapter
                 mMinimumActorBaselineRevision.reset();
                 mMinimumObjectBaselineRevision.reset();
                 mMinimumInventoryRevision.reset();
+                mPendingDiscontinuityResyncAt.reset();
+                mAppliedInventoryRevision.reset();
+                mAppliedInventoryCell.reset();
                 mMinimumEstablishedSnapshotRevision.reset();
                 mCharacterInstallationDeadline.reset();
                 mInstalledCharacterProfileRevision.reset();
@@ -1489,6 +1552,9 @@ namespace TES3MP::OpenMWAdapter
                 mPersonalDialogue.clear(); mPersonalDialogueDirty.clear();
                 mPendingPersonal.reset();
                 mPendingParty.reset();
+                mPendingDiscontinuityResyncAt.reset();
+                mAppliedInventoryRevision.reset();
+                mAppliedInventoryCell.reset();
                 if (mRuntime)
                     mRuntime->close();
                 if (action == ClientSessionAction::SessionRejected || authentication || protocol)
@@ -1588,6 +1654,9 @@ namespace TES3MP::OpenMWAdapter
                 mPersonalDialogue.clear(); mPersonalDialogueDirty.clear();
                 mPendingPersonal.reset();
                 mPendingParty.reset();
+                mPendingDiscontinuityResyncAt.reset();
+                mAppliedInventoryRevision.reset();
+                mAppliedInventoryCell.reset();
                 if (mRuntime)
                     mRuntime->close();
                 mRuntime.reset();
@@ -1622,6 +1691,9 @@ namespace TES3MP::OpenMWAdapter
             std::optional<CanonicalRevision> mMinimumActorBaselineRevision;
             std::optional<CanonicalRevision> mMinimumObjectBaselineRevision;
             std::optional<CanonicalRevision> mMinimumInventoryRevision;
+            std::optional<MonotonicInstant> mPendingDiscontinuityResyncAt;
+            std::optional<CanonicalRevision> mAppliedInventoryRevision;
+            std::optional<CellId> mAppliedInventoryCell;
             std::optional<CanonicalRevision> mMinimumEstablishedSnapshotRevision;
             std::optional<MonotonicInstant> mCharacterInstallationDeadline;
             std::optional<CharacterProfileRevision> mInstalledCharacterProfileRevision;

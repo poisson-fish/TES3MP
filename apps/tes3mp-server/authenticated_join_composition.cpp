@@ -29,8 +29,9 @@ namespace TES3MP::ServerApp
                     == TransportResult::Accepted;
             const auto revision = join.initialSnapshot.header().canonicalRevision();
             const bool neighborhoods = mNativeInventory && mNativeInventory->streamsPlayerAreas();
-            auto baseline = projectInterestBaseline(after, join.session, tick, revision, stateVersion, neighborhoods);
-            auto projected = projectInterestChanges(before, after, tick, revision, neighborhoods);
+            auto baseline = projectInterestBaseline(
+                after, join.session, tick, revision, stateVersion, neighborhoods, mNativeInventory);
+            auto projected = projectInterestChanges(before, after, tick, revision, neighborhoods, mNativeInventory);
             if (!baseline || !projected)
                 return false;
             const auto* joiningSession = mSessions->session(mConnection);

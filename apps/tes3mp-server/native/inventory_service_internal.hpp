@@ -417,7 +417,7 @@ namespace TES3MP::Native
     {
     public:
         InventoryService& service;
-        EquipmentBytes before;
+        uint64_t beforeGeneration = 0;
         PersonalScripts::State state;
         std::vector<ReliablePersonalDialogue> outputs;
         std::vector<PersonalScripts::Prepared::StagedItemTransfer> itemTransfers;
@@ -426,7 +426,7 @@ namespace TES3MP::Native
         size_t partyCommands = 0;
         DialogueTransaction(InventoryService& owner)
             : service(owner)
-            , before(owner.mActorImage)
+            , beforeGeneration(owner.mActorImageGeneration)
             , state(*owner.mPersonalScriptState)
             , containerActivations(owner.playerCount())
         {
@@ -472,7 +472,9 @@ namespace TES3MP::Native
         std::vector<ReliablePersonalDialogue> dialogueOutputs;
         uint64_t target;
         bool contact;
-        EquipmentBytes before;
+        uint64_t beforeGeneration = 0;
+        std::vector<uint8_t> constantReconciled;
+        std::vector<uint8_t> passiveReconciled;
         uint64_t tick;
         std::array<float, 3> velocity;
         bool consumed = false;
@@ -507,11 +509,15 @@ namespace TES3MP::Native
               magicImpactCues(std::move(stagedMagicImpactCues)),
               wear(std::move(stagedWear)), charges(std::move(stagedCharges)),
               relocations(std::move(stagedRelocations)),
-              wornCore(std::move(core)), target(selected), contact(contacted), before(owner.mActorImage),
+              wornCore(std::move(core)), target(selected), contact(contacted), beforeGeneration(owner.mActorImageGeneration),
               tick(time), velocity(motion), diagnostics(report)
         { if (respawn) respawnCore.assign(respawn->image().begin(), respawn->image().end()); }
         bool changesInventory() const noexcept override
         { return bool(command) || !wear.empty() || !charges.empty() || bool(respawn) || bool(loot); }
+        bool changesDoorsOnly() const noexcept override
+        { return bool(command) && command->changesDoorsOnly() && wear.empty() && charges.empty() && !respawn && !loot; }
+        std::span<const CellId> changedDoorCells() const noexcept override
+        { return command ? command->changedDoorCells() : std::span<const CellId>{}; }
         ActorSceneSnapshot snapshot() const
         {
             return actor && (!memberScene || memberScene->canInstall(*actor)) ? actor->snapshot()
@@ -526,7 +532,7 @@ namespace TES3MP::Native
         { return relocations; }
         CanonicalDurabilityResult commit(const NativeInventoryCommit& persist) noexcept override
         {
-            if (consumed || personalInvalid || service.inventoryImage().empty() || before != service.mActorImage
+            if (consumed || personalInvalid || service.inventoryImage().empty() || beforeGeneration != service.mActorImageGeneration
                 || (actor && !membership && !(memberScene ? memberScene : service.mBinding.mNavigatingActor)->canInstall(*actor))
                 || (loot && loot->beforeRevision() != service.mWorld.getPtrRegistryRevision())
                 || (respawn && respawn->revision() != service.mWorld.getPtrRegistryRevision() + 1))
@@ -551,7 +557,7 @@ namespace TES3MP::Native
                     // A prepared frame or replacement scene already owns the
                     // actor image; only the fallback needs the retained decode.
                     const auto retained = !actor && !memberScene
-                        ? readActorCampaign(before).actor : std::span<const char>{};
+                        ? readActorCampaign(service.mActorImage).actor : std::span<const char>{};
                     const std::span<const char> candidate(reinterpret_cast<const char*>(inventory.data()), inventory.size());
                     if (!wornCore.empty()) wornInventory = service.replaceAreaCore(candidate, wornCore);
                     else if (respawn) wornInventory = service.replaceAreaCore(candidate, respawn->image());
@@ -642,6 +648,14 @@ namespace TES3MP::Native
                         service.mLuaRuntimeImage.swap(luaRuntime->image);
                     }
                     service.mActorImage.swap(sealed);
+                    ++service.mActorImageGeneration;
+                    const bool invMutated = (command && !command->changesDoorsOnly()) || !wear.empty()
+                        || !charges.empty() || bool(respawn) || bool(loot) || bool(membership)
+                        || (personalScripts && !personalScripts->itemTransfers.empty());
+                    if (invMutated) service.mConstantReconciled.clear();
+                    else if (!constantReconciled.empty()) service.mConstantReconciled.swap(constantReconciled);
+                    if (membership) service.mPassiveReconciled.clear();
+                    else if (!passiveReconciled.empty()) service.mPassiveReconciled.swap(passiveReconciled);
                     service.installActorPosition();
                     service.mTravelDiagnostics = diagnostics;
                 }
@@ -663,35 +677,56 @@ namespace TES3MP::Native
         InventoryService& service;
         std::unique_ptr<PreparedNativeInventory> native;
         std::shared_ptr<InteriorActorScene> scene;
+        std::unique_ptr<InteriorActorScene::StagedPlayers> stagedPlayers;
+        std::optional<ActorSceneWorld> candidateWorld;
         std::vector<std::unique_ptr<InteriorActorScene::Prepared>> steps;
         std::vector<PlayerPhysicsState> states;
         std::map<PlayerId, std::pair<uint64_t, uint64_t>> bindings;
         std::vector<NativePlayerMotion> motions;
-        EquipmentBytes before;
+        uint64_t beforeGeneration = 0;
         PlayerPhysicsTransaction(InventoryService& owner)
-            : service(owner), steps(owner.playerCount()), states(owner.playerCount()), before(owner.mActorImage) {}
+            : service(owner), steps(owner.playerCount()), states(owner.playerCount()),
+              beforeGeneration(owner.mActorImageGeneration) {}
         bool changesInventory() const noexcept override { return native->changesInventory(); }
+        bool changesDoorsOnly() const noexcept override { return native->changesDoorsOnly(); }
+        std::span<const CellId> changedDoorCells() const noexcept override { return native->changedDoorCells(); }
         bool waitRestApplied() const noexcept override { return native->waitRestApplied(); }
         std::span<const NativePlayerMotion> playerMotions() const override { return motions; }
         std::span<const std::pair<PlayerId, Transform>> playerRelocations() const override
         { return native->playerRelocations(); }
         CanonicalDurabilityResult commit(const NativeInventoryCommit& persist) noexcept override
         {
-            if (before != service.mActorImage || !native || !scene) return CanonicalDurabilityResult::Rejected;
+            if (beforeGeneration != service.mActorImageGeneration || !native || !scene) return CanonicalDurabilityResult::Rejected;
             try
             {
-                for (size_t i = 0; i < steps.size(); ++i)
-                    if (steps[i] && (!scene->hasPlayer(PlayerHullBase + i)
-                            || !scene->forPlayer(PlayerHullBase + i).canInstall(*steps[i])))
+                if (stagedPlayers)
+                {
+                    std::vector<std::pair<uint64_t, const InteriorActorScene::Prepared*>> stepPairs;
+                    stepPairs.reserve(steps.size());
+                    for (size_t i = 0; i < steps.size(); ++i)
+                        if (steps[i]) stepPairs.emplace_back(PlayerHullBase + i, steps[i].get());
+                    if (!scene->canInstallStagedPlayers(*stagedPlayers, stepPairs))
                         return CanonicalDurabilityResult::Rejected;
+                }
+                else
+                {
+                    for (size_t i = 0; i < steps.size(); ++i)
+                        if (steps[i] && (!scene->hasPlayer(PlayerHullBase + i)
+                                || !scene->forPlayer(PlayerHullBase + i).canInstall(*steps[i])))
+                            return CanonicalDurabilityResult::Rejected;
+                }
                 EquipmentBytes sealed;
                 const auto result = native->commit([&](std::span<const std::byte> image) {
                     const auto bytes = std::span(reinterpret_cast<const char*>(image.data()), image.size());
                     sealed = replaceActorCampaignPlayerPhysics(bytes, states);
                     const auto outcome = persist(std::as_bytes(std::span(sealed)));
                     if (outcome == CanonicalDurabilityResult::Committed)
+                    {
+                        if (stagedPlayers) scene->installStagedPlayers(*stagedPlayers);
+                        if (candidateWorld) scene->replaceWorld(*candidateWorld);
                         for (size_t i = 0; i < steps.size(); ++i) if (steps[i])
                             scene->forPlayer(PlayerHullBase + i).install(*steps[i]);
+                    }
                     return outcome;
                 });
                 if (result == CanonicalDurabilityResult::Committed)
@@ -699,6 +734,7 @@ namespace TES3MP::Native
                     service.mPlayerFrames.swap(states);
                     service.mPlayerControlBindings = bindings;
                     service.mActorImage.swap(sealed);
+                    ++service.mActorImageGeneration;
                 }
                 return result;
             }

@@ -71,6 +71,7 @@ namespace TES3MP::ServerApp
         bool pump(ServerTick tick) noexcept;
         bool stop() noexcept;
         bool running() const noexcept { return mRunning; }
+        bool hasOverdueTicks() const noexcept { return mHasOverdueTicks; }
         std::string_view failure() const noexcept { return mFailure; }
 
     private:
@@ -96,7 +97,8 @@ namespace TES3MP::ServerApp
         const ServerConfig& mConfig;
         std::optional<ListenerId> mListener;
         bool mRunning = false;
-        std::string_view mFailure;
+        bool mHasOverdueTicks = false;
+        std::string mFailure;
         std::optional<ServerApplicationWiring> mWiring;
         std::map<SessionId, RetainedPose> mLatestPoses;
         struct RetainedControls { ReliableOperation sample; bool pending; };

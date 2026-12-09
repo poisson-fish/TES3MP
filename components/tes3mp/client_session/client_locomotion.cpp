@@ -41,7 +41,8 @@ namespace TES3MP
         if (mBaseline
             && (mBaseline->player != authoritative.playerId() || mBaseline->entity != authoritative.entityId()
                 || mBaseline->authorityEpoch != authoritative.authorityEpoch()
-                || mBaseline->cell != authoritative.transform().cell()
+                || (mBaseline->cell != authoritative.transform().cell()
+                    && !sameExteriorWorldspace(mBaseline->cell, authoritative.transform().cell()))
                 || authoritative.serverTick() < mBaseline->tick))
             hardDiscontinuity = true;
 

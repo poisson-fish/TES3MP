@@ -366,6 +366,8 @@ namespace TES3MP::Native
 
     std::string Loadout::contentFingerprint() const
     {
+        if (!mContentFingerprint.empty())
+            return mContentFingerprint;
         // Same engine file fingerprints as the equipment probe, ordered by the
         // actual resolved loadout. No ESM reinterpretation or second catalog.
         std::ostringstream result;
@@ -377,7 +379,8 @@ namespace TES3MP::Native
             result << mOptions.mContent[i].size() << ':' << mOptions.mContent[i] << '\n'
                 << hash[0] << ':' << hash[1] << '\n';
         }
-        return result.str();
+        mContentFingerprint = result.str();
+        return mContentFingerprint;
     }
 
     void Loadout::enumerate(std::ostream& output) const

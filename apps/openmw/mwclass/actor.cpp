@@ -16,6 +16,7 @@
 
 #include "../mwworld/inventorystore.hpp"
 #include "../mwworld/worldmodel.hpp"
+#include "../tes3mp/engine_coordinator.hpp"
 
 namespace MWClass
 {
@@ -71,7 +72,13 @@ namespace MWClass
     {
         const MWMechanics::Movement& movementSettings = ptr.getClass().getMovementSettings(ptr);
         float moveSpeed = this->getMaxSpeed(ptr) * movementSettings.mSpeedFactor;
-        if (movementSettings.mIsStrafing)
+        const auto* multiplayer = MWBase::Environment::get().getMultiplayerCoordinator();
+        const bool authoritativePlayer
+            = ptr == MWMechanics::getPlayer() && multiplayer && multiplayer->ownsPlayerMovement();
+        const bool strafing = authoritativePlayer
+            ? (std::abs(movementSettings.mPosition[0]) > std::abs(movementSettings.mPosition[1]) * 2.f)
+            : movementSettings.mIsStrafing;
+        if (strafing)
             moveSpeed *= 0.75f;
         return moveSpeed;
     }

@@ -824,6 +824,7 @@ namespace TES3MP::ServerApp
 
     bool ServerApplication::pump(ServerTick tick) noexcept
     {
+        mHasOverdueTicks = false;
         if (!mRunning)
             return false;
         if (mWiring && mWiring->scripts && !mWiring->scripts->healthy())
@@ -907,94 +908,112 @@ namespace TES3MP::ServerApp
             const auto* currentSession = mWiring->sessions.session(connection);
             if (currentSession && currentSession->state() == ServerSessionState::Rejected)
                 continue;
-            const auto received = mTransport.receive(connection, messages);
-            if (received.result != TransportResult::Accepted)
-            {
-                (void)failConnection(connection, "transport receive failed");
-                continue;
-            }
             bool closed = false;
             bool resyncRequested = false;
-            for (std::size_t index = 0; index < received.messages; ++index)
+            for (int receivePass = 0; receivePass < 4 && !closed; ++receivePass)
             {
-                if (messages[index].channel == TransportChannel::PlayerControlLatest)
+                const auto received = mTransport.receive(connection, messages);
+                if (received.result != TransportResult::Accepted)
                 {
-                    if (!receivePlayerControls(connection, messages[index]))
-                    {
-                        if (!disconnectConnection(connection, tick))
-                        {
-                            mFailure = "rejected player controls disconnect failed";
-                            return false;
-                        }
-                        (void)failConnection(connection, "player controls rejected");
-                        closed = true;
-                        break;
-                    }
-                    continue;
-                }
-                if (messages[index].channel == TransportChannel::PresentationLatest)
-                {
-                    if (!relayPose(connection, messages[index]))
-                    {
-                        if (!disconnectConnection(connection, tick))
-                        {
-                            mFailure = "rejected pose disconnect failed";
-                            return false;
-                        }
-                        (void)failConnection(connection, "pose relay rejected");
-                        closed = true;
-                        break;
-                    }
-                    continue;
-                }
-                const auto beforeDispatch = mWiring->reducer.state();
-                const auto revisionBeforeDispatch = mWiring->reducer.canonicalRevision();
-                const auto dispatched = mWiring->sessions.dispatch(
-                    connection, messages[index], mWiring->joins, mWiring->crypto, mWiring->intake, tick);
-                if (dispatched == ConnectionSessionResult::CommandSubmitted && !mDirectMutationBase
-                    && mWiring->reducer.canonicalRevision() != revisionBeforeDispatch)
-                {
-                    mDirectMutationBase = beforeDispatch;
-                    mDirectMutationBaseRevision = revisionBeforeDispatch;
-                }
-                if (dispatched == ConnectionSessionResult::ProtocolRejected
-                    || dispatched == ConnectionSessionResult::QueueRejected
-                    || dispatched == ConnectionSessionResult::UnknownConnection)
-                {
-                    // Retire the canonical session before discarding its connection.
-                    // Otherwise its sensor report and interest target outlive eviction.
-                    if (!disconnectConnection(connection, tick))
-                    {
-                        mFailure = "rejected connection disconnect failed";
-                        return false;
-                    }
-                    (void)failConnection(connection, "connection dispatch rejected");
+                    (void)failConnection(connection, "transport receive failed");
                     closed = true;
                     break;
                 }
-                if (dispatched == ConnectionSessionResult::ResyncRequested
-                    || dispatched == ConnectionSessionResult::ResyncCoalesced)
-                    resyncRequested = true;
-                if (dispatched == ConnectionSessionResult::Joined)
+                if (received.messages == 0)
+                    break;
+                for (std::size_t index = 0; index < received.messages; ++index)
                 {
-                    auto* joined = mWiring->sessions.session(connection);
-                    if (!joined || !joined->principal() || !joined->sessionId()
-                        || !mWiring->lifecycle.registerJoined(*joined->principal(), *joined->sessionId()))
+                    if (messages[index].channel == TransportChannel::PlayerControlLatest)
                     {
-                        (void)failConnection(connection, "lifecycle registration failed");
+                        if (!receivePlayerControls(connection, messages[index]))
+                        {
+                            if (!disconnectConnection(connection, tick))
+                            {
+                                mFailure = "rejected player controls disconnect failed";
+                                return false;
+                            }
+                            (void)failConnection(connection, "player controls rejected");
+                            closed = true;
+                            break;
+                        }
+                        continue;
+                    }
+                    if (messages[index].channel == TransportChannel::PresentationLatest)
+                    {
+                        if (!relayPose(connection, messages[index]))
+                        {
+                            if (!disconnectConnection(connection, tick))
+                            {
+                                mFailure = "rejected pose disconnect failed";
+                                return false;
+                            }
+                            (void)failConnection(connection, "pose relay rejected");
+                            closed = true;
+                            break;
+                        }
+                        continue;
+                    }
+                    const auto* dispatchSession = mWiring->sessions.session(connection);
+                    const auto* dispatchActive = dispatchSession && dispatchSession->sessionId()
+                        ? mWiring->reducer.state().findActiveSession(*dispatchSession->sessionId())
+                        : nullptr;
+                    const auto* dispatchProfile
+                        = dispatchActive ? mWiring->joins.characterProfile(dispatchActive->playerId()) : nullptr;
+                    const bool needsDirectMutationSnapshot = !mDirectMutationBase
+                        && (!dispatchProfile || dispatchProfile->lifecycle() != CharacterLifecycle::EstablishedCharacter);
+                    std::optional<CanonicalServerState> beforeDispatch;
+                    if (needsDirectMutationSnapshot)
+                        beforeDispatch.emplace(mWiring->reducer.state());
+                    const auto revisionBeforeDispatch = mWiring->reducer.canonicalRevision();
+                    const auto dispatched = mWiring->sessions.dispatch(
+                        connection, messages[index], mWiring->joins, mWiring->crypto, mWiring->intake, tick);
+                    if (dispatched == ConnectionSessionResult::CommandSubmitted && beforeDispatch
+                        && mWiring->reducer.canonicalRevision() != revisionBeforeDispatch)
+                    {
+                        mDirectMutationBase = std::move(*beforeDispatch);
+                        mDirectMutationBaseRevision = revisionBeforeDispatch;
+                    }
+                    if (dispatched == ConnectionSessionResult::ProtocolRejected
+                        || dispatched == ConnectionSessionResult::QueueRejected
+                        || dispatched == ConnectionSessionResult::UnknownConnection)
+                    {
+                        // Retire the canonical session before discarding its connection.
+                        // Otherwise its sensor report and interest target outlive eviction.
+                        if (!disconnectConnection(connection, tick))
+                        {
+                            mFailure = "rejected connection disconnect failed";
+                            return false;
+                        }
+                        (void)failConnection(connection, "connection dispatch rejected");
                         closed = true;
                         break;
                     }
-                }
-                else if (dispatched == ConnectionSessionResult::ResumePrepared)
-                {
-                    if (!resumeConnection(connection, tick))
+                    if (dispatched == ConnectionSessionResult::ResyncRequested
+                        || dispatched == ConnectionSessionResult::ResyncCoalesced)
+                        resyncRequested = true;
+                    if (dispatched == ConnectionSessionResult::Joined)
                     {
-                        (void)failConnection(connection, "resume composition failed");
-                        closed = true;
-                        break;
+                        auto* joined = mWiring->sessions.session(connection);
+                        if (!joined || !joined->principal() || !joined->sessionId()
+                            || !mWiring->lifecycle.registerJoined(*joined->principal(), *joined->sessionId()))
+                        {
+                            (void)failConnection(connection, "lifecycle registration failed");
+                            closed = true;
+                            break;
+                        }
+                    }
+                    else if (dispatched == ConnectionSessionResult::ResumePrepared)
+                    {
+                        if (!resumeConnection(connection, tick))
+                        {
+                            (void)failConnection(connection, "resume composition failed");
+                            closed = true;
+                            break;
+                        }
                     }
                 }
+                if (received.messages < messages.size())
+                    break;
             }
             if (closed)
                 continue;
@@ -1098,6 +1117,7 @@ namespace TES3MP::ServerApp
             mFailure = "command intake failed";
             return false;
         }
+        mHasOverdueTicks = pumpedCommands.dueTickLag() > 1;
         for (const auto& batch : pumpedCommands.batches())
         {
             ServerScriptPumpResult pumpedScripts;
@@ -1195,8 +1215,10 @@ namespace TES3MP::ServerApp
                 mFailure = "native tick scheduling failed";
                 return false;
             }
+            const bool doorsOnly = prepared.candidateNativeInventory()
+                && prepared.candidateNativeInventory()->changesDoorsOnly();
             bool refreshInventoryBaselines = prepared.candidateNativeInventory()
-                && prepared.candidateNativeInventory()->changesInventory();
+                && prepared.candidateNativeInventory()->changesInventory() && !doorsOnly;
             auto dialogueChoiceResultsCandidate = mDialogueChoiceResults;
             std::erase_if(dialogueChoiceResultsCandidate, [&prepared](const auto& entry) {
                 const auto* active = prepared.candidateState().findActiveSession(entry.first.first);
@@ -1320,7 +1342,7 @@ namespace TES3MP::ServerApp
                     }
                     routedViews.emplace_back(*connection, std::move(delivery.second));
                 }
-                if (mWiring->actors)
+                if (mWiring->actors && !(mWiring->nativeInventory && mWiring->actors->actors().empty()))
                     for (const auto& target : prepared.candidateState().activeSessions())
                     {
                         const auto connection = mWiring->sessions.connectionForSession(target.sessionId());
@@ -1368,10 +1390,25 @@ namespace TES3MP::ServerApp
                         }
                         objectBaselines.emplace_back(*connection, std::move(*baseline));
                     }
-                if (mWiring->nativeInventory && mWiring->nativeInventory->streamsPlayerAreas())
-                    for (const auto& player : prepared.candidateState().players())
-                        if (const auto* previous = before.findPlayer(player.playerId()); previous
-                            && previous->transform().cell() != player.transform().cell()) refreshInventoryBaselines = true;
+                const auto changedDoors = prepared.candidateNativeInventory()
+                    ? prepared.candidateNativeInventory()->changedDoorCells()
+                    : std::span<const CellId>{};
+                const auto seesChangedDoor = [&](const CellId& viewerCell) {
+                    if (changedDoors.empty())
+                        return false;
+                    for (const auto& doorCell : changedDoors)
+                    {
+                        if (doorCell == viewerCell)
+                            return true;
+                        const auto* viewerExt = viewerCell.asExterior();
+                        const auto* doorExt = doorCell.asExterior();
+                        if (viewerExt && doorExt && viewerExt->worldspace() == doorExt->worldspace()
+                            && std::abs(static_cast<std::int64_t>(viewerExt->gridX()) - doorExt->gridX()) <= 1
+                            && std::abs(static_cast<std::int64_t>(viewerExt->gridY()) - doorExt->gridY()) <= 1)
+                            return true;
+                    }
+                    return false;
+                };
                 if (mWiring->inventory || mWiring->nativeInventory)
                     for (const auto& target : prepared.candidateState().activeSessions())
                     {
@@ -1381,11 +1418,16 @@ namespace TES3MP::ServerApp
                         const auto* newPlayer = prepared.candidateState().findPlayer(target.playerId());
                         const bool changedCell
                             = oldPlayer && newPlayer && oldPlayer->transform().cell() != newPlayer->transform().cell();
-                        if (!connection || !newPlayer || (!changedCell && !refreshInventoryBaselines && !(mWiring->nativeInventory && mWiring->nativeInventory->hasActorMotion()))
+                        const bool doorRefreshForSession
+                            = doorsOnly && newPlayer && seesChangedDoor(newPlayer->transform().cell());
+                        if (!connection || !newPlayer
+                            || (!changedCell && !refreshInventoryBaselines && !doorRefreshForSession
+                                && !(mWiring->nativeInventory && mWiring->nativeInventory->hasActorMotion()))
                             || !supportsInventory(*connection))
                             continue;
-                        const bool equipmentOnly = !changedCell && !refreshInventoryBaselines
+                        const bool equipmentOnly = !changedCell && !refreshInventoryBaselines && !doorRefreshForSession
                             && mWiring->nativeInventory && mWiring->nativeInventory->hasActorMotion();
+                        const bool groundDoorsOnly = !changedCell && !refreshInventoryBaselines && doorRefreshForSession;
                         auto baseline = mWiring->nativeInventory
                             ? (equipmentOnly
                                 ? mWiring->nativeInventory->projectEquipmentMotion(prepared.candidateState(), target.sessionId(),
@@ -1402,6 +1444,8 @@ namespace TES3MP::ServerApp
                         }
                         if (equipmentOnly)
                         { baseline->playerInventory.clear(); baseline->containers.clear(); baseline->groundItems.clear(); }
+                        else if (groundDoorsOnly)
+                        { baseline->containers.clear(); }
                         inventoryBaselines.emplace_back(*connection, std::move(*baseline));
                     }
             }
@@ -1435,7 +1479,7 @@ namespace TES3MP::ServerApp
             }
             std::optional<CanonicalActorWorld> actorCandidate;
             std::vector<std::pair<TransportConnectionId, LatestWinsActorSnapshot>> actorViews;
-            if (mWiring->actors)
+            if (mWiring->actors && !(mWiring->nativeInventory && mWiring->actors->actors().empty()))
             {
                 auto advanced = combatCandidate
                     ? advanceActorSimulation(*mWiring->actors, *mWiring->actorCatalog, prepared.candidateState(),

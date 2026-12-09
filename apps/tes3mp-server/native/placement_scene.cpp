@@ -103,7 +103,15 @@ namespace TES3MP::Native
             VFS::Manager mVfs;
             Resource::ResourceSystem mResources;
             std::set<std::string> mInventoryMeshes;
-            std::map<std::string, std::optional<std::array<uint64_t, 2>>> mMeshHashes;
+            std::vector<std::filesystem::path> mLooseMeshRoots;
+            struct CachedMeshHash
+            {
+                std::optional<std::array<uint64_t, 2>> digest;
+                std::optional<std::filesystem::path> looseFile;
+                uintmax_t size = 0;
+                std::filesystem::file_time_type mtime{};
+            };
+            std::map<std::string, CachedMeshHash> mMeshHashes;
             explicit SharedPlacementAssets(Loadout& loadout)
                 : mPersistentCache(!loadout.options().mArchives.empty())
                 , mResources(&mVfs, 0, &loadout.encoder())
@@ -111,6 +119,9 @@ namespace TES3MP::Native
                 MWClass::registerClasses();
                 VFS::registerArchives(&mVfs, Files::Collections(loadout.options().mDataPaths),
                     loadout.options().mArchives, true, &loadout.encoder());
+                for (const auto& dir : loadout.options().mDataPaths)
+                    if (std::filesystem::exists(dir / "meshes"))
+                        mLooseMeshRoots.push_back(dir);
                 mResources.getSceneManager()->setShaderGenerationEnabled(false);
                 mResources.getSceneManager()->setParticleSystemMask(MWRender::Mask_ParticleSystem);
                 NifOsg::Loader::setHiddenNodeMask(MWRender::Mask_UpdateVisitor);
@@ -199,21 +210,55 @@ namespace TES3MP::Native
             for (const auto& mesh : meshes)
             {
                 auto cached = mAssets->mMeshHashes.find(mesh);
-                if (cached == mAssets->mMeshHashes.end()
-                    || (mAssets->mPersistentCache
-                        && std::ranges::any_of(loadout.options().mDataPaths, [&](const auto& dir) {
-                               return std::filesystem::exists(dir / mesh);
-                           })))
+                bool needsHash = (cached == mAssets->mMeshHashes.end());
+                std::optional<std::filesystem::path> looseFile;
+                uintmax_t looseSize = 0;
+                std::filesystem::file_time_type looseMtime{};
+                if (!needsHash && mAssets->mPersistentCache && !mAssets->mLooseMeshRoots.empty())
                 {
+                    for (const auto& dir : mAssets->mLooseMeshRoots)
+                    {
+                        const auto candidate = dir / mesh;
+                        std::error_code ec;
+                        if (std::filesystem::exists(candidate, ec) && !ec)
+                        {
+                            looseFile = candidate;
+                            looseSize = std::filesystem::file_size(candidate, ec);
+                            looseMtime = std::filesystem::last_write_time(candidate, ec);
+                            break;
+                        }
+                    }
+                    if (looseFile != cached->second.looseFile
+                        || (looseFile && (looseSize != cached->second.size || looseMtime != cached->second.mtime)))
+                        needsHash = true;
+                }
+                if (needsHash)
+                {
+                    if (!looseFile && mAssets->mPersistentCache && !mAssets->mLooseMeshRoots.empty())
+                    {
+                        for (const auto& dir : mAssets->mLooseMeshRoots)
+                        {
+                            const auto candidate = dir / mesh;
+                            std::error_code ec;
+                            if (std::filesystem::exists(candidate, ec) && !ec)
+                            {
+                                looseFile = candidate;
+                                looseSize = std::filesystem::file_size(candidate, ec);
+                                looseMtime = std::filesystem::last_write_time(candidate, ec);
+                                break;
+                            }
+                        }
+                    }
                     auto stream = mVfs.find(VFS::Path::toNormalized(mesh));
                     std::optional<std::array<uint64_t, 2>> digest;
                     if (stream) digest = Files::getHash(mesh, *stream);
-                    cached = mAssets->mMeshHashes.insert_or_assign(mesh, digest).first;
+                    cached = mAssets->mMeshHashes.insert_or_assign(
+                        mesh, Impl::SharedPlacementAssets::CachedMeshHash{digest, std::move(looseFile), looseSize, looseMtime}).first;
                 }
                 fingerprint << mesh.size() << ':' << mesh << ':';
-                if (cached->second)
+                if (cached->second.digest)
                 {
-                    const auto& digest = *cached->second;
+                    const auto& digest = *cached->second.digest;
                     fingerprint << digest[0] << ':' << digest[1];
                 }
                 else fingerprint << "missing";

@@ -53,58 +53,40 @@ transport types.
   `Duel of Riddles`), `CellChanged` physical split (`MS_Nuccius`), kick, leader disconnect /
   auto-suspend / controller handoff without retroactive rewards (`MV_DeadTaxman`), dissolve
   (`MS_Lookout`), shared kill XP, and exact restart recovery without duplicate items/rewards.
-- **30 Hz movement & tick-budget hardening:** profiled 9-area Seyda Neen steady ticks down
-  from **35.35 ms** to **10.74 ms** (budget 33.33 ms) via O(1) spell/enchantment caches
-  ([inventory_service_helpers.cpp](../../apps/tes3mp-server/native/inventory_service_helpers.cpp)),
-  non-recursive inactive actor retain ([actor_scene.cpp](../../apps/tes3mp-server/native/actor_scene.cpp)),
-  guarded dynamic-actor/personal-script prep and motion-only `projectEquipmentMotion`
-  ([inventory_service_projection.cpp](../../apps/tes3mp-server/native/inventory_service_projection.cpp)),
-  and configurable periodic disk autosave (`save_interval_ms`, default 10 min, atomic flush on
-  disconnect/roster-change/shutdown in
-  [canonical_persistence_file.cpp](../../apps/tes3mp-server/canonical_persistence_file.cpp)).
-  Eliminated client rubberbanding causes by syncing async Bullet physics before reconcile
-  ([physicssystem.cpp](../../apps/openmw/mwphysics/physicssystem.cpp),
-  [mtphysics.cpp](../../apps/openmw/mwphysics/mtphysics.cpp)), replaying exact 0–2 substeps
-  for the latest unacked control ([movement_mapping.cpp](../../apps/openmw/tes3mp/movement_mapping.cpp)),
-  caching up to 128 prediction hulls, lifting reducer control intake above 2 players, and
-  decoupling equipment-only updates from spatial reconciliation
-  ([adapter.cpp](../../apps/openmw/tes3mp/adapter.cpp),
-  [desktop_providers.cpp](../../apps/openmw/tes3mp/desktop_providers.cpp)).
-
-- **Dialogue, exterior-border & server-log hardening (`stock-town-dialogue-3`):**
-  fixed empty in-game NPC dialogue boxes by computing crime globals and `CharGenState = -1`,
-  staging globals across candidate discovered topics, supporting scripted NPCs and read-only
-  stock catalogue conditions (`NotCell`, `SameSex`/`SameRace`/`SameFaction`, `Weather`,
-  `Item`, `Dead`, `Goodbye`, AI/level/disposition, peer-story/unowned locals), checking
-  eye-level counter LOS + hull reach, lifting wire/client topic/quest/journal bounds to 64
-  with wire v5 `Goodbye` ([filter.cpp](../../apps/openmw/mwdialogue/filter.cpp),
-  [personal_script.cpp](../../apps/tes3mp-server/native/personal_script.cpp),
-  [inventory_service_stories.cpp](../../apps/tes3mp-server/native/inventory_service_stories.cpp),
-  [personal_dialogue.cpp](../../components/tes3mp/protocol/personal_dialogue.cpp),
-  [dialoguemanagerimp.cpp](../../apps/openmw/mwdialogue/dialoguemanagerimp.cpp),
-  [dialogue.cpp](../../apps/openmw/mwgui/dialogue.cpp),
-  [journalimp.cpp](../../apps/openmw/mwdialogue/journalimp.cpp)); prevented exterior
-  cell-border `clear()`/`changeToCell()` thrashing in
-  [desktop_providers.cpp](../../apps/openmw/tes3mp/desktop_providers.cpp); and capped server
-  OpenMW logs at `Debug::Info` in
-  [inventory_host.cpp](../../apps/tes3mp-server/native/inventory_host.cpp).
+- **Server, transport, doorway & movement-parity hardening:** profiled 9-area Seyda Neen
+  down to **4.99 ms** avg steady ticks (max **5.62 ms**, budget 33.33 ms), **1.01 s** startup,
+  **50.7 ms** cold / **5.6 ms** warm Tradehouse entry, and **4.9 ms** exterior exit
+  (`build/logs/profile-seyda-v5.log`). Removed GNS 256 KiB/s localhost pacing, enabled
+  `ReliableNoNagle` + lane priorities, high-res Windows server wait timer (`main.cpp`),
+  touched-only outbound staging (`transport.cpp`), pre-receive client callback pumping
+  (`client_session_runtime.cpp`), targeted door-only replication (`server_application.cpp`),
+  cached `Loadout::contentFingerprint()` + mesh hashes + nav settings, lazy `DetourNavigator`
+  + per-region incremental `applyGeometryDemand` + 4-slot warm interior LRU + in-place
+  `StagedPlayers` + shared parent `identities()` (`actor_scene.cpp`, `inventory_service*.cpp`),
+  and O(1) actor-image generation + constant/passive effect caches. Eliminated join/movement
+  rubberbanding and doorway stalls via initial join `playerPhysics` snapshot, seamless
+  same-worldspace exterior borders (`spatial_types.hpp`, `server_command_reducer.cpp`,
+  `client_locomotion.cpp`, `remote_motion.cpp`), cylinder/strafe/stance/root-motion/swim/jump
+  client-server physics parity (`physicssystem.cpp`, `mtphysics.cpp`, `character.cpp`,
+  `npc.cpp`, `actor.cpp`, `desktop_providers.cpp`), and revision-checked doorway readiness +
+  250 ms resync grace + deduplicated `applyInventory` (`adapter.cpp`).
 
 ## Verified evidence
 
-- **Builds (`EXIT=0`):** `tes3mp_server`, `openmw`, `tes3mp_protocol_frame_tests`,
-  `openmw_tes3mp_adapter_tests`, `tes3mp_native_dialogue_tests`,
-  `tes3mp_native_exploration_tests` (`build/logs/build-dialogue-fixes-4.log`,
-  `build/logs/build-disp-fix.log`).
-- **Dialogue, codec, journal & Seyda Neen regressions (all `EXIT=0`):**
-  `tes3mp_protocol_frame_tests` (`build/logs/test-protocol-frame.log`),
-  `openmw_tes3mp_adapter_tests` (`personal-dialogue`, `player-physics`;
-  `build/logs/test-adapter-personal-dialogue-3.log`, `build/logs/test-adapter-player-physics.log`),
-  `tes3mp_native_dialogue_tests` (`town`, `town-story`, `journal`, `player-stats`, `parties`;
-  `build/logs/test-dialogue-*-final.log`), and `tes3mp_native_exploration_tests ... seyda-greetings`
-  (10 Seyda Neen NPCs including Fargoth, Arrille across-counter LOS, Socucius Ergalla,
-  Imperial guard, and 19 discovered topics; `build/logs/test-exploration-seyda-greetings-final.log`).
-- **Retained M5 / movement / Slice 7–8 proofs (all `EXIT=0`):** `seyda-auto`, `tr-auto`,
-  `seyda-party`, `tr-party`, `lua`, `2p`, `save-interval`, `player-controls`,
+- **Builds (`EXIT=0`):** `tes3mp_server`, `openmw` (`build/logs/build-final-binaries.log`),
+  `tes3mp_native_actor_region_tests`, `tes3mp_native_exploration_tests`
+  (`build/logs/build-native-v5.log`).
+- **Focused regressions (all `EXIT=0`):** `tes3mp_transport_queue_tests`,
+  `tes3mp_transport_gns_tests`, `tes3mp_client_locomotion_tests`,
+  `tes3mp_server_command_reducer_tests`, `tes3mp_server_app_tests`,
+  `tes3mp_canonical_persistence_file_tests`, `openmw_tes3mp_adapter_tests`
+  (`player-physics`, `teleport-presentation`, `travel-discontinuity-resync`,
+  `native-door-presentation`, `chargen-installation`), `tes3mp_native_actor_region_tests`
+  (`players`, `routines`; `build/logs/test-actor-region-*-v5.log`), and
+  `tes3mp_native_exploration_tests` (`2p`, `scale`, `seyda-greetings`;
+  `build/logs/test-explore-*-v5.log`).
+- **Retained M5 / Slice 7–8 proofs (all `EXIT=0`):** `seyda-auto`, `tr-auto`,
+  `seyda-party`, `tr-party`, `lua`, `save-interval`, `player-controls`,
   `player-appearances`, `story-parties`, `story-departure`, `content-admission`,
   `foreign-router`, live desktop `complete` + `restart`.
 - **Doc gates:** `test_active_document_set_stays_small_and_unambiguous`

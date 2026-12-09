@@ -73,6 +73,7 @@ namespace TES3MP::Native
         bool waterBreathing = false;
         bool unconscious = false;
         bool jumpRequested = false;
+        bool sneaking = false;
         float airControl = 1;
         std::optional<uint8_t> jumpFlags; // Trusted script result; absence retains committed flags.
         float xyScale = 1;
@@ -178,7 +179,32 @@ namespace TES3MP::Native
         InteriorActorScene& forActor(uint64_t actor);
         const InteriorActorScene& forActor(uint64_t actor) const;
         const InteriorActorScene& forCell(ESM::RefId cell) const;
+        struct StagedPlayers
+        {
+            std::vector<std::unique_ptr<InteriorActorScene>> players;
+            std::vector<DynamicActorBody> bindings;
+            bool attached = false;
+            StagedPlayers();
+            ~StagedPlayers();
+            StagedPlayers(StagedPlayers&&) noexcept;
+            StagedPlayers& operator=(StagedPlayers&&) noexcept;
+        };
         void bindPlayers(Loadout& loadout, std::span<const DynamicActorBody> players);
+        std::unique_ptr<StagedPlayers> prepareStagedPlayers(Loadout& loadout,
+            std::span<const DynamicActorBody> players, std::span<const ActorSceneDoor> doors,
+            std::span<const std::span<const char>> restoreImages = {},
+            std::span<const uint64_t> removed = {});
+        void withStagedPlayers(StagedPlayers& staged, const std::function<void()>& operation);
+        bool canInstallStagedPlayers(const StagedPlayers& staged,
+            std::span<const std::pair<uint64_t, const Prepared*>> playerSteps) const noexcept;
+        void installStagedPlayers(StagedPlayers& staged) noexcept;
+        bool applyGeometryDemand(Loadout& loadout,
+            const std::vector<std::pair<uint64_t, std::vector<ESM::RefId>>>& actors,
+            const std::string& baseAnimation, const std::string& beastAnimation,
+            std::span<const DynamicActorBody> dynamic, std::span<const ESM::RefId> allCells,
+            const ActorGeometryDemand& demand, std::span<const uint64_t> doors,
+            const std::string& navSettings, bool authoredAi, const std::array<float, 3>& homeDestination,
+            const ActorSceneWorld& world, std::span<const ActorSceneDoor> activeDoors);
         InteriorActorScene& forPlayer(uint64_t actor);
         float playerMovementScale(uint64_t actor) const;
         const InteriorActorScene& forPlayer(uint64_t actor) const;
@@ -211,6 +237,7 @@ namespace TES3MP::Native
         ActorSceneSnapshot snapshot() const;
         std::optional<ActorSceneSnapshot> neighborSnapshot() const;
         std::vector<ActorSceneSnapshot> neighborSnapshots() const;
+        ActorSceneSnapshot neighborSnapshotAt(size_t index) const;
         std::array<float, 4> transform() const noexcept;
         // One stock 60 Hz step. Velocity is local-space diagnostic input, not AI
         // or authenticated player input. Invalid input leaves the scene unchanged.

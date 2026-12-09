@@ -158,7 +158,8 @@ namespace TES3MP::OpenMWAdapter
         (void)mMetrics.tryRecord({ key, value });
     }
 
-    void RemoteMotionBuffer::resetTo(const RemoteMotionSample& sample, MonotonicInstant receivedAt) noexcept
+    void RemoteMotionBuffer::resetTo(
+        const RemoteMotionSample& sample, MonotonicInstant receivedAt, bool countHardSnap) noexcept
     {
         for (auto& value : mSamples)
             value.reset();
@@ -175,7 +176,8 @@ namespace TES3MP::OpenMWAdapter
         mCorrection = {};
         mCorrectionEnds.reset();
         record(RemoteMotionMetricKey::BufferDepth, 1);
-        record(RemoteMotionMetricKey::HardSnaps, 1);
+        if (countHardSnap)
+            record(RemoteMotionMetricKey::HardSnaps, 1);
     }
 
     void RemoteMotionBuffer::adaptPlaybackDelay(
@@ -386,7 +388,7 @@ namespace TES3MP::OpenMWAdapter
     {
         if (mSampleCount == 0)
         {
-            resetTo(sample, receivedAt);
+            resetTo(sample, receivedAt, false);
             return true;
         }
 
@@ -402,7 +404,9 @@ namespace TES3MP::OpenMWAdapter
             mLastSnapshot = receivedAt;
             return true;
         }
-        if (sample.transform.cell() != newest.transform.cell() || sample.authorityEpoch != newest.authorityEpoch
+        if ((sample.transform.cell() != newest.transform.cell()
+                && !sameExteriorWorldspace(sample.transform.cell(), newest.transform.cell()))
+            || sample.authorityEpoch != newest.authorityEpoch
             || sample.serverTick < newest.serverTick)
         {
             resetTo(sample, receivedAt);

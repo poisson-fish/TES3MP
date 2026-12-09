@@ -1299,6 +1299,11 @@ namespace TES3MP::Native
             mRespawnInventory.swap(baseline);
             mNeighborRespawnInventory.swap(neighborBaselines);
             mActorTick = decoded.tick; mActorVelocity = decoded.velocity; mActorImage.swap(retained);
+            ++mActorImageGeneration;
+            mConstantReconciled.clear();
+            mPassiveReconciled.clear();
+            mWarmInteriors.clear();
+            mActiveGeometry.clear();
             mSharedScriptState.swap(scriptState); mSharedScriptImage.swap(scriptImage);
             mPersonalScriptState.swap(personalState); mPersonalScriptImage.swap(personalImage);
             mLuaRuntimeImage.swap(luaImage);
@@ -1710,7 +1715,6 @@ namespace TES3MP::Native
         result.insert(result.end(), core.begin(), core.end());
         result.insert(result.end(), actor.begin(), actor.end());
         result.insert(result.end(), personalBytes.begin(), personalBytes.end());
-        (void)readActorCampaign(result);
         return result;
     }
 

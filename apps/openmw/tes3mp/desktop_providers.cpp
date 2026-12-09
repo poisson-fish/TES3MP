@@ -978,15 +978,24 @@ namespace TES3MP::OpenMWAdapter
                 }
             }
             if (!std::isfinite(position.rot[0]) || !std::isfinite(position.rot[2])) return {};
-            controls.pitch = turnFromOpenMW(position.rot[0]);
+            const auto* raw = MWBase::Environment::get().getLuaManager()->getActorControls(player);
+            const auto& movementSettings = player.getClass().getMovementSettings(player);
+            const float pendingPitch = (raw && raw->mChanged) ? raw->mPitchChange : movementSettings.mRotation[0];
+            const float pendingYaw = (raw && raw->mChanged) ? raw->mYawChange : movementSettings.mRotation[2];
+            constexpr float halfPi = float(std::numbers::pi / 2.0);
+            const float pitch = std::clamp(
+                position.rot[0] + (std::isfinite(pendingPitch) ? pendingPitch : 0.f), -halfPi, halfPi);
+            const float yaw = float(std::remainder(
+                double(position.rot[2]) + (std::isfinite(pendingYaw) ? double(pendingYaw) : 0.0),
+                2.0 * std::numbers::pi));
+            controls.pitch = turnFromOpenMW(pitch);
             auto mechanics = MWBase::Environment::get().getMechanicsManager();
             const auto mode = mechanics->isSneaking(player) ? LocomotionMode::Sneak
                 : mechanics->isRunning(player) ? LocomotionMode::Run : LocomotionMode::Walk;
-            const auto* raw = MWBase::Environment::get().getLuaManager()->getActorControls(player);
             const bool flying = world->isFlying(player), swimming = world->isSwimming(player);
             const auto stance = raw ? (raw->mSneak && !flying && !swimming ? LocomotionMode::Sneak
                 : raw->mRun && !flying ? LocomotionMode::Run : LocomotionMode::Walk) : mode;
-            return LocomotionIntent(stance, turnFromOpenMW(position.rot[2]), LinearVelocity3(0, 0, 0), {}, {}, controls);
+            return LocomotionIntent(stance, turnFromOpenMW(yaw), LinearVelocity3(0, 0, 0), {}, {}, controls);
         }
         catch (...) { return {}; }
     }
@@ -3395,9 +3404,10 @@ namespace TES3MP::OpenMWAdapter
             auto& stats = player.getClass().getNpcStats(player);
             for (size_t i = 0; i < profile.derived().attributes.size(); ++i)
             {
-                MWMechanics::AttributeValue value;
+                const auto attrId = ESM::Attribute::indexToRefId(int(i));
+                MWMechanics::AttributeValue value = stats.getAttribute(attrId);
                 value.setBase(profile.derived().attributes[i]);
-                stats.setAttribute(ESM::Attribute::indexToRefId(int(i)), value, multiplier);
+                stats.setAttribute(attrId, value, multiplier);
             }
             for (size_t i = 0; i < profile.derived().skills.size(); ++i)
                 stats.getSkill(ESM::Skill::indexToRefId(int(i))).setBase(profile.derived().skills[i]);
@@ -3709,7 +3719,7 @@ namespace TES3MP::OpenMWAdapter
                 presentedGroundBaseline = groundItems;
             }
             observedInventoryCanonicalRevision = groundItems.header.canonicalRevision;
-            return applyPublicEquipment(equipment, receivedAt);
+            return ProviderResult::Accepted;
         }
 
         ProviderResult applyNativeDoors(const ReliableGroundItemBaseline& groundItems)
@@ -3991,8 +4001,15 @@ namespace TES3MP::OpenMWAdapter
         std::optional<ObjectRevision> observedObjectRevision(InteractiveObjectId id) const noexcept
         {
             if (const auto door = nativeDoors.find(id.value()); door != nativeDoors.end()) return ObjectRevision::fromValue(door->second.motion);
-            if (presentedGroundBaseline && std::ranges::find(presentedGroundBaseline->teleportDoors, id.value())
-                    != presentedGroundBaseline->teleportDoors.end()) return ObjectRevision::initial();
+            if (presentedGroundBaseline)
+            {
+                if (std::ranges::find(presentedGroundBaseline->teleportDoors, id.value())
+                    != presentedGroundBaseline->teleportDoors.end())
+                    return ObjectRevision::initial();
+                for (const auto& neighbor : presentedGroundBaseline->neighbors)
+                    if (std::ranges::find(neighbor.teleportDoors, id.value()) != neighbor.teleportDoors.end())
+                        return ObjectRevision::initial();
+            }
             const auto found = observedDoors.find(id);
             return found != observedDoors.end() ? std::optional(found->second.lastRevision) : std::nullopt;
         }

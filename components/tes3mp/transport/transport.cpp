@@ -765,18 +765,24 @@ namespace TES3MP
     {
         if (pairs.empty() || pairs.size() > mConnectionLimit)
             return TransportResult::InvalidInput;
-        auto staged = mQueues;
+        std::map<TransportConnectionId, OutboundTransportQueue> staged;
         for (const auto& pair : pairs)
         {
-            const auto found = staged.find(pair.connection);
-            if (found == staged.end())
-                return TransportResult::UnknownId;
+            auto target = staged.find(pair.connection);
+            if (target == staged.end())
+            {
+                const auto existing = mQueues.find(pair.connection);
+                if (existing == mQueues.end())
+                    return TransportResult::UnknownId;
+                target = staged.emplace(pair.connection, existing->second).first;
+            }
             const auto result
-                = found->second.enqueuePair(pair.firstChannel, pair.first, pair.secondChannel, pair.second);
+                = target->second.enqueuePair(pair.firstChannel, pair.first, pair.secondChannel, pair.second);
             if (result != TransportResult::Accepted)
                 return result;
         }
-        mQueues.swap(staged);
+        for (auto& [connection, queue] : staged)
+            mQueues.find(connection)->second = std::move(queue);
         return TransportResult::Accepted;
     }
 
@@ -785,17 +791,23 @@ namespace TES3MP
         constexpr std::size_t MaximumAtomicMessagesPerConnection = OutboundQueuePolicy::MaxReliableMessages + 5;
         if (messages.empty() || messages.size() > mConnectionLimit * MaximumAtomicMessagesPerConnection)
             return TransportResult::InvalidInput;
-        auto staged = mQueues;
+        std::map<TransportConnectionId, OutboundTransportQueue> staged;
         for (const auto& message : messages)
         {
-            const auto found = staged.find(message.connection);
-            if (found == staged.end())
-                return TransportResult::UnknownId;
-            const auto result = found->second.enqueue(message.channel, message.bytes);
+            auto target = staged.find(message.connection);
+            if (target == staged.end())
+            {
+                const auto existing = mQueues.find(message.connection);
+                if (existing == mQueues.end())
+                    return TransportResult::UnknownId;
+                target = staged.emplace(message.connection, existing->second).first;
+            }
+            const auto result = target->second.enqueue(message.channel, message.bytes);
             if (result != TransportResult::Accepted)
                 return result;
         }
-        mQueues.swap(staged);
+        for (auto& [connection, queue] : staged)
+            mQueues.find(connection)->second = std::move(queue);
         return TransportResult::Accepted;
     }
 

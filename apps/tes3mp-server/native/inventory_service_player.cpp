@@ -15,13 +15,13 @@ namespace TES3MP::Native
         candidate = unwrapPlayerPhysics(candidate);
         if (const auto* dialogue = dynamic_cast<const DialogueTransaction*>(candidate))
         {
-            if (&dialogue->service != this || dialogue->before != mActorImage)
+            if (&dialogue->service != this || dialogue->beforeGeneration != mActorImageGeneration)
                 throw std::invalid_argument("Stale encounter candidate");
             return &dialogue->state;
         }
         if (const auto* transaction = dynamic_cast<const ActorTransaction*>(candidate))
         {
-            if (&transaction->service != this || transaction->consumed || transaction->before != mActorImage)
+            if (&transaction->service != this || transaction->consumed || transaction->beforeGeneration != mActorImageGeneration)
                 throw std::invalid_argument("Stale encounter candidate");
             if (transaction->personalScripts) return &transaction->personalScripts->state;
         }
@@ -78,7 +78,7 @@ namespace TES3MP::Native
         std::unique_ptr<DialogueTransaction> dialogue;
         if (auto* value = dynamic_cast<DialogueTransaction*>(command.get()))
         {
-            if (&value->service != this || value->before != mActorImage || inventoryImage().empty())
+            if (&value->service != this || value->beforeGeneration != mActorImageGeneration || inventoryImage().empty())
                 return {};
             command.release();
             dialogue.reset(value);
@@ -94,11 +94,34 @@ namespace TES3MP::Native
             || !std::isfinite(seconds) || std::abs(seconds - 1.f / 30.f) > 1e-6f)
             throw std::invalid_argument("Player physics authority unavailable");
         const size_t playersCount = playerCount();
+        // When a teleport door or join changed a player's cell during
+        // prepareCommands, load the destination region BEFORE binding player
+        // hulls so the player enters loaded geometry with zero redundant rebuild.
+        if (mBinding.mStreamExteriors)
+        {
+            bool needsCellSync = !mBinding.mNavigatingActor->loaded();
+            for (const auto& session : inputPlayers.activeSessions())
+            {
+                const auto* player = inputPlayers.findPlayer(session.playerId());
+                if (!player || std::ranges::find(mBinding.mPlayers, player->playerId()) == mBinding.mPlayers.end()
+                    || !mBinding.mCharacters[actor(player->playerId())] || !worldDomain(player->transform().cell()))
+                    continue;
+                const size_t idx = worldIndex(player->transform().cell());
+                if (idx >= mActiveAreas.size() || !mActiveAreas[idx])
+                {
+                    needsCellSync = true;
+                    break;
+                }
+            }
+            if (needsCellSync)
+                synchronizeCells(inputPlayers);
+        }
         auto transaction = std::make_unique<PlayerPhysicsTransaction>(*this);
         transaction->states = mPlayerFrames;
         transaction->bindings = mPlayerControlBindings;
         auto players = std::vector(inputPlayers.players().begin(), inputPlayers.players().end());
-        bool rebuild = false;
+        bool rebuildPlayers = false;
+        std::vector<bool> relocatedThisTick(playersCount, false);
         std::vector<uint64_t> removedPlayers;
         for (size_t i = 0; i < playersCount; ++i)
         {
@@ -111,18 +134,26 @@ namespace TES3MP::Native
                     state = {};
                     transaction->bindings.erase(mBinding.mPlayers[i]);
                     removedPlayers.push_back(PlayerHullBase + i);
-                    rebuild = true;
+                    rebuildPlayers = true;
                 }
                 continue;
             }
-            if (!state.root || state.epoch != player->authorityEpoch().value()
-                || state.root->cell() != player->transform().cell()
-                || !mBinding.mNavigatingActor->hasPlayer(PlayerHullBase + i))
+            const bool cellChanged = state.root && state.root->cell() != player->transform().cell();
+            const bool seamlessExterior = cellChanged
+                && sameExteriorWorldspace(state.root->cell(), player->transform().cell());
+            const bool epochChanged = state.root && state.epoch != player->authorityEpoch().value();
+            const bool missingHull = !mBinding.mNavigatingActor->hasPlayer(PlayerHullBase + i);
+            if (!state.root || epochChanged || (cellChanged && !seamlessExterior) || missingHull)
             {
+                if (!state.root || epochChanged || (cellChanged && !seamlessExterior))
+                    relocatedThisTick[i] = true;
                 state = PlayerPhysicsState{};
                 state.player = player->playerId().value(); state.epoch = player->authorityEpoch().value();
-                state.root = player->transform(); rebuild = true;
+                state.root = player->transform();
+                rebuildPlayers = true;
             }
+            else if (seamlessExterior)
+                state.root = player->transform();
         }
         // Factories and temporary candidates see the same staged player frame
         // domain. Neither this scope nor preparation installs live gameplay.
@@ -135,26 +166,68 @@ namespace TES3MP::Native
         } restore{*this, mBinding.mNavigatingActor, mPlayerFrames};
         mPlayerFrames = transaction->states;
         auto scene = mBinding.mNavigatingActor;
-        if (rebuild)
+        bool fullSceneRebuilt = false;
+        const auto buildPlayerBodies = [&](std::span<const PlayerPhysicsState> states,
+            std::vector<DynamicActorBody>& outBodies, std::vector<std::span<const char>>& outImages) {
+            outBodies.clear();
+            outImages.clear();
+            for (size_t i = 0; i < states.size(); ++i) if (states[i].root)
+            {
+                const auto& root = *states[i].root;
+                const auto& pos = root.position();
+                auto body = mBinding.mActors[i].mCharacterBody;
+                if (!body) throw std::invalid_argument("Player physics requires committed character body");
+                const auto cell = mBinding.mEngineCells.find(root.cell());
+                if (cell == mBinding.mEngineCells.end()) throw std::invalid_argument("Player physics cell is unbound");
+                outBodies.push_back({PlayerHullBase + i, mBinding.mActors[i].mBase,
+                    {float(double(pos.x()) / 1024), float(double(pos.y()) / 1024), float(double(pos.z()) / 1024)},
+                    float(-double(std::bit_cast<int32_t>(root.orientation().z().value()))
+                        / 4294967296.0 * 6.283185307179586), cell->second, body});
+                outImages.push_back(states[i].image);
+            }
+        };
+        if (rebuildPlayers)
         {
-            std::vector<DynamicActorBody> bodies;
-            for (const auto& body : mBinding.mDynamicActors.bodies) bodies.push_back(body.collision);
-            scene = mBinding.mCreateActorSet(bodies);
-            scene->replaceWorld(collisionWorld());
-            bindPhysicsPlayers(*scene, transaction->states, removedPlayers);
-            auto actors = scene->prepareRestore(mBinding.mNavigatingActor->image(), actorDoorFrames(), removedPlayers);
-            scene->install(*actors);
-            mBinding.mNavigatingActor = scene;
+            if (mBinding.mPrepareStagedPlayers && scene->loaded())
+            {
+                std::vector<DynamicActorBody> bodies;
+                std::vector<std::span<const char>> images;
+                buildPlayerBodies(transaction->states, bodies, images);
+                transaction->stagedPlayers = mBinding.mPrepareStagedPlayers(
+                    *scene, bodies, actorDoorFrames(), images, removedPlayers);
+            }
+            else
+            {
+                std::vector<DynamicActorBody> bodies;
+                for (const auto& body : mBinding.mDynamicActors.bodies) bodies.push_back(body.collision);
+                scene = mBinding.mCreateActorSet(bodies);
+                scene->replaceWorld(collisionWorld());
+                bindPhysicsPlayers(*scene, transaction->states, removedPlayers);
+                auto actors = scene->prepareRestore(mBinding.mNavigatingActor->image(), actorDoorFrames(), removedPlayers);
+                scene->install(*actors);
+                mBinding.mNavigatingActor = scene;
+                fullSceneRebuilt = true;
+            }
         }
+        std::optional<ActorSceneWorld> committedWorldForRestore;
         if (const auto* transfer = dynamic_cast<const WorldTransaction*>(areaDoorCommand(command.get())))
         {
-            scene = prepareCollisionWorld(collisionWorld(&transfer->prepared), scene->image(),
-                actorDoorFrames(command.get()));
-            mBinding.mNavigatingActor = scene;
-            rebuild = true;
+            if (scene->loaded() && !fullSceneRebuilt)
+            {
+                committedWorldForRestore = collisionWorld();
+                transaction->candidateWorld = collisionWorld(&transfer->prepared);
+            }
+            else
+            {
+                scene = prepareCollisionWorld(collisionWorld(&transfer->prepared), scene->image(),
+                    actorDoorFrames(command.get()));
+                mBinding.mNavigatingActor = scene;
+                fullSceneRebuilt = true;
+            }
         }
         std::vector<std::pair<uint64_t, const InteriorActorScene::Prepared*>> hulls;
         std::vector<std::pair<size_t, ActorSceneSnapshot>> controlledFrames;
+        const auto runPhysicsAndNativeTick = [&] {
         for (size_t i = 0; i < playersCount; ++i)
         {
             const auto* player = inputPlayers.findPlayer(mBinding.mPlayers[i]);
@@ -173,6 +246,7 @@ namespace TES3MP::Native
                 state.controls = {}; state.inputTick = 0; state.sequence = 0;
             }
             bool jump = false;
+            bool hasFreshControl = false;
             for (const auto& proposal : controls) if (proposal.sessionId() == session->sessionId())
             {
                 if (proposal.sessionGeneration() != session->sessionGeneration()
@@ -185,10 +259,28 @@ namespace TES3MP::Native
                 state.mode = input->intent().mode(); state.inputTick = tick.value();
                 state.sequence = proposal.commandSequence().value();
                 transaction->bindings[player->playerId()] = binding;
+                hasFreshControl = true;
             }
             const auto activeBound = transaction->bindings.find(player->playerId());
             if (activeBound == transaction->bindings.end() || activeBound->second != binding)
             { state.image = scene->forPlayer(PlayerHullBase + i).image(); continue; }
+            if (relocatedThisTick[i] && !hasFreshControl)
+            {
+                // Preserve exact teleport/spawn arrival pose on the transition
+                // tick instead of applying stale controls or gravity substeps.
+                auto& body = scene->forPlayer(PlayerHullBase + i);
+                auto step = body.prepareRetained(actorDoorFrames(command.get()));
+                auto after = step->snapshot();
+                after.mFatigueCost = 0.f;
+                controlledFrames.emplace_back(i, after);
+                state.image.assign(step->image().begin(), step->image().end());
+                transaction->motions.push_back({player->playerId(), *state.root, LinearVelocity3(0, 0, 0), LocomotionMode::Walk,
+                    {after.mInertia, after.mLastStuckPosition, after.mFallHeight, after.mBreath,
+                        after.mStuckFrames, after.mGrounded, after.mSlope, after.mWalkingOnWater, state.sequence, false, false}});
+                hulls.emplace_back(PlayerHullBase + i, step.get());
+                transaction->steps[i] = std::move(step);
+                continue;
+            }
             if (mCombat->actors[i][8][2] <= 0)
             { state.controls = {}; state.image = scene->forPlayer(PlayerHullBase + i).image(); continue; }
             if (tick.value() < state.inputTick) throw std::invalid_argument("Player input clock reversed");
@@ -240,6 +332,7 @@ namespace TES3MP::Native
                 // preserves stock held-button jumping.
                 .unconscious = mCombat->knockedDown[i],
                 .jumpRequested = (jump || (state.controls.jump && state.controls.vertical > 0)) && !inert,
+                .sneaking = state.mode == LocomotionMode::Sneak,
                 .airControl = profile.airControl, .xyScale = scene->playerMovementScale(PlayerHullBase + i)};
             const auto radians = [](Turn32 turn) { return float(-double(std::bit_cast<int32_t>(turn.value()))
                 / 4294967296.0 * 6.283185307179586); };
@@ -319,7 +412,8 @@ namespace TES3MP::Native
                 after.mFatigueCost += MWClass::jumpFatigueCost(encumbrance, setting);
             controlledFrames.emplace_back(i, after);
             state.root = Transform(*cell, position, Orientation3(state.controls.pitch, Turn32::fromValue(0), state.facing));
-            if (*cell != player->transform().cell()) ++state.epoch;
+            if (*cell != player->transform().cell() && !sameExteriorWorldspace(*cell, player->transform().cell()))
+                ++state.epoch;
             state.image.assign(step->image().begin(), step->image().end());
             const LinearVelocity3 velocity(quanta(after.mPosition[0] - previous.mPosition[0]),
                 quanta(after.mPosition[1] - previous.mPosition[1]), quanta(after.mPosition[2] - previous.mPosition[2]));
@@ -355,6 +449,26 @@ namespace TES3MP::Native
                     std::move(command), {}, world, {}, {}, {}, {}, waitRest, controlledFrames);
             });
         });
+        };
+        const auto runWithWorld = [&] {
+            if (transaction->candidateWorld && committedWorldForRestore)
+            {
+                struct RestoreWorld
+                {
+                    InteriorActorScene& target;
+                    const ActorSceneWorld& prior;
+                    ~RestoreWorld() { try { target.replaceWorld(prior); } catch (...) {} }
+                } restoreWorld{*scene, *committedWorldForRestore};
+                scene->replaceWorld(*transaction->candidateWorld);
+                runPhysicsAndNativeTick();
+            }
+            else
+                runPhysicsAndNativeTick();
+        };
+        if (transaction->stagedPlayers)
+            scene->withStagedPlayers(*transaction->stagedPlayers, runWithWorld);
+        else
+            runWithWorld();
         auto* native = dynamic_cast<ActorTransaction*>(transaction->native.get());
         if (!native) throw std::invalid_argument("Player physics tick requires actor transaction");
         if (native->combat)
@@ -365,8 +479,15 @@ namespace TES3MP::Native
                     || native->combat->knockedDown[index] || native->combat->hitRecoveryTicks[index]
                     || hasParalysis(native->timedEffects, index);
             }
-        if (!native->memberScene && rebuild) native->memberScene = scene;
+        if (!native->memberScene && fullSceneRebuilt) native->memberScene = scene;
         transaction->scene = native->memberScene ? native->memberScene : scene;
+        if (native->memberScene && transaction->stagedPlayers)
+        {
+            // Dynamic actor membership built a replacement scene; player hulls
+            // were already bound inside native->memberScene.
+            transaction->stagedPlayers.reset();
+            transaction->candidateWorld.reset();
+        }
         // Resource swaps restore the candidate player images before durability.
         if (transaction->scene != scene)
             for (size_t i = 0; i < playersCount; ++i) if (transaction->steps[i])
@@ -386,30 +507,53 @@ namespace TES3MP::Native
         }
         if (!native->relocations.empty())
         {
-            // Teleports and death/respawn relocate physical hulls in the same
-            // durable transaction as their canonical epoch and life changes.
-            const auto priorScene = transaction->scene;
-            const auto& binding = native->membership ? *native->membership : mBinding;
-            std::vector<DynamicActorBody> bodies;
-            for (const auto& body : binding.mDynamicActors.bodies) bodies.push_back(body.collision);
-            auto fresh = binding.mCreateActorSet(bodies);
-            const auto* transfer = dynamic_cast<const WorldTransaction*>(areaDoorCommand(native->command.get()));
-            fresh->replaceWorld(collisionWorld(transfer ? &transfer->prepared : nullptr));
             std::vector<uint64_t> removed;
             for (const auto& relocation : native->relocations) removed.push_back(PlayerHullBase + actor(relocation.first));
-            bindPhysicsPlayers(*fresh, transaction->states, removed);
-            const auto image = native->actor && priorScene->canInstall(*native->actor)
-                ? EquipmentBytes(native->actor->image().begin(), native->actor->image().end()) : priorScene->image();
-            native->actor = fresh->prepareRestore(image, actorDoorFrames(native->command.get()), removed);
-            fresh->prepareSceneryDoors(*native->actor, actorDoorFrames(native->command.get()));
-            for (size_t i = 0; i < playersCount; ++i) if (transaction->states[i].root)
+            if (!native->memberScene && mBinding.mPrepareStagedPlayers && transaction->scene->loaded())
             {
-                auto& player = fresh->forPlayer(PlayerHullBase + i);
-                transaction->states[i].image = player.image();
-                transaction->steps[i] = player.prepareRestore(transaction->states[i].image, actorDoorFrames());
+                // Relocate player hulls in-place via StagedPlayers without
+                // rebuilding all regional collision worlds and navmeshes.
+                std::vector<DynamicActorBody> bodies;
+                std::vector<std::span<const char>> images;
+                buildPlayerBodies(transaction->states, bodies, images);
+                transaction->stagedPlayers = mBinding.mPrepareStagedPlayers(
+                    *transaction->scene, bodies, actorDoorFrames(native->command.get()), images, removed);
+                transaction->scene->withStagedPlayers(*transaction->stagedPlayers, [&] {
+                    for (size_t i = 0; i < playersCount; ++i) if (transaction->states[i].root)
+                    {
+                        auto& player = transaction->scene->forPlayer(PlayerHullBase + i);
+                        transaction->states[i].image = player.image();
+                        transaction->steps[i] = player.prepareRestore(transaction->states[i].image, actorDoorFrames());
+                    }
+                });
             }
-            native->memberScene = fresh;
-            transaction->scene = std::move(fresh);
+            else
+            {
+                // Teleports and death/respawn relocate physical hulls in the same
+                // durable transaction as their canonical epoch and life changes.
+                const auto priorScene = transaction->scene;
+                const auto& binding = native->membership ? *native->membership : mBinding;
+                std::vector<DynamicActorBody> bodies;
+                for (const auto& body : binding.mDynamicActors.bodies) bodies.push_back(body.collision);
+                auto fresh = binding.mCreateActorSet(bodies);
+                const auto* transfer = dynamic_cast<const WorldTransaction*>(areaDoorCommand(native->command.get()));
+                fresh->replaceWorld(collisionWorld(transfer ? &transfer->prepared : nullptr));
+                bindPhysicsPlayers(*fresh, transaction->states, removed);
+                const auto image = native->actor && priorScene->canInstall(*native->actor)
+                    ? EquipmentBytes(native->actor->image().begin(), native->actor->image().end()) : priorScene->image();
+                native->actor = fresh->prepareRestore(image, actorDoorFrames(native->command.get()), removed);
+                fresh->prepareSceneryDoors(*native->actor, actorDoorFrames(native->command.get()));
+                for (size_t i = 0; i < playersCount; ++i) if (transaction->states[i].root)
+                {
+                    auto& player = fresh->forPlayer(PlayerHullBase + i);
+                    transaction->states[i].image = player.image();
+                    transaction->steps[i] = player.prepareRestore(transaction->states[i].image, actorDoorFrames());
+                }
+                native->memberScene = fresh;
+                transaction->scene = std::move(fresh);
+                transaction->stagedPlayers.reset();
+                transaction->candidateWorld.reset();
+            }
         }
         if (mBinding.mPersonalScripts && true)
         {

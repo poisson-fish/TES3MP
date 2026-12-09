@@ -1111,29 +1111,29 @@ namespace TES3MP
         const auto priorConnection = mSession->connection();
         std::array<TransportMessage, MaximumInboundMessagesPerDrain> messages{};
         std::size_t receivedMessageCount = 0;
-        bool priorReceiveFailed = false;
 
-        if (priorConnection)
+        // Poll transport callbacks first so newly arrived UDP packets are
+        // delivered into the receive buffer in the same frame instead of
+        // waiting an extra render frame.
+        const auto lifecycle = mSession->pump();
+
+        const auto currentConnection = mSession->connection();
+        if (currentConnection)
+        {
+            const auto received = mTransport.receive(*currentConnection, messages);
+            if (received.result == TransportResult::Accepted && received.messages <= messages.size())
+                receivedMessageCount = received.messages;
+            else if (received.result != TransportResult::AlreadyFinalized)
+                return fail(ClientRuntimeResult::TransportFailed);
+        }
+        else if (priorConnection)
         {
             const auto received = mTransport.receive(*priorConnection, messages);
             if (received.result == TransportResult::Accepted && received.messages <= messages.size())
                 receivedMessageCount = received.messages;
-            else if (received.result != TransportResult::AlreadyFinalized)
-                priorReceiveFailed = true;
-        }
-
-        const auto lifecycle = mSession->pump();
-
-        if (priorReceiveFailed)
-            return fail(ClientRuntimeResult::TransportFailed);
-
-        const auto currentConnection = mSession->connection();
-        if (receivedMessageCount == 0 && currentConnection && currentConnection != priorConnection)
-        {
-            const auto received = mTransport.receive(*currentConnection, messages);
-            if (received.result != TransportResult::Accepted || received.messages > messages.size())
+            else if (received.result != TransportResult::AlreadyFinalized
+                && received.result != TransportResult::NotReady)
                 return fail(ClientRuntimeResult::TransportFailed);
-            receivedMessageCount = received.messages;
         }
 
         if (lifecycle.result != HeadlessClientResult::Accepted && receivedMessageCount == 0)

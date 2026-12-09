@@ -602,6 +602,7 @@ namespace TES3MP::Native
             std::vector<std::vector<ESM::CellRef>> domains(names.size());
             auto fingerprints = std::make_shared<std::vector<std::optional<std::string>>>(names.size());
             auto placementAvailable = std::make_shared<std::vector<bool>>(names.size(), true);
+            auto activeAreaFlags = std::make_shared<std::vector<bool>>(names.size(), !start.binding.mStreamExteriors);
             std::vector<size_t> actorCounts(names.size());
             std::vector<BoundContainerPlacement> allBoundContainers;
             std::map<uint64_t, InventoryContainerBinding> allContainerBindings;
@@ -759,11 +760,31 @@ namespace TES3MP::Native
                     placement << *(*fingerprints)[cellIndex];
                     scenes[cellIndex].reset();
                 }
-                world.mPlacement = [&scenes, cellIndex, placementAvailable](const auto& actor, const auto& item,
-                    const auto& view, auto worldState) {
+                world.mPlacement = [&loadout, &scenes, cellIndex, placementAvailable, activeAreaFlags,
+                    cell, domain = domains[cellIndex], fingerprints, authoredAi = start.binding.mAuthoredAi](
+                    const auto& actor, const auto& item, const auto& view, auto worldState) {
                     if (!(*placementAvailable)[cellIndex])
                         throw PlacementSceneUnavailable("Native item placement requires unavailable cell script services");
-                    if (!scenes[cellIndex]) throw std::invalid_argument("Native cell is not active");
+                    if (!(*activeAreaFlags)[cellIndex])
+                        throw std::invalid_argument("Native cell is not active");
+                    if (!scenes[cellIndex])
+                    {
+                        try
+                        {
+                            auto built = std::make_unique<PlacementScene>(loadout, cell, domain);
+                            if (!(*fingerprints)[cellIndex]) (*fingerprints)[cellIndex] = built->fingerprint();
+                            else if (built->fingerprint() != *(*fingerprints)[cellIndex])
+                                throw std::invalid_argument("Native cell resources changed after binding");
+                            scenes[cellIndex] = std::move(built);
+                        }
+                        catch (const PlacementSceneUnavailable& error)
+                        {
+                            if (!authoredAi) throw;
+                            (*placementAvailable)[cellIndex] = false;
+                            Log(Debug::Warning) << "Native item placement unavailable: " << error.what();
+                            throw;
+                        }
+                    }
                     return scenes[cellIndex]->resolve(actor, item, view, worldState);
                 };
 
@@ -825,31 +846,10 @@ namespace TES3MP::Native
             for (const auto& domain : domains) itemCount += domain.size();
             if (itemCount > PlainEquipmentValues::MaxWorldItems)
                 throw std::invalid_argument("Native area world placement budget exceeded");
-            start.binding.mAreaActivity = [&loadout, &scenes, names, domains, fingerprints, placementAvailable,
-                authoredAi = start.binding.mAuthoredAi](const auto& active) {
-                std::vector<std::unique_ptr<PlacementScene>> staged(names.size());
-                for (size_t i = 0; i < names.size(); ++i)
-                    if (active[i] && !scenes[i] && (*placementAvailable)[i])
-                    {
-                        try
-                        {
-                            staged[i] = std::make_unique<PlacementScene>(loadout, names[i], domains[i]);
-                            if (!(*fingerprints)[i]) (*fingerprints)[i] = staged[i]->fingerprint();
-                            else if (staged[i]->fingerprint() != *(*fingerprints)[i])
-                                throw std::invalid_argument("Native cell resources changed after binding");
-                        }
-                        catch (const PlacementSceneUnavailable& error)
-                        {
-                            if (!authoredAi) throw;
-                            (*placementAvailable)[i] = false;
-                            Log(Debug::Warning) << "Native item placement unavailable: " << error.what();
-                        }
-                    }
-                for (size_t i = 0; i < names.size(); ++i)
-                {
-                    if (staged[i]) scenes[i].swap(staged[i]);
+            start.binding.mAreaActivity = [&scenes, activeAreaFlags](const auto& active) {
+                *activeAreaFlags = active;
+                for (size_t i = 0; i < scenes.size(); ++i)
                     if (!active[i]) scenes[i].reset();
-                }
             };
             for (auto& scene : scenes) scene.reset();
 
@@ -974,6 +974,11 @@ namespace TES3MP::Native
                 };
                 start.binding.mBindPhysicsPlayers = [&loadout](InteriorActorScene& target,
                     std::span<const DynamicActorBody> bodies) { target.bindPlayers(loadout, bodies); };
+                start.binding.mPrepareStagedPlayers = [&loadout](InteriorActorScene& target,
+                    std::span<const DynamicActorBody> bodies, std::span<const ActorSceneDoor> activeDoors,
+                    std::span<const std::span<const char>> images, std::span<const uint64_t> removed) {
+                    return target.prepareStagedPlayers(loadout, bodies, activeDoors, images, removed);
+                };
                 for (const auto& area : start.binding.mAreas)
                     start.binding.mCollisionCells.push_back(area.mCell);
                 if (!start.binding.mAuthoredAi) start.binding.mTravelDestination = homeDestination;
@@ -1110,6 +1115,8 @@ namespace TES3MP::Native
                 };
 
                 start.binding.mGeometryActivity = [scene, createScene, names, actorCells, liveDemand, hasStreamedOnce, &loadout,
+                    processing, cellToRegion, regions, doors, navSettings = start.navSettings,
+                    authoredAi = start.binding.mAuthoredAi, homeDestination,
                     retained = std::vector<bool>{}](const std::vector<bool>& active,
                     const DynamicActorSet& actors, const ActorSceneWorld& world,
                     std::span<const ActorSceneDoor> activeDoors,
@@ -1126,15 +1133,30 @@ namespace TES3MP::Native
                         std::vector<DynamicActorBody> bodies;
                         for (const auto& body : actors.bodies) bodies.push_back(body.collision);
                         auto demand = scene->demandFor(demanded, actorCells, names, extraImages);
-                        auto fresh = createScene(bodies, demand);
-                        if (fresh->fingerprint() != scene->fingerprint()
-                            || (!bodies.empty() && DynamicActorSet::resources(*fresh) != actors.collisionResources))
-                            throw std::invalid_argument("Streamed collision resources changed after binding");
-                        fresh->replaceWorld(world);
-                        scene->copyPlayersTo(loadout, *fresh);
-                        auto restoredStep = fresh->prepareRestore(scene->image(), activeDoors);
-                        fresh->install(*restoredStep);
-                        scene->installActorSet(*fresh);
+                        auto domains = processing;
+                        ActorGeometryDemand effective = demand;
+                        for (const auto& body : bodies)
+                        {
+                            auto cells = std::vector{body.cell};
+                            if (body.cell.is<ESM::ESM3ExteriorCellRefId>())
+                                if (const auto found = cellToRegion.find(body.cell); found != cellToRegion.end())
+                                    cells = regions[found->second];
+                            domains.emplace_back(body.actor, std::move(cells));
+                            effective.actorCells.emplace(body.actor, body.cell);
+                        }
+                        if (!scene->applyGeometryDemand(loadout, domains, "meshes/base_anim.nif", "meshes/base_animkna.nif",
+                                bodies, names, effective, doors, navSettings, authoredAi, homeDestination, world, activeDoors))
+                        {
+                            auto fresh = createScene(bodies, demand);
+                            if (fresh->fingerprint() != scene->fingerprint()
+                                || (!bodies.empty() && DynamicActorSet::resources(*fresh) != actors.collisionResources))
+                                throw std::invalid_argument("Streamed collision resources changed after binding");
+                            fresh->replaceWorld(world);
+                            scene->copyPlayersTo(loadout, *fresh);
+                            auto restoredStep = fresh->prepareRestore(scene->image(), activeDoors);
+                            fresh->install(*restoredStep);
+                            scene->installActorSet(*fresh);
+                        }
                         *liveDemand = std::move(demand);
                         *hasStreamedOnce = true;
                     }
