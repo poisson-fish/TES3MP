@@ -548,6 +548,7 @@ namespace TES3MP
                         personal->response.clear();
                         personal->messages.clear();
                         personal->goodbye = false;
+                        personal->speakerTopics.reset();
                     }
                     *found = *personal;
                 }

@@ -1344,7 +1344,8 @@ namespace
             takeFromContainer(1, barrelSpot, "ring_keley", 1);
             require(playerItemCount(1, "ring_keley") == 1 && playerItemCount(2, "ring_keley") == 0,
                 "Alice ring_keley acquisition failed");
-            (void)talk(1, ringStory, fargothSpot, "ring", -1);
+            const auto fargothRing = talk(1, ringStory, fargothSpot, "ring", -1);
+            require(fargothRing.speakerTopics.has_value(), "Fargoth ring dialogue missing speakerTopics");
             require(questStage(1, ringStory, "MS_FargothRing") == 10 && questStage(2, ringStory, "MS_FargothRing") == 0,
                 "MS_FargothRing stage 10 failed or leaked to Bob");
             (void)talk(1, ringStory, fargothSpot, "ring", 2);
@@ -1519,6 +1520,7 @@ namespace
         }
 
         // === 5. Stock greetings across diverse Seyda Neen NPCs (scripted, merchants, guards, CharGenState == -1) ===
+        if (greetingsOnly)
         {
             const std::array<const char*, 9> mustGreet{
                 "fargoth", "vodunius nuccius", "darvame hleran", "indrele rathryon",
@@ -1531,8 +1533,45 @@ namespace
                 const auto greeted = talk(1, StockDialogueStory, it->second, StockDialogueGreeting, -1);
                 require(!greeted.response.empty(),
                     (std::string("Empty stock greeting for Seyda Neen NPC: ") + npcId).c_str());
-                std::cout << "  greeting [" << npcId << "] (" << greeted.topics.size() << " topics): "
+                require(greeted.speakerTopics.has_value(),
+                    (std::string("Missing authoritative speakerTopics for Seyda Neen NPC: ") + npcId).c_str());
+                for (const auto& t : *greeted.speakerTopics)
+                    require(t.topic.find("(story ") == std::string::npos,
+                        ("Non-vanilla story suffix in speakerTopics for " + std::string(npcId)).c_str());
+                if (std::string_view(npcId) == "fargoth")
+                {
+                    const auto ringTopic = std::ranges::find_if(*greeted.speakerTopics, [](const auto& t) {
+                        return Misc::StringUtils::ciEqual(t.topic, "ring");
+                    });
+                    require(ringTopic != greeted.speakerTopics->end() && ringTopic->story != StockDialogueStory,
+                        "Fargoth's ring topic did not route to his quest story in speakerTopics");
+                }
+                if (std::string_view(npcId) == "indrele rathryon")
+                {
+                    require(std::ranges::none_of(*greeted.speakerTopics, [](const auto& t) {
+                        return Misc::StringUtils::ciEqual(t.topic, "ring");
+                    }), "Fargoth's ring topic leaked into Indrele Rathryon's speakerTopics");
+                }
+                std::cout << "  greeting [" << npcId << "] (" << greeted.topics.size()
+                          << " known, " << greeted.speakerTopics->size() << " speaker): "
                           << greeted.response.substr(0, 72) << "\n";
+            }
+            // Verify every topic advertised in speakerTopics on Indrele Rathryon, Darvame Hleran, and Fargoth commits cleanly!
+            for (const char* verifyNpc : {"indrele rathryon", "darvame hleran", "fargoth"})
+            {
+                const auto& spot = npcSpots.at(refId(verifyNpc));
+                const auto greeted = talk(1, StockDialogueStory, spot, StockDialogueGreeting, -1);
+                require(greeted.speakerTopics.has_value(), "Missing speakerTopics on Seyda Neen verification NPC");
+                for (const auto& offered : *greeted.speakerTopics)
+                {
+                    if (Misc::StringUtils::ciEqual(offered.topic, "ring")
+                        || Misc::StringUtils::ciEqual(offered.topic, "Vodunius Nuccius")
+                        || Misc::StringUtils::ciEqual(offered.topic, "Fargoth's hiding place"))
+                        continue; // Skip quest-advancing/choice topics in the greeting-only check.
+                    const auto replied = talk(1, offered.story, spot, offered.topic, -1);
+                    require(!replied.response.empty() && replied.speakerTopics.has_value(),
+                        ("Advertised speakerTopic failed on " + std::string(verifyNpc) + ": " + offered.topic).c_str());
+                }
             }
             // Verify an Imperial guard in Seyda Neen greets cleanly (exercises crime globals & guard filters).
             const PlacedSpot* guardSpot = nullptr;

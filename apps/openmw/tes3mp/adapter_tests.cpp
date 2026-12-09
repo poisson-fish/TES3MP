@@ -1690,6 +1690,53 @@ int main(int argc, char** argv)
                 tooManyTopics.topics.push_back("extra_" + std::to_string(tooManyTopics.topics.size()));
             require(encodeReliablePersonalDialogue(tooManyTopics).empty()); // 65 topics exceeds 64 bound.
         }
+        // Wire version 6 carries authoritative per-speaker topics (including empty 0-topic lists) without breaking v2..v5.
+        {
+            auto v6 = view;
+            v6.speakerTopics = std::vector<DialogueAvailableTopic>{
+                { "ring", 10001, 1 },
+                { "Seyda Neen", StockDialogueStory, 0 },
+            };
+            const auto encodedV6 = encodeReliablePersonalDialogue(v6);
+            require(!encodedV6.empty() && encodedV6[0] == std::byte{ 6 }
+                && decodeReliablePersonalDialogue(encodedV6) == v6);
+            for (size_t n = 0; n < encodedV6.size(); ++n)
+                require(!decodeReliablePersonalDialogue(std::span(encodedV6).first(n)));
+            auto trailingV6 = encodedV6;
+            trailingV6.push_back(std::byte{ 0 });
+            require(!decodeReliablePersonalDialogue(trailingV6));
+            // Empty speakerTopics vector must still encode as v6 so client distinguishes 0-topic NPCs from absent snapshot.
+            auto emptyV6 = view;
+            emptyV6.speakerTopics = std::vector<DialogueAvailableTopic>{};
+            const auto encodedEmpty = encodeReliablePersonalDialogue(emptyV6);
+            require(!encodedEmpty.empty() && encodedEmpty[0] == std::byte{ 6 }
+                && decodeReliablePersonalDialogue(encodedEmpty) == emptyV6);
+            // Reject duplicate case-insensitive topic names, zero story, out-of-range flags, revision 0, and >128 bound.
+            auto dupCase = v6;
+            dupCase.speakerTopics->push_back({ "RING", 10002, 0 });
+            require(encodeReliablePersonalDialogue(dupCase).empty());
+            auto zeroStory = v6;
+            zeroStory.speakerTopics->push_back({ "bad", 0, 0 });
+            require(encodeReliablePersonalDialogue(zeroStory).empty());
+            auto badFlags = v6;
+            badFlags.speakerTopics->push_back({ "bad", 10001, 4 });
+            require(encodeReliablePersonalDialogue(badFlags).empty());
+            auto revZero = v6;
+            revZero.revision = 0;
+            revZero.command = 0;
+            revZero.speaker = 0;
+            revZero.life = 0;
+            revZero.topic.clear();
+            revZero.response.clear();
+            revZero.choices.clear();
+            revZero.messages.clear();
+            require(encodeReliablePersonalDialogue(revZero).empty());
+            auto tooManySpeakerTopics = v6;
+            tooManySpeakerTopics.speakerTopics->clear();
+            for (size_t i = 0; i <= MaximumSpeakerTopics; ++i)
+                tooManySpeakerTopics.speakerTopics->push_back({ "spk_" + std::to_string(i), 10001, 0 });
+            require(encodeReliablePersonalDialogue(tooManySpeakerTopics).empty());
+        }
         // ClientPartyCommand codec bounds and all 5 party command kinds.
         const std::array<PartyIntent, 6> validPartyIntents{{
             { 71, 501, 1, 1, PartyCommandKind::Enroll, false },

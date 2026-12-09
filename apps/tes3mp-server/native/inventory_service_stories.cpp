@@ -374,21 +374,23 @@ namespace TES3MP::Native
             }
         }
         std::optional<int> clothingModifier;
-        std::vector<ESM::Global> readOnlyGlobals = canonicalCalendarGlobals(world);
-        if (mBinding.mPersonalScripts->stockDialogue(request.story))
-        {
-            if (mBinding.mSharedScript || !world->globals().empty())
-                return reject("town global writer unavailable");
-            const auto* inventory = mRuntime.inventoryStorage(self);
-            if (!inventory) return reject("character equipment unavailable");
-            clothingModifier = MWDialogue::Filter::clothingModifier(*inventory);
+        if (mBinding.mPersonalScripts->stockDialogue())
+            if (const auto* inventory = mRuntime.inventoryStorage(self))
+                clothingModifier = MWDialogue::Filter::clothingModifier(*inventory);
+        const std::vector<ESM::Global> calendarGlobals = canonicalCalendarGlobals(world);
+        std::vector<ESM::Global> readOnlyGlobals = calendarGlobals;
+        const auto buildStockReadOnlyGlobals = [&](const PersonalScripts::State& st, uint64_t charId, int bounty,
+            int playerGold, bool includeGreetings, std::vector<ESM::Global>& out, const char*& errReason) -> bool {
+            out = calendarGlobals;
             const auto& definitions = mBinding.mPersonalScripts->definitions();
             const auto definition = std::ranges::find_if(definitions, [&](const auto& value) {
-                return value.character == session->playerId().value() && value.story == request.story;
+                return value.character == charId && value.story == StockDialogueStory;
             });
-            if (definition == definitions.end()) return reject("town definition unavailable");
-            const int bounty = stats.getBounty();
-            const int playerGold = inventory->count(MWWorld::ContainerStore::sGoldId);
+            if (definition == definitions.end())
+            {
+                errReason = "town definition unavailable";
+                return false;
+            }
             const auto* discGmst = mRuntime.mStore.get<ESM::GameSetting>().search("fCrimeGoldDiscountMult");
             const auto* turnGmst = mRuntime.mStore.get<ESM::GameSetting>().search("fCrimeGoldTurnInMult");
             const float discountMult = discGmst ? discGmst->mValue.getFloat() : 0.5f;
@@ -401,9 +403,9 @@ namespace TES3MP::Native
                 crimeTurnIn = std::max(1, crimeTurnIn);
             }
             const auto findStoryGlobal = [&](const ESM::RefId& id) -> const ESM::Global* {
-                for (const auto& peer : prior->state)
+                for (const auto& peer : st)
                 {
-                    if (peer.last.character != session->playerId().value() || peer.last.story == request.story)
+                    if (peer.last.character != charId || peer.last.story == StockDialogueStory)
                         continue;
                     const auto g = std::ranges::find(peer.runtime.runtime.globals, id, &ESM::Global::mId);
                     if (g != peer.runtime.runtime.globals.end())
@@ -414,7 +416,7 @@ namespace TES3MP::Native
             for (const auto& record : definition->dialogues)
             {
                 if (record.mType != ESM::Dialogue::Greeting && record.mType != ESM::Dialogue::Topic) continue;
-                if (record.mType == ESM::Dialogue::Greeting && request.topic != StockDialogueGreeting) continue;
+                if (record.mType == ESM::Dialogue::Greeting && !includeGreetings) continue;
                 for (const auto& info : record.mInfo)
                 {
                     if (!MWDialogue::Filter::matchesActor(resolver.ptr, info)) continue;
@@ -422,10 +424,14 @@ namespace TES3MP::Native
                     {
                         if (select.mFunction != ESM::DialogueCondition::Function_Global) continue;
                         const auto id = ESM::RefId::stringRefId(select.mVariable);
-                        if (std::ranges::find(readOnlyGlobals, id, &ESM::Global::mId) != readOnlyGlobals.end()) continue;
+                        if (std::ranges::find(out, id, &ESM::Global::mId) != out.end()) continue;
                         const auto* global = mRuntime.mStore.get<ESM::Global>().search(id);
                         if (!global) continue;
-                        if (readOnlyGlobals.size() == 1024) return reject("town global read budget");
+                        if (out.size() == 1024)
+                        {
+                            errReason = "town global read budget";
+                            return false;
+                        }
                         auto value = *global;
                         if (const auto* ownedGlobal = findStoryGlobal(id))
                             value = *ownedGlobal;
@@ -442,11 +448,28 @@ namespace TES3MP::Native
                         else if (id == "chargenstate")
                             value.mValue.setInteger(-1);
                         if (value.mValue.getType() == ESM::VT_Float && !std::isfinite(value.mValue.getFloat()))
-                            return reject("town global is nonfinite");
-                        readOnlyGlobals.push_back(std::move(value));
+                        {
+                            errReason = "town global is nonfinite";
+                            return false;
+                        }
+                        out.push_back(std::move(value));
                     }
                 }
             }
+            return true;
+        };
+        if (mBinding.mPersonalScripts->stockDialogue(request.story))
+        {
+            if (mBinding.mSharedScript || !world->globals().empty())
+                return reject("town global writer unavailable");
+            const auto* inventory = mRuntime.inventoryStorage(self);
+            if (!inventory) return reject("character equipment unavailable");
+            clothingModifier = MWDialogue::Filter::clothingModifier(*inventory);
+            const char* errReason = nullptr;
+            if (!buildStockReadOnlyGlobals(prior->state, session->playerId().value(), stats.getBounty(),
+                    inventory->count(MWWorld::ContainerStore::sGoldId), request.topic == StockDialogueGreeting,
+                    readOnlyGlobals, errReason))
+                return reject(errReason ? errReason : "town globals unavailable");
         }
         std::vector<PersonalScripts::ForeignTarget> foreignTargets;
         std::vector<std::vector<PersonalScripts::ItemBalance>> foreignItemStorage;
@@ -642,6 +665,59 @@ namespace TES3MP::Native
             prior->invocations += prepared.invocations;
             prior->itemTransfers.insert(prior->itemTransfers.end(),
                 prepared.itemTransfers.begin(), prepared.itemTransfers.end());
+            const auto buildSpeakerTopicsFor = [&](uint64_t charId, size_t actorIdx,
+                const MWMechanics::NpcStats& charStats, std::optional<std::string_view> charCustomClass,
+                MWWorld::Ptr charPtr, std::optional<int> charClothing)
+                -> std::optional<std::vector<DialogueAvailableTopic>> {
+                try
+                {
+                    auto postInv = extractPersonalPlayerItems(mRuntime.installedValues(actorIdx), mRuntime.mStore,
+                        prior->itemTransfers, charId);
+                    int postGold = 0;
+                    for (const auto& bal : postInv)
+                        if (bal.item == MWWorld::ContainerStore::sGoldId)
+                            postGold += bal.count;
+                    std::vector<ESM::Global> postStockGlobals;
+                    if (mBinding.mPersonalScripts->stockDialogue() && !mBinding.mSharedScript && world->globals().empty())
+                    {
+                        const char* ignoredErr = nullptr;
+                        if (!buildStockReadOnlyGlobals(prior->state, charId, charStats.getBounty(), postGold, false,
+                                postStockGlobals, ignoredErr))
+                            postStockGlobals = calendarGlobals;
+                    }
+                    auto computed = mBinding.mPersonalScripts->computeSpeakerTopics(prior->state, charId,
+                        request.speaker, request.life, resolver.ptr, charPtr, cell.getCellName(mRuntime.mStore),
+                        mRuntime.mStore, &charStats, charCustomClass, &speakerStats,
+                        std::span<const PersonalScripts::ItemBalance>(postInv), charClothing,
+                        calendarGlobals, postStockGlobals, deathCounts, weatherScriptId, true);
+                    return computed;
+                }
+                catch (const std::exception&)
+                {
+                    return std::nullopt;
+                }
+            };
+            const auto fitWireSpeakerTopics = [&](const PersonalScripts::Instance& st,
+                ReliablePersonalDialogue& out) {
+                if (!out.speakerTopics)
+                    return;
+                auto probe = PersonalScripts::view(st, out.targetSessionId, out.targetSessionGeneration,
+                    ServerTick::initial(), CanonicalRevision::initial());
+                probe.response = out.response;
+                probe.messages = out.messages;
+                probe.goodbye = out.goodbye;
+                probe.speakerTopics = out.speakerTopics;
+                const auto fits = [&]() {
+                    const auto bytes = encodeReliablePersonalDialogue(probe);
+                    return !bytes.empty() && bytes.size() + 256 <= MaximumPersonalDialogueBytes;
+                };
+                while (!fits() && !probe.speakerTopics->empty())
+                    probe.speakerTopics->pop_back();
+                if (!fits())
+                    out.speakerTopics.reset();
+                else
+                    out.speakerTopics = std::move(probe.speakerTopics);
+            };
             const std::string callerResponse = std::move(prepared.response);
             const std::vector<std::string> callerMessages = std::move(prepared.result.presentation);
             const bool callerGoodbye = prepared.goodbye;
@@ -652,6 +728,12 @@ namespace TES3MP::Native
             output.response = callerResponse;
             output.messages = callerMessages;
             output.goodbye = callerGoodbye;
+            output.speakerTopics = buildSpeakerTopicsFor(session->playerId().value(), self, stats, customClassName,
+                resolver.player, clothingModifier);
+            if (const auto callerIt = std::ranges::find_if(prior->state, [&](const auto& s) {
+                    return s.last.character == session->playerId().value() && s.last.story == request.story;
+                }); callerIt != prior->state.end())
+                fitWireSpeakerTopics(*callerIt, output);
             prior->outputs.push_back(std::move(output));
             if (true)
             {
@@ -683,6 +765,16 @@ namespace TES3MP::Native
                             peerOutput.response = callerResponse;
                             peerOutput.messages = callerMessages;
                             peerOutput.goodbye = callerGoodbye;
+                        }
+                        const auto peerCtx = std::ranges::find(partyParticipants, prior->state[i].last.character,
+                            &PersonalScripts::ParticipantContext::character);
+                        if (peerCtx != partyParticipants.end() && peerCtx->playerStats)
+                        {
+                            const size_t peerActorIdx = actor(peerSession->playerId());
+                            peerOutput.speakerTopics = buildSpeakerTopicsFor(prior->state[i].last.character,
+                                peerActorIdx, *peerCtx->playerStats, peerCtx->customClassName, peerCtx->playerPtr,
+                                peerCtx->clothingModifier);
+                            fitWireSpeakerTopics(prior->state[i], peerOutput);
                         }
                         prior->outputs.push_back(std::move(peerOutput));
                     }
@@ -1268,6 +1360,7 @@ namespace TES3MP::Native
                             view.response = output.response;
                             view.messages = output.messages;
                             view.goodbye = output.goodbye;
+                            view.speakerTopics = output.speakerTopics;
                         }
                 result.push_back(std::move(view));
             }

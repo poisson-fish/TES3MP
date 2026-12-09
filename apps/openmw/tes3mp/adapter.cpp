@@ -310,6 +310,7 @@ namespace TES3MP::OpenMWAdapter
                     persistent.response.clear();
                     persistent.messages.clear();
                     persistent.goodbye = false;
+                    persistent.speakerTopics.reset();
                     if (found == mPersonalDialogue.end()) mPersonalDialogue.push_back(std::move(persistent));
                     else *found = std::move(persistent);
                     if (std::ranges::find(mPersonalDialogueDirty, view.story) == mPersonalDialogueDirty.end())
@@ -896,13 +897,25 @@ namespace TES3MP::OpenMWAdapter
                 }
                 for (const auto story : mPersonalDialogueDirty)
                 {
-                    const auto live = std::ranges::find(advanced.personalDialogue, story, &ReliablePersonalDialogue::story);
-                    const auto& view = live == advanced.personalDialogue.end()
-                        ? *std::ranges::find(mPersonalDialogue, story, &ReliablePersonalDialogue::story) : *live;
-                    if (mPresentation.applyPersonalDialogue(view, now) != ProviderResult::Accepted)
+                    bool deliveredLive = false;
+                    for (const auto& live : advanced.personalDialogue)
+                        if (live.story == story)
+                        {
+                            deliveredLive = true;
+                            if (mPresentation.applyPersonalDialogue(live, now) != ProviderResult::Accepted)
+                            {
+                                closeForProviderFailure(ProviderResult::PresentationFailed);
+                                return;
+                            }
+                        }
+                    if (!deliveredLive)
                     {
-                        closeForProviderFailure(ProviderResult::PresentationFailed);
-                        return;
+                        const auto& view = *std::ranges::find(mPersonalDialogue, story, &ReliablePersonalDialogue::story);
+                        if (mPresentation.applyPersonalDialogue(view, now) != ProviderResult::Accepted)
+                        {
+                            closeForProviderFailure(ProviderResult::PresentationFailed);
+                            return;
+                        }
                     }
                 }
                 mPersonalDialogueDirty.clear();

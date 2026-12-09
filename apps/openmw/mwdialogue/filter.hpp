@@ -37,6 +37,7 @@ namespace MWDialogue
             const MWMechanics::NpcStats* speakerStats = nullptr;
             std::optional<int> weatherScriptId;
             bool playerDetected = true;
+            bool fullPlayerContext = false;
         };
     private:
         MWWorld::Ptr mActor;

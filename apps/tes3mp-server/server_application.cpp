@@ -1771,6 +1771,7 @@ namespace TES3MP::ServerApp
                         stable.response.clear();
                         stable.messages.clear();
                         stable.goodbye = false;
+                        stable.speakerTopics.reset();
                         auto comparison = stable;
                         if (found != personalViewsCandidate.end())
                         {
@@ -1780,7 +1781,8 @@ namespace TES3MP::ServerApp
                         const bool feedback
                             = std::ranges::find(dialogueFeedback, target.sessionId()) != dialogueFeedback.end();
                         if (found == personalViewsCandidate.end() || comparison != found->second
-                            || !view.response.empty() || !view.messages.empty() || view.goodbye || feedback)
+                            || !view.response.empty() || !view.messages.empty() || view.goodbye
+                            || view.speakerTopics.has_value() || feedback)
                         {
                             personalViewsCandidate.insert_or_assign(key, std::move(stable));
                             personal.emplace_back(*connection, std::move(view));

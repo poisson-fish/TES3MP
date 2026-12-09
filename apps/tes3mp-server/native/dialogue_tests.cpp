@@ -375,6 +375,90 @@ namespace
             require(!wireBytes.empty() && wireBytes[0] == std::byte{5}
                 && decodeReliablePersonalDialogue(wireBytes) == view && view.topics.size() == 20,
                 "Stock Goodbye + 20 topics failed wire v5 round-trip");
+            // Quest stories in town campaigns must accept Function_PcLevel (function=6) when full player context is staged,
+            // and computeSpeakerTopics must isolate per-speaker options and deduplicate overlaps by canonical priority.
+            auto questWithLevel = fixture.definitions;
+            questWithLevel.resize(2);
+            const ESM::RefId questSpeakerId = fixture.actor.getPtr().getCellRef().getRefId();
+            auto levelTopic = questWithLevel[0].dialogues[1];
+            levelTopic.mStringId = "Passage_K61";
+            levelTopic.mInfo.front().mSelects.push_back(condition(ESM::DialogueCondition::Function_PcLevel, "", 1));
+            levelTopic.mInfo.front().mActor = questSpeakerId;
+            auto sharedTopic = levelTopic;
+            sharedTopic.mId = id("town_shared_topic_91");
+            sharedTopic.mStringId = "Town Shared Topic";
+            sharedTopic.mInfo.resize(1);
+            sharedTopic.mInfo.front().mActor = {};
+            sharedTopic.mInfo.front().mId = id("shared_info_npc_91");
+            sharedTopic.mInfo.front().mSelects = { condition(ESM::DialogueCondition::Function_PcLevel, "", 1) };
+            sharedTopic.mInfo.front().mResponse = "Shared town answer.";
+            sharedTopic.mInfo.front().mResultScript.clear();
+            ESM::NPC otherNpc; otherNpc.blank(); otherNpc.mId = id("other_villager_91");
+            otherNpc.mRace = id("imperial");
+            otherNpc.mNpdtType = ESM::NPC::NPC_DEFAULT;
+            otherNpc.mNpdt.mLevel = 1;
+            fixture.content.insertStatic(otherNpc);
+            MWWorld::ManualRef otherActor(fixture.content, otherNpc.mId);
+            for (auto& d : questWithLevel)
+            {
+                d.dialogues[1] = levelTopic;
+                d.encounter = PersonalScripts::EncounterBinding{41, questSpeakerId, id("Seyda Neen")};
+                d.initialTopics = { levelTopic.mId };
+            }
+            for (const uint64_t ch : {11u, 22u})
+            {
+                PersonalScripts::Definition stockDef{ch, StockDialogueStory, owner};
+                stockDef.running = false;
+                stockDef.stockDialogue = true;
+                stockDef.dialogues = { richGreeting, levelTopic, sharedTopic };
+                questWithLevel.push_back(std::move(stockDef));
+            }
+            PersonalScripts townMixPolicy(7, questWithLevel, crypto);
+            auto mixState = townMixPolicy.initial();
+            // Simulate player 11 having learned both levelTopic (specific to questSpeakerId) and sharedTopic in StockDialogueStory.
+            const size_t stockIdx11 = 2;
+            mixState[stockIdx11].dialogue.topics.push_back(levelTopic.mId);
+            mixState[stockIdx11].dialogue.topics.push_back(sharedTopic.mId);
+            {
+                auto exec = mixState[0].last; ++exec.invocation;
+                exec.causalEvent = mixState[0].eventCursor + 1;
+                exec.sourceReference = 41; exec.sourceLife = 3;
+                Resolver res; res.actor = fixture.actor.getPtr(); res.player = imperialPlayer.getPtr();
+                res.expected = exec;
+                const auto ok = townMixPolicy.prepareIntent(mixState, 11, 1,
+                    {31, 41, 3, 0, "Passage_K61", -1}, "Seyda Neen", fixture.content, res, 16,
+                    &playerStats, {}, &speakerStats, JournalDate, std::span<const PersonalScripts::ItemBalance>(inv),
+                    {}, 0, readOnlyGlobals, {}, std::span<const PersonalScripts::DeathCount>(deaths), 4, true);
+                require(ok.result.executed, ok.result.diagnostic.c_str());
+                // Mixed-case choice follow-up must succeed even when client sends lowercase vs mixed-case topic.
+                auto exec2 = ok.state[0].last; ++exec2.invocation;
+                exec2.causalEvent = ok.state[0].eventCursor + 1;
+                exec2.sourceReference = 41; exec2.sourceLife = 3;
+                res.expected = exec2;
+                const auto choiceRes = townMixPolicy.prepareIntent(ok.state, 11, 2,
+                    {31, 41, 3, 1, "passage_k61", 7}, "Seyda Neen", fixture.content, res, 16,
+                    &playerStats, {}, &speakerStats, JournalDate, std::span<const PersonalScripts::ItemBalance>(inv),
+                    {}, 0, readOnlyGlobals, {}, std::span<const PersonalScripts::DeathCount>(deaths), 4, true);
+                require(choiceRes.result.executed, choiceRes.result.diagnostic.c_str());
+            }
+            const auto npcATopics = townMixPolicy.computeSpeakerTopics(mixState, 11, 41, 3, fixture.actor.getPtr(),
+                imperialPlayer.getPtr(), "Seyda Neen", fixture.content, &playerStats, {}, &speakerStats,
+                std::span<const PersonalScripts::ItemBalance>(inv), 0, readOnlyGlobals, readOnlyGlobals,
+                std::span<const PersonalScripts::DeathCount>(deaths), 4, true);
+            const auto npcBTopics = townMixPolicy.computeSpeakerTopics(mixState, 11, 42, 1, otherActor.getPtr(),
+                imperialPlayer.getPtr(), "Seyda Neen", fixture.content, &playerStats, {}, &speakerStats,
+                std::span<const PersonalScripts::ItemBalance>(inv), 0, readOnlyGlobals, readOnlyGlobals,
+                std::span<const PersonalScripts::DeathCount>(deaths), 4, true);
+            require(npcATopics.size() == 2, "NPC A did not receive deduplicated authoritative topics");
+            const auto ringOnA = std::ranges::find_if(npcATopics, [](const auto& t) {
+                return Misc::StringUtils::ciEqual(t.topic, "Passage_K61");
+            });
+            require(ringOnA != npcATopics.end() && ringOnA->story == 31 && ringOnA->flags == 1
+                && ringOnA->topic == "Passage_K61",
+                "Overlapping quest/stock topic did not route to quest story with vanilla casing and Specific flag");
+            require(npcBTopics.size() == 1 && Misc::StringUtils::ciEqual(npcBTopics.front().topic, "Town Shared Topic")
+                && npcBTopics.front().story == StockDialogueStory,
+                "NPC A's actor-specific topic leaked into NPC B's authoritative speakerTopics");
         }
         std::cout << "town dialogue: stock greetings, keyword discovery, independent characters, selected-result rollback and recovery\n";
     }
@@ -1401,12 +1485,12 @@ namespace
         manager.presentPersonalDialogue(foreign);
         require(callback.responses.empty(), "Old speaker life presented");
         manager.presentPersonalDialogue(view);
-        require(callback.responses.size() == 2 && callback.responses.front() == "passage_k61:Committed for Ada ^PCName."
+        require(callback.responses.size() == 1 && callback.responses.front() == "passage_k61:Committed for Ada ^PCName."
                 && manager.isInChoice() && manager.getChoices().front().second == 7,
             "Committed response/choice/progression not presented");
         manager.questionAnswered(7, &callback);
         require(coordinator.submitted.size() == 2 && coordinator.submitted.back().topic == "passage_k61"
-                && coordinator.submitted.back().choice == 7 && callback.responses.size() == 2,
+                && coordinator.submitted.back().choice == 7 && callback.responses.size() == 1,
             "Choice intent ran client result code");
         view.revision = 2;
         view.command = 102;
@@ -1416,14 +1500,15 @@ namespace
         view.response = "Committed finish.";
         coordinator.views.front() = view;
         manager.presentPersonalDialogue(view);
-        require(callback.responses.size() == 4 && !manager.isInChoice(), "Committed choice/progression missing");
+        require(callback.responses.size() == 2 && callback.responses.back() == "passage_k61:Committed finish."
+                && !manager.isInChoice(), "Committed choice/progression missing");
         // Opening a recovered menu receives persistent data without transient response.
         view.response.clear();
         view.messages.clear();
         coordinator.views.front() = view;
         Callback resumed;
-        require(manager.startDialogue(fixture.actor.getPtr(), &resumed) && resumed.responses.size() == 1
-                && resumed.responses.front().find("finished") != std::string::npos,
+        require(manager.startDialogue(fixture.actor.getPtr(), &resumed) && resumed.responses.empty()
+                && !manager.isInChoice(),
             "Reconnect replayed response or lost progression");
         auto second = view;
         second.story = 32; second.revision = 1; second.topic = "followup_p82";
@@ -1463,6 +1548,56 @@ namespace
             && coordinator.submitted.back().topic == StockDialogueGreeting
             && resumed.responses.size() == beforeGreeting,
             "Stock town dialogue did not request an authoritative greeting on activation");
+        // While awaiting greeting, no stale topics may be displayed.
+        require(manager.isAwaitingPersonalGreeting() && manager.getAvailableTopics().empty(),
+            "Client showed stale topics while awaiting server greeting");
+        // Present authoritative greeting with speakerTopics (including mixed-case and Specific flag).
+        stock.revision = 1; stock.command = 201; stock.speaker = 41; stock.life = 3;
+        stock.topic = std::string(StockDialogueGreeting);
+        stock.response = "Hello traveler.";
+        stock.speakerTopics = std::vector<DialogueAvailableTopic>{
+            { "Passage_K61", 31, 1 },
+            { "General Lore", StockDialogueStory, 0 },
+        };
+        coordinator.views.back() = stock;
+        manager.presentPersonalDialogue(stock);
+        const auto topicsA = manager.getAvailableTopics();
+        require(!manager.isAwaitingPersonalGreeting()
+            && topicsA == std::list<std::string>{ "General Lore", "Passage_K61" }
+            && manager.getTopicFlag(ESM::RefId::stringRefId("Passage_K61")) == MWBase::DialogueManager::TopicType::Specific
+            && manager.getTopicFlag(ESM::RefId::stringRefId("General Lore")) == 0,
+            "Authoritative speakerTopics did not render clean vanilla labels or Specific flags");
+        // Clicking a plain label must route directly to the authoritative winning story without "(story N)".
+        manager.keywordSelected("Passage_K61", &resumed);
+        require(coordinator.submitted.back().story == 31 && coordinator.submitted.back().topic == "Passage_K61",
+            "Plain vanilla topic did not route to authoritative story");
+        // Closing dialogue must drop delayed responses from NPC A so they never leak into NPC B.
+        manager.goodbyeSelected();
+        const auto beforeDelayed = resumed.responses.size();
+        auto delayedA = stock;
+        delayedA.revision = 2; delayedA.response = "Stale response from NPC A";
+        manager.presentPersonalDialogue(delayedA);
+        require(resumed.responses.size() == beforeDelayed,
+            "Delayed response after closing NPC A leaked into callback");
+        // Opening dialogue with a 0-topic NPC B must clear NPC A's topics completely (no fallback leak).
+        coordinator.views = { view, stock };
+        require(manager.startDialogue(fixture.actor.getPtr(), &resumed) && manager.getAvailableTopics().empty(),
+            "Reopening dialogue leaked prior NPC topics before greeting");
+        auto greetingB = stock;
+        greetingB.revision = 3; greetingB.command = 203; greetingB.response = "Nothing to say.";
+        greetingB.speakerTopics = std::vector<DialogueAvailableTopic>{};
+        manager.presentPersonalDialogue(greetingB);
+        require(!manager.isAwaitingPersonalGreeting() && manager.getAvailableTopics().empty(),
+            "0-topic NPC fell back to prior/other NPC topics");
+        // Even in fallback mode when two stories share a topic name, getAvailableTopics must never emit "(story N)".
+        manager.goodbyeSelected();
+        auto dupA = view; dupA.story = 31; dupA.topics = { "SharedTopic" }; dupA.choices.clear();
+        auto dupB = view; dupB.story = 32; dupB.topics = { "SharedTopic" }; dupB.choices.clear();
+        coordinator.views = { dupA, dupB };
+        require(manager.startDialogue(fixture.actor.getPtr(), &resumed), "Fallback startDialogue failed");
+        const auto fallbackTopics = manager.getAvailableTopics();
+        require(fallbackTopics == std::list<std::string>{ "SharedTopic" },
+            "Fallback topic list emitted duplicate or (story N) suffix");
         manager.clear();
         std::cout
             << "dialogue client: stock manager consumes committed owned views; topic/choice only submit; "

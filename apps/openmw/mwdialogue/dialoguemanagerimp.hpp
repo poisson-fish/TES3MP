@@ -17,6 +17,8 @@
 #include "../mwscript/compilercontext.hpp"
 #include "../mwworld/ptr.hpp"
 
+#include <tes3mp/personal_dialogue.hpp>
+
 #include "keywordsearch.hpp"
 
 namespace ESM
@@ -53,14 +55,20 @@ namespace MWDialogue
         bool mTalkedTo;
         uint64_t mPersonalStory = 0, mPersonalRevision = UINT64_MAX;
         bool mPersonalAwaitingGreeting = false;
+        bool mPersonalGreetingQueued = false;
         struct QueuedPersonalTopic
         {
             uint64_t story = 0;
             std::string topic;
+            ResponseCallback* callback = nullptr;
         };
         std::optional<QueuedPersonalTopic> mQueuedPersonalTopic;
         ResponseCallback* mPersonalCallback = nullptr;
+        std::string mPersonalLastTopic;
         std::map<std::string, std::pair<uint64_t, std::string>> mPersonalTopics;
+        std::vector<TES3MP::DialogueAvailableTopic> mActiveSpeakerTopics;
+        bool mHasAuthoritativeSpeakerTopics = false;
+        std::map<ESM::RefId, int> mPersonalTopicFlags;
 
         int mChoice;
         ESM::RefId mLastTopic; // last topic ID, lowercase

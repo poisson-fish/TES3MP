@@ -176,7 +176,7 @@ bool MWDialogue::Filter::testActor(const ESM::DialInfo& info) const
 
 bool MWDialogue::Filter::testPlayer(const ESM::DialInfo& info) const
 {
-    if (mScoped && !mScoped->dialogue.catalogue())
+    if (mScoped && !mScoped->dialogue.catalogue() && !mScoped->fullPlayerContext)
     {
         if (!info.mPcFaction.empty() || info.mData.mPCrank != -1)
             throw std::invalid_argument("Dialogue player factions are not staged");
@@ -293,7 +293,7 @@ bool MWDialogue::Filter::testFunctionLocal(const MWDialogue::SelectWrapper& sele
 bool MWDialogue::Filter::testSelectStruct(const SelectWrapper& select) const
 {
     const auto cataloguePlayerStat = [&] {
-        if (!mScoped || !mScoped->dialogue.catalogue()) return false;
+        if (!mScoped || (!mScoped->dialogue.catalogue() && !mScoped->fullPlayerContext)) return false;
         switch (select.getFunction())
         {
             case ESM::DialogueCondition::Function_PcLevel:

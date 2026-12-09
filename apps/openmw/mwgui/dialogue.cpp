@@ -489,7 +489,11 @@ namespace MWGui
         bool sameActor = (mPtr == actor);
         if (!sameActor)
         {
-            // The history is not reset here
+            // The history is not reset here in singleplayer, but multiplayer dialogue windows
+            // never carry prior NPC lines across actor switches.
+            const auto* multiplayer = MWBase::Environment::get().getMultiplayerCoordinator();
+            if (multiplayer && multiplayer->ownsPersonalDialogue())
+                mHistoryContents.clear();
             mKeywords.clear();
             mTopicsList->clear();
             for (auto& link : mLinks)
@@ -564,6 +568,12 @@ namespace MWGui
             return;
         // Reset history
         mHistoryContents.clear();
+        const auto* multiplayer = MWBase::Environment::get().getMultiplayerCoordinator();
+        if (multiplayer && multiplayer->ownsPersonalDialogue())
+        {
+            MWBase::Environment::get().getDialogueManager()->goodbyeSelected();
+            resetReference();
+        }
     }
 
     bool DialogueWindow::setKeywords(const std::list<std::string>& keyWords)

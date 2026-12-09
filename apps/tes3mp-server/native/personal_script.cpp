@@ -3036,7 +3036,7 @@ namespace TES3MP::Native
                 stats ? &*stats : nullptr, cellName, customClassName, activeReferenceState);
             require(readOnlyGlobals.size() <= (stockDialogue ? 1024u : 128u));
             script.readOnlyGlobals = readOnlyGlobals;
-            if (stockDialogue)
+            if (stockDialogue || townGuest)
             {
                 script.peerStories = before;
                 script.peerCharacter = execution.character;
@@ -3103,9 +3103,10 @@ namespace TES3MP::Native
                         });
                 }
             }
+            const bool fullPlayerContext = stockDialogue || (mStockDialogue && clothingModifier.has_value());
             MWDialogue::Filter::Scoped scoped{ script, dialogue, disposition, cellName,
                 actorScript.empty() ? result.script : actorScript, clothingModifier,
-                npcStats ? &*npcStats : nullptr, weatherScriptId, playerDetected };
+                npcStats ? &*npcStats : nullptr, weatherScriptId, playerDetected, fullPlayerContext };
             MWDialogue::Filter filter(actor, choice, talkedToPlayer, scoped);
             MWDialogue::Filter::Response response{};
             if (greeting)
@@ -3140,6 +3141,23 @@ namespace TES3MP::Native
                 activeReferenceState, readOnlyGlobals);
             if (stockDialogue || found->activatorSource || found->containerActivation || !found->initialTopics.empty())
             {
+                int discoveryDisposition = disposition;
+                if (npcStats && stats && actor.getType() == ESM::NPC::sRecordId
+                    && npcStats->getBaseDisposition() != priorDisposition)
+                {
+                    const auto player = script.resolveReference(ESM::RefId::stringRefId("player"));
+                    if (player.hasLiveReference() && player.getType() == ESM::NPC::sRecordId)
+                        discoveryDisposition = MWMechanics::derivedDisposition(*actor.get<ESM::NPC>()->mBase, *npcStats,
+                            *player.get<ESM::NPC>()->mBase, *stats, content.get<ESM::GameSetting>(),
+                            [&](const ESM::RefId& from, const ESM::RefId& to) {
+                                const auto& reactions = content.get<ESM::Faction>().find(from)->mReactions;
+                                const auto foundReaction = reactions.find(to);
+                                return foundReaction == reactions.end() ? 0 : foundReaction->second;
+                            });
+                }
+                MWDialogue::Filter::Scoped discoveryScoped = scoped;
+                discoveryScoped.disposition = discoveryDisposition;
+                MWDialogue::Filter discoveryFilter(actor, -1, talkedToPlayer, discoveryScoped);
                 MWDialogue::KeywordSearch keywords;
                 for (const auto& candidate : found->dialogues)
                     if (candidate.mType == ESM::Dialogue::Topic)
@@ -3153,7 +3171,7 @@ namespace TES3MP::Native
                     const auto& candidate = dialogue.record(id, ESM::Dialogue::Topic);
                     // Discovery is read-only. Unavailable filters never open a
                     // topic whose context the authority cannot evaluate.
-                    try { if (filter.search(candidate, false).second) dialogue.addTopic(id); }
+                    try { if (discoveryFilter.search(candidate, false).second) dialogue.addTopic(id); }
                     catch (const std::invalid_argument&) {}
                 }
             }
@@ -3318,7 +3336,7 @@ namespace TES3MP::Native
                 && found->eventCursor != UINT64_MAX);
             if (request.choice >= 0)
                 require(request.speaker == found->dialogueRequest.speaker && request.life == found->dialogueRequest.life
-                    && request.topic == found->dialogueRequest.topic
+                    && Misc::StringUtils::ciEqual(request.topic, found->dialogueRequest.topic)
                     && std::ranges::any_of(
                         found->choices, [&](const auto& choice) { return choice.id == request.choice; }));
             else
@@ -3562,6 +3580,338 @@ namespace TES3MP::Native
                 = std::string_view(error.what()).substr(0, SharedWorldScript::MaximumDiagnosticBytes);
             return rejected;
         }
+    }
+
+    std::vector<DialogueAvailableTopic> PersonalScripts::computeSpeakerTopics(const State& state, uint64_t character,
+        uint64_t speakerReference, uint64_t speakerLife, MWWorld::Ptr speakerPtr, MWWorld::Ptr playerPtr,
+        std::string_view cellName, const MWWorld::ESMStore& content, const MWMechanics::NpcStats* playerStats,
+        std::optional<std::string_view> customClassName, const MWMechanics::NpcStats* speakerStats,
+        std::optional<std::span<const ItemBalance>> playerInventory, std::optional<int> clothingModifier,
+        std::span<const ESM::Global> calendarGlobals, std::span<const ESM::Global> stockReadOnlyGlobals,
+        std::span<const DeathCount> deathCounts, std::optional<int> weatherScriptId, bool playerDetected) const
+    {
+        std::vector<DialogueAvailableTopic> topics;
+        if (!mDialogues || !character || !speakerReference || !speakerLife || state.size() != mDefinitions.size()
+            || !speakerPtr.hasLiveReference() || speakerPtr.getType() != ESM::NPC::sRecordId
+            || cellName.size() > 256)
+            return topics;
+
+        const ESM::RefId speakerRecord = speakerPtr.getCellRef().getRefId();
+        const ESM::RefId actorScript = speakerPtr.getClass().getScript(speakerPtr);
+        const uint64_t activeScope = mStockDialogue
+            ? activeRelocationScope(state, character)
+            : physicalScope(state, character);
+
+        std::vector<ESM::RefId> stockKnownTopics;
+        if (mStockDialogue)
+        {
+            for (size_t i = 0; i < mDefinitions.size(); ++i)
+                if (mDefinitions[i].character == character && mDefinitions[i].stockDialogue)
+                {
+                    stockKnownTopics = state[i].dialogue.topics;
+                    break;
+                }
+        }
+
+        struct Winner
+        {
+            std::string displayName;
+            uint64_t story = 0;
+            uint8_t flags = 0;
+            size_t infoRank = SIZE_MAX;
+            bool isStock = true;
+            bool isOwner = false;
+        };
+        std::map<std::string, Winner> winners;
+
+        for (size_t sIdx = 0; sIdx < mDefinitions.size(); ++sIdx)
+        {
+            const auto& def = mDefinitions[sIdx];
+            const auto& inst = state[sIdx];
+            if (def.character != character || inst.dialogue.topics.empty() || inst.sourceWait)
+                continue;
+            const bool stockDialogue = def.stockDialogue;
+            const bool encounters = def.encounter && !def.containerActivation && !def.activatorSource
+                && speakerReference == def.encounter->reference;
+            const bool townGuest = def.encounter && !encounters
+                && (mStockDialogue || def.containerActivation || def.activatorSource);
+            if (def.encounter && !encounters && !townGuest)
+                continue;
+            if (encounters && speakerRecord != def.encounter->record)
+                continue;
+            if (townGuest && speakerRecord == def.encounter->record)
+                continue;
+            const bool activeRelocatedScope = inst.encounterLife && inst.relocation && !inst.encounterReturned;
+            if (inst.encounterLife && (!activeRelocatedScope || speakerLife != inst.encounterLife))
+                continue;
+            const uint64_t expectedScope = activeRelocatedScope
+                ? (inst.party.sharedScope ? inst.party.sharedScope : sIdx + 2)
+                : 1;
+            if (activeScope != expectedScope)
+                continue;
+            if (inst.party.partyId
+                && (inst.party.suspended || inst.party.helper || inst.party.controller != character))
+                continue;
+            if (inst.last.invocation == UINT64_MAX || inst.eventCursor == UINT64_MAX)
+                continue;
+
+            try
+            {
+                auto instCopy = inst;
+                auto execution = instCopy.last;
+                ++execution.invocation;
+                execution.causalEvent = instCopy.eventCursor + 1;
+                execution.sourceReference = speakerReference;
+                execution.sourceLife = speakerLife;
+                execution.physicalScope = expectedScope;
+                execution.validate();
+
+                Bank bank(execution, def, instCopy);
+                const bool scriptAdmitted = actorScript.empty()
+                    || ((stockDialogue || townGuest) && content.get<ESM::Script>().search(actorScript) != nullptr)
+                    || std::ranges::any_of(bank.instances, [&](const auto& member) {
+                           return member.mLocals.getScriptId() == actorScript;
+                       });
+                if (!scriptAdmitted)
+                    continue;
+
+                struct TopicResolver final : MWScript::ReferenceResolver
+                {
+                    MWScript::ExecutionContext expected;
+                    MWWorld::Ptr speaker, player;
+                    MWWorld::Ptr resolve(const MWScript::ExecutionContext& exec, const ESM::RefId& id, bool) const override
+                    {
+                        require(exec == expected);
+                        if (id == ESM::RefId::stringRefId("player"))
+                            return player;
+                        if (id.empty() || id == speaker.getCellRef().getRefId())
+                            return speaker;
+                        throw std::invalid_argument("Unadmitted speaker topic reference");
+                    }
+                } topicResolver;
+                topicResolver.expected = execution;
+                topicResolver.speaker = speakerPtr;
+                topicResolver.player = playerPtr;
+
+                struct TopicReferenceState final : MWScript::ReferenceState
+                {
+                    MWScript::ExecutionContext expected;
+                    MWWorld::Ptr player;
+                    std::string_view playerCellName;
+                    std::optional<std::span<const ItemBalance>> playerItems;
+                    const std::vector<ItemBalance>* fallbackPlayerItems = nullptr;
+                    std::span<const DeathCount> deaths;
+                    const std::optional<Instance::Activity>* activity = nullptr;
+                    void enable(const MWScript::ExecutionContext&, const MWWorld::Ptr&) override
+                    { throw std::invalid_argument("Read-only topic evaluation"); }
+                    void disable(const MWScript::ExecutionContext&, const MWWorld::Ptr&) override
+                    { throw std::invalid_argument("Read-only topic evaluation"); }
+                    bool disabled(const MWScript::ExecutionContext& exec, const MWWorld::Ptr&) const override
+                    { require(exec == expected); return false; }
+                    int deathCount(const MWScript::ExecutionContext& exec, const ESM::RefId& actorId) const override
+                    {
+                        require(exec == expected && actorId.is<ESM::StringRefId>() && !actorId.empty());
+                        const auto foundDeath = std::ranges::find(deaths, actorId, &DeathCount::record);
+                        return foundDeath == deaths.end() ? 0 : foundDeath->count;
+                    }
+                    int itemCount(const MWScript::ExecutionContext& exec, const MWWorld::Ptr& ptr,
+                        const ESM::RefId& item) const override
+                    {
+                        require(exec == expected);
+                        if (ptr != player)
+                            return 0;
+                        if (playerItems)
+                        {
+                            const auto it = std::ranges::find(*playerItems, item, &ItemBalance::item);
+                            return it == playerItems->end() ? 0 : it->count;
+                        }
+                        if (fallbackPlayerItems)
+                        {
+                            const auto it = std::ranges::find(*fallbackPlayerItems, item, &ItemBalance::item);
+                            return it == fallbackPlayerItems->end() ? 0 : it->count;
+                        }
+                        return 0;
+                    }
+                    bool pcCell(const MWScript::ExecutionContext& exec, std::string_view name) const override
+                    {
+                        require(exec == expected && !name.empty());
+                        return !playerCellName.empty()
+                            && Misc::StringUtils::ciCompareLen(name, playerCellName, name.length()) == 0;
+                    }
+                    bool aiPackageDone(const MWScript::ExecutionContext& exec, const MWWorld::Ptr&) const override
+                    { require(exec == expected); return activity && *activity && (*activity)->completed; }
+                    int currentAiPackage(const MWScript::ExecutionContext& exec, const MWWorld::Ptr&) const override
+                    { require(exec == expected); return activity && *activity ? (*activity)->effectivePackageType() : -1; }
+                } refState;
+                refState.expected = execution;
+                refState.player = playerPtr;
+                refState.playerCellName = cellName;
+                refState.playerItems = playerInventory;
+                refState.fallbackPlayerItems = &instCopy.playerItems;
+                refState.deaths = deathCounts;
+                refState.activity = &instCopy.activity;
+
+                std::vector<ESM::QuestState> extraQuests;
+                for (const auto& other : state)
+                    if (other.last.character == character && other.last.story != def.story)
+                        for (const auto& q : other.dialogue.quests)
+                            if (std::ranges::none_of(def.dialogues, [&](const auto& d) {
+                                    return d.mType == ESM::Dialogue::Journal && d.mId == q.mTopic;
+                                })
+                                && std::ranges::find(extraQuests, q.mTopic, &ESM::QuestState::mTopic) == extraQuests.end())
+                                extraQuests.push_back(q);
+
+                MWScript::DialogueState dialogue(execution, instCopy.dialogue, def.dialogues, true, stockDialogue);
+                dialogue.setExtraQuests(extraQuests);
+
+                std::optional<MWMechanics::NpcStats> statsCopy;
+                if (playerStats) statsCopy.emplace(*playerStats);
+                FilterContext script(execution, content, topicResolver, bank, dialogue, instCopy.runtime.runtime.globals,
+                    statsCopy ? &*statsCopy : nullptr, cellName, customClassName, &refState);
+                script.readOnlyGlobals = stockDialogue ? stockReadOnlyGlobals : calendarGlobals;
+                if (stockDialogue || townGuest)
+                {
+                    script.peerStories = state;
+                    script.peerCharacter = character;
+                }
+
+                std::optional<MWMechanics::NpcStats> npcStats;
+                int disposition = 0;
+                if (speakerStats)
+                {
+                    npcStats.emplace(*speakerStats);
+                    auto ownedNpc = std::ranges::find(instCopy.npcs, speakerReference, &Instance::Npc::reference);
+                    if (ownedNpc == instCopy.npcs.end())
+                        ownedNpc = std::ranges::find_if(instCopy.npcs, [&](const auto& npc) {
+                            return !npc.reference && npc.record == speakerRecord;
+                        });
+                    if (ownedNpc != instCopy.npcs.end())
+                        npcStats->setBaseDisposition(ownedNpc->disposition);
+                    const bool needsDisposition = std::ranges::any_of(def.dialogues, [](const auto& candidate) {
+                        return candidate.mType == ESM::Dialogue::Topic
+                            && std::ranges::any_of(candidate.mInfo, [](const auto& info) {
+                                return info.mData.mDisposition != 0;
+                            });
+                    });
+                    if (needsDisposition && statsCopy && playerPtr.hasLiveReference()
+                        && playerPtr.getType() == ESM::NPC::sRecordId)
+                    {
+                        disposition = MWMechanics::derivedDisposition(*speakerPtr.get<ESM::NPC>()->mBase, *npcStats,
+                            *playerPtr.get<ESM::NPC>()->mBase, *statsCopy, content.get<ESM::GameSetting>(),
+                            [&](const ESM::RefId& from, const ESM::RefId& to) {
+                                const auto& reactions = content.get<ESM::Faction>().find(from)->mReactions;
+                                const auto foundReaction = reactions.find(to);
+                                return foundReaction == reactions.end() ? 0 : foundReaction->second;
+                            });
+                    }
+                }
+
+                const bool talked = std::ranges::find(inst.talkedSpeakers, speakerReference) != inst.talkedSpeakers.end();
+                const bool fullPlayerContext = stockDialogue || (mStockDialogue && clothingModifier.has_value());
+                MWDialogue::Filter::Scoped scoped{ script, dialogue, disposition, cellName,
+                    actorScript.empty() ? instCopy.runtime.runtime.script.mId : actorScript, clothingModifier,
+                    npcStats ? &*npcStats : nullptr, weatherScriptId, playerDetected, fullPlayerContext };
+                MWDialogue::Filter filter(speakerPtr, -1, talked, scoped);
+
+                const bool storyStarted = !inst.dialogue.quests.empty() || inst.dialogueRevision > 0;
+
+                for (const auto& topicId : inst.dialogue.topics)
+                {
+                    const auto recIt = std::ranges::find_if(def.dialogues, [&](const auto& d) {
+                        return d.mType == ESM::Dialogue::Topic && d.mId == topicId;
+                    });
+                    if (recIt == def.dialogues.end())
+                        continue;
+                    MWDialogue::Filter::Response match{};
+                    try
+                    {
+                        match = filter.search(*recIt, false);
+                    }
+                    catch (const std::exception&)
+                    {
+                        continue;
+                    }
+                    if (!match.second)
+                        continue;
+                    if (townGuest && !match.second->mActor.empty() && match.second->mActor != speakerRecord)
+                        continue;
+                    if (!stockDialogue)
+                    {
+                        const auto prog = std::ranges::find_if(mResults[sIdx], [&](const auto& value) {
+                            return value.topic == topicId && value.info == match.second->mId;
+                        });
+                        if (prog == mResults[sIdx].end())
+                            continue;
+                    }
+                    else if (!match.second->mResultScript.empty())
+                    {
+                        try
+                        {
+                            (void)def.script->compileResult(match.second->mResultScript);
+                        }
+                        catch (const std::exception&)
+                        {
+                            continue;
+                        }
+                    }
+
+                    const bool isActorSpecific = !match.second->mActor.empty() && match.second->mActor == speakerRecord;
+                    if (mStockDialogue && !stockDialogue)
+                    {
+                        const bool inStockKnown = std::ranges::find(stockKnownTopics, topicId) != stockKnownTopics.end();
+                        const bool isAddedTopic = !def.initialTopics.empty()
+                            && std::ranges::find(def.initialTopics, topicId) == def.initialTopics.end();
+                        if (!isActorSpecific && !inStockKnown && !storyStarted && !isAddedTopic)
+                            continue;
+                    }
+
+                    const ESM::Dialogue* canonical = content.get<ESM::Dialogue>().search(topicId);
+                    size_t infoRank = SIZE_MAX;
+                    if (canonical && canonical->mType == ESM::Dialogue::Topic)
+                    {
+                        size_t idx = 0;
+                        for (const auto& info : canonical->mInfo)
+                        {
+                            if (info.mId == match.second->mId)
+                            {
+                                infoRank = idx;
+                                break;
+                            }
+                            ++idx;
+                        }
+                    }
+                    std::string displayName = canonical && !canonical->mStringId.empty()
+                        ? canonical->mStringId
+                        : (!recIt->mStringId.empty() ? recIt->mStringId : topicId.toString());
+                    if (displayName.empty() || displayName.size() > 128 || displayName.find('\0') != displayName.npos)
+                        continue;
+
+                    const std::string lower = Misc::StringUtils::lowerCase(displayName);
+                    Winner candidate{ std::move(displayName), def.story, uint8_t(isActorSpecific ? 1u : 0u),
+                        infoRank, stockDialogue, encounters };
+                    const auto existing = winners.find(lower);
+                    if (existing == winners.end()
+                        || std::tuple(candidate.infoRank, candidate.isStock, !candidate.isOwner, candidate.story)
+                            < std::tuple(existing->second.infoRank, existing->second.isStock, !existing->second.isOwner,
+                                existing->second.story))
+                        winners.insert_or_assign(lower, std::move(candidate));
+                }
+            }
+            catch (const std::exception&)
+            {
+                continue;
+            }
+        }
+
+        topics.reserve(std::min(winners.size(), MaximumSpeakerTopics));
+        for (auto& [_, w] : winners)
+            topics.push_back({ std::move(w.displayName), w.story, w.flags });
+        std::ranges::sort(topics, [](const DialogueAvailableTopic& a, const DialogueAvailableTopic& b) {
+            return Misc::StringUtils::ciLess(a.topic, b.topic);
+        });
+        if (topics.size() > MaximumSpeakerTopics)
+            topics.resize(MaximumSpeakerTopics);
+        return topics;
     }
 
     uint64_t PersonalScripts::reservationOwner(const State& state, uint64_t life, uint64_t reference)

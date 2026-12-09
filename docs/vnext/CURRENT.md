@@ -70,21 +70,26 @@ transport types.
   client-server physics parity (`physicssystem.cpp`, `mtphysics.cpp`, `character.cpp`,
   `npc.cpp`, `actor.cpp`, `desktop_providers.cpp`), and revision-checked doorway readiness +
   250 ms resync grace + deduplicated `applyInventory` (`adapter.cpp`).
+- **Authoritative per-speaker dialogue topics (wire v6):** replaced client-side static topic
+  guesses and `(story N)` UI labels with server-computed `speakerTopics`
+  (`PersonalScripts::computeSpeakerTopics`, canonical `ESM::Dialogue::mInfo` priority,
+  `TopicType::Specific` flags, `fullPlayerContext` for `Function_PcLevel` etc. on town
+  quest stories, post-result `choice = -1` discovery, case-insensitive choice follow-ups,
+  multi-update live delivery in `adapter.cpp`, and clean close/greeting-wait isolation in
+  `dialoguemanagerimp.cpp` / `dialogue.cpp`).
 
 ## Verified evidence
 
-- **Builds (`EXIT=0`):** `tes3mp_server`, `openmw` (`build/logs/build-final-binaries.log`),
-  `tes3mp_native_actor_region_tests`, `tes3mp_native_exploration_tests`
-  (`build/logs/build-native-v5.log`).
-- **Focused regressions (all `EXIT=0`):** `tes3mp_transport_queue_tests`,
-  `tes3mp_transport_gns_tests`, `tes3mp_client_locomotion_tests`,
-  `tes3mp_server_command_reducer_tests`, `tes3mp_server_app_tests`,
-  `tes3mp_canonical_persistence_file_tests`, `openmw_tes3mp_adapter_tests`
-  (`player-physics`, `teleport-presentation`, `travel-discontinuity-resync`,
-  `native-door-presentation`, `chargen-installation`), `tes3mp_native_actor_region_tests`
-  (`players`, `routines`; `build/logs/test-actor-region-*-v5.log`), and
-  `tes3mp_native_exploration_tests` (`2p`, `scale`, `seyda-greetings`;
-  `build/logs/test-explore-*-v5.log`).
+- **Builds (`EXIT=0`):** `tes3mp_server`, `openmw`, `openmw_tes3mp_adapter_tests`,
+  `tes3mp_native_dialogue_tests`, `tes3mp_native_exploration_tests`, `tes3mp_server_app_tests`
+  (`build/logs/build-final-dialogue.log`, `build/logs/build-dialogue-tests.log`).
+- **Focused regressions (all `EXIT=0`):** `openmw_tes3mp_adapter_tests` (`personal-dialogue`),
+  `tes3mp_native_dialogue_tests` (`client`, `town`, `player-stats`),
+  `tes3mp_native_exploration_tests` (`seyda-greetings`, `seyda-auto`),
+  `tes3mp_server_app_tests`, plus retained M5/transport/physics checks
+  (`tes3mp_transport_queue_tests`, `tes3mp_transport_gns_tests`,
+  `tes3mp_client_locomotion_tests`, `tes3mp_server_command_reducer_tests`,
+  `tes3mp_canonical_persistence_file_tests`, `tes3mp_native_actor_region_tests`).
 - **Retained M5 / Slice 7–8 proofs (all `EXIT=0`):** `seyda-auto`, `tr-auto`,
   `seyda-party`, `tr-party`, `lua`, `save-interval`, `player-controls`,
   `player-appearances`, `story-parties`, `story-departure`, `content-admission`,

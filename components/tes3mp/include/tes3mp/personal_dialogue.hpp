@@ -59,7 +59,14 @@ namespace TES3MP
         bool helper = false, separated = false;
         bool operator==(const DialogueEncounterStatus&) const = default;
     };
-    // Full personal progression is recoverable. Response/messages are transient:
+    struct DialogueAvailableTopic
+    {
+        std::string topic;
+        uint64_t story = 0;
+        uint8_t flags = 0; // Bit 0: actor-specific topic, Bit 1: exhausted.
+        bool operator==(const DialogueAvailableTopic&) const = default;
+    };
+    // Full personal progression is recoverable. Response/messages/speakerTopics are transient:
     // only the transaction that executes an occurrence may publish them.
     struct ReliablePersonalDialogue
     {
@@ -75,10 +82,12 @@ namespace TES3MP
         std::vector<std::string> topics, messages;
         std::optional<DialogueEncounterStatus> encounter;
         bool goodbye = false;
+        std::optional<std::vector<DialogueAvailableTopic>> speakerTopics;
         bool operator==(const ReliablePersonalDialogue&) const = default;
     };
     inline constexpr size_t MaximumPersonalDialogueBytes = 32768;
     inline constexpr size_t MaximumClientPersonalDialogueStories = 64;
+    inline constexpr size_t MaximumSpeakerTopics = 128;
     enum class PartyCommandKind : std::uint8_t
     {
         Enroll = 1,

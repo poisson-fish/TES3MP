@@ -11,6 +11,21 @@ namespace TES3MP
         {
             return (empty || !value.empty()) && value.size() <= bound && value.find('\0') == value.npos;
         }
+        bool asciiCiEqual(std::string_view a, std::string_view b) noexcept
+        {
+            if (a.size() != b.size())
+                return false;
+            for (size_t i = 0; i < a.size(); ++i)
+            {
+                unsigned char ca = static_cast<unsigned char>(a[i]);
+                unsigned char cb = static_cast<unsigned char>(b[i]);
+                if (ca >= 'A' && ca <= 'Z') ca = static_cast<unsigned char>(ca + ('a' - 'A'));
+                if (cb >= 'A' && cb <= 'Z') cb = static_cast<unsigned char>(cb + ('a' - 'A'));
+                if (ca != cb)
+                    return false;
+            }
+            return true;
+        }
         struct Writer
         {
             std::vector<std::byte> bytes;
@@ -142,8 +157,22 @@ namespace TES3MP
             return false;
         if (!v.revision
             && (v.speaker || !v.topic.empty() || !v.choices.empty() || !v.response.empty() || !v.messages.empty()
-                || v.goodbye))
+                || v.goodbye || v.speakerTopics.has_value()))
             return false;
+        if (v.speakerTopics)
+        {
+            if (v.speakerTopics->size() > MaximumSpeakerTopics)
+                return false;
+            for (size_t i = 0; i < v.speakerTopics->size(); ++i)
+            {
+                const auto& entry = (*v.speakerTopics)[i];
+                if (!entry.story || entry.flags > 3 || !textValid(entry.topic, 128, false)
+                    || std::ranges::any_of(std::span(*v.speakerTopics).first(i), [&](const auto& prior) {
+                        return asciiCiEqual(prior.topic, entry.topic);
+                    }))
+                    return false;
+            }
+        }
         for (size_t i = 0; i < v.quests.size(); ++i)
             if (!textValid(v.quests[i].topic, 128, false)
                 || std::ranges::any_of(
@@ -244,7 +273,7 @@ namespace TES3MP
             && (v.encounter->partyId || v.encounter->partyRevision || v.encounter->controller
                 || v.encounter->controllerRevision || v.encounter->physicalScope > 1 || v.encounter->helper
                 || v.encounter->separated);
-        const unsigned version = v.goodbye ? 5u : partyStatus ? 4u : v.encounter ? 3u : 2u;
+        const unsigned version = v.speakerTopics.has_value() ? 6u : v.goodbye ? 5u : partyStatus ? 4u : v.encounter ? 3u : 2u;
         Writer w(version);
         for (auto n : { v.targetSessionId.value(), v.targetSessionGeneration.value(), v.serverTick.value(),
                  v.canonicalRevision.value(), v.story, v.revision, v.speaker, v.life, v.command })
@@ -280,7 +309,7 @@ namespace TES3MP
         w.word(v.messages.size());
         for (const auto& m : v.messages)
             w.string(m);
-        if (version == 5u)
+        if (version >= 5u)
         {
             w.word(v.encounter.has_value());
             if (v.encounter)
@@ -298,6 +327,16 @@ namespace TES3MP
                 }
             }
             w.word(v.goodbye);
+            if (version == 6u)
+            {
+                w.word(v.speakerTopics->size());
+                for (const auto& entry : *v.speakerTopics)
+                {
+                    w.string(entry.topic);
+                    w.word(entry.story);
+                    w.word(entry.flags);
+                }
+            }
         }
         else if (v.encounter)
         {
@@ -320,7 +359,7 @@ namespace TES3MP
     try
     {
         const unsigned version = bytes.empty() ? 0u : std::to_integer<unsigned>(bytes[0]);
-        if (version < 2 || version > 5)
+        if (version < 2 || version > 6)
             return {};
         Reader r(bytes, MaximumPersonalDialogueBytes, version);
         ReliablePersonalDialogue v{ r.strong<SessionId>(), r.strong<SessionGeneration>(), r.strong<ServerTick>(),
@@ -347,7 +386,7 @@ namespace TES3MP
             v.topics.push_back(r.string(128));
         for (size_t n = r.count(8); n--;)
             v.messages.push_back(r.string(256));
-        if (version == 5)
+        if (version >= 5)
         {
             if (r.count(1))
             {
@@ -368,8 +407,22 @@ namespace TES3MP
                 v.encounter = std::move(e);
             }
             v.goodbye = bool(r.count(1));
-            if (!v.goodbye)
+            if (version == 5 && !v.goodbye)
                 return {};
+            if (version == 6)
+            {
+                std::vector<DialogueAvailableTopic> topics;
+                const size_t n = r.count(MaximumSpeakerTopics);
+                topics.reserve(n);
+                for (size_t i = 0; i < n; ++i)
+                {
+                    auto topicName = r.string(128);
+                    const uint64_t storyId = r.word();
+                    const uint8_t flags = static_cast<uint8_t>(r.count(3));
+                    topics.push_back({ std::move(topicName), storyId, flags });
+                }
+                v.speakerTopics = std::move(topics);
+            }
         }
         else if (version >= 3)
         {

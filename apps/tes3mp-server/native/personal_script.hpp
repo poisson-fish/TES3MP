@@ -335,6 +335,19 @@ namespace TES3MP::Native
             std::span<const DeathCount> deathCounts = {},
             std::optional<int> weatherScriptId = std::nullopt,
             bool playerDetected = true) const;
+        std::vector<DialogueAvailableTopic> computeSpeakerTopics(const State&, uint64_t character,
+            uint64_t speakerReference, uint64_t speakerLife, MWWorld::Ptr speakerPtr, MWWorld::Ptr playerPtr,
+            std::string_view cellName, const MWWorld::ESMStore&,
+            const MWMechanics::NpcStats* playerStats = nullptr,
+            std::optional<std::string_view> customClassName = {},
+            const MWMechanics::NpcStats* speakerStats = nullptr,
+            std::optional<std::span<const ItemBalance>> playerInventory = {},
+            std::optional<int> clothingModifier = {},
+            std::span<const ESM::Global> calendarGlobals = {},
+            std::span<const ESM::Global> stockReadOnlyGlobals = {},
+            std::span<const DeathCount> deathCounts = {},
+            std::optional<int> weatherScriptId = std::nullopt,
+            bool playerDetected = true) const;
 
     private:
         uint64_t mCampaign;
