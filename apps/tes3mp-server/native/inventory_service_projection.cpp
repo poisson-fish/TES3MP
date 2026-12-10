@@ -442,6 +442,8 @@ namespace TES3MP::Native
             visible = std::move(capped);
         }
         std::ranges::sort(visible, {}, &ActorCombatSnapshot::actorId);
+        const auto* physTx = dynamic_cast<const PlayerPhysicsTransaction*>(candidate);
+        const auto& playerFrames = physTx ? physTx->states : mPlayerFrames;
         std::vector<ActorPresentationSnapshot> presentation;
         if (true)
         {
@@ -574,11 +576,36 @@ namespace TES3MP::Native
                         p.castStop = uint16_t(timing.stopTicks);
                     }
                 }
+                if (index < playersCount)
+                    p.werewolf = combat.players[index].werewolf;
+                if (!p.dead && index < playersCount && p.bodyState == 1 && p.cast == 0
+                    && !(p.phase >= 1 && p.phase <= 3) && index < playerFrames.size())
+                {
+                    const auto& frame = playerFrames[index];
+                    if (frame.heldAttackIntent >= 1 && frame.heldAttackIntent <= 5
+                        && frame.heldWindupTicks > 0 && !frame.heldChargeGroup.empty())
+                    {
+                        if (p.phase == 4)
+                        {
+                            p.action = 0; p.phase = 0; p.direction = 0;
+                            p.strength = 0.f; p.completion = 0.f; p.rate = 0.f;
+                        }
+                        p.group = frame.heldChargeGroup;
+                        p.chargeState = frame.heldAttackIntent;
+                        if (frame.heldAttackIntent == 5)
+                            p.chargeCompletion = std::clamp(
+                                std::fmod(float(frame.heldWindupTicks - 1u), 18.f) / 18.f, 0.f, 1.f);
+                        else
+                            p.chargeCompletion = frame.heldChargeDuration > 0.f
+                                ? std::clamp((float(frame.heldWindupTicks) / 30.f) / frame.heldChargeDuration, 0.f, 1.f)
+                                : 1.f;
+                    }
+                }
                 if (p.dead)
                     p.drawState = 0;
                 else if (p.cast != 0)
                     p.drawState = uint8_t(MWMechanics::DrawState::Spell);
-                else if (p.phase >= 1 && p.phase <= 3)
+                else if ((p.phase >= 1 && p.phase <= 3) || p.chargeState != 0)
                     p.drawState = uint8_t(MWMechanics::DrawState::Weapon);
                 else if (index < playersCount)
                     p.drawState = uint8_t(std::min<uint64_t>(combat.players[index].drawState, 2));
@@ -700,8 +727,8 @@ namespace TES3MP::Native
         const auto* session = players.findActiveSession(target);
         if (!staged || &staged->service != this || staged->consumed || staged->beforeGeneration != mActorImageGeneration
             || !session || staged->tick != tick.value()
-            || (staged->playerHits.empty() && staged->actorHits.empty() && staged->spellCasts.empty()
-                && staged->magicImpactCues.empty())) return {};
+            || (staged->playerHits.empty() && staged->actorHits.empty() && staged->playerVsPlayerHits.empty()
+                && staged->spellCasts.empty() && staged->magicImpactCues.empty())) return {};
         const auto* observer = players.findPlayer(session->playerId());
         const auto scene = staged->actor ? staged->actor->snapshot() : mBinding.mNavigatingActor->snapshot();
         if (!observer) return {};
@@ -730,6 +757,7 @@ namespace TES3MP::Native
         };
         auto actorEvents = staged->actorHits;
         auto playerHits = staged->playerHits;
+        auto playerVsPlayerHits = staged->playerVsPlayerHits;
         auto magicEvents = staged->spellCasts;
         auto cues = staged->magicImpactCues;
         if (true)
@@ -742,8 +770,11 @@ namespace TES3MP::Native
                 std::erase_if(playerHits, [&](const auto& event) {
                     return !npcVisible(event.targetActorId.value()) || !playerVisible(event.attackerPlayerId.value());
                 });
+                std::erase_if(playerVsPlayerHits, [&](const auto& event) {
+                    return !playerVisible(event.attackerPlayerId.value()) || !playerVisible(event.targetPlayerId.value());
+                });
             }
-            else if (!actorVisible) { actorEvents.clear(); playerHits.clear(); }
+            else if (!actorVisible) { actorEvents.clear(); playerHits.clear(); playerVsPlayerHits.clear(); }
             std::erase_if(magicEvents, [&](const auto& event) {
                 return event.actorCaster() ? !npcVisible(event.casterId()) : !playerVisible(event.casterId());
             });
@@ -760,9 +791,10 @@ namespace TES3MP::Native
                 return cue.casterKind == 2 ? !npcVisible(cue.caster) : !playerVisible(cue.caster);
             });
         }
-        if (playerHits.empty() && actorEvents.empty() && magicEvents.empty() && cues.empty()) return {};
+        if (playerHits.empty() && actorEvents.empty() && playerVsPlayerHits.empty()
+            && magicEvents.empty() && cues.empty()) return {};
         auto created = ReliableCombatEventBatch::create(target, session->sessionGeneration(), tick,
-            revision, playerHits, actorEvents, magicEvents, {}, cues);
+            revision, playerHits, actorEvents, magicEvents, {}, cues, playerVsPlayerHits);
         auto* value = std::get_if<ReliableCombatEventBatch>(&created);
         return value ? std::optional<ReliableCombatEventBatch>(std::move(*value)) : std::nullopt;
     }

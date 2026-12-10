@@ -88,12 +88,21 @@ namespace
                 value<LocomotionInputSequence>(1), LocomotionIntent(mode,
                     Turn32::fromValue(42), LinearVelocity3(0, 0, 0), position, {}, controls)));
         };
-        const auto original = create({-1024, 1024, 0, Turn32::fromValue(123), true, 2});
+        const auto original = create({-1024, 1024, 0, Turn32::fromValue(123), true, 2, 0});
         if (!std::holds_alternative<ReliableOperation>(original)) return false;
         const auto decoded = decodeReliableOperation(encodeReliableOperation(std::get<ReliableOperation>(original)));
-        const auto weaponDraw = create({0, 0, 0, Turn32::fromValue(0), false, 1});
+        const auto weaponDraw = create({0, 0, 0, Turn32::fromValue(0), false, 1, 0});
         if (!std::holds_alternative<ReliableOperation>(weaponDraw)) return false;
         const auto weaponDecoded = decodeReliableOperation(encodeReliableOperation(std::get<ReliableOperation>(weaponDraw)));
+        for (std::uint8_t intent = 1; intent <= 5; ++intent)
+        {
+            const auto charged = create({0, 0, 0, Turn32::fromValue(0), false, 1, intent});
+            if (!std::holds_alternative<ReliableOperation>(charged)) return false;
+            const auto chargedDecoded = decodeReliableOperation(encodeReliableOperation(std::get<ReliableOperation>(charged)));
+            if (!std::holds_alternative<ReliableOperation>(chargedDecoded)
+                || std::get<ReliableOperation>(chargedDecoded) != std::get<ReliableOperation>(charged))
+                return false;
+        }
         const auto spatial = goldenEntry();
         const auto world = std::get<SpatialWorldView>(SpatialWorldView::create(std::span(&spatial, 1)));
         PlayerPhysicsBaseline physics{{1, 2, -3}, {4, 5, 6}, 7, 8, 9, true, false, true, 5, true, true};
@@ -115,7 +124,8 @@ namespace
             && std::holds_alternative<ExchangeDecodeError>(create({1025, 0, 0}))
             && std::holds_alternative<ExchangeDecodeError>(create({0, -1025, 0}))
             && std::holds_alternative<ExchangeDecodeError>(create({0, 0, 1025}))
-            && std::holds_alternative<ExchangeDecodeError>(create({0, 0, 0, Turn32::fromValue(0), false, 3}))
+            && std::holds_alternative<ExchangeDecodeError>(create({0, 0, 0, Turn32::fromValue(0), false, 3, 0}))
+            && std::holds_alternative<ExchangeDecodeError>(create({0, 0, 0, Turn32::fromValue(0), false, 1, 6}))
             && std::holds_alternative<ExchangeDecodeError>(create({}, {}, LocomotionMode::Jump))
             && std::holds_alternative<ExchangeDecodeError>(create({}, Position3(1, 2, 3)));
     }

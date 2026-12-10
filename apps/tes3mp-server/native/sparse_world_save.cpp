@@ -488,6 +488,7 @@ namespace TES3MP::Native
                     putMeleeSnap(out, s.state);
                     putU64(out, s.ammunition); putString(out, s.ammoRecord);
                     putU64(out, s.target);
+                    putU64(out, s.targetKind);
                     for (float v : s.aim) putF32(out, v);
                 }
                 putU64(out, p.cast.has_value() ? 1 : 0);
@@ -592,6 +593,9 @@ namespace TES3MP::Native
                     s.state = r.meleeSnap();
                     s.ammunition = r.u64(); s.ammoRecord = r.str(512);
                     s.target = r.u64();
+                    s.targetKind = r.u64();
+                    if (s.targetKind != 1 && s.targetKind != 2)
+                        throw std::invalid_argument("Sparse save player swing targetKind out of range");
                     for (float& v : s.aim) v = r.f32();
                     p.swing = std::move(s);
                 }

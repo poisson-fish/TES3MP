@@ -263,7 +263,14 @@ namespace TES3MP::Native
             const auto session = std::ranges::find_if(inputPlayers.activeSessions(),
                 [&](const auto& value) { return value.playerId() == player->playerId(); });
             if (session == inputPlayers.activeSessions().end())
-            { state.controls = {}; state.image = scene->forPlayer(PlayerHullBase + i).image(); continue; }
+            {
+                state.controls = {};
+                state.heldAttackIntent = 0; state.heldWindupTicks = 0; state.heldWeaponSource = 0;
+                state.heldChargeGroup.clear(); state.heldChargeDuration = 0.f;
+                state.carryAttackIntent = 0; state.carryWindupTicks = 0; state.carryWeaponSource = 0;
+                state.image = scene->forPlayer(PlayerHullBase + i).image();
+                continue;
+            }
             const auto binding = std::pair{session->sessionId().value(), session->sessionGeneration().value()};
             const auto boundIt = transaction->bindings.find(player->playerId());
             if (state.session != binding.first || state.generation != binding.second
@@ -271,7 +278,16 @@ namespace TES3MP::Native
             {
                 state.session = session->sessionId().value(); state.generation = session->sessionGeneration().value();
                 state.controls = {}; state.inputTick = 0; state.sequence = 0;
+                state.heldAttackIntent = 0; state.heldWindupTicks = 0; state.heldWeaponSource = 0;
+                state.heldChargeGroup.clear(); state.heldChargeDuration = 0.f;
+                state.carryAttackIntent = 0; state.carryWindupTicks = 0; state.carryWeaponSource = 0;
             }
+            const uint8_t prevHeldIntent = state.heldAttackIntent;
+            const uint16_t prevHeldTicks = state.heldWindupTicks;
+            const uint64_t prevHeldSource = state.heldWeaponSource;
+            state.carryAttackIntent = 0;
+            state.carryWindupTicks = 0;
+            state.carryWeaponSource = 0;
             bool jump = false;
             bool hasFreshControl = false;
             bool hadSessionControl = state.sequence != 0;
@@ -318,10 +334,127 @@ namespace TES3MP::Native
                 continue;
             }
             if (mCombat->actors[i][8][2] <= 0)
-            { state.controls = {}; state.image = scene->forPlayer(PlayerHullBase + i).image(); continue; }
+            {
+                state.controls = {};
+                state.heldAttackIntent = 0; state.heldWindupTicks = 0; state.heldWeaponSource = 0;
+                state.heldChargeGroup.clear(); state.heldChargeDuration = 0.f;
+                state.image = scene->forPlayer(PlayerHullBase + i).image();
+                continue;
+            }
             if (tick.value() < state.inputTick) throw std::invalid_argument("Player input clock reversed");
             if (!state.sequence || tick.value() - state.inputTick >= PlayerControlExpiryTicks)
-            { state.controls.right = state.controls.forward = state.controls.vertical = 0; state.controls.jump = false; jump = false; }
+            {
+                state.controls.right = state.controls.forward = state.controls.vertical = 0;
+                state.controls.jump = false; state.controls.attackIntent = 0; jump = false;
+            }
+            // Track genuine server-observed windup / pickprobe ticks while held.
+            {
+                const bool busyCombat = hasParalysis(mTimedEffects, i) || mCombat->knockedDown[i]
+                    || mCombat->hitRecoveryTicks[i] != 0
+                    || (mCombat->swings[i] && mCombat->swings[i]->pending())
+                    || mCombat->playerCasts[i].has_value();
+                const auto equipValues = combatEquipmentValues(i, command.get());
+                const auto rightSlot = equipValues.mSlots[MWWorld::InventoryStore::Slot_CarriedRight];
+                const uint64_t currentSource = rightSlot.isSet() ? wireId(rightSlot).value() : 0;
+                const ESM::ObjectState* rightItem = nullptr;
+                if (rightSlot.isSet())
+                {
+                    const auto foundItem = std::ranges::find(equipValues.mObjects, rightSlot,
+                        [](const auto& object) { return object.mRef.mRefNum; });
+                    if (foundItem != equipValues.mObjects.end()) rightItem = &*foundItem;
+                }
+                const uint64_t effectiveDraw = requestedDrawState
+                    ? uint64_t(*requestedDrawState) : mCombat->players[i].drawState;
+                const uint8_t intent = state.controls.attackIntent;
+                if (busyCombat)
+                {
+                    state.heldAttackIntent = 0; state.heldWindupTicks = 0; state.heldWeaponSource = 0;
+                    state.heldChargeGroup.clear(); state.heldChargeDuration = 0.f;
+                }
+                else if (intent == 0)
+                {
+                    if (prevHeldIntent >= 1 && prevHeldIntent <= 4 && prevHeldTicks > 0
+                        && prevHeldSource == currentSource)
+                    {
+                        state.carryAttackIntent = prevHeldIntent;
+                        state.carryWindupTicks = prevHeldTicks;
+                        state.carryWeaponSource = prevHeldSource;
+                    }
+                    state.heldAttackIntent = 0; state.heldWindupTicks = 0; state.heldWeaponSource = 0;
+                    state.heldChargeGroup.clear(); state.heldChargeDuration = 0.f;
+                }
+                else if (intent >= 1 && intent <= 4
+                    && (effectiveDraw == uint64_t(MWMechanics::DrawState::Weapon) || state.controls.drawState == 1)
+                    && !mBinding.mPlayerMelee.empty() && mBinding.mPlayerMelee[i])
+                {
+                    const int recType = rightItem ? mRuntime.mStore.find(rightItem->mRef.mRefID) : 0;
+                    const ESM::Weapon* weap = recType == ESM::Weapon::sRecordId
+                        ? mRuntime.mStore.get<ESM::Weapon>().search(rightItem->mRef.mRefID) : nullptr;
+                    const bool isRanged = rangedWeapon(weap, true);
+                    const bool validSlot = (!rightItem && intent <= 3)
+                        || (weap && ((intent == 4) == isRanged));
+                    if (validSlot)
+                    {
+                        const std::array<std::string_view, 3> dirs{"chop", "slash", "thrust"};
+                        try
+                        {
+                            const auto clip = mBinding.mPlayerMelee[i](weap, intent == 4 ? "shoot" : dirs[intent - 1]);
+                            if (prevHeldIntent == intent && prevHeldSource == currentSource)
+                                state.heldWindupTicks = uint16_t(std::min<uint32_t>(prevHeldTicks + 1u, 600u));
+                            else
+                            {
+                                state.heldAttackIntent = intent;
+                                state.heldWindupTicks = 1;
+                                state.heldWeaponSource = currentSource;
+                            }
+                            state.heldChargeGroup = clip.group();
+                            state.heldChargeDuration = clip.windUpDuration();
+                            state.carryAttackIntent = state.heldAttackIntent;
+                            state.carryWindupTicks = state.heldWindupTicks;
+                            state.carryWeaponSource = state.heldWeaponSource;
+                        }
+                        catch (...)
+                        {
+                            state.heldAttackIntent = 0; state.heldWindupTicks = 0; state.heldWeaponSource = 0;
+                            state.heldChargeGroup.clear(); state.heldChargeDuration = 0.f;
+                        }
+                    }
+                    else
+                    {
+                        state.heldAttackIntent = 0; state.heldWindupTicks = 0; state.heldWeaponSource = 0;
+                        state.heldChargeGroup.clear(); state.heldChargeDuration = 0.f;
+                    }
+                }
+                else if (intent == 5
+                    && (effectiveDraw == uint64_t(MWMechanics::DrawState::Weapon) || state.controls.drawState == 1)
+                    && rightItem)
+                {
+                    const int recType = mRuntime.mStore.find(rightItem->mRef.mRefID);
+                    if (recType == ESM::Lockpick::sRecordId || recType == ESM::Probe::sRecordId)
+                    {
+                        if (prevHeldIntent == 5 && prevHeldSource == currentSource)
+                            state.heldWindupTicks = uint16_t(std::min<uint32_t>(prevHeldTicks + 1u, 600u));
+                        else
+                        {
+                            state.heldAttackIntent = 5;
+                            state.heldWindupTicks = 1;
+                            state.heldWeaponSource = currentSource;
+                        }
+                        state.heldChargeGroup = "pickprobe";
+                        state.heldChargeDuration = 0.6f;
+                    }
+                    else
+                    {
+                        state.heldAttackIntent = 0; state.heldWindupTicks = 0; state.heldWeaponSource = 0;
+                        state.heldChargeGroup.clear(); state.heldChargeDuration = 0.f;
+                    }
+                }
+                else
+                {
+                    state.heldAttackIntent = 0; state.heldWindupTicks = 0; state.heldWeaponSource = 0;
+                    state.heldChargeGroup.clear(); state.heldChargeDuration = 0.f;
+                }
+            }
             const auto stats = loadCombatStats(mRuntime.mStore, mCombat->actors[i], mTimedEffects, i, CombatPlayerCount{playersCount});
             const auto magnitude = [&](ESM::RefId id) {
                 if (id == ESM::MagicEffect::Levitate && !mCombat->levitationEnabled) return 0.f;
@@ -509,6 +642,20 @@ namespace TES3MP::Native
         auto* native = dynamic_cast<ActorTransaction*>(transaction->native.get());
         if (!native) throw std::invalid_argument("Player physics tick requires actor transaction");
         if (native->combat)
+        {
+            for (size_t i = 0; i < playersCount; ++i)
+            {
+                auto& st = transaction->states[i];
+                st.carryAttackIntent = 0; st.carryWindupTicks = 0; st.carryWeaponSource = 0;
+                if (native->combat->actors[i][8][2] <= 0 || native->combat->knockedDown[i]
+                    || native->combat->hitRecoveryTicks[i] || hasParalysis(native->timedEffects, i)
+                    || (native->combat->swings[i] && native->combat->swings[i]->pending())
+                    || native->combat->playerCasts[i])
+                {
+                    st.heldAttackIntent = 0; st.heldWindupTicks = 0; st.heldWeaponSource = 0;
+                    st.heldChargeGroup.clear(); st.heldChargeDuration = 0.f;
+                }
+            }
             for (auto& motion : transaction->motions)
             {
                 const size_t index = actor(motion.player);
@@ -516,6 +663,7 @@ namespace TES3MP::Native
                     || native->combat->knockedDown[index] || native->combat->hitRecoveryTicks[index]
                     || hasParalysis(native->timedEffects, index);
             }
+        }
         if (!native->memberScene && fullSceneRebuilt) native->memberScene = scene;
         transaction->scene = native->memberScene ? native->memberScene : scene;
         if (native->memberScene && transaction->stagedPlayers)

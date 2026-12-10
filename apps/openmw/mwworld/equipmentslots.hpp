@@ -4,6 +4,9 @@
 #include "inventorystore.hpp"
 #include <components/esm3/loadarmo.hpp>
 #include <components/esm3/loadclot.hpp>
+#include <components/esm3/loadligh.hpp>
+#include <components/esm3/loadlock.hpp>
+#include <components/esm3/loadprob.hpp>
 #include <components/esm3/loadweap.hpp>
 #include "../mwmechanics/weapontype.hpp"
 
@@ -65,6 +68,20 @@ namespace MWWorld
         const auto type = MWMechanics::getWeaponType(base.mData.mType)->mWeaponClass;
         return {type == ESM::WeaponType::Ammo ? InventoryStore::Slot_Ammunition : InventoryStore::Slot_CarriedRight,
             InventoryStore::Slot_NoSlot, type == ESM::WeaponType::Ammo || type == ESM::WeaponType::Thrown};
+    }
+    inline EquipmentSlots equipmentSlots(const ESM::Lockpick&)
+    {
+        return { InventoryStore::Slot_CarriedRight };
+    }
+    inline EquipmentSlots equipmentSlots(const ESM::Probe&)
+    {
+        return { InventoryStore::Slot_CarriedRight };
+    }
+    inline EquipmentSlots equipmentSlots(const ESM::Light& base)
+    {
+        return (base.mData.mFlags & ESM::Light::Carry)
+            ? EquipmentSlots{ InventoryStore::Slot_CarriedLeft }
+            : EquipmentSlots{};
     }
     template<class T> EquipmentSlots equipmentSlots(const T&) { return {}; }
 }

@@ -914,8 +914,15 @@ namespace MWRender
         {
             if (!mCommittedMeleeGroup.empty()) disable(mCommittedMeleeGroup);
             mCommittedMeleeGroup.clear();
+            mCommittedMeleePhase = 0;
             return true;
         }
+        if (!mCommittedChargeGroup.empty())
+        {
+            disable(mCommittedChargeGroup);
+            mCommittedChargeGroup.clear();
+        }
+        mCommittedChargeState = 0;
         if (!hasAnimation(group)) return false;
         const std::array<std::string_view, 3> directions{"chop", "slash", "thrust"};
         const bool shoot = group == "bowandarrow" || group == "crossbow" || group == "throwweapon";
@@ -941,10 +948,12 @@ namespace MWRender
                     auto& state = found->second;
                     state.setTime(targetTime);
                     state.mPlaying = state.getTime() < state.mStopTime;
+                    mCommittedMeleePhase = phase;
                     return true;
                 }
             if (!mCommittedMeleeGroup.empty()) disable(mCommittedMeleeGroup);
             mCommittedMeleeGroup.clear();
+            mCommittedMeleePhase = 0;
             disable(group);
             play(group, MWMechanics::Priority_Weapon, BlendMask_All, false, 0.f,
                 "start", "stop", overallCompletion, 0, false);
@@ -955,6 +964,7 @@ namespace MWRender
             }
             if (!getInfo(group)) return false;
             mCommittedMeleeGroup = group;
+            mCommittedMeleePhase = phase;
             return true;
         }
         const std::string start = prefix + (phase == 1 ? "start" : phase == 2 ? "max attack" : follow + "follow start");
@@ -966,10 +976,12 @@ namespace MWRender
                 auto& state = found->second;
                 state.setTime(state.mStartTime + (state.mStopTime - state.mStartTime) * completion);
                 state.mPlaying = state.getTime() < state.mStopTime;
+                mCommittedMeleePhase = phase;
                 return true;
             }
         if (!mCommittedMeleeGroup.empty()) disable(mCommittedMeleeGroup);
         mCommittedMeleeGroup.clear();
+        mCommittedMeleePhase = 0;
         disable(group); // Replace a predicted swing or a previous snapshot, including its clock.
         AnimPriority priority(MWMechanics::Priority_Weapon);
         priority[BoneGroup_LowerBody] = MWMechanics::Priority_WeaponLowerBody;
@@ -977,6 +989,84 @@ namespace MWRender
             start, stop, completion, 0, false);
         if (!getInfo(group)) return false;
         mCommittedMeleeGroup = group;
+        mCommittedMeleePhase = phase;
+        return true;
+    }
+
+    bool Animation::setCommittedCharge(std::string_view group, unsigned chargeState, float completion)
+    {
+        if (chargeState > 5 || !std::isfinite(completion) || completion < 0.f || completion > 1.f)
+            return false;
+        struct RestoreCallbacks
+        {
+            Context& context;
+            TextKeyListener*& listener;
+            Context previousContext;
+            TextKeyListener* previousListener;
+            ~RestoreCallbacks() { context = previousContext; listener = previousListener; }
+        } restore{mContext, mTextKeyListener, mContext, mTextKeyListener};
+        mContext = Context::ReplicatedActor;
+        mTextKeyListener = nullptr;
+        if (chargeState == 0 || hasCommittedMelee() || hasCommittedCast())
+        {
+            if (!mCommittedChargeGroup.empty()) disable(mCommittedChargeGroup);
+            mCommittedChargeGroup.clear();
+            mCommittedChargeState = 0;
+            return true;
+        }
+        std::string targetGroup;
+        std::string startKey;
+        std::string stopKey;
+        if (chargeState == 5)
+        {
+            targetGroup = "pickprobe";
+            startKey = "start";
+            stopKey = "stop";
+        }
+        else
+        {
+            if (group.empty())
+            {
+                if (!mCommittedChargeGroup.empty()) disable(mCommittedChargeGroup);
+                mCommittedChargeGroup.clear();
+                mCommittedChargeState = 0;
+                return true;
+            }
+            targetGroup = std::string(group);
+            const std::array<std::string_view, 4> prefixes{"chop", "slash", "thrust", "shoot"};
+            startKey = std::string(prefixes[chargeState - 1]) + " start";
+            stopKey = std::string(prefixes[chargeState - 1]) + " max attack";
+        }
+        if (!hasAnimation(targetGroup))
+        {
+            if (!mCommittedChargeGroup.empty()) disable(mCommittedChargeGroup);
+            mCommittedChargeGroup.clear();
+            mCommittedChargeState = 0;
+            return true;
+        }
+        if (mCommittedChargeGroup == targetGroup)
+            if (const auto found = mStates.find(targetGroup); found != mStates.end()
+                && found->second.mStartKey == startKey && found->second.mStopKey == stopKey)
+            {
+                auto& state = found->second;
+                state.setTime(state.mStartTime + (state.mStopTime - state.mStartTime) * completion);
+                state.mPlaying = state.getTime() < state.mStopTime;
+                mCommittedChargeState = chargeState;
+                return true;
+            }
+        if (!mCommittedChargeGroup.empty()) disable(mCommittedChargeGroup);
+        mCommittedChargeGroup.clear();
+        mCommittedChargeState = 0;
+        disable(targetGroup);
+        AnimPriority priority(MWMechanics::Priority_Weapon);
+        priority[BoneGroup_LowerBody] = MWMechanics::Priority_WeaponLowerBody;
+        play(targetGroup, priority, BlendMask_All, false, 0.f,
+            startKey, stopKey, completion, 0, false);
+        if (getInfo(targetGroup))
+        {
+            mCommittedChargeGroup = std::move(targetGroup);
+            mCommittedChargeState = chargeState;
+        }
         return true;
     }
 
@@ -1000,6 +1090,12 @@ namespace MWRender
             mCommittedCastGroup.clear();
             return true;
         }
+        if (!mCommittedChargeGroup.empty())
+        {
+            disable(mCommittedChargeGroup);
+            mCommittedChargeGroup.clear();
+        }
+        mCommittedChargeState = 0;
         const std::array<std::string, 3> names{"self", "touch", "target"};
         const std::string group = hasAnimation("spellcast") ? "spellcast" : "attack1";
         if (!hasAnimation(group)) return false;
@@ -1082,6 +1178,7 @@ namespace MWRender
         mCommittedHitGroup = hitGroup;
         if (group.empty()) return true;
         setCommittedMelee({}, 0, 0, 0, 0);
+        setCommittedCharge({}, 0, 0.f);
         setCommittedCast(false, 0, 0, 0, 0);
         // Missing bound clips retain incapacity on the server and use no visual clip.
         if (!hasAnimation(group)) return true;

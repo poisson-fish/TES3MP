@@ -427,6 +427,30 @@ namespace TES3MP::Native::Testing
                 && std::abs(moving.getCurrentTime("spellcast") - std::lerp(cRelease, cStop, 5.f / 15.f)) < .001f,
                 "Cast release split clip or sampled wrong follow-through time");
             moving.setCommittedCast(false, 0, 0, 0, 0);
+
+            // Verify live charge wind-up preview + pickprobe layering on moving biped.
+            const float chopStart = moving.getTextKeyTime("weapononehand: chop start");
+            const float chopMax = moving.getTextKeyTime("weapononehand: chop max attack");
+            require(chopStart >= 0.f && chopMax > chopStart, "Chop windup keys missing");
+            require(moving.setCommittedCharge("weapononehand", 1, 0.5f), "Chop charge preview rejected");
+            require(moving.getActiveGroup(MWRender::BoneGroup_Torso) == "weapononehand"
+                && moving.getActiveGroup(MWRender::BoneGroup_LowerBody) == "runforward"
+                && moving.committedChargeState() == 1
+                && std::abs(moving.getCurrentTime("weapononehand") - std::lerp(chopStart, chopMax, 0.5f)) < .001f,
+                "Charge preview did not layer over runforward or seek chop windup");
+            require(moving.setCommittedCharge("pickprobe", 5, 0.5f), "Pickprobe charge rejected");
+            require(moving.getActiveGroup(MWRender::BoneGroup_Torso) == "pickprobe"
+                && moving.getActiveGroup(MWRender::BoneGroup_LowerBody) == "runforward"
+                && moving.committedChargeState() == 5,
+                "Pickprobe did not layer over movement legs");
+            // Committed melee overrides active charge preview cleanly.
+            require(moving.setCommittedMelee("weapononehand", 2, 0, 1.f, 0.5f)
+                && moving.committedChargeState() == 0 && !moving.getInfo("pickprobe"),
+                "Committed melee did not clear active charge preview");
+            moving.setCommittedMelee({}, 0, 0, 0, 0);
+            require(!moving.setCommittedCharge("weapononehand", 6, 0.5f)
+                && !moving.setCommittedCharge("weapononehand", 1, 1.5f),
+                "Invalid charge state or completion accepted");
             Settings::game().mSmoothAnimTransitions.set(false);
         }
 

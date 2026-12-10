@@ -32,16 +32,18 @@ namespace TES3MP
 
     // Dimensionless local controls. The engine owns speed, gravity and collision.
     // drawState: 0 nothing, 1 weapon, 2 spell.
+    // attackIntent: 0 none, 1 chop, 2 slash, 3 thrust, 4 shoot, 5 pickprobe.
     struct PlayerMovementControls
     {
         std::int16_t right = 0, forward = 0, vertical = 0;
         Turn32 pitch = Turn32::fromValue(0);
         bool jump = false;
         std::uint8_t drawState = 0;
+        std::uint8_t attackIntent = 0;
         constexpr bool valid() const noexcept
         {
             return right >= -1024 && right <= 1024 && forward >= -1024 && forward <= 1024
-                && vertical >= -1024 && vertical <= 1024 && drawState <= 2;
+                && vertical >= -1024 && vertical <= 1024 && drawState <= 2 && attackIntent <= 5;
         }
         friend constexpr bool operator==(PlayerMovementControls, PlayerMovementControls) noexcept = default;
     };

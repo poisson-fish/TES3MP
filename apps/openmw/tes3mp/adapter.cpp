@@ -1117,7 +1117,7 @@ namespace TES3MP::OpenMWAdapter
                     {
                         const auto queued = mRuntime->queueMeleeAttack(attack->target, attack->sourceTick,
                             attack->expectedAttackerRevision, attack->expectedTargetRevision, attack->attackType,
-                            attack->attackStrength, attack->aimPoint);
+                            attack->attackStrength, attack->aimPoint, attack->targetPlayer);
                         if (queued.result != ClientRuntimeResult::QueueRejected
                             && (queued.result != ClientRuntimeResult::Accepted || !queued.sequence))
                         {

@@ -615,7 +615,8 @@ struct PlayerLocomotionInput FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Ta
     VT_POSITION = 14,
     VT_ORIENTATION = 16,
     VT_CONTROLS = 18,
-    VT_DRAW_STATE = 20
+    VT_DRAW_STATE = 20,
+    VT_ATTACK_INTENT = 22
   };
   uint64_t input_tick() const {
     return GetField<uint64_t>(VT_INPUT_TICK, 0);
@@ -644,6 +645,9 @@ struct PlayerLocomotionInput FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Ta
   uint8_t draw_state() const {
     return GetField<uint8_t>(VT_DRAW_STATE, 0);
   }
+  uint8_t attack_intent() const {
+    return GetField<uint8_t>(VT_ATTACK_INTENT, 0);
+  }
   template <bool B = false>
   bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
@@ -656,6 +660,7 @@ struct PlayerLocomotionInput FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Ta
            VerifyField<TES3MP::Protocol::Schema::Reliable::Orientation3>(verifier, VT_ORIENTATION, 4) &&
            VerifyField<TES3MP::Protocol::Schema::Reliable::PlayerMovementControls>(verifier, VT_CONTROLS, 4) &&
            VerifyField<uint8_t>(verifier, VT_DRAW_STATE, 1) &&
+           VerifyField<uint8_t>(verifier, VT_ATTACK_INTENT, 1) &&
            verifier.EndTable();
   }
 };
@@ -691,6 +696,9 @@ struct PlayerLocomotionInputBuilder {
   void add_draw_state(uint8_t draw_state) {
     fbb_.AddElement<uint8_t>(PlayerLocomotionInput::VT_DRAW_STATE, draw_state, 0);
   }
+  void add_attack_intent(uint8_t attack_intent) {
+    fbb_.AddElement<uint8_t>(PlayerLocomotionInput::VT_ATTACK_INTENT, attack_intent, 0);
+  }
   explicit PlayerLocomotionInputBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
         : fbb_(_fbb) {
     start_ = fbb_.StartTable();
@@ -712,7 +720,8 @@ inline ::flatbuffers::Offset<PlayerLocomotionInput> CreatePlayerLocomotionInput(
     const TES3MP::Protocol::Schema::Reliable::Position3 *position = nullptr,
     const TES3MP::Protocol::Schema::Reliable::Orientation3 *orientation = nullptr,
     const TES3MP::Protocol::Schema::Reliable::PlayerMovementControls *controls = nullptr,
-    uint8_t draw_state = 0) {
+    uint8_t draw_state = 0,
+    uint8_t attack_intent = 0) {
   PlayerLocomotionInputBuilder builder_(_fbb);
   builder_.add_input_sequence(input_sequence);
   builder_.add_input_tick(input_tick);
@@ -721,6 +730,7 @@ inline ::flatbuffers::Offset<PlayerLocomotionInput> CreatePlayerLocomotionInput(
   builder_.add_position(position);
   builder_.add_desired_velocity(desired_velocity);
   builder_.add_root_facing(root_facing);
+  builder_.add_attack_intent(attack_intent);
   builder_.add_draw_state(draw_state);
   builder_.add_locomotion_mode(locomotion_mode);
   return builder_.Finish();

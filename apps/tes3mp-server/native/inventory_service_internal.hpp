@@ -44,6 +44,8 @@
 #include <apps/openmw/mwmechanics/spells.hpp>
 #include <apps/openmw/mwmechanics/activespells.hpp>
 #include <components/esm3/loadweap.hpp>
+#include <components/esm3/loadlock.hpp>
+#include <components/esm3/loadprob.hpp>
 #include <components/esm3/loadspel.hpp>
 #include <components/esm3/loadench.hpp>
 #include <components/esm3/loadmgef.hpp>
@@ -473,6 +475,7 @@ namespace TES3MP::Native
         std::unique_ptr<EquipmentRuntime::PreparedProjectileLoot> loot;
         std::vector<MeleeCombatEvent> playerHits;
         std::vector<ActorMeleeCombatEvent> actorHits;
+        std::vector<PlayerMeleeCombatEvent> playerVsPlayerHits;
         std::vector<MagicUseCombatEvent> spellCasts;
         std::vector<MagicImpactCue> magicImpactCues;
         std::vector<WeaponWear> wear;

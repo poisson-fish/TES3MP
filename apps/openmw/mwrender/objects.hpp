@@ -83,6 +83,7 @@ namespace MWRender
 
         ReplicatedActorResult insertReplicatedActor(const MWWorld::Ptr& ptr, const MWWorld::ESMStore& store,
             std::optional<std::span<const ESM::RefId>> equipment = std::nullopt);
+        ReplicatedActorResult insertReplicatedWerewolf(const MWWorld::Ptr& ptr, const MWWorld::ESMStore& store);
         ReplicatedActorResult advanceReplicatedActor(const MWWorld::Ptr& ptr, const ESM::Position& position,
             ReplicatedActorLocomotion locomotion, float animationSeconds) noexcept;
         ReplicatedActorResult setReplicatedActorDead(const MWWorld::Ptr& ptr, bool dead) noexcept;
@@ -90,7 +91,11 @@ namespace MWRender
         ReplicatedActorResult setReplicatedActorKnockout(const MWWorld::Ptr& ptr, unsigned state, unsigned frame) noexcept;
         ReplicatedActorResult setReplicatedActorMelee(const MWWorld::Ptr& ptr, std::string_view group,
             unsigned phase, unsigned direction, float strength, float completion) noexcept;
+        ReplicatedActorResult setReplicatedActorCharge(const MWWorld::Ptr& ptr, std::string_view group,
+            unsigned chargeState, float completion) noexcept;
         ReplicatedActorResult setReplicatedActorDrawState(const MWWorld::Ptr& ptr, unsigned drawState) noexcept;
+        ReplicatedActorResult setReplicatedActorSwimming(const MWWorld::Ptr& ptr, bool swimming) noexcept;
+        ReplicatedActorResult playReplicatedActorBlock(const MWWorld::Ptr& ptr) noexcept;
         ReplicatedActorResult playReplicatedActorAction(
             const MWWorld::Ptr& ptr, ReplicatedActorAction action) noexcept;
         bool removeReplicatedActor(const MWWorld::Ptr& ptr) noexcept;

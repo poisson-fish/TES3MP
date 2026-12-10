@@ -4769,6 +4769,11 @@ namespace
                     || ef.mEffectID == ESM::MagicEffect::Light || ef.mEffectID == ESM::MagicEffect::NightEye);
         });
         require(!selfBuffItem.empty(), "Expected stock self-buff enchanted item absent");
+        std::string lockpickItem;
+        for (const auto& lp : store.get<ESM::Lockpick>())
+            if (!lp.mModel.empty() && lp.mData.mUses > 0)
+            { lockpickItem = lp.mId.getRefIdString(); break; }
+        require(!lockpickItem.empty(), "Expected stock lockpick absent");
 
         const auto manifest = ContentManifest::createOpenWorld(testContentManifestId(),
             id<CellSpaceId>(MWWorld::DefaultExteriorCellSpaceId), id<AppearanceId>(4), testMovementProfile()).value();
@@ -4786,8 +4791,9 @@ namespace
                 << "\nplayers auto\nactors \"player\"\nloot 1 0\n"
                 << "exterior -2 -9\ndoors auto\ncell exterior:1:-2:-9\nareas auto\n"
                 << "actors auto " << std::quoted(settings.string()) << "\nrespawn 27000\n"
-                << "authored_ai 1\nstarting_items " << (boundDaggerItem.empty() ? 1 : 2) << "\n"
-                << std::quoted(selfBuffItem) << " 3 -1\n";
+                << "authored_ai 1\nstarting_items " << (boundDaggerItem.empty() ? 2 : 3) << "\n"
+                << std::quoted(selfBuffItem) << " 3 -1\n"
+                << std::quoted(lockpickItem) << " 1 -1\n";
             if (!boundDaggerItem.empty())
                 out << std::quoted(boundDaggerItem) << " 3 -1\n";
         }
@@ -4889,11 +4895,17 @@ namespace
         host->service().synchronizeCells(authority);
 
         const auto stepTick = [&](std::unique_ptr<PreparedNativeInventory> cmd = {},
-            std::span<const ServerCommandProposal> controls = {}) {
+            std::span<const ServerCommandProposal> controls = {},
+            std::vector<ReliableCombatEventBatch>* outEvents = nullptr) {
             const auto nextWorld = host->environment()->advance(worldState, id<ServerTick>(tick));
             auto step = host->service().prepareNativePlayerTick(
                 authority, id<ServerTick>(tick), 1.f / 30, std::move(cmd), &nextWorld, {}, controls);
             require(bool(step), "Combat-swings player tick failed to prepare");
+            if (outEvents)
+                for (uint64_t viewer : {1, 2})
+                    if (auto batch = host->service().projectCombatEvents(
+                            authority, id<SessionId>(viewer), id<ServerTick>(tick), id<CanonicalRevision>(tick), step.get()))
+                        outEvents->push_back(std::move(*batch));
             const auto motions = step->playerMotions();
             require(step->commit([](auto) { return CanonicalDurabilityResult::Committed; })
                 == CanonicalDurabilityResult::Committed, "Combat-swings player tick failed to commit");
@@ -4921,10 +4933,10 @@ namespace
             require(it != snap.presentation().end(), "Expected actor presentation absent");
             return *it;
         };
-        const auto makeControl = [&](uint64_t player, uint8_t drawState) {
+        const auto makeControl = [&](uint64_t player, uint8_t drawState, uint8_t attackIntent = 0) {
             const auto* plr = authority.findPlayer(id<PlayerId>(player));
             const uint64_t seq = cmdSeq++;
-            PlayerMovementControls ctrl{0, 0, 0, Turn32::fromValue(0), false, drawState};
+            PlayerMovementControls ctrl{0, 0, 0, Turn32::fromValue(0), false, drawState, attackIntent};
             LocomotionIntent intent(LocomotionMode::Walk, Turn32::fromValue(0), LinearVelocity3(0, 0, 0), {}, {}, ctrl);
             return ServerCommandProposal(id<SessionId>(player), SessionGeneration::initial(),
                 id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
@@ -4932,12 +4944,14 @@ namespace
                 PlayerLocomotionCommandProposal(id<LocomotionInputTick>(seq), id<LocomotionInputSequence>(seq), intent));
         };
         const auto makeSwing = [&](uint64_t player, std::optional<ActorId> target,
-            MeleeAttackType dir = MeleeAttackType::Slash, float strength = 0.7f) {
+            MeleeAttackType dir = MeleeAttackType::Slash, float strength = 0.7f,
+            std::optional<PlayerId> targetPlayer = std::nullopt) {
             const auto* plr = authority.findPlayer(id<PlayerId>(player));
             const uint64_t seq = cmdSeq++;
             ClientMeleeAttackCommand cmd{id<SessionId>(player), SessionGeneration::initial(),
                 id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
-                target, id<ServerTick>(tick), id<CombatRevision>(tick), id<CombatRevision>(tick), dir, strength};
+                target, id<ServerTick>(tick), id<CombatRevision>(tick), id<CombatRevision>(tick), dir, strength,
+                std::nullopt, targetPlayer};
             return ServerCommandProposal(id<SessionId>(player), SessionGeneration::initial(),
                 cmd.commandSequence, cmd.commandId, cmd.observedCanonicalRevision,
                 EntityPrecondition(plr->entityId(), plr->entityRevision(), plr->authorityEpoch()),
@@ -5125,8 +5139,129 @@ namespace
         require(daggerPhases.contains(1) && daggerPhases.contains(2) && daggerPhases.contains(3) && daggerPhases.contains(4)
             && sawBobCast, "Untargeted Bound Dagger swing + concurrent Bob cast did not both replicate cleanly");
 
-        std::cout << "PASS exploration-combat-swings: drawState controls + untargeted Hand-to-Hand & Bound Dagger swings "
-                  << "+ explicit invalid/out-of-reach target rejection + same-tick concurrent attacks/casts + mid-swing restart verified\n";
+        // 7. Held heavy-swing charge visibility on peer + windup fast-forward on release!
+        stepTick();
+        float maxObservedCharge = 0.f;
+        bool sawChargeState = false;
+        for (int i = 0; i < 25; ++i)
+        {
+            const std::array hold{makeControl(1, 1, 1)}; // Chop held
+            stepTick({}, hold);
+            const auto bobSnap = combatView(2);
+            const auto& alicePose = presentationOf(bobSnap, 1, 1);
+            if (alicePose.chargeState == 1)
+            {
+                sawChargeState = true;
+                maxObservedCharge = std::max(maxObservedCharge, alicePose.chargeCompletion);
+                require(alicePose.group == "weapononehand" || alicePose.group == "shortbladeonehand"
+                    || alicePose.group == "handtohand", "Held charge projected invalid weapon group");
+            }
+        }
+        require(sawChargeState && maxObservedCharge > 0.5f,
+            "Held heavy-swing charge was not projected to peer");
+        {
+            // Release on the exact tick attackIntent drops to 0: server fast-forwards straight past WindUp!
+            auto fastSwing = host->service().prepareMeleeAttack(
+                authority, makeSwing(1, std::nullopt, MeleeAttackType::Chop, 1.f), id<ServerTick>(tick));
+            require(bool(fastSwing), "Fast-forwarded heavy swing rejected");
+            const std::array releaseCtrl{makeControl(1, 1, 0)};
+            stepTick(std::move(fastSwing), releaseCtrl);
+            const auto bobSnap = combatView(2);
+            const auto& alicePose = presentationOf(bobSnap, 1, 1);
+            require(alicePose.phase >= 2 && alicePose.phase <= 3 && alicePose.chargeState == 0,
+                "Held heavy swing did not fast-forward straight into Release phase on release tick");
+            for (int i = 0; i < 60; ++i)
+            {
+                stepTick();
+                if (presentationOf(combatView(2), 1, 1).phase == 4) break;
+            }
+        }
+
+        // 8. Lockpick / Probe pickprobe validation & projection!
+        {
+            // Without lockpick equipped, attackIntent=5 must be ignored by server.
+            const std::array badPick{makeControl(1, 1, 5)};
+            stepTick({}, badPick);
+            require(presentationOf(combatView(2), 1, 1).chargeState == 0,
+                "Server projected pickprobe without a Lockpick or Probe equipped");
+            // Equip Alice's starting lockpick into Slot_CarriedRight (EquipmentSlot::CarriedRight).
+            auto proj = host->service().projectInventory(
+                authority, id<SessionId>(1), id<ServerTick>(tick), id<CanonicalRevision>(tick));
+            require(bool(proj) && !proj->playerInventory.empty(), "Alice inventory absent for lockpick equip");
+            const auto lpProto = ItemPrototypeId::fromValue(MWWorld::inventoryRecordId(refId(lockpickItem))).value();
+            const auto lpStack = std::ranges::find(proj->playerInventory.front().stacks, lpProto, &CanonicalItemStack::prototypeId);
+            require(lpStack != proj->playerInventory.front().stacks.end(), "Lockpick stack absent");
+            const auto* alicePlr = authority.findPlayer(id<PlayerId>(1));
+            const uint64_t eqSeq = cmdSeq++;
+            InventoryTransactionCommand eqCmd{id<PlayerId>(1), InventoryTransactionKind::EquipItem,
+                std::nullopt, lpProto, lpStack->stackId, 1, EquipmentSlot::CarriedRight,
+                proj->playerInventory.front().revision, std::nullopt, std::nullopt,
+                alicePlr->transform().position(), std::nullopt};
+            ServerCommandProposal eqProp(id<SessionId>(1), SessionGeneration::initial(),
+                id<CommandSequence>(eqSeq), id<CommandId>(eqSeq), id<CanonicalRevision>(tick),
+                EntityPrecondition(alicePlr->entityId(), alicePlr->entityRevision(), alicePlr->authorityEpoch()),
+                InventoryCommandProposal(eqCmd));
+            auto eqTx = host->service().prepareInventory(authority, eqProp);
+            require(bool(eqTx), "Lockpick equip rejected");
+            stepTick(std::move(eqTx));
+            bool sawPickProbe = false;
+            for (int i = 0; i < 6; ++i)
+            {
+                const std::array pickCtrl{makeControl(1, 1, 5)};
+                stepTick({}, pickCtrl);
+                const auto& alicePose = presentationOf(combatView(2), 1, 1);
+                if (alicePose.chargeState == 5 && alicePose.group == "pickprobe" && alicePose.drawState == 1)
+                    sawPickProbe = true;
+            }
+            require(sawPickProbe, "Equipped lockpick did not project pickprobe chargeState=5 to peer");
+            // Unequip lockpick back to Hand-to-Hand for PvP melee check.
+            auto proj2 = host->service().projectInventory(
+                authority, id<SessionId>(1), id<ServerTick>(tick), id<CanonicalRevision>(tick));
+            require(bool(proj2) && !proj2->playerInventory.empty(), "Alice inventory absent for lockpick unequip");
+            const auto lpStack2 = std::ranges::find(proj2->playerInventory.front().stacks, lpProto, &CanonicalItemStack::prototypeId);
+            require(lpStack2 != proj2->playerInventory.front().stacks.end(), "Equipped lockpick stack absent");
+            const auto* alicePlr2 = authority.findPlayer(id<PlayerId>(1));
+            const uint64_t uneqSeq = cmdSeq++;
+            InventoryTransactionCommand uneqCmd{id<PlayerId>(1), InventoryTransactionKind::UnequipItem,
+                std::nullopt, lpProto, lpStack2->stackId, 1, EquipmentSlot::CarriedRight,
+                proj2->playerInventory.front().revision, std::nullopt, std::nullopt,
+                alicePlr2->transform().position(), std::nullopt};
+            ServerCommandProposal uneqProp(id<SessionId>(1), SessionGeneration::initial(),
+                id<CommandSequence>(uneqSeq), id<CommandId>(uneqSeq), id<CanonicalRevision>(tick),
+                EntityPrecondition(alicePlr2->entityId(), alicePlr2->entityRevision(), alicePlr2->authorityEpoch()),
+                InventoryCommandProposal(uneqCmd));
+            auto uneqTx = host->service().prepareInventory(authority, uneqProp);
+            require(bool(uneqTx), "Lockpick unequip rejected");
+            const std::array clearPick{makeControl(1, 1, 0)};
+            stepTick(std::move(uneqTx), clearPick);
+        }
+
+        // 9. PvP Melee: self-target rejected; Alice targeting Bob emits PlayerMeleeCombatEvent to both peers!
+        {
+            require(!host->service().prepareMeleeAttack(authority,
+                    makeSwing(1, std::nullopt, MeleeAttackType::Chop, 0.8f, id<PlayerId>(1)), id<ServerTick>(tick)),
+                "Self-targeted PvP melee attack was accepted");
+            auto pvpSwing = host->service().prepareMeleeAttack(authority,
+                makeSwing(1, std::nullopt, MeleeAttackType::Chop, 0.8f, id<PlayerId>(2)), id<ServerTick>(tick));
+            require(bool(pvpSwing), "Valid PvP melee attack against nearby peer was rejected");
+            std::vector<ReliableCombatEventBatch> batches;
+            stepTick(std::move(pvpSwing), {}, &batches);
+            bool sawPvpEvent = false;
+            for (int i = 0; i < 60 && !sawPvpEvent; ++i)
+            {
+                for (const auto& batch : batches)
+                    for (const auto& ev : batch.playerEvents())
+                        if (ev.attackerPlayerId == id<PlayerId>(1) && ev.targetPlayerId == id<PlayerId>(2))
+                            sawPvpEvent = true;
+                if (sawPvpEvent) break;
+                batches.clear();
+                stepTick({}, {}, &batches);
+            }
+            require(sawPvpEvent, "PvP melee swing against peer did not emit PlayerMeleeCombatEvent");
+        }
+
+        std::cout << "PASS exploration-combat-swings: drawState + held charge fast-forward + pickprobe + PvP melee "
+                  << "+ untargeted Hand-to-Hand & Bound Dagger swings + concurrent attacks/casts + mid-swing restart verified\n";
     }
 }
 

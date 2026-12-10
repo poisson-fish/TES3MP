@@ -843,7 +843,10 @@ struct ActorPresentationSnapshot FLATBUFFERS_FINAL_CLASS : private ::flatbuffers
     VT_MOVEMENT_OWNED = 56,
     VT_VISUAL_EFFECTS = 58,
     VT_TELEKINESIS = 60,
-    VT_DRAW_STATE = 62
+    VT_DRAW_STATE = 62,
+    VT_WEREWOLF = 64,
+    VT_CHARGE_STATE = 66,
+    VT_CHARGE_COMPLETION = 68
   };
   uint64_t id() const {
     return GetField<uint64_t>(VT_ID, 0);
@@ -935,6 +938,15 @@ struct ActorPresentationSnapshot FLATBUFFERS_FINAL_CLASS : private ::flatbuffers
   uint8_t draw_state() const {
     return GetField<uint8_t>(VT_DRAW_STATE, 0);
   }
+  bool werewolf() const {
+    return GetField<uint8_t>(VT_WEREWOLF, 0) != 0;
+  }
+  uint8_t charge_state() const {
+    return GetField<uint8_t>(VT_CHARGE_STATE, 0);
+  }
+  float charge_completion() const {
+    return GetField<float>(VT_CHARGE_COMPLETION, 0.0f);
+  }
   template <bool B = false>
   bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
@@ -972,6 +984,9 @@ struct ActorPresentationSnapshot FLATBUFFERS_FINAL_CLASS : private ::flatbuffers
            verifier.VerifyVector(visual_effects()) &&
            VerifyField<float>(verifier, VT_TELEKINESIS, 4) &&
            VerifyField<uint8_t>(verifier, VT_DRAW_STATE, 1) &&
+           VerifyField<uint8_t>(verifier, VT_WEREWOLF, 1) &&
+           VerifyField<uint8_t>(verifier, VT_CHARGE_STATE, 1) &&
+           VerifyField<float>(verifier, VT_CHARGE_COMPLETION, 4) &&
            verifier.EndTable();
   }
 };
@@ -1070,6 +1085,15 @@ struct ActorPresentationSnapshotBuilder {
   void add_draw_state(uint8_t draw_state) {
     fbb_.AddElement<uint8_t>(ActorPresentationSnapshot::VT_DRAW_STATE, draw_state, 0);
   }
+  void add_werewolf(bool werewolf) {
+    fbb_.AddElement<uint8_t>(ActorPresentationSnapshot::VT_WEREWOLF, static_cast<uint8_t>(werewolf), 0);
+  }
+  void add_charge_state(uint8_t charge_state) {
+    fbb_.AddElement<uint8_t>(ActorPresentationSnapshot::VT_CHARGE_STATE, charge_state, 0);
+  }
+  void add_charge_completion(float charge_completion) {
+    fbb_.AddElement<float>(ActorPresentationSnapshot::VT_CHARGE_COMPLETION, charge_completion, 0.0f);
+  }
   explicit ActorPresentationSnapshotBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
         : fbb_(_fbb) {
     start_ = fbb_.StartTable();
@@ -1112,13 +1136,17 @@ inline ::flatbuffers::Offset<ActorPresentationSnapshot> CreateActorPresentationS
     bool movement_owned = false,
     ::flatbuffers::Offset<::flatbuffers::Vector<uint16_t>> visual_effects = 0,
     float telekinesis = 0.0f,
-    uint8_t draw_state = 0) {
+    uint8_t draw_state = 0,
+    bool werewolf = false,
+    uint8_t charge_state = 0,
+    float charge_completion = 0.0f) {
   ActorPresentationSnapshotBuilder builder_(_fbb);
   builder_.add_cast(cast);
   builder_.add_body_action(body_action);
   builder_.add_action(action);
   builder_.add_life(life);
   builder_.add_id(id);
+  builder_.add_charge_completion(charge_completion);
   builder_.add_telekinesis(telekinesis);
   builder_.add_visual_effects(visual_effects);
   builder_.add_movement(movement);
@@ -1134,6 +1162,8 @@ inline ::flatbuffers::Offset<ActorPresentationSnapshot> CreateActorPresentationS
   builder_.add_loop_stop(loop_stop);
   builder_.add_loop_start(loop_start);
   builder_.add_body_stop(body_stop);
+  builder_.add_charge_state(charge_state);
+  builder_.add_werewolf(werewolf);
   builder_.add_draw_state(draw_state);
   builder_.add_movement_owned(movement_owned);
   builder_.add_cast_range(cast_range);
@@ -1178,7 +1208,10 @@ inline ::flatbuffers::Offset<ActorPresentationSnapshot> CreateActorPresentationS
     bool movement_owned = false,
     const std::vector<uint16_t> *visual_effects = nullptr,
     float telekinesis = 0.0f,
-    uint8_t draw_state = 0) {
+    uint8_t draw_state = 0,
+    bool werewolf = false,
+    uint8_t charge_state = 0,
+    float charge_completion = 0.0f) {
   auto group__ = group ? _fbb.CreateString(group) : 0;
   auto visibility__ = visibility ? _fbb.CreateVector<float>(*visibility) : 0;
   auto movement__ = movement ? _fbb.CreateVector<float>(*movement) : 0;
@@ -1214,7 +1247,10 @@ inline ::flatbuffers::Offset<ActorPresentationSnapshot> CreateActorPresentationS
       movement_owned,
       visual_effects__,
       telekinesis,
-      draw_state);
+      draw_state,
+      werewolf,
+      charge_state,
+      charge_completion);
 }
 
 struct PhysicalProjectileSnapshot FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {

@@ -11,8 +11,11 @@
 #include <components/esm3/loadbody.hpp>
 #include <components/esm3/loadclot.hpp>
 #include <components/esm3/loadcrea.hpp>
+#include <components/esm3/loadench.hpp>
+#include <components/esm3/loadgmst.hpp>
 #include <components/esm3/loadligh.hpp>
 #include <components/esm3/loadlock.hpp>
+#include <components/esm3/loadmgef.hpp>
 #include <components/esm3/loadnpc.hpp>
 #include <components/esm3/loadprob.hpp>
 #include <components/esm3/loadrace.hpp>
@@ -24,6 +27,7 @@
 #include <components/sceneutil/attach.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
 #include <components/sceneutil/unrefqueue.hpp>
+#include <components/sceneutil/util.hpp>
 #include <components/sceneutil/visitor.hpp>
 #include <components/settings/values.hpp>
 #include <components/vfs/manager.hpp>
@@ -201,7 +205,68 @@ namespace MWRender
         {
             int priority = 0;
             std::optional<VFS::Path::Normalized> mesh;
+            bool enchantedGlow = false;
+            osg::Vec4f glowColor{ 1.f, 1.f, 1.f, 1.f };
         };
+
+        osg::Vec4f enchantmentColor(const ESM::RefId& enchantId, const MWWorld::ESMStore& store)
+        {
+            osg::Vec4f result(1.f, 1.f, 1.f, 1.f);
+            if (enchantId.empty())
+                return result;
+            const ESM::Enchantment* ench = store.get<ESM::Enchantment>().search(enchantId);
+            if (!ench || ench->mEffects.mList.empty())
+                return result;
+            const ESM::MagicEffect* effect
+                = store.get<ESM::MagicEffect>().search(ench->mEffects.mList.front().mData.mEffectID);
+            if (!effect)
+                return result;
+            result.x() = effect->mData.mRed / 255.f;
+            result.y() = effect->mData.mGreen / 255.f;
+            result.z() = effect->mData.mBlue / 255.f;
+            return result;
+        }
+
+        std::optional<VFS::Path::Normalized> resolveShieldMesh(
+            const ESM::Armor& armor, bool female, const MWWorld::ESMStore& store)
+        {
+            const auto& partStore = store.get<ESM::BodyPart>();
+            for (const ESM::PartReference& part : armor.mParts.mParts)
+            {
+                if (part.mPart != ESM::PRT_Shield)
+                    continue;
+                const ESM::RefId* name = nullptr;
+                if (female && !part.mFemale.empty())
+                    name = &part.mFemale;
+                else if (!part.mMale.empty())
+                    name = &part.mMale;
+                if (name && !name->empty())
+                {
+                    const ESM::BodyPart* bp = partStore.search(*name);
+                    if (bp && bp->mData.mType == ESM::BodyPart::MT_Armor && !bp->mModel.empty())
+                        return Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(bp->mModel));
+                }
+            }
+            if (!armor.mModel.empty())
+                return Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(armor.mModel));
+            return std::nullopt;
+        }
+
+        ESM::RefId resolveShieldHitSound(const ESM::Armor& armor, const MWWorld::ESMStore& store)
+        {
+            const auto& gmst = store.get<ESM::GameSetting>();
+            const auto* baseWeight = gmst.search("iShieldWeight");
+            const auto* lightMod = gmst.search("fLightMaxMod");
+            const auto* medMod = gmst.search("fMedMaxMod");
+            const float refWeight = baseWeight ? float(baseWeight->mValue.getInteger()) : 15.f;
+            const float lightLimit = refWeight * (lightMod ? lightMod->mValue.getFloat() : 0.6f);
+            const float medLimit = refWeight * (medMod ? medMod->mValue.getFloat() : 0.9f);
+            if (armor.mData.mWeight <= lightLimit)
+                return ESM::RefId::stringRefId("Light Armor Hit");
+            if (armor.mData.mWeight <= medLimit)
+                return ESM::RefId::stringRefId("Medium Armor Hit");
+            return ESM::RefId::stringRefId("Heavy Armor Hit");
+        }
 
         class ReplicatedWeaponAnimationTime final : public SceneUtil::ControllerSource
         {
@@ -245,7 +310,7 @@ namespace MWRender
         public:
             ReplicatedActorAnimation(const MWWorld::Ptr& ptr, osg::ref_ptr<osg::Group> parentNode,
                 Resource::ResourceSystem* resourceSystem, const MWWorld::ESMStore& store,
-                std::optional<std::span<const ESM::RefId>> equipment)
+                std::optional<std::span<const ESM::RefId>> equipment, bool werewolf = false)
                 : Animation(ptr, std::move(parentNode), resourceSystem, Context::ReplicatedActor)
                 , mStaticControllerTime(std::make_shared<NullAnimationTime>())
                 , mWeaponTime(std::make_shared<ReplicatedWeaponAnimationTime>(this))
@@ -263,10 +328,16 @@ namespace MWRender
                     requireResource(VFS::Path::Normalized(skeleton));
                     setObjectRoot(skeleton, false, false, true);
                     if (mBipedal)
+                    {
                         addAnimSource(Settings::models().mXbaseanim.get(), skeleton);
+                        if (equipment)
+                            applyCarriedEquipment(*equipment, false, store, true);
+                    }
                     addAnimSource(skeleton, skeleton);
+                    bindWeaponAnimationGroup();
                     setAccumulation(osg::Vec3f(1.f, 1.f, 0.f));
                     mAnimationFallback = !hasAnimation("idle");
+                    refreshWeaponVisibility();
                     if (!mAnimationFallback)
                         setLocomotion(ReplicatedActorLocomotion::Idle);
                     return;
@@ -279,11 +350,20 @@ namespace MWRender
 
                 const bool female = !npc->isMale();
                 const bool beast = (race->mData.mFlags & ESM::Race::Beast) != 0;
+                if (werewolf)
+                {
+                    const std::string wolfSkeleton = Misc::ResourceHelpers::correctActorModelPath(
+                        VFS::Path::toNormalized(getActorSkeleton(false, female, beast, true)),
+                        mResourceSystem->getVFS());
+                    if (mResourceSystem->getVFS()->exists(VFS::Path::Normalized(wolfSkeleton)))
+                        mWerewolf = true;
+                }
                 const std::string defaultSkeleton = Misc::ResourceHelpers::correctActorModelPath(
-                    VFS::Path::toNormalized(getActorSkeleton(false, female, beast, false)), mResourceSystem->getVFS());
+                    VFS::Path::toNormalized(getActorSkeleton(false, female, beast, mWerewolf)),
+                    mResourceSystem->getVFS());
                 std::string skeleton = defaultSkeleton;
                 bool customModel = false;
-                if (!npc->mModel.empty())
+                if (!mWerewolf && !npc->mModel.empty())
                 {
                     const VFS::Path::Normalized model
                         = Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(npc->mModel));
@@ -293,18 +373,29 @@ namespace MWRender
                 requireResource(VFS::Path::Normalized(skeleton));
 
                 std::array<AppearancePart, ESM::PRT_Count> parts;
-                const auto& bodyParts = NpcAnimation::getBodyParts(npc->mRace, female, false, false);
+                const ESM::RefId raceId = mWerewolf ? ESM::RefId::stringRefId("werewolf") : npc->mRace;
+                const auto& bodyParts = NpcAnimation::getBodyParts(raceId, female, false, mWerewolf);
                 for (std::size_t index = ESM::PRT_Neck; index < ESM::PRT_Count; ++index)
                 {
                     if (bodyParts[index] != nullptr)
                         assign(parts, static_cast<ESM::PartReferenceType>(index), 1, bodyParts[index]);
                 }
-                assignNamed(parts, ESM::PRT_Head, 1, npc->mHead, store);
-                assignNamed(parts, ESM::PRT_Hair, 1, npc->mHair, store);
-                if (equipment)
-                    applyEquipment(parts, *equipment, female, store);
+                if (mWerewolf)
+                {
+                    if (const ESM::BodyPart* head = store.get<ESM::BodyPart>().search(ESM::RefId::stringRefId("WerewolfHead")))
+                        assign(parts, ESM::PRT_Head, 1, head);
+                    if (const ESM::BodyPart* hair = store.get<ESM::BodyPart>().search(ESM::RefId::stringRefId("WerewolfHair")))
+                        assign(parts, ESM::PRT_Hair, 1, hair);
+                }
                 else
-                    applyEquipment(parts, *npc, female, store);
+                {
+                    assignNamed(parts, ESM::PRT_Head, 1, npc->mHead, store);
+                    assignNamed(parts, ESM::PRT_Hair, 1, npc->mHair, store);
+                    if (equipment)
+                        applyEquipment(parts, *equipment, female, store);
+                    else
+                        applyEquipment(parts, *npc, female, store);
+                }
 
                 for (const AppearancePart& part : parts)
                     if (part.mesh)
@@ -313,34 +404,29 @@ namespace MWRender
                 setObjectRoot(skeleton, true, true, false);
                 for (std::size_t index = 0; index < parts.size(); ++index)
                     if (parts[index].mesh)
-                        attachPart(static_cast<ESM::PartReferenceType>(index), *parts[index].mesh);
-                if (equipment)
-                    applyCarriedEquipment(*equipment, store);
+                        attachPart(static_cast<ESM::PartReferenceType>(index), *parts[index].mesh, {},
+                            parts[index].enchantedGlow, &parts[index].glowColor);
+                if (!mWerewolf && equipment)
+                    applyCarriedEquipment(*equipment, female, store, false);
 
-                const std::string_view base = Settings::models().mXbaseanim.get().value();
-                if (!base.empty())
-                    addAnimSource(base, skeleton);
-                if (defaultSkeleton != base)
-                    addAnimSource(defaultSkeleton, skeleton);
-                if (customModel)
-                    addAnimSource(skeleton, skeleton);
-                if (beast && npc->mRace.contains("argonian"))
-                    addAnimSource(Settings::models().mXargonianswimkna.get().value(), skeleton);
-
-                if (mWeaponNode)
+                if (!mWerewolf)
                 {
-                    const ESM::WeaponType* weapInfo = MWMechanics::getWeaponType(mEquippedWeaponType);
-                    std::string group(weapInfo->mLongGroup);
-                    if (!group.empty() && !hasAnimation(group))
-                    {
-                        if ((weapInfo->mFlags & ESM::WeaponType::TwoHanded)
-                            && weapInfo->mWeaponClass == ESM::WeaponType::Melee)
-                            group = MWMechanics::getWeaponType(ESM::Weapon::LongBladeTwoHand)->mLongGroup;
-                        else
-                            group = MWMechanics::getWeaponType(ESM::Weapon::LongBladeOneHand)->mLongGroup;
-                    }
-                    mWeaponTime->setGroup(std::move(group), weapInfo->mWeaponClass == ESM::WeaponType::Ranged);
+                    const std::string_view base = Settings::models().mXbaseanim.get().value();
+                    if (!base.empty())
+                        addAnimSource(base, skeleton);
+                    if (defaultSkeleton != base)
+                        addAnimSource(defaultSkeleton, skeleton);
+                    if (customModel)
+                        addAnimSource(skeleton, skeleton);
+                    if (beast && npc->mRace.contains("argonian"))
+                        addAnimSource(Settings::models().mXargonianswimkna.get().value(), skeleton);
                 }
+                else
+                {
+                    addAnimSource(defaultSkeleton, skeleton);
+                }
+
+                bindWeaponAnimationGroup();
 
                 // Canonical snapshots own horizontal root motion. Reset the animation root each frame.
                 setAccumulation(osg::Vec3f(1.f, 1.f, 0.f));
@@ -350,13 +436,92 @@ namespace MWRender
                     setLocomotion(ReplicatedActorLocomotion::Idle);
             }
 
+            ~ReplicatedActorAnimation() override { setArrowVisible(false); }
+
             bool animationFallback() const noexcept { return mAnimationFallback; }
+
+            osg::Vec3f runAnimation(float duration) override
+            {
+                osg::Vec3f movement = Animation::runAnimation(duration);
+                if (!mTransitionGroup.empty())
+                {
+                    if (!getInfo(mTransitionGroup))
+                    {
+                        mTransitionGroup.clear();
+                        mWeaponAttachPending = false;
+                        mWeaponDetachPending = false;
+                        refreshWeaponVisibility();
+                    }
+                    else
+                    {
+                        const float cur = getCurrentTime(mTransitionGroup);
+                        bool changed = false;
+                        if (mWeaponAttachPending && cur >= mWeaponAttachTime)
+                        {
+                            mWeaponAttachPending = false;
+                            changed = true;
+                        }
+                        if (mWeaponDetachPending && cur >= mWeaponDetachTime)
+                        {
+                            mWeaponDetachPending = false;
+                            changed = true;
+                        }
+                        if (changed)
+                            refreshWeaponVisibility();
+                    }
+                }
+                if (mEquippedWeaponType == ESM::Weapon::MarksmanThrown
+                    || mEquippedWeaponType == ESM::Weapon::MarksmanBow
+                    || mEquippedWeaponType == ESM::Weapon::MarksmanCrossbow)
+                    refreshWeaponVisibility();
+                return movement;
+            }
 
             void refreshWeaponVisibility()
             {
-                const bool showWeapon = !mDead && (mDrawState == 1 || hasCommittedMelee());
+                if (hasCommittedMelee() || hasCommittedCast() || committedChargeState() != 0)
+                {
+                    if (!mTransitionGroup.empty())
+                    {
+                        disable(mTransitionGroup);
+                        mTransitionGroup.clear();
+                    }
+                    mWeaponAttachPending = false;
+                    mWeaponDetachPending = false;
+                }
+                bool showWeapon = !mDead
+                    && ((mDrawState == 1 && !mWeaponAttachPending) || mWeaponDetachPending
+                        || hasCommittedMelee() || committedChargeState() != 0);
+                if (showWeapon && mEquippedWeaponType == ESM::Weapon::MarksmanThrown && committedMeleePhase() == 3)
+                {
+                    const float attachTime = getTextKeyTime("throwweapon: shoot follow attach");
+                    const float cur = getCurrentTime("throwweapon");
+                    if (cur >= 0.f && (attachTime < 0.f || cur < attachTime))
+                        showWeapon = false;
+                }
                 if (mWeaponNode)
                     mWeaponNode->setNodeMask(showWeapon ? mWeaponNodeMask : 0u);
+                bool wantArrow = false;
+                if (!mDead && showWeapon && mWeaponNode && !mEquippedAmmoModel.empty())
+                {
+                    if (mEquippedWeaponType == ESM::Weapon::MarksmanBow && mEquippedAmmoType == ESM::Weapon::Arrow)
+                    {
+                        const unsigned meleePhase = committedMeleePhase();
+                        wantArrow = (meleePhase == 1 || meleePhase == 2 || committedChargeState() == 4);
+                    }
+                    else if (mEquippedWeaponType == ESM::Weapon::MarksmanCrossbow && mEquippedAmmoType == ESM::Weapon::Bolt)
+                    {
+                        wantArrow = true;
+                        if (committedMeleePhase() == 3)
+                        {
+                            const float attachTime = getTextKeyTime("crossbow: shoot follow attach");
+                            const float cur = getCurrentTime("crossbow");
+                            if (cur >= 0.f && (attachTime < 0.f || cur < attachTime))
+                                wantArrow = false;
+                        }
+                    }
+                }
+                setArrowVisible(wantArrow);
                 const bool twoHanded = (MWMechanics::getWeaponType(activeWeaponType())->mFlags
                     & ESM::WeaponType::TwoHanded) != 0;
                 const bool showLeft = !mDead && !twoHanded;
@@ -378,15 +543,146 @@ namespace MWRender
             {
                 if (drawState > 2)
                     return false;
+                if (!mHasInitialDrawState)
+                {
+                    mHasInitialDrawState = true;
+                    const bool changed = mDrawState != drawState;
+                    mDrawState = drawState;
+                    refreshWeaponVisibility();
+                    if (changed && !mAnimationFallback && !mDead && mLocomotion)
+                        applyLocomotion(*mLocomotion, true);
+                    return true;
+                }
                 if (mDrawState == drawState)
                 {
                     refreshWeaponVisibility();
                     return true;
                 }
+                const int prevType = activeWeaponType();
                 mDrawState = drawState;
+                const int nextType = activeWeaponType();
+                if (!mDead && !mAnimationFallback && !hasCommittedMelee() && !hasCommittedCast()
+                    && committedChargeState() == 0)
+                {
+                    if (!mTransitionGroup.empty())
+                    {
+                        disable(mTransitionGroup);
+                        mTransitionGroup.clear();
+                    }
+                    mWeaponAttachPending = false;
+                    mWeaponDetachPending = false;
+                    const bool useShieldAnims = mCarriedLeftNode && !mHasTorch && hasAnimation("shield");
+                    auto sndMgr = MWBase::Environment::get().getSoundManager();
+                    AnimPriority priority(MWMechanics::Priority_Weapon);
+                    if (mBipedal)
+                        priority[BoneGroup_LowerBody] = MWMechanics::Priority_WeaponLowerBody;
+                    if (nextType == ESM::Weapon::None && prevType != ESM::Weapon::None)
+                    {
+                        const std::string prevGroup = resolveWeaponGroup(prevType);
+                        int mask = BlendMask_All;
+                        if (useShieldAnims && prevType != ESM::Weapon::Spell
+                            && getTextKeyTime("shield: unequip start") >= 0.f
+                            && getTextKeyTime("shield: unequip stop") > getTextKeyTime("shield: unequip start"))
+                        {
+                            mask &= ~BlendMask_LeftArm;
+                            disable("shield");
+                            play("shield", MWMechanics::Priority_Block, BlendMask_LeftArm, true, 1.f,
+                                "unequip start", "unequip stop", 0.f, 0, false);
+                        }
+                        if (!prevGroup.empty()
+                            && getTextKeyTime(prevGroup + ": unequip start") >= 0.f
+                            && getTextKeyTime(prevGroup + ": unequip stop") > getTextKeyTime(prevGroup + ": unequip start"))
+                        {
+                            disable(prevGroup);
+                            play(prevGroup, priority, mask, true, 1.f, "unequip start", "unequip stop", 0.f, 0, false);
+                            if (getInfo(prevGroup))
+                            {
+                                mTransitionGroup = prevGroup;
+                                const float detach = getTextKeyTime(prevGroup + ": unequip detach");
+                                if (prevType != ESM::Weapon::Spell && mWeaponNode && detach >= 0.f)
+                                {
+                                    mWeaponDetachTime = detach;
+                                    mWeaponDetachPending = true;
+                                }
+                            }
+                        }
+                        if (isRealWeapon(prevType) && sndMgr)
+                        {
+                            const ESM::RefId& downSound = MWMechanics::getWeaponType(prevType)->mSoundIdDown;
+                            if (!downSound.empty())
+                                sndMgr->playSound3D(mPtr, downSound, 1.f, 1.f);
+                        }
+                    }
+                    else if (nextType != ESM::Weapon::None)
+                    {
+                        const std::string nextGroup = resolveWeaponGroup(nextType);
+                        int mask = BlendMask_All;
+                        if (useShieldAnims && nextType != ESM::Weapon::Spell
+                            && getTextKeyTime("shield: equip start") >= 0.f
+                            && getTextKeyTime("shield: equip stop") > getTextKeyTime("shield: equip start"))
+                        {
+                            mask &= ~BlendMask_LeftArm;
+                            disable("shield");
+                            play("shield", MWMechanics::Priority_Block, BlendMask_LeftArm, true, 1.f,
+                                "equip start", "equip stop", 0.f, 0, false);
+                        }
+                        if (!nextGroup.empty()
+                            && getTextKeyTime(nextGroup + ": equip start") >= 0.f
+                            && getTextKeyTime(nextGroup + ": equip stop") > getTextKeyTime(nextGroup + ": equip start"))
+                        {
+                            disable(nextGroup);
+                            play(nextGroup, priority, mask, true, 1.f, "equip start", "equip stop", 0.f, 0, false);
+                            if (getInfo(nextGroup))
+                            {
+                                mTransitionGroup = nextGroup;
+                                const float attach = getTextKeyTime(nextGroup + ": equip attach");
+                                if (nextType != ESM::Weapon::Spell && mWeaponNode && attach >= 0.f)
+                                {
+                                    mWeaponAttachTime = attach;
+                                    mWeaponAttachPending = true;
+                                }
+                            }
+                        }
+                        if (isRealWeapon(nextType) && sndMgr)
+                        {
+                            const ESM::RefId& upSound = MWMechanics::getWeaponType(nextType)->mSoundIdUp;
+                            if (!upSound.empty())
+                                sndMgr->playSound3D(mPtr, upSound, 1.f, 1.f);
+                        }
+                    }
+                }
                 refreshWeaponVisibility();
                 if (!mAnimationFallback && !mDead && mLocomotion)
                     applyLocomotion(*mLocomotion, true);
+                return true;
+            }
+
+            void setSwimming(bool swimming)
+            {
+                if (mSwimming == swimming)
+                    return;
+                mSwimming = swimming;
+                if (!mAnimationFallback && !mDead && mLocomotion)
+                    applyLocomotion(*mLocomotion, true);
+            }
+
+            bool playBlock()
+            {
+                if (mAnimationFallback || mDead)
+                    return false;
+                if (hasAnimation("shield") && getTextKeyTime("shield: block start") >= 0.f
+                    && getTextKeyTime("shield: block stop") > getTextKeyTime("shield: block start"))
+                {
+                    disable("shield");
+                    play("shield", MWMechanics::Priority_Block, BlendMask_LeftArm, true, 1.f,
+                        "block start", "block stop", 0.f, 0, false);
+                }
+                if (auto sndMgr = MWBase::Environment::get().getSoundManager())
+                {
+                    const ESM::RefId soundId = mShieldHitSoundId.empty()
+                        ? ESM::RefId::stringRefId("Light Armor Hit") : mShieldHitSoundId;
+                    sndMgr->playSound3D(mPtr, soundId, 1.f, 1.f);
+                }
                 return true;
             }
 
@@ -400,6 +696,8 @@ namespace MWRender
             void preserveLocomotionFrom(const ReplicatedActorAnimation& source)
             {
                 mDrawState = source.mDrawState;
+                mHasInitialDrawState = true;
+                mSwimming = source.mSwimming;
                 refreshWeaponVisibility();
                 if (!source.mLocomotion || source.mDead) return;
                 applyLocomotion(*source.mLocomotion, true);
@@ -475,6 +773,83 @@ namespace MWRender
             }
 
         private:
+            void bindWeaponAnimationGroup()
+            {
+                if (!mWeaponNode)
+                    return;
+                const ESM::WeaponType* weapInfo = MWMechanics::getWeaponType(mEquippedWeaponType);
+                std::string group(weapInfo->mLongGroup);
+                if (!group.empty() && !hasAnimation(group))
+                {
+                    if ((weapInfo->mFlags & ESM::WeaponType::TwoHanded)
+                        && weapInfo->mWeaponClass == ESM::WeaponType::Melee)
+                        group = MWMechanics::getWeaponType(ESM::Weapon::LongBladeTwoHand)->mLongGroup;
+                    else
+                        group = MWMechanics::getWeaponType(ESM::Weapon::LongBladeOneHand)->mLongGroup;
+                }
+                mWeaponTime->setGroup(std::move(group), weapInfo->mWeaponClass == ESM::WeaponType::Ranged);
+            }
+
+            std::string resolveWeaponGroup(int weaponType) const
+            {
+                if (weaponType == ESM::Weapon::None)
+                    return {};
+                if (weaponType == ESM::Weapon::Spell)
+                    return (mBipedal && hasAnimation("spellcast")) ? std::string("spellcast") : std::string{};
+                const ESM::WeaponType* weapInfo = MWMechanics::getWeaponType(weaponType);
+                std::string group(weapInfo->mLongGroup);
+                if (!group.empty() && !hasAnimation(group))
+                {
+                    if ((weapInfo->mFlags & ESM::WeaponType::TwoHanded)
+                        && weapInfo->mWeaponClass == ESM::WeaponType::Melee)
+                        group = MWMechanics::getWeaponType(ESM::Weapon::LongBladeTwoHand)->mLongGroup;
+                    else
+                        group = MWMechanics::getWeaponType(ESM::Weapon::LongBladeOneHand)->mLongGroup;
+                }
+                return hasAnimation(group) ? group : std::string{};
+            }
+
+            osg::Group* findArrowBone() const
+            {
+                if (!mWeaponNode || mEquippedAmmoModel.empty())
+                    return nullptr;
+                const int expectedAmmo = MWMechanics::getWeaponType(mEquippedWeaponType)->mAmmoType;
+                if (expectedAmmo == ESM::Weapon::None || expectedAmmo != mEquippedAmmoType)
+                    return nullptr;
+                const std::string& attachBone = MWMechanics::getWeaponType(mEquippedAmmoType)->mAttachBone;
+                const NodeMap& nodes = getNodeMap();
+                if (const auto found = nodes.find(attachBone); found != nodes.end() && found->second)
+                    return found->second->asGroup();
+                SceneUtil::FindByNameVisitor findVisitor("ArrowBone");
+                mWeaponNode->accept(findVisitor);
+                return findVisitor.mFoundNode;
+            }
+
+            void setArrowVisible(bool visible)
+            {
+                if (!visible)
+                {
+                    if (mArrowNode && mArrowParent)
+                        mArrowParent->removeChild(mArrowNode);
+                    mArrowNode = nullptr;
+                    mArrowParent = nullptr;
+                    return;
+                }
+                if (mArrowNode || mEquippedAmmoModel.empty())
+                    return;
+                osg::Group* parent = findArrowBone();
+                if (!parent || !mResourceSystem->getVFS()->exists(mEquippedAmmoModel))
+                    return;
+                osg::ref_ptr<osg::Node> arrow
+                    = mResourceSystem->getSceneManager()->getInstance(mEquippedAmmoModel, parent);
+                if (!arrow)
+                    return;
+                if (mEquippedAmmoEnchantGlow)
+                    SceneUtil::addEnchantedGlow(arrow, mResourceSystem, mEquippedAmmoGlowColor);
+                mArrowParent = parent;
+                mArrowNode = std::move(arrow);
+            }
+
             int activeWeaponType() const noexcept
             {
                 if (mDrawState == 2)
@@ -532,6 +907,11 @@ namespace MWRender
 
             std::string resolveIdleGroup(ReplicatedActorLocomotion locomotion, int& outPriority) const
             {
+                if (mSwimming && hasAnimation("idleswim"))
+                {
+                    outPriority = MWMechanics::Priority_Default;
+                    return "idleswim";
+                }
                 if (locomotion == ReplicatedActorLocomotion::SneakIdle && hasAnimation("idlesneak"))
                 {
                     outPriority = MWMechanics::Priority_SneakIdleLowerBody;
@@ -564,31 +944,76 @@ namespace MWRender
                 }
                 if (locomotion == ReplicatedActorLocomotion::Jump)
                 {
+                    if (mSwimming)
+                    {
+                        outPriority = MWMechanics::Priority_Default;
+                        return {};
+                    }
                     outPriority = MWMechanics::Priority_Jump;
                     return hasAnimation("jump") ? std::string("jump") : std::string{};
                 }
                 outPriority = MWMechanics::Priority_Movement;
-                std::array<std::string_view, 2> bases{ replicatedActorAnimationGroup(locomotion), {} };
-                switch (locomotion)
+                std::array<std::string_view, 4> bases{};
+                if (mSwimming)
                 {
-                    case ReplicatedActorLocomotion::RunForward:
-                    case ReplicatedActorLocomotion::SneakForward:
-                        bases[1] = "walkforward";
-                        break;
-                    case ReplicatedActorLocomotion::RunBack:
-                    case ReplicatedActorLocomotion::SneakBack:
-                        bases[1] = "walkback";
-                        break;
-                    case ReplicatedActorLocomotion::RunLeft:
-                    case ReplicatedActorLocomotion::SneakLeft:
-                        bases[1] = "walkleft";
-                        break;
-                    case ReplicatedActorLocomotion::RunRight:
-                    case ReplicatedActorLocomotion::SneakRight:
-                        bases[1] = "walkright";
-                        break;
-                    default:
-                        break;
+                    switch (locomotion)
+                    {
+                        case ReplicatedActorLocomotion::WalkForward:
+                            bases = { "swimwalkforward", "walkforward", {}, {} };
+                            break;
+                        case ReplicatedActorLocomotion::WalkBack:
+                            bases = { "swimwalkback", "walkback", {}, {} };
+                            break;
+                        case ReplicatedActorLocomotion::WalkLeft:
+                            bases = { "swimwalkleft", "walkleft", {}, {} };
+                            break;
+                        case ReplicatedActorLocomotion::WalkRight:
+                            bases = { "swimwalkright", "walkright", {}, {} };
+                            break;
+                        case ReplicatedActorLocomotion::RunForward:
+                        case ReplicatedActorLocomotion::SneakForward:
+                            bases = { "swimrunforward", "swimwalkforward", "runforward", "walkforward" };
+                            break;
+                        case ReplicatedActorLocomotion::RunBack:
+                        case ReplicatedActorLocomotion::SneakBack:
+                            bases = { "swimrunback", "swimwalkback", "runback", "walkback" };
+                            break;
+                        case ReplicatedActorLocomotion::RunLeft:
+                        case ReplicatedActorLocomotion::SneakLeft:
+                            bases = { "swimrunleft", "swimwalkleft", "runleft", "walkleft" };
+                            break;
+                        case ReplicatedActorLocomotion::RunRight:
+                        case ReplicatedActorLocomotion::SneakRight:
+                            bases = { "swimrunright", "swimwalkright", "runright", "walkright" };
+                            break;
+                        default:
+                            break;
+                    }
+                }
+                else
+                {
+                    bases[0] = replicatedActorAnimationGroup(locomotion);
+                    switch (locomotion)
+                    {
+                        case ReplicatedActorLocomotion::RunForward:
+                        case ReplicatedActorLocomotion::SneakForward:
+                            bases[1] = "walkforward";
+                            break;
+                        case ReplicatedActorLocomotion::RunBack:
+                        case ReplicatedActorLocomotion::SneakBack:
+                            bases[1] = "walkback";
+                            break;
+                        case ReplicatedActorLocomotion::RunLeft:
+                        case ReplicatedActorLocomotion::SneakLeft:
+                            bases[1] = "walkleft";
+                            break;
+                        case ReplicatedActorLocomotion::RunRight:
+                        case ReplicatedActorLocomotion::SneakRight:
+                            bases[1] = "walkright";
+                            break;
+                        default:
+                            break;
+                    }
                 }
                 const int weaponType = activeWeaponType();
                 const std::string_view suffix = weaponShortGroup(weaponType);
@@ -667,7 +1092,8 @@ namespace MWRender
             }
 
             static void assign(std::array<AppearancePart, ESM::PRT_Count>& parts, ESM::PartReferenceType type,
-                int priority, const ESM::BodyPart* bodyPart)
+                int priority, const ESM::BodyPart* bodyPart, bool enchantedGlow = false,
+                const osg::Vec4f& glowColor = osg::Vec4f(1.f, 1.f, 1.f, 1.f))
             {
                 if (static_cast<std::size_t>(type) >= parts.size())
                     throw BuildFailure(ReplicatedActorResult::InvalidAppearanceRecord);
@@ -675,6 +1101,8 @@ namespace MWRender
                     return;
                 parts[type].priority = priority;
                 parts[type].mesh.reset();
+                parts[type].enchantedGlow = enchantedGlow;
+                parts[type].glowColor = glowColor;
                 if (bodyPart != nullptr)
                 {
                     if (bodyPart->mModel.empty())
@@ -702,7 +1130,8 @@ namespace MWRender
 
             static void applyPartReferences(std::array<AppearancePart, ESM::PRT_Count>& parts,
                 const std::vector<ESM::PartReference>& references, bool female, int priority,
-                const MWWorld::ESMStore& store)
+                const MWWorld::ESMStore& store, bool enchantedGlow = false,
+                const osg::Vec4f& glowColor = osg::Vec4f(1.f, 1.f, 1.f, 1.f))
             {
                 for (const ESM::PartReference& reference : references)
                 {
@@ -717,7 +1146,8 @@ namespace MWRender
                     const ESM::BodyPart* bodyPart = store.get<ESM::BodyPart>().search(id);
                     if (bodyPart == nullptr)
                         throw BuildFailure(ReplicatedActorResult::MissingAppearanceDependency);
-                    assign(parts, static_cast<ESM::PartReferenceType>(reference.mPart), priority, bodyPart);
+                    assign(parts, static_cast<ESM::PartReferenceType>(reference.mPart), priority, bodyPart,
+                        enchantedGlow, glowColor);
                 }
             }
 
@@ -740,7 +1170,9 @@ namespace MWRender
                         if (!occupiedSlots.insert(equipmentSlot(*clothing)).second)
                             continue;
                         const int priority = clothingPriority(*clothing);
-                        applyPartReferences(parts, clothing->mParts.mParts, female, priority, store);
+                        const bool glow = !clothing->mEnchant.empty();
+                        const osg::Vec4f color = glow ? enchantmentColor(clothing->mEnchant, store) : osg::Vec4f(1.f, 1.f, 1.f, 1.f);
+                        applyPartReferences(parts, clothing->mParts.mParts, female, priority, store, glow, color);
                         if (clothing->mData.mType == ESM::Clothing::Robe)
                         {
                             constexpr ESM::PartReferenceType covered[] = { ESM::PRT_Groin, ESM::PRT_Skirt,
@@ -763,7 +1195,9 @@ namespace MWRender
                             throw BuildFailure(ReplicatedActorResult::InvalidAppearanceRecord);
                         if (!occupiedSlots.insert(equipmentSlot(*armor)).second)
                             continue;
-                        applyPartReferences(parts, armor->mParts.mParts, female, 3, store);
+                        const bool glow = !armor->mEnchant.empty();
+                        const osg::Vec4f color = glow ? enchantmentColor(armor->mEnchant, store) : osg::Vec4f(1.f, 1.f, 1.f, 1.f);
+                        applyPartReferences(parts, armor->mParts.mParts, female, 3, store, glow, color);
                         if (armor->mData.mType == ESM::Armor::Helmet)
                             reserve(parts, ESM::PRT_Hair, 3);
                     }
@@ -784,7 +1218,9 @@ namespace MWRender
                         if (!clothing)
                             throw BuildFailure(ReplicatedActorResult::InvalidAppearanceRecord);
                         const int priority = clothingPriority(*clothing);
-                        applyPartReferences(parts, clothing->mParts.mParts, female, priority, store);
+                        const bool glow = !clothing->mEnchant.empty();
+                        const osg::Vec4f color = glow ? enchantmentColor(clothing->mEnchant, store) : osg::Vec4f(1.f, 1.f, 1.f, 1.f);
+                        applyPartReferences(parts, clothing->mParts.mParts, female, priority, store, glow, color);
                         if (clothing->mData.mType == ESM::Clothing::Robe)
                         {
                             constexpr ESM::PartReferenceType covered[] = { ESM::PRT_Groin, ESM::PRT_Skirt,
@@ -805,7 +1241,11 @@ namespace MWRender
                         const ESM::Armor* armor = store.get<ESM::Armor>().search(id);
                         if (!armor)
                             throw BuildFailure(ReplicatedActorResult::InvalidAppearanceRecord);
-                        applyPartReferences(parts, armor->mParts.mParts, female, 3, store);
+                        if (armor->mData.mType == ESM::Armor::Shield)
+                            continue; // Owned by applyCarriedEquipment for two-handed hiding and block visuals.
+                        const bool glow = !armor->mEnchant.empty();
+                        const osg::Vec4f color = glow ? enchantmentColor(armor->mEnchant, store) : osg::Vec4f(1.f, 1.f, 1.f, 1.f);
+                        applyPartReferences(parts, armor->mParts.mParts, female, 3, store, glow, color);
                         if (armor->mData.mType == ESM::Armor::Helmet)
                             reserve(parts, ESM::PRT_Hair, 3);
                     }
@@ -815,7 +1255,8 @@ namespace MWRender
                 }
             }
 
-            void applyCarriedEquipment(std::span<const ESM::RefId> equipment, const MWWorld::ESMStore& store)
+            void applyCarriedEquipment(std::span<const ESM::RefId> equipment, bool female,
+                const MWWorld::ESMStore& store, bool allowMissingBone)
             {
                 for (const ESM::RefId& id : equipment)
                 {
@@ -824,14 +1265,26 @@ namespace MWRender
                     {
                         const ESM::Weapon* weapon = store.get<ESM::Weapon>().search(id);
                         if (!weapon || weapon->mModel.empty())
+                        {
+                            if (allowMissingBone) continue;
                             throw BuildFailure(ReplicatedActorResult::MissingAppearanceDependency);
+                        }
                         const ESM::WeaponType* weapInfo = MWMechanics::getWeaponType(weapon->mData.mType);
                         if (weapInfo->mWeaponClass == ESM::WeaponType::Ammo)
+                        {
+                            mEquippedAmmoModel = Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(weapon->mModel));
+                            mEquippedAmmoType = weapon->mData.mType;
+                            mEquippedAmmoEnchantGlow = !weapon->mEnchant.empty();
+                            if (mEquippedAmmoEnchantGlow)
+                                mEquippedAmmoGlowColor = enchantmentColor(weapon->mEnchant, store);
                             continue;
+                        }
                         mEquippedWeaponType = weapon->mData.mType;
+                        const bool glow = !weapon->mEnchant.empty();
+                        const osg::Vec4f color = glow ? enchantmentColor(weapon->mEnchant, store) : osg::Vec4f(1.f, 1.f, 1.f, 1.f);
                         mWeaponNode = attachPart(ESM::PRT_Weapon,
                             Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(weapon->mModel)),
-                            weapInfo->mAttachBone);
+                            weapInfo->mAttachBone, glow, &color, allowMissingBone);
                         if (mWeaponNode) mWeaponNodeMask = mWeaponNode->getNodeMask();
                     }
                     else if (type == ESM::Lockpick::sRecordId)
@@ -841,7 +1294,8 @@ namespace MWRender
                         {
                             mEquippedWeaponType = ESM::Weapon::PickProbe;
                             mWeaponNode = attachPart(ESM::PRT_Weapon,
-                                Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(lockpick->mModel)));
+                                Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(lockpick->mModel)),
+                                {}, false, nullptr, allowMissingBone);
                             if (mWeaponNode) mWeaponNodeMask = mWeaponNode->getNodeMask();
                         }
                     }
@@ -852,18 +1306,25 @@ namespace MWRender
                         {
                             mEquippedWeaponType = ESM::Weapon::PickProbe;
                             mWeaponNode = attachPart(ESM::PRT_Weapon,
-                                Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(probe->mModel)));
+                                Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(probe->mModel)),
+                                {}, false, nullptr, allowMissingBone);
                             if (mWeaponNode) mWeaponNodeMask = mWeaponNode->getNodeMask();
                         }
                     }
                     else if (type == ESM::Armor::sRecordId)
                     {
                         const ESM::Armor* armor = store.get<ESM::Armor>().search(id);
-                        if (armor && armor->mData.mType == ESM::Armor::Shield && !armor->mModel.empty())
+                        if (armor && armor->mData.mType == ESM::Armor::Shield)
                         {
-                            mCarriedLeftNode = attachPart(ESM::PRT_Shield,
-                                Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(armor->mModel)));
-                            if (mCarriedLeftNode) mCarriedLeftNodeMask = mCarriedLeftNode->getNodeMask();
+                            const auto shieldMesh = resolveShieldMesh(*armor, female, store);
+                            if (shieldMesh)
+                            {
+                                mShieldHitSoundId = resolveShieldHitSound(*armor, store);
+                                const bool glow = !armor->mEnchant.empty();
+                                const osg::Vec4f color = glow ? enchantmentColor(armor->mEnchant, store) : osg::Vec4f(1.f, 1.f, 1.f, 1.f);
+                                mCarriedLeftNode = attachPart(ESM::PRT_Shield, *shieldMesh, {}, glow, &color, allowMissingBone);
+                                if (mCarriedLeftNode) mCarriedLeftNodeMask = mCarriedLeftNode->getNodeMask();
+                            }
                         }
                     }
                     else if (type == ESM::Light::sRecordId)
@@ -873,15 +1334,17 @@ namespace MWRender
                         {
                             mHasTorch = true;
                             mCarriedLeftNode = attachPart(ESM::PRT_Shield,
-                                Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(light->mModel)));
+                                Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(light->mModel)),
+                                {}, false, nullptr, allowMissingBone);
                             if (mCarriedLeftNode) mCarriedLeftNodeMask = mCarriedLeftNode->getNodeMask();
                         }
                     }
                 }
             }
 
-            osg::ref_ptr<osg::Node> attachPart(
-                ESM::PartReferenceType type, VFS::Path::NormalizedView mesh, std::string_view boneOverride = {})
+            osg::ref_ptr<osg::Node> attachPart(ESM::PartReferenceType type, VFS::Path::NormalizedView mesh,
+                std::string_view boneOverride = {}, bool enchantedGlow = false,
+                const osg::Vec4f* glowColor = nullptr, bool allowMissingBone = false)
             {
                 const NodeMap& nodes = getNodeMap();
                 std::string_view boneName = NpcAnimation::getBodyPartBone(type);
@@ -889,11 +1352,19 @@ namespace MWRender
                     boneName = boneOverride;
                 const auto found = nodes.find(boneName);
                 if (found == nodes.end())
+                {
+                    if (allowMissingBone)
+                        return nullptr;
                     throw BuildFailure(ReplicatedActorResult::MissingAppearanceDependency);
+                }
+                if (allowMissingBone && !mResourceSystem->getVFS()->exists(mesh))
+                    return nullptr;
                 osg::ref_ptr<const osg::Node> templateNode = mResourceSystem->getSceneManager()->getTemplate(mesh);
                 const std::string_view filter = type == ESM::PRT_Hair ? std::string_view("hair") : boneName;
                 osg::ref_ptr<osg::Node> attached = SceneUtil::attach(
                     std::move(templateNode), mObjectRoot, filter, found->second, mResourceSystem->getSceneManager());
+                if (enchantedGlow && glowColor)
+                    SceneUtil::addEnchantedGlow(attached, mResourceSystem, *glowColor);
                 if (attached->getNumChildrenRequiringUpdateTraversal() > 0)
                 {
                     if (type == ESM::PRT_Head)
@@ -919,12 +1390,27 @@ namespace MWRender
             std::shared_ptr<ReplicatedWeaponAnimationTime> mWeaponTime;
             osg::ref_ptr<osg::Node> mWeaponNode;
             osg::ref_ptr<osg::Node> mCarriedLeftNode;
+            osg::ref_ptr<osg::Node> mArrowNode;
+            osg::ref_ptr<osg::Group> mArrowParent;
             osg::Node::NodeMask mWeaponNodeMask = ~0u;
             osg::Node::NodeMask mCarriedLeftNodeMask = ~0u;
+            VFS::Path::Normalized mEquippedAmmoModel;
+            int mEquippedAmmoType = ESM::Weapon::None;
+            bool mEquippedAmmoEnchantGlow = false;
+            osg::Vec4f mEquippedAmmoGlowColor{ 1.f, 1.f, 1.f, 1.f };
+            ESM::RefId mShieldHitSoundId;
             bool mBipedal = true;
+            bool mWerewolf = false;
             bool mHasTorch = false;
+            bool mSwimming = false;
+            bool mHasInitialDrawState = false;
             int mEquippedWeaponType = ESM::Weapon::HandToHand;
             unsigned mDrawState = 0;
+            std::string mTransitionGroup;
+            float mWeaponAttachTime = -1.f;
+            float mWeaponDetachTime = -1.f;
+            bool mWeaponAttachPending = false;
+            bool mWeaponDetachPending = false;
             bool mAnimationFallback = false;
             bool mDead = false;
             std::optional<ReplicatedActorLocomotion> mLocomotion;
@@ -959,7 +1445,43 @@ namespace MWRender
         try
         {
             osg::ref_ptr<ReplicatedActorAnimation> animation(new ReplicatedActorAnimation(
-                ptr, osg::ref_ptr<osg::Group>(ptr.getRefData().getBaseNode()), mResourceSystem, store, equipment));
+                ptr, osg::ref_ptr<osg::Group>(ptr.getRefData().getBaseNode()), mResourceSystem, store, equipment, false));
+            const bool fallback = animation->animationFallback();
+            mReplicatedActors.emplace(ptr.mRef, std::move(animation));
+            return fallback ? ReplicatedActorResult::AnimationFallback : ReplicatedActorResult::Accepted;
+        }
+        catch (const BuildFailure& failure)
+        {
+            if (ptr.getRefData().getBaseNode()->getNumParents() != 0)
+                ptr.getRefData().getBaseNode()->getParent(0)->removeChild(ptr.getRefData().getBaseNode());
+            ptr.getRefData().setBaseNode(nullptr);
+            return failure.result();
+        }
+        catch (...)
+        {
+            if (ptr.getRefData().getBaseNode()->getNumParents() != 0)
+                ptr.getRefData().getBaseNode()->getParent(0)->removeChild(ptr.getRefData().getBaseNode());
+            ptr.getRefData().setBaseNode(nullptr);
+            return ReplicatedActorResult::ResourceLoadFailed;
+        }
+    }
+
+    ReplicatedActorResult Objects::insertReplicatedWerewolf(
+        const MWWorld::Ptr& ptr, const MWWorld::ESMStore& store)
+    {
+        const ReplicatedActorResult capacity = replicatedActorCapacityResult(mReplicatedActors.size());
+        if (capacity != ReplicatedActorResult::Accepted)
+            return capacity;
+        if (mReplicatedActors.contains(ptr.mRef) || mObjects.contains(ptr.mRef))
+            return ReplicatedActorResult::LifecycleViolation;
+
+        insertBegin(ptr, true);
+        ptr.getRefData().getBaseNode()->setNodeMask(Mask_ReplicatedActor);
+        ptr.getRefData().getBaseNode()->setAttitude(makeActorRootRotation(ptr.getRefData().getPosition()));
+        try
+        {
+            osg::ref_ptr<ReplicatedActorAnimation> animation(new ReplicatedActorAnimation(
+                ptr, osg::ref_ptr<osg::Group>(ptr.getRefData().getBaseNode()), mResourceSystem, store, std::nullopt, true));
             const bool fallback = animation->animationFallback();
             mReplicatedActors.emplace(ptr.mRef, std::move(animation));
             return fallback ? ReplicatedActorResult::AnimationFallback : ReplicatedActorResult::Accepted;
@@ -1068,6 +1590,21 @@ namespace MWRender
         catch (...) { return ReplicatedActorResult::ResourceLoadFailed; }
     }
 
+    ReplicatedActorResult Objects::setReplicatedActorCharge(const MWWorld::Ptr& ptr, std::string_view group,
+        unsigned chargeState, float completion) noexcept
+    {
+        const auto found = mReplicatedActors.find(ptr.mRef);
+        if (found == mReplicatedActors.end() || ptr.getRefData().getBaseNode() == nullptr)
+            return ReplicatedActorResult::LifecycleViolation;
+        try
+        {
+            const bool ok = found->second->setCommittedCharge(group, chargeState, completion);
+            static_cast<ReplicatedActorAnimation*>(found->second.get())->refreshWeaponVisibility();
+            return ok ? ReplicatedActorResult::Accepted : ReplicatedActorResult::ResourceLoadFailed;
+        }
+        catch (...) { return ReplicatedActorResult::ResourceLoadFailed; }
+    }
+
     ReplicatedActorResult Objects::setReplicatedActorDrawState(const MWWorld::Ptr& ptr, unsigned drawState) noexcept
     {
         const auto found = mReplicatedActors.find(ptr.mRef);
@@ -1077,6 +1614,32 @@ namespace MWRender
         {
             return static_cast<ReplicatedActorAnimation*>(found->second.get())->setDrawState(drawState)
                 ? ReplicatedActorResult::Accepted : ReplicatedActorResult::InvalidPose;
+        }
+        catch (...) { return ReplicatedActorResult::ResourceLoadFailed; }
+    }
+
+    ReplicatedActorResult Objects::setReplicatedActorSwimming(const MWWorld::Ptr& ptr, bool swimming) noexcept
+    {
+        const auto found = mReplicatedActors.find(ptr.mRef);
+        if (found == mReplicatedActors.end() || ptr.getRefData().getBaseNode() == nullptr)
+            return ReplicatedActorResult::LifecycleViolation;
+        try
+        {
+            static_cast<ReplicatedActorAnimation*>(found->second.get())->setSwimming(swimming);
+            return ReplicatedActorResult::Accepted;
+        }
+        catch (...) { return ReplicatedActorResult::ResourceLoadFailed; }
+    }
+
+    ReplicatedActorResult Objects::playReplicatedActorBlock(const MWWorld::Ptr& ptr) noexcept
+    {
+        const auto found = mReplicatedActors.find(ptr.mRef);
+        if (found == mReplicatedActors.end() || ptr.getRefData().getBaseNode() == nullptr)
+            return ReplicatedActorResult::LifecycleViolation;
+        try
+        {
+            return static_cast<ReplicatedActorAnimation*>(found->second.get())->playBlock()
+                ? ReplicatedActorResult::Accepted : ReplicatedActorResult::AnimationFallback;
         }
         catch (...) { return ReplicatedActorResult::ResourceLoadFailed; }
     }
@@ -1120,7 +1683,7 @@ namespace MWRender
     public:
         Impl(RenderingManager& rendering, const MWWorld::ESMStore& store, const ESM::RefId& npcRecord,
             MWWorld::CellStore& cell, const ESM::Position& position,
-            std::optional<std::span<const ESM::RefId>> equipment, float scale, const ESM::NPC* body)
+            std::optional<std::span<const ESM::RefId>> equipment, float scale, const ESM::NPC* body, bool werewolf)
             : mRendering(rendering)
             , mBody(body ? std::optional(*body) : std::nullopt)
             , mReference(store, npcRecord)
@@ -1142,7 +1705,9 @@ namespace MWRender
             if (const auto script = mPtr.getClass().getScript(mPtr); !script.empty())
                 if (const auto* record = store.get<ESM::Script>().search(script))
                     mPtr.getRefData().setLocals(*record);
-            mCreateResult = mRendering.getObjects().insertReplicatedActor(mPtr, store, equipment);
+            mCreateResult = werewolf
+                ? mRendering.getObjects().insertReplicatedWerewolf(mPtr, store)
+                : mRendering.getObjects().insertReplicatedActor(mPtr, store, equipment);
             if (!replicatedActorResultAccepted(mCreateResult))
                 throw BuildFailure(mCreateResult);
         }
@@ -1174,8 +1739,14 @@ namespace MWRender
         ReplicatedActorResult setMelee(std::string_view group, unsigned phase, unsigned direction,
             float strength, float completion) noexcept
         { return mRendering.getObjects().setReplicatedActorMelee(mPtr, group, phase, direction, strength, completion); }
+        ReplicatedActorResult setCharge(std::string_view group, unsigned chargeState, float completion) noexcept
+        { return mRendering.getObjects().setReplicatedActorCharge(mPtr, group, chargeState, completion); }
         ReplicatedActorResult setDrawState(unsigned drawState) noexcept
         { return mRendering.getObjects().setReplicatedActorDrawState(mPtr, drawState); }
+        ReplicatedActorResult setSwimming(bool swimming) noexcept
+        { return mRendering.getObjects().setReplicatedActorSwimming(mPtr, swimming); }
+        ReplicatedActorResult playBlock() noexcept
+        { return mRendering.getObjects().playReplicatedActorBlock(mPtr); }
 
         ReplicatedActorResult playAction(ReplicatedActorAction action) noexcept
         {
@@ -1249,10 +1820,28 @@ namespace MWRender
         return mImpl->setMelee(group, phase, direction, strength, completion);
     }
 
+    ReplicatedActorResult ReplicatedActor::setCharge(std::string_view group, unsigned chargeState, float completion) noexcept
+    {
+        if (!mImpl) return ReplicatedActorResult::LifecycleViolation;
+        return mImpl->setCharge(group, chargeState, completion);
+    }
+
     ReplicatedActorResult ReplicatedActor::setDrawState(unsigned drawState) noexcept
     {
         if (!mImpl) return ReplicatedActorResult::LifecycleViolation;
         return mImpl->setDrawState(drawState);
+    }
+
+    ReplicatedActorResult ReplicatedActor::setSwimming(bool swimming) noexcept
+    {
+        if (!mImpl) return ReplicatedActorResult::LifecycleViolation;
+        return mImpl->setSwimming(swimming);
+    }
+
+    ReplicatedActorResult ReplicatedActor::playBlock() noexcept
+    {
+        if (!mImpl) return ReplicatedActorResult::LifecycleViolation;
+        return mImpl->playBlock();
     }
 
     ReplicatedActorResult ReplicatedActor::playAction(ReplicatedActorAction action) noexcept
@@ -1269,7 +1858,8 @@ namespace MWRender
 
     ReplicatedActor::CreateResult ReplicatedActor::create(RenderingManager& rendering, const MWWorld::ESMStore& store,
         const ESM::RefId& npcRecord, MWWorld::CellStore& cell, const ESM::Position& position,
-        std::optional<std::span<const ESM::RefId>> equipment, float scale, const ESM::NPC* body) noexcept
+        std::optional<std::span<const ESM::RefId>> equipment, float scale, const ESM::NPC* body,
+        bool werewolf) noexcept
     {
         try
         {
@@ -1278,7 +1868,7 @@ namespace MWRender
             const int recType = store.find(npcRecord);
             if (recType != ESM::NPC::sRecordId && recType != ESM::Creature::sRecordId)
                 return { ReplicatedActorResult::InvalidAppearanceRecord, nullptr };
-            auto impl = std::make_unique<Impl>(rendering, store, npcRecord, cell, position, equipment, scale, body);
+            auto impl = std::make_unique<Impl>(rendering, store, npcRecord, cell, position, equipment, scale, body, werewolf);
             const ReplicatedActorResult result = impl->createResult();
             return { result, std::unique_ptr<ReplicatedActor>(new ReplicatedActor(std::move(impl))) };
         }

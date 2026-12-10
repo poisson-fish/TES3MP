@@ -121,9 +121,29 @@ namespace TES3MP::Native
             : mSpeed / (range.mStop - range.mStart);
     }
 
+    float MeleeAnimation::windUpDuration() const
+    {
+        return mCreatureAttack || mWindUp.mStop <= mWindUp.mStart ? 0.f
+            : (mWindUp.mStop - mWindUp.mStart) / mSpeed;
+    }
+
     float MeleeAnimation::windUp() const
     {
         return MWMechanics::attackWindUp(mState.mTime, mMinimumAttack, mWindUp.mStop);
+    }
+
+    void MeleeAnimation::fastForwardWindUp(float heldSeconds, float targetStrength)
+    {
+        if (mCreatureAttack || mState.mPhase != Phase::WindUp || mState.mReleased
+            || !std::isfinite(heldSeconds) || heldSeconds <= 0.f
+            || !std::isfinite(targetStrength))
+            return;
+        const float clampedStrength = std::clamp(targetStrength, 0.f, 1.f);
+        const float targetTime = mMinimumAttack >= mWindUp.mStart && mMinimumAttack <= mWindUp.mStop
+            ? std::lerp(mMinimumAttack, mWindUp.mStop, clampedStrength)
+            : mWindUp.mStop;
+        const float advanced = mWindUp.mStart + heldSeconds * mSpeed;
+        mState.mTime = std::clamp(std::min(advanced, targetTime), mWindUp.mStart, mWindUp.mStop);
     }
 
     unsigned MeleeAnimation::hitRecoveryTicks(unsigned group) const

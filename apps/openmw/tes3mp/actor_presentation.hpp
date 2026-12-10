@@ -143,6 +143,9 @@ namespace TES3MP::OpenMWAdapter
                 else if (lower->phase < upper->phase)
                     result.completion = std::min(1.f, lower->completion + float(elapsed / 30.) * lower->rate);
             }
+            if (lower->chargeState && lower->chargeState == upper->chargeState
+                && upper->chargeCompletion >= lower->chargeCompletion)
+                result.chargeCompletion = std::lerp(lower->chargeCompletion, upper->chargeCompletion, ratio);
             if (lower->bodyAction && lower->bodyAction == upper->bodyAction && lower->bodyState == upper->bodyState
                 && lower->hitGroup == upper->hitGroup && (!lower->dead || lower->group == upper->group)
                 && lower->bodyStop == upper->bodyStop

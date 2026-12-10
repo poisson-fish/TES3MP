@@ -49,6 +49,18 @@ struct ActorMeleeCombatEvent {
   target_died:bool;
 }
 
+struct PlayerMeleeCombatEvent {
+  attacker_player_id:ulong;
+  target_player_id:ulong;
+  attacker_combat_revision:ulong;
+  target_combat_revision:ulong;
+  damage:float;
+  damage_stat:MeleeDamageStat;
+  hit:bool;
+  blocked:bool;
+  target_died:bool;
+}
+
 struct MagicUseCombatEvent {
   caster_id:ulong;
   caster_life:ulong;
@@ -127,6 +139,7 @@ table ReliableCombatEventBatch {
   magic_events:[MagicUseCombatEvent] (id: 3);
   magic_effect_events:[MagicEffectCombatEvent] (id: 4);
   magic_impact_cues:[MagicImpactCue] (id: 5);
+  player_events:[PlayerMeleeCombatEvent] (id: 6);
 }
 
 root_type ReliableCombatEventBatch;

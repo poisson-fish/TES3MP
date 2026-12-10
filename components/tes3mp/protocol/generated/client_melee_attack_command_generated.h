@@ -152,7 +152,8 @@ struct ClientMeleeAttackCommand FLATBUFFERS_FINAL_CLASS : private ::flatbuffers:
     VT_HAS_AIM = 18,
     VT_AIM_X = 20,
     VT_AIM_Y = 22,
-    VT_AIM_Z = 24
+    VT_AIM_Z = 24,
+    VT_TARGET_PLAYER_ID = 26
   };
   const TES3MP::Protocol::Schema::CombatCommand::ClientCommandHeader *header() const {
     return GetPointer<const TES3MP::Protocol::Schema::CombatCommand::ClientCommandHeader *>(VT_HEADER);
@@ -187,6 +188,9 @@ struct ClientMeleeAttackCommand FLATBUFFERS_FINAL_CLASS : private ::flatbuffers:
   float aim_z() const {
     return GetField<float>(VT_AIM_Z, 0.0f);
   }
+  uint64_t target_player_id() const {
+    return GetField<uint64_t>(VT_TARGET_PLAYER_ID, 0);
+  }
   template <bool B = false>
   bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
@@ -202,6 +206,7 @@ struct ClientMeleeAttackCommand FLATBUFFERS_FINAL_CLASS : private ::flatbuffers:
            VerifyField<float>(verifier, VT_AIM_X, 4) &&
            VerifyField<float>(verifier, VT_AIM_Y, 4) &&
            VerifyField<float>(verifier, VT_AIM_Z, 4) &&
+           VerifyField<uint64_t>(verifier, VT_TARGET_PLAYER_ID, 8) &&
            verifier.EndTable();
   }
 };
@@ -243,6 +248,9 @@ struct ClientMeleeAttackCommandBuilder {
   void add_aim_z(float aim_z) {
     fbb_.AddElement<float>(ClientMeleeAttackCommand::VT_AIM_Z, aim_z, 0.0f);
   }
+  void add_target_player_id(uint64_t target_player_id) {
+    fbb_.AddElement<uint64_t>(ClientMeleeAttackCommand::VT_TARGET_PLAYER_ID, target_player_id, 0);
+  }
   explicit ClientMeleeAttackCommandBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
         : fbb_(_fbb) {
     start_ = fbb_.StartTable();
@@ -266,8 +274,10 @@ inline ::flatbuffers::Offset<ClientMeleeAttackCommand> CreateClientMeleeAttackCo
     bool has_aim = false,
     float aim_x = 0.0f,
     float aim_y = 0.0f,
-    float aim_z = 0.0f) {
+    float aim_z = 0.0f,
+    uint64_t target_player_id = 0) {
   ClientMeleeAttackCommandBuilder builder_(_fbb);
+  builder_.add_target_player_id(target_player_id);
   builder_.add_expected_target_revision(expected_target_revision);
   builder_.add_expected_attacker_revision(expected_attacker_revision);
   builder_.add_source_server_tick(source_server_tick);

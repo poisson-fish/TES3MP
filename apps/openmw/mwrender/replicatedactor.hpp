@@ -105,13 +105,16 @@ namespace MWRender
         ReplicatedActorResult setKnockout(unsigned state, unsigned frame) noexcept;
         ReplicatedActorResult setMelee(std::string_view group, unsigned phase, unsigned direction,
             float strength, float completion) noexcept;
+        ReplicatedActorResult setCharge(std::string_view group, unsigned chargeState, float completion) noexcept;
         ReplicatedActorResult setDrawState(unsigned drawState) noexcept;
+        ReplicatedActorResult setSwimming(bool swimming) noexcept;
+        ReplicatedActorResult playBlock() noexcept;
         const MWWorld::Ptr& ptr() const noexcept;
 
         static CreateResult create(RenderingManager& rendering, const MWWorld::ESMStore& store,
             const ESM::RefId& npcRecord, MWWorld::CellStore& cell, const ESM::Position& position,
             std::optional<std::span<const ESM::RefId>> equipment = std::nullopt, float scale = 1.f,
-            const ESM::NPC* body = nullptr) noexcept;
+            const ESM::NPC* body = nullptr, bool werewolf = false) noexcept;
 
     private:
         class Impl;

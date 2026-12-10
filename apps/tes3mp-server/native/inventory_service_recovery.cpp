@@ -1734,6 +1734,7 @@ namespace TES3MP::Native
             putAreaWord(result, swing->ammoRecord.size());
             result.insert(result.end(), swing->ammoRecord.begin(), swing->ammoRecord.end());
             for (float axis : swing->aim) putAreaWord(result, std::bit_cast<uint32_t>(axis));
+            putAreaWord(result, swing->targetKind);
         }
 
         // 12. Physical arrows/bolts/thrown projectiles (with inline processing cell).

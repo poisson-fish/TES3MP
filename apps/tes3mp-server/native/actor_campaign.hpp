@@ -57,6 +57,7 @@ namespace TES3MP::Native
         std::string ammoRecord;
         uint64_t target = 0;
         std::array<float, 3> aim{};
+        uint64_t targetKind = 2; // 1 player, 2 NPC.
         bool pending() const { return interruption == None && state.mPhase != MeleeAnimation::Phase::Complete; }
         bool operator==(const PlayerSwing&) const = default;
     };
@@ -1119,9 +1120,18 @@ namespace TES3MP::Native
             if (bool(value.ammunition) != !value.ammoRecord.empty() || value.ammoRecord.find('\0') != std::string::npos)
                 throw std::invalid_argument("Native arrow identity invalid");
             for (auto& axis : value.aim) axis = readFloat("Native player aim invalid");
+            value.targetKind = getAreaWord(bytes, offset);
             const bool untargeted = !value.target;
-            const auto targetGen = untargeted ? 0 : npcGeneration(value.target);
-            if (!value.command || (untargeted ? value.targetLife != 0
+            const auto playerGeneration = [&](uint64_t id) -> uint64_t {
+                for (const auto& life : state.playerLives)
+                    if (life.player == id) return life.generation;
+                return 0;
+            };
+            const auto targetGen = untargeted ? 0
+                : value.targetKind == 1 ? playerGeneration(value.target)
+                : value.targetKind == 2 ? npcGeneration(value.target) : 0;
+            if (!value.command || (value.targetKind != 1 && value.targetKind != 2)
+                || (untargeted ? value.targetLife != 0
                     : !value.targetLife || !targetGen || value.targetLife > targetGen)
                 || value.direction > 2 || value.interruption > PlayerSwing::TargetLost
                 || value.strength < 0 || value.strength > 1 || value.identity.empty()
@@ -1178,7 +1188,7 @@ namespace TES3MP::Native
                 const auto casterGen = value.casterKind == 2 ? npcGeneration(value.caster) : 0;
                 if (!value.caster || !value.command || !value.source || !value.ammunition
                     || (!worldShot && (!value.target || !value.targetLife || !targetGen || value.targetLife > targetGen))
-                    || !((value.casterKind == 1 && value.targetKind == 2)
+                    || !((value.casterKind == 1 && (value.targetKind == 2 || (value.targetKind == 1 && value.target != value.caster)))
                         || (value.casterKind == 2 && (value.targetKind == 1
                             || (value.targetKind == 2 && value.target != value.caster))))
                     || (value.casterKind == 1 ? (!value.casterLife || value.casterLife > playerGeneration(value.caster))

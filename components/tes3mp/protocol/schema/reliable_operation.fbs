@@ -62,6 +62,7 @@ table PlayerLocomotionInput {
   orientation:Orientation3 (id: 6);
   controls:PlayerMovementControls (id: 7);
   draw_state:ubyte (id: 8);
+  attack_intent:ubyte (id: 9);
 }
 
 enum CellKind : ubyte {

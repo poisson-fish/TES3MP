@@ -129,6 +129,9 @@ table ActorPresentationSnapshot {
   visual_effects:[ushort];
   telekinesis:float;
   draw_state:ubyte;
+  werewolf:bool;
+  charge_state:ubyte;
+  charge_completion:float;
 }
 
 table PhysicalProjectileSnapshot {

@@ -237,6 +237,10 @@ namespace TES3MP
                 return error(Code::InvalidMagicEffect, 0, 143, i);
             if (p.phase > 4 || p.direction > 2 || p.bodyState < 1 || p.bodyState > 4 || p.hitGroup > 16
                 || p.drawState > 2 || (p.dead && p.drawState != 0)
+                || p.chargeState > 5 || (p.dead && p.chargeState != 0)
+                || !std::isfinite(p.chargeCompletion) || p.chargeCompletion < 0.f || p.chargeCompletion > 1.f
+                || (p.chargeState == 0 && p.chargeCompletion != 0.f)
+                || (p.phase >= 1 && p.phase <= 3 && p.chargeState != 0)
                 || !std::isfinite(p.strength) || p.strength < 0 || p.strength > 1
                 || !std::isfinite(p.completion) || p.completion < 0 || p.completion > 1
                 || !std::isfinite(p.rate) || p.rate < 0 || p.rate > 1000
@@ -301,15 +305,17 @@ namespace TES3MP
         SessionId session, SessionGeneration generation, ServerTick tick, CanonicalRevision revision,
         std::span<const MeleeCombatEvent> events, std::span<const ActorMeleeCombatEvent> actorEvents,
         std::span<const MagicUseCombatEvent> magicEvents, std::span<const MagicEffectCombatEvent> magicEffectEvents,
-        std::span<const MagicImpactCue> magicImpactCues)
+        std::span<const MagicImpactCue> magicImpactCues, std::span<const PlayerMeleeCombatEvent> playerEvents)
     {
         if (magicImpactCues.size() > MaximumReplicatedMagicImpactCues)
             return error(Code::TooManyEntries, magicImpactCues.size(), MaximumReplicatedMagicImpactCues);
         if (events.size() > MaximumCombatEventsPerBatch || actorEvents.size() > MaximumCombatEventsPerBatch
+            || playerEvents.size() > MaximumCombatEventsPerBatch
             || magicEvents.size() > MaximumCombatEventsPerBatch
             || magicEffectEvents.size() > MaximumReplicatedMagicEffectEvents)
             return error(Code::TooManyEntries,
-                std::max({ events.size(), actorEvents.size(), magicEvents.size(), magicEffectEvents.size() }),
+                std::max({ events.size(), actorEvents.size(), playerEvents.size(), magicEvents.size(),
+                    magicEffectEvents.size() }),
                 MaximumCombatEventsPerBatch);
         for (std::size_t i = 0; i < events.size(); ++i)
         {
@@ -325,6 +331,16 @@ namespace TES3MP
             if (static_cast<std::uint8_t>(actorEvents[i].damagedStat)
                 > static_cast<std::uint8_t>(MeleeDamageStat::Fatigue))
                 return error(Code::InvalidDamageStat, static_cast<std::size_t>(actorEvents[i].damagedStat), 0, i);
+        }
+        for (std::size_t i = 0; i < playerEvents.size(); ++i)
+        {
+            if (playerEvents[i].attackerPlayerId == playerEvents[i].targetPlayerId)
+                return error(Code::InvalidStrongValue, playerEvents[i].targetPlayerId.value(), 0, i);
+            if (!std::isfinite(playerEvents[i].damage))
+                return error(Code::InvalidFloat, 0, 0, i);
+            if (static_cast<std::uint8_t>(playerEvents[i].damagedStat)
+                > static_cast<std::uint8_t>(MeleeDamageStat::Fatigue))
+                return error(Code::InvalidDamageStat, static_cast<std::size_t>(playerEvents[i].damagedStat), 0, i);
         }
         for (std::size_t i = 0; i < magicEvents.size(); ++i)
         {
@@ -375,7 +391,8 @@ namespace TES3MP
         return ReliableCombatEventBatch(session, generation, tick, revision, std::vector(events.begin(), events.end()),
             std::vector(actorEvents.begin(), actorEvents.end()), std::vector(magicEvents.begin(), magicEvents.end()),
             std::vector(magicEffectEvents.begin(), magicEffectEvents.end()),
-            std::vector(magicImpactCues.begin(), magicImpactCues.end()));
+            std::vector(magicImpactCues.begin(), magicImpactCues.end()),
+            std::vector(playerEvents.begin(), playerEvents.end()));
     }
 
     std::vector<std::byte> encodeClientMeleeAttackCommand(const ClientMeleeAttackCommand& input)
@@ -390,7 +407,8 @@ namespace TES3MP
             static_cast<Command::MeleeAttackType>(input.attackType), input.attackStrength,
             input.aimPoint.has_value(), input.aimPoint ? (*input.aimPoint)[0] : 0.f,
             input.aimPoint ? (*input.aimPoint)[1] : 0.f,
-            input.aimPoint ? (*input.aimPoint)[2] : 0.f);
+            input.aimPoint ? (*input.aimPoint)[2] : 0.f,
+            input.targetPlayerId ? input.targetPlayerId->value() : 0);
         Command::FinishSizePrefixedClientMeleeAttackCommandBuffer(builder, root);
         return take(builder);
     }
@@ -440,7 +458,8 @@ namespace TES3MP
                 p.cast, p.castPhase, p.castRange, p.castElapsed, p.castRelease, p.castStop,
                 builder.CreateVector(p.visibility.data(), p.visibility.size()),
                 builder.CreateVector(p.movement.data(), p.movement.size()), p.movementOwned,
-                builder.CreateVector(p.visualEffects), p.telekinesis, p.drawState));
+                builder.CreateVector(p.visualEffects), p.telekinesis, p.drawState,
+                p.werewolf, p.chargeState, p.chargeCompletion));
         std::vector<flatbuffers::Offset<Snapshot::PhysicalProjectileSnapshot>> projectiles;
         for (const auto& p : input.projectiles())
             projectiles.push_back(Snapshot::CreatePhysicalProjectileSnapshot(builder, p.casterKind, p.terminal,
@@ -501,9 +520,16 @@ namespace TES3MP
                 cue.caster, cue.casterLife, cue.command, builder.CreateString(cue.record),
                 cue.position[0], cue.position[1], cue.position[2], cue.range, cue.presentation, cue.targetKind,
                 cue.outcome, cue.school, cue.target, cue.targetLife, cue.ordinal, cue.actorHit, cue.fromProjectile, cue.objectSound));
+        std::vector<Event::PlayerMeleeCombatEvent> playerEvents;
+        playerEvents.reserve(input.playerEvents().size());
+        for (const auto& event : input.playerEvents())
+            playerEvents.emplace_back(event.attackerPlayerId.value(), event.targetPlayerId.value(),
+                event.attackerCombatRevision.value(), event.targetCombatRevision.value(), event.damage,
+                static_cast<Event::MeleeDamageStat>(event.damagedStat), event.hit, event.blocked, event.targetDied);
         const auto root = Event::CreateReliableCombatEventBatch(builder, header, builder.CreateVectorOfStructs(events),
             builder.CreateVectorOfStructs(actorEvents), builder.CreateVectorOfStructs(magicEvents),
-            builder.CreateVectorOfStructs(magicEffectEvents), builder.CreateVector(magicImpactCues));
+            builder.CreateVectorOfStructs(magicEffectEvents), builder.CreateVector(magicImpactCues),
+            builder.CreateVectorOfStructs(playerEvents));
         Event::FinishSizePrefixedReliableCombatEventBatchBuffer(builder, root);
         return take(builder);
     }
@@ -528,7 +554,10 @@ namespace TES3MP
         auto command = strong<CommandId>(root->header()->command_id());
         auto canonical = strong<CanonicalRevision>(root->header()->observed_canonical_revision());
         std::optional<ActorId> target;
+        std::optional<PlayerId> targetPlayer;
         std::optional<Error> targetFailure;
+        if (root->target_actor_id() != 0 && root->target_player_id() != 0)
+            return error(Code::InvalidStrongValue, root->target_player_id());
         if (root->target_actor_id() != 0)
         {
             auto decodedTarget = strong<ActorId>(root->target_actor_id());
@@ -536,6 +565,14 @@ namespace TES3MP
                 targetFailure = *failure;
             else
                 target = *value(decodedTarget);
+        }
+        else if (root->target_player_id() != 0)
+        {
+            auto decodedTarget = strong<PlayerId>(root->target_player_id());
+            if (auto* failure = std::get_if<Error>(&decodedTarget))
+                targetFailure = *failure;
+            else
+                targetPlayer = *value(decodedTarget);
         }
         auto tick = strong<ServerTick>(root->source_server_tick());
         auto attackerRevision = strong<CombatRevision>(root->expected_attacker_revision());
@@ -563,7 +600,7 @@ namespace TES3MP
         }
         return ClientMeleeAttackCommand{ *value(session), *value(generation), *value(sequence), *value(command),
             *value(canonical), target, *value(tick), *value(attackerRevision), *value(targetRevision), *type,
-            root->attack_strength(), aim };
+            root->attack_strength(), aim, targetPlayer };
     }
 
     std::variant<LatestWinsCombatSnapshot, CombatReplicationDecodeError> decodeLatestWinsCombatSnapshot(
@@ -719,6 +756,9 @@ namespace TES3MP
             presentation.back().movementOwned = p->movement_owned();
             presentation.back().telekinesis = p->telekinesis();
             presentation.back().drawState = p->draw_state();
+            presentation.back().werewolf = p->werewolf();
+            presentation.back().chargeState = p->charge_state();
+            presentation.back().chargeCompletion = p->charge_completion();
             if (p->visual_effects())
                 presentation.back().visualEffects.assign(p->visual_effects()->begin(), p->visual_effects()->end());
         }
@@ -919,8 +959,36 @@ namespace TES3MP
                 cue->presentation(), cue->target_kind(), cue->outcome(), cue->school(),
                 cue->target(), cue->target_life(), cue->ordinal(), cue->actor_hit(), cue->from_projectile(), cue->object_sound()});
         }
+        const auto* encodedPlayerEvents = root->player_events();
+        const std::size_t playerEventCount = encodedPlayerEvents ? encodedPlayerEvents->size() : 0;
+        if (playerEventCount > MaximumCombatEventsPerBatch)
+            return error(Code::TooManyEntries, playerEventCount, MaximumCombatEventsPerBatch);
+        std::vector<PlayerMeleeCombatEvent> playerEvents;
+        playerEvents.reserve(playerEventCount);
+        for (std::size_t i = 0; i < playerEventCount; ++i)
+        {
+            const auto current = copyStruct(encodedPlayerEvents, i);
+            auto attacker = strong<PlayerId>(current.attacker_player_id(), i);
+            auto target = strong<PlayerId>(current.target_player_id(), i);
+            auto attackerRevision = strong<CombatRevision>(current.attacker_combat_revision(), i);
+            auto targetRevision = strong<CombatRevision>(current.target_combat_revision(), i);
+            if (auto* failure = std::get_if<Error>(&attacker))
+                return *failure;
+            if (auto* failure = std::get_if<Error>(&target))
+                return *failure;
+            if (auto* failure = std::get_if<Error>(&attackerRevision))
+                return *failure;
+            if (auto* failure = std::get_if<Error>(&targetRevision))
+                return *failure;
+            if (current.damage_stat() != Event::MeleeDamageStat::Health
+                && current.damage_stat() != Event::MeleeDamageStat::Fatigue)
+                return error(Code::InvalidDamageStat, static_cast<std::size_t>(current.damage_stat()), 0, i);
+            playerEvents.push_back({ *value(attacker), *value(target), *value(attackerRevision), *value(targetRevision),
+                current.damage(), static_cast<MeleeDamageStat>(current.damage_stat()), current.hit(), current.blocked(),
+                current.target_died() });
+        }
         return ReliableCombatEventBatch::create(
             *value(session), *value(generation), *value(tick), *value(canonical), events, actorEvents, magicEvents,
-            magicEffectEvents, magicImpactCues);
+            magicEffectEvents, magicImpactCues, playerEvents);
     }
 }

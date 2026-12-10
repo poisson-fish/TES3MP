@@ -40,8 +40,17 @@ namespace
         const auto decodedEmpty = TES3MP::decodeClientMeleeAttackCommand(TES3MP::encodeClientMeleeAttackCommand(empty));
         auto invalidAim = empty;
         invalidAim.aimPoint = std::array{std::numeric_limits<float>::quiet_NaN(), 0.f, 0.f};
+        auto pvp = input;
+        pvp.targetActorId.reset();
+        pvp.targetPlayerId = value<TES3MP::PlayerId>(9);
+        const auto decodedPvp = TES3MP::decodeClientMeleeAttackCommand(TES3MP::encodeClientMeleeAttackCommand(pvp));
+        auto dualTarget = input;
+        dualTarget.targetPlayerId = value<TES3MP::PlayerId>(9);
         return std::get<TES3MP::ClientMeleeAttackCommand>(decoded) == input
             && std::get<TES3MP::ClientMeleeAttackCommand>(decodedEmpty) == empty
+            && std::get<TES3MP::ClientMeleeAttackCommand>(decodedPvp) == pvp
+            && std::holds_alternative<TES3MP::CombatReplicationDecodeError>(
+                TES3MP::decodeClientMeleeAttackCommand(TES3MP::encodeClientMeleeAttackCommand(dualTarget)))
             && std::holds_alternative<TES3MP::CombatReplicationDecodeError>(
                 TES3MP::decodeClientMeleeAttackCommand(TES3MP::encodeClientMeleeAttackCommand(invalidAim)))
             && std::holds_alternative<TES3MP::CombatReplicationDecodeError>(
@@ -102,13 +111,23 @@ namespace
             TES3MP::MagicEffectCombatEndReason::None, TES3MP::MagicUseTargetKind::Player, 8,
             TES3MP::DirectMagicEffectKind::FireDamage, 4.f, -0.064f, value<TES3MP::ServerTick>(5),
             value<TES3MP::ServerTick>(15), value<TES3MP::CombatRevision>(5) } };
+        const std::array playerEvents{ TES3MP::PlayerMeleeCombatEvent{ value<TES3MP::PlayerId>(7),
+            value<TES3MP::PlayerId>(8), value<TES3MP::CombatRevision>(9), value<TES3MP::CombatRevision>(5), 6.f,
+            TES3MP::MeleeDamageStat::Fatigue, true, false, false } };
+        const std::array selfHitPlayerEvents{ TES3MP::PlayerMeleeCombatEvent{ value<TES3MP::PlayerId>(7),
+            value<TES3MP::PlayerId>(7), value<TES3MP::CombatRevision>(9), value<TES3MP::CombatRevision>(5), 6.f,
+            TES3MP::MeleeDamageStat::Health, true, false, false } };
         auto batch = std::get<TES3MP::ReliableCombatEventBatch>(
             TES3MP::ReliableCombatEventBatch::create(value<TES3MP::SessionId>(1), TES3MP::SessionGeneration::initial(),
                 value<TES3MP::ServerTick>(5), value<TES3MP::CanonicalRevision>(6), events, actorEvents, magicEvents,
-                magicEffectEvents));
+                magicEffectEvents, {}, playerEvents));
         const auto decodedBatch = TES3MP::decodeReliableCombatEventBatch(TES3MP::encodeReliableCombatEventBatch(batch));
+        const auto invalidSelfPvp = TES3MP::ReliableCombatEventBatch::create(value<TES3MP::SessionId>(1),
+            TES3MP::SessionGeneration::initial(), value<TES3MP::ServerTick>(5), value<TES3MP::CanonicalRevision>(6),
+            {}, {}, {}, {}, {}, selfHitPlayerEvents);
         return std::get<TES3MP::LatestWinsCombatSnapshot>(decodedSnapshot) == snapshot
-            && std::get<TES3MP::ReliableCombatEventBatch>(decodedBatch) == batch;
+            && std::get<TES3MP::ReliableCombatEventBatch>(decodedBatch) == batch
+            && std::holds_alternative<TES3MP::CombatReplicationDecodeError>(invalidSelfPvp);
     }
 
     bool semantic_validation_rejects_nonfinite_and_unsorted()
@@ -442,9 +461,41 @@ namespace
         p.dead = true; p.drawState = 1;
         if (!std::holds_alternative<TES3MP::CombatReplicationDecodeError>(create())) return false;
         p = valid;
+        p.chargeState = 6; p.chargeCompletion = 0.5f;
+        if (!std::holds_alternative<TES3MP::CombatReplicationDecodeError>(create())) return false;
+        p = valid;
+        p.chargeState = 0; p.chargeCompletion = 0.5f;
+        if (!std::holds_alternative<TES3MP::CombatReplicationDecodeError>(create())) return false;
+        p = valid;
+        p.chargeState = 1; p.chargeCompletion = std::numeric_limits<float>::quiet_NaN();
+        if (!std::holds_alternative<TES3MP::CombatReplicationDecodeError>(create())) return false;
+        p = valid;
+        p.action = 5; p.group = "weapononehand"; p.phase = 2; p.chargeState = 1; p.chargeCompletion = 0.4f;
+        if (!std::holds_alternative<TES3MP::CombatReplicationDecodeError>(create())) return false;
+        p = valid;
+        p.cast = 0; p.castPhase = 0; p.castRange = 0; p.castElapsed = 0; p.castRelease = 0; p.castStop = 0;
+        p.dead = true; p.chargeState = 1; p.chargeCompletion = 0.3f;
+        if (!std::holds_alternative<TES3MP::CombatReplicationDecodeError>(create())) return false;
+        p = valid;
         for (uint8_t drawState = 0; drawState <= 2; ++drawState)
         {
             p.drawState = drawState;
+            p.werewolf = (drawState == 1);
+            auto made = create();
+            if (!std::holds_alternative<TES3MP::LatestWinsCombatSnapshot>(made)) return false;
+            const auto& snapshot = std::get<TES3MP::LatestWinsCombatSnapshot>(made);
+            const auto decoded = TES3MP::decodeLatestWinsCombatSnapshot(TES3MP::encodeLatestWinsCombatSnapshot(snapshot));
+            if (!std::holds_alternative<TES3MP::LatestWinsCombatSnapshot>(decoded)
+                || std::get<TES3MP::LatestWinsCombatSnapshot>(decoded) != snapshot) return false;
+        }
+        p = valid;
+        p.cast = 0; p.castPhase = 0; p.castRange = 0; p.castElapsed = 0; p.castRelease = 0; p.castStop = 0;
+        for (uint8_t cs = 1; cs <= 5; ++cs)
+        {
+            p.drawState = 1;
+            p.group = cs == 5 ? "pickprobe" : "weapononehand";
+            p.chargeState = cs;
+            p.chargeCompletion = 0.65f;
             auto made = create();
             if (!std::holds_alternative<TES3MP::LatestWinsCombatSnapshot>(made)) return false;
             const auto& snapshot = std::get<TES3MP::LatestWinsCombatSnapshot>(made);

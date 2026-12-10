@@ -1909,6 +1909,26 @@ namespace MWMechanics
 
         mAnimation->setAccurateAiming(mUpperBodyState > UpperBodyState::WeaponEquipped);
 
+        if (mPtr == getPlayer())
+        {
+            std::uint8_t intent = 0;
+            if (mWeaponType == ESM::Weapon::PickProbe
+                && (mUpperBodyState == UpperBodyState::AttackWindUp || mAnimation->isPlaying("pickprobe")))
+                intent = 5;
+            else if (mUpperBodyState == UpperBodyState::AttackWindUp)
+            {
+                if (mAttackType == "chop")
+                    intent = 1;
+                else if (mAttackType == "slash")
+                    intent = 2;
+                else if (mAttackType == "thrust")
+                    intent = 3;
+                else if (mAttackType == "shoot")
+                    intent = 4;
+            }
+            world->getPlayer().setLocalAttackIntent(intent);
+        }
+
         return forcestateupdate;
     }
 

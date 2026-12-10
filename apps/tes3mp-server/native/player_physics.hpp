@@ -48,6 +48,15 @@ namespace TES3MP::Native
         Turn32 facing = Turn32::fromValue(0);
         LocomotionMode mode = LocomotionMode::Walk;
         std::vector<char> image;
+        // Live transient attack-windup / pickprobe tracking (never serialized).
+        uint8_t heldAttackIntent = 0;
+        uint16_t heldWindupTicks = 0;
+        uint64_t heldWeaponSource = 0;
+        std::string heldChargeGroup;
+        float heldChargeDuration = 0.f;
+        uint8_t carryAttackIntent = 0;
+        uint16_t carryWindupTicks = 0;
+        uint64_t carryWeaponSource = 0;
     };
 
     inline void putPlayerPhysicsStates(std::vector<char>& bytes,

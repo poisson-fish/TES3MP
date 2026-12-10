@@ -75,6 +75,7 @@ namespace MWWorld
         MagicCastInterceptor mMagicCastInterceptor;
         bool mServerMeleeBusy = false;
         bool mLocalMouseMeleeSubmitted = false;
+        std::uint8_t mLocalAttackIntent = 0;
 
     public:
         Player(const ESM::NPC* player);
@@ -131,11 +132,14 @@ namespace MWWorld
             mMeleeTargetProvider = nullptr;
             mServerMeleeBusy = false;
             mLocalMouseMeleeSubmitted = false;
+            mLocalAttackIntent = 0;
         }
         void setServerMeleeBusy(bool busy) noexcept { mServerMeleeBusy = busy; }
         bool isServerMeleeBusy() const noexcept { return mServerMeleeBusy; }
         void markLocalMouseMeleeSubmitted() noexcept { mLocalMouseMeleeSubmitted = true; }
         bool takeLocalMouseMeleeSubmitted() noexcept { return std::exchange(mLocalMouseMeleeSubmitted, false); }
+        void setLocalAttackIntent(std::uint8_t intent) noexcept { mLocalAttackIntent = intent <= 5 ? intent : 0; }
+        std::uint8_t localAttackIntent() const noexcept { return mLocalAttackIntent; }
         bool interceptMeleeHit(float attackStrength, int attackType, const MWWorld::Ptr& victim) const
         {
             return mMeleeHitInterceptor && mMeleeHitInterceptor(attackStrength, attackType, victim);

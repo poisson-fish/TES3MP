@@ -26,6 +26,7 @@ table ClientMeleeAttackCommand {
   aim_x:float (id: 8);
   aim_y:float (id: 9);
   aim_z:float (id: 10);
+  target_player_id:ulong (id: 11);
 }
 
 root_type ClientMeleeAttackCommand;

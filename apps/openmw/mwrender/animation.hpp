@@ -228,6 +228,9 @@ namespace MWRender
 
         TextKeyListener* mTextKeyListener;
         std::string mCommittedMeleeGroup;
+        unsigned mCommittedMeleePhase = 0;
+        std::string mCommittedChargeGroup;
+        unsigned mCommittedChargeState = 0;
         std::string mCommittedCastGroup;
         std::string mCommittedKnockoutGroup;
         unsigned mCommittedKnockoutState = 0;
@@ -416,7 +419,10 @@ namespace MWRender
         // Sample a server-owned pose without dispatching gameplay keys or advancing its clock.
         bool setCommittedMelee(std::string_view group, unsigned phase, unsigned direction,
             float strength, float completion);
+        bool setCommittedCharge(std::string_view group, unsigned chargeState, float completion);
         bool hasCommittedMelee() const { return !mCommittedMeleeGroup.empty(); }
+        unsigned committedMeleePhase() const noexcept { return mCommittedMeleePhase; }
+        unsigned committedChargeState() const noexcept { return mCommittedChargeState; }
         bool hasCommittedCast() const { return !mCommittedCastGroup.empty(); }
         bool setCommittedCast(bool active, unsigned range, float frame, unsigned release, unsigned stop);
         // 0 releases authority, 1 upright, 2 knockout, 3 knockdown; frame is at 30 Hz.

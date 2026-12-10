@@ -1352,7 +1352,7 @@ namespace TES3MP::Native
         if (!player || session->sessionGeneration() != proposal.sessionGeneration()
             || attack.sessionId != proposal.sessionId() || attack.sessionGeneration != proposal.sessionGeneration()
             || std::ranges::find(mBinding.mPlayers, player->playerId()) == mBinding.mPlayers.end()
-            || (!attack.targetActorId && !true)
+            || (attack.targetActorId && attack.targetPlayerId)
             || (attack.attackType != MeleeAttackType::Chop && attack.attackType != MeleeAttackType::Slash
                 && attack.attackType != MeleeAttackType::Thrust)
             || !std::isfinite(attack.attackStrength) || attack.attackStrength < 0 || attack.attackStrength > 1
@@ -1360,11 +1360,38 @@ namespace TES3MP::Native
             || attack.sourceServerTick.value() > tick.value()
             || tick.value() - attack.sourceServerTick.value() > PhysicalAttackRetryTicks)
             return {};
-        if (true && (mCombat->actors[actor(player->playerId())][8][2] <= 0
-            || attack.sourceServerTick.value() < mCombat->playerLives[actor(player->playerId())].bornTick
-            || attack.expectedAttackerRevision.value() < mCombat->playerLives[actor(player->playerId())].bornTick)) return {};
+        const size_t owner = actor(player->playerId());
+        if (true && (mCombat->actors[owner][8][2] <= 0
+            || attack.sourceServerTick.value() < mCombat->playerLives[owner].bornTick
+            || attack.expectedAttackerRevision.value() < mCombat->playerLives[owner].bornTick)) return {};
         const size_t playersCount = playerCount();
         std::optional<size_t> targetIndex;
+        if (attack.targetPlayerId)
+        {
+            const auto found = std::ranges::find(mBinding.mPlayers, *attack.targetPlayerId);
+            if (found == mBinding.mPlayers.end()) return {};
+            const size_t victimIdx = size_t(found - mBinding.mPlayers.begin());
+            if (victimIdx == owner) return {};
+            const auto* defenderPlayer = players.findPlayer(*attack.targetPlayerId);
+            if (!defenderPlayer || std::ranges::none_of(players.activeSessions(),
+                    [&](const auto& active) { return active.playerId() == *attack.targetPlayerId; }))
+                return {};
+            const bool attackerShared = physicalScope(player->playerId()) == 1
+                || hasTownDeparture(player->playerId());
+            const bool defenderShared = physicalScope(*attack.targetPlayerId) == 1
+                || hasTownDeparture(*attack.targetPlayerId);
+            if (!((attackerShared && defenderShared)
+                    || physicalScope(player->playerId()) == physicalScope(*attack.targetPlayerId)))
+                return {};
+            if (!sharesGameplayArea(player->transform().cell(), defenderPlayer->transform().cell()))
+                return {};
+            const auto& defenderLife = mCombat->playerLives[victimIdx];
+            if (attack.sourceServerTick.value() < defenderLife.bornTick
+                || attack.expectedTargetRevision.value() < defenderLife.bornTick
+                || defenderLife.respawnTick)
+                return {};
+            targetIndex = victimIdx;
+        }
         if (attack.targetActorId && attack.targetActorId->value() == mBinding.mNavigatingActor->actorId())
             targetIndex = playersCount;
         if (!targetIndex && attack.targetActorId)
@@ -1376,13 +1403,12 @@ namespace TES3MP::Native
         }
         if (attack.targetActorId && !targetIndex) return {};
         if (targetIndex == playersCount && !sourceOpportunityAllows(player->playerId().value())) return {};
-        if (targetIndex && ([&] {
+        if (targetIndex && *targetIndex >= playersCount && ([&] {
                 const auto& life = *targetIndex == playersCount ? *mLife : mNeighborLives.at(*targetIndex - (playersCount + 1));
                 return attack.sourceServerTick.value() < life.bornTick
                     || attack.expectedTargetRevision.value() < life.bornTick || life.respawnTick;
             }()))
             return {};
-        const size_t owner = actor(player->playerId());
         if (true && std::ranges::any_of(mCombat->arrows, [&](const auto& arrow) {
                 return arrow.caster == player->playerId().value() && arrow.command == attack.commandId.value();
             })) return {};
@@ -1395,24 +1421,29 @@ namespace TES3MP::Native
             || (true && mCombat->knockedDown[owner]))
             return {};
         const auto held = mRuntime.equippedWeaponCondition(owner);
-        if (targetIndex)
+        if (targetIndex && *targetIndex >= playersCount)
         {
             if (!sharesGameplayArea(player->transform().cell(), actorCell(*targetIndex == playersCount
                     ? mBinding.mNavigatingActor->snapshot()
                     : mBinding.mNavigatingActor->neighborSnapshots().at(*targetIndex - (playersCount + 1)))))
                 return {};
         }
-        else if (!worldDomain(player->transform().cell()))
+        else if (!targetIndex && !worldDomain(player->transform().cell()))
             return {};
         const ESM::Weapon* weapon = nullptr;
-        if (held)
         {
             const auto values = mRuntime.installedValues(owner);
-            const auto item = std::ranges::find(values.mObjects, held->mItem,
-                [](const auto& object) { return object.mRef.mRefNum; });
-            if (item == values.mObjects.end() || mRuntime.mStore.find(item->mRef.mRefID) != ESM::Weapon::sRecordId)
-                return {};
-            weapon = mRuntime.mStore.get<ESM::Weapon>().find(item->mRef.mRefID);
+            const auto rightSlot = values.mSlots[MWWorld::InventoryStore::Slot_CarriedRight];
+            if (rightSlot.isSet() && !held)
+                return {}; // Non-weapon tool (e.g. Lockpick or Probe) equipped in right hand.
+            if (held)
+            {
+                const auto item = std::ranges::find(values.mObjects, held->mItem,
+                    [](const auto& object) { return object.mRef.mRefNum; });
+                if (item == values.mObjects.end() || mRuntime.mStore.find(item->mRef.mRefID) != ESM::Weapon::sRecordId)
+                    return {};
+                weapon = mRuntime.mStore.get<ESM::Weapon>().find(item->mRef.mRefID);
+            }
         }
         if (held && held->mCondition <= 0
             && (!true
@@ -1443,12 +1474,27 @@ namespace TES3MP::Native
         }
         if (!bow && targetIndex)
         {
-            const auto scene = *targetIndex == playersCount ? mBinding.mNavigatingActor->snapshot()
-                : mBinding.mNavigatingActor->neighborSnapshots().at(*targetIndex - (playersCount + 1));
-            const osg::Vec3f target(scene.mPosition[0], scene.mPosition[1], scene.mPosition[2]);
+            osg::Vec3f target;
+            float targetHull = 0.f;
+            if (*targetIndex < playersCount)
+            {
+                const auto* defenderPlayer = players.findPlayer(mBinding.mPlayers[*targetIndex]);
+                if (!defenderPlayer) return {};
+                const auto& defenderPos = defenderPlayer->transform().position();
+                target = osg::Vec3f(float(double(defenderPos.x()) / 1024),
+                    float(double(defenderPos.y()) / 1024), float(double(defenderPos.z()) / 1024));
+                targetHull = mBinding.mNavigatingActor->hasPlayer(PlayerHullBase + *targetIndex)
+                    ? mBinding.mNavigatingActor->forPlayer(PlayerHullBase + *targetIndex).selectedActorHalfExtentY() : 0.f;
+            }
+            else
+            {
+                const auto scene = *targetIndex == playersCount ? mBinding.mNavigatingActor->snapshot()
+                    : mBinding.mNavigatingActor->neighborSnapshots().at(*targetIndex - (playersCount + 1));
+                target = osg::Vec3f(scene.mPosition[0], scene.mPosition[1], scene.mPosition[2]);
+                targetHull = mBinding.mNavigatingActor->forActor(scene.mActor).selectedActorHalfExtentY();
+            }
             const float playerHull = mBinding.mNavigatingActor->hasPlayer(PlayerHullBase + owner)
                 ? mBinding.mNavigatingActor->forPlayer(PlayerHullBase + owner).selectedActorHalfExtentY() : 0.f;
-            const float targetHull = mBinding.mNavigatingActor->forActor(scene.mActor).selectedActorHalfExtentY();
             if (!MWMechanics::isInMeleeReach(origin, target, playerHull, targetHull,
                     MWMechanics::getMeleeWeaponReach(mRuntime.mStore, weapon, true)))
                 return {};
@@ -3655,6 +3701,7 @@ namespace TES3MP::Native
             }
         std::vector<MeleeCombatEvent> playerHits;
         std::vector<ActorMeleeCombatEvent> actorHits;
+        std::vector<PlayerMeleeCombatEvent> playerVsPlayerHits;
         std::vector<MagicUseCombatEvent> spellCasts;
         EquipmentBytes wornCore;
         const auto victimLife = [&](size_t index) -> ActorCampaignLife& {
@@ -4216,9 +4263,18 @@ namespace TES3MP::Native
             return found == combat->npcPlacements.end() ? 0
                 : size_t(found - combat->npcPlacements.begin()) + playersCount;
         };
-        const auto swingVictim = [&](const PlayerSwing& swing) -> size_t {
-            if (!swing.target) return 0;
-            return npcVictim(swing.target);
+        const auto swingVictim = [&](const PlayerSwing& swing) -> std::optional<size_t> {
+            if (!swing.target) return std::nullopt;
+            if (swing.targetKind == 1)
+            {
+                const auto pid = PlayerId::fromValue(swing.target);
+                if (!pid) return std::nullopt;
+                const auto found = std::ranges::find(mBinding.mPlayers, *pid);
+                if (found == mBinding.mPlayers.end()) return std::nullopt;
+                return size_t(found - mBinding.mPlayers.begin());
+            }
+            const size_t idx = npcVictim(swing.target);
+            return idx ? std::optional<size_t>(idx) : std::nullopt;
         };
         std::vector<PlayerHitRequest> playerContacts;
         std::vector<std::pair<BowProjectile, size_t>> npcProjectileContacts;
@@ -4241,17 +4297,48 @@ namespace TES3MP::Native
                     weapon = mRuntime.mStore.get<ESM::Weapon>().find(item->mRef.mRefID);
                 }
                 auto clip = mBinding.mPlayerMelee[owner](weapon, directions[size_t(attackCmd.attackType)]);
-                const size_t victim = attackCmd.targetActorId
-                    ? npcVictim(attackCmd.targetActorId->value()) : 0;
-                if (attackCmd.targetActorId && !victim)
-                    throw std::invalid_argument("Player swing target placement changed");
+                // Fast-forward wind-up strictly by genuine server-observed held charge ticks.
+                if (owner < mPlayerFrames.size())
+                {
+                    const auto& frame = mPlayerFrames[owner];
+                    const uint8_t expectedIntent = rangedWeapon(weapon, true)
+                        ? 4 : uint8_t(size_t(attackCmd.attackType) + 1);
+                    const uint64_t currentSource = held ? wireId(held->mItem).value() : 0;
+                    if (frame.carryAttackIntent == expectedIntent
+                        && frame.carryWeaponSource == currentSource
+                        && frame.carryWindupTicks > 0)
+                        clip.fastForwardWindUp(float(frame.carryWindupTicks) / 30.f, attackCmd.attackStrength);
+                }
+                std::optional<size_t> victim;
+                uint64_t targetId = 0;
+                uint64_t targetKind = 2;
+                uint64_t targetLifeGen = 0;
+                if (attackCmd.targetPlayerId)
+                {
+                    const auto found = std::ranges::find(mBinding.mPlayers, *attackCmd.targetPlayerId);
+                    if (found == mBinding.mPlayers.end())
+                        throw std::invalid_argument("Player swing target player missing");
+                    victim = size_t(found - mBinding.mPlayers.begin());
+                    targetId = attackCmd.targetPlayerId->value();
+                    targetKind = 1;
+                    targetLifeGen = combat->playerLives[*victim].generation;
+                }
+                else if (attackCmd.targetActorId)
+                {
+                    const size_t idx = npcVictim(attackCmd.targetActorId->value());
+                    if (!idx) throw std::invalid_argument("Player swing target placement changed");
+                    victim = idx;
+                    targetId = attackCmd.targetActorId->value();
+                    targetKind = 2;
+                    targetLifeGen = victimLife(idx).generation;
+                }
                 combat->swings[owner] = PlayerSwing{attackCmd.commandId.value(),
-                    held ? wireId(held->mItem).value() : 0, victim ? victimLife(victim).generation : 0,
+                    held ? wireId(held->mItem).value() : 0, targetLifeGen,
                     uint64_t(attackCmd.attackType),
                     PlayerSwing::None, attackCmd.attackStrength,
                     weapon ? std::string(weapon->mId.getRefIdString()) : std::string{}, clip.identity(), clip.snapshot()};
-                combat->swings[owner]->target = attackCmd.targetActorId
-                    ? attackCmd.targetActorId->value() : 0;
+                combat->swings[owner]->target = targetId;
+                combat->swings[owner]->targetKind = targetKind;
                 if (true && rangedWeapon(weapon, true))
                 {
                     const auto* ammo = equippedAmmunition(values, mRuntime.mStore, *weapon,
@@ -4276,11 +4363,15 @@ namespace TES3MP::Native
                 auto& pending = combat->swings[owner];
                 if (!pending || !pending->pending()) continue;
                 auto& swing = *pending;
-                const size_t victim = swingVictim(swing);
+                const std::optional<size_t> victim = swingVictim(swing);
                 const bool untargeted = !swing.target;
                 if (!victim && !untargeted) { swing.interruption = PlayerSwing::TargetLost; continue; }
-                const auto targetScene = victim ? victimScene(victim) : after;
-                if (!true && victim) swing.target = targetScene.mActor;
+                const bool playerVictim = victim && *victim < playersCount;
+                const auto* defenderPlayer = playerVictim ? sharedPlayer(mBinding.mPlayers[*victim]) : nullptr;
+                if (playerVictim && !defenderPlayer) { swing.interruption = PlayerSwing::TargetLost; continue; }
+                const auto targetScene = victim ? victimScene(*victim) : after;
+                const CellId targetCell = playerVictim ? defenderPlayer->transform().cell()
+                    : victim ? actorCell(targetScene) : actorCell(after);
                 const auto* weapon = swing.weapon.empty() ? nullptr
                     : mRuntime.mStore.get<ESM::Weapon>().find(ESM::RefId::stringRefId(swing.weapon));
                 if (combat->actors[owner][8][2] <= 0 || combat->knockedDown[owner] || hasParalysis(timedEffects, owner) || combat->hitRecoveryTicks[owner])
@@ -4307,22 +4398,27 @@ namespace TES3MP::Native
                 }
                 // All-offline areas retain a restartable image. If a peer keeps
                 // the encounter active, the departing player's swing cancels.
-                const bool recoveryActive = victim && swing.state.mHit && combat->actors[victim][8][2] <= 0
+                const bool recoveryActive = victim && swing.state.mHit && combat->actors[*victim][8][2] <= 0
                     && std::ranges::any_of(players.activeSessions(), [&](const auto& session) {
                         const auto* peer = sharedPlayer(session.playerId());
-                        return peer && sharesGameplayArea(peer->transform().cell(), actorCell(targetScene));
+                        return peer && sharesGameplayArea(peer->transform().cell(), targetCell);
                     });
                 const auto* player = sharedPlayer(mBinding.mPlayers[owner]);
-                if (!(victim ? npcAreaActive(victim) : (player && worldDomain(player->transform().cell()))) && !recoveryActive) continue;
+                if (!((victim && !playerVictim) ? npcAreaActive(*victim) : (player && worldDomain(player->transform().cell()))) && !recoveryActive) continue;
                 if (std::ranges::none_of(players.activeSessions(), [&](const auto& session) {
                         return session.playerId() == mBinding.mPlayers[owner];
                     })) { swing.interruption = PlayerSwing::Disconnected; continue; }
                 if (!swing.state.mHit)
                 {
-                    if (!player || (victim ? !sharesGameplayArea(player->transform().cell(), actorCell(targetScene))
+                    const uint64_t currentTargetLife = !victim ? 0
+                        : playerVictim ? combat->playerLives[*victim].generation
+                        : victimLife(*victim).generation;
+                    if (!player || (victim ? !sharesGameplayArea(player->transform().cell(), targetCell)
                             : !worldDomain(player->transform().cell()))
-                        || (victim && (victimLife(victim).generation != swing.targetLife
-                            || combat->actors[victim][8][2] <= 0)))
+                        || (victim && (currentTargetLife != swing.targetLife
+                            || combat->actors[*victim][8][2] <= 0
+                            || (playerVictim && std::ranges::none_of(players.activeSessions(), [&](const auto& s) {
+                                return s.playerId() == mBinding.mPlayers[*victim]; })))))
                     { swing.interruption = PlayerSwing::TargetLost; continue; }
                     const auto position = player->transform().position();
                     if (victim && !swing.ammunition && !collisionScene(player->transform().cell()).lineOfSight(
@@ -4374,6 +4470,7 @@ namespace TES3MP::Native
                             {origin.x(), origin.y(), origin.z() + 110.f},
                             {direction.x(), direction.y(), direction.z()}});
                         combat->arrows.back().casterLife = combat->playerLives[owner].generation;
+                        combat->arrows.back().targetKind = swing.targetKind;
                         if (true)
                         {
                             auto& arrow = combat->arrows.back();
@@ -4409,12 +4506,14 @@ namespace TES3MP::Native
                     }
                     const float playerHull = true && mBinding.mNavigatingActor->hasPlayer(PlayerHullBase + owner)
                         ? mBinding.mNavigatingActor->forPlayer(PlayerHullBase + owner).selectedActorHalfExtentY() : 0.f;
-                    const float targetHull = true
-                        ? mBinding.mNavigatingActor->forActor(targetScene.mActor).selectedActorHalfExtentY() : 0.f;
+                    const float targetHull = playerVictim
+                        ? (mBinding.mNavigatingActor->hasPlayer(PlayerHullBase + *victim)
+                            ? mBinding.mNavigatingActor->forPlayer(PlayerHullBase + *victim).selectedActorHalfExtentY() : 0.f)
+                        : mBinding.mNavigatingActor->forActor(targetScene.mActor).selectedActorHalfExtentY();
                     const bool contact = MWMechanics::isInMeleeReach(origin,
                         osg::Vec3f(targetScene.mPosition[0], targetScene.mPosition[1], targetScene.mPosition[2]), playerHull, targetHull,
                         MWMechanics::getMeleeWeaponReach(mRuntime.mStore, weapon, true));
-                    playerContacts.push_back({owner, victim, MeleeAttackType(swing.direction), swing.strength, contact});
+                    playerContacts.push_back({owner, *victim, MeleeAttackType(swing.direction), swing.strength, contact});
                 }
             }
         }
@@ -4503,6 +4602,16 @@ namespace TES3MP::Native
                     {
                         arrow.terminal = 1;
                         if (arrow.casterKind == 2) npcProjectileContacts.emplace_back(arrow, *playerImpact);
+                        else if (arrow.casterKind == 1)
+                        {
+                            const size_t shooter = actor(PlayerId::fromValue(arrow.caster).value());
+                            if (*playerImpact != shooter && combat->actors[*playerImpact][8][2] > 0
+                                && !combat->playerLives[*playerImpact].respawnTick
+                                && (arrow.targetKind != 1 || mBinding.mPlayers[*playerImpact].value() != arrow.target
+                                    || arrow.targetLife == combat->playerLives[*playerImpact].generation))
+                                playerContacts.push_back({shooter, *playerImpact,
+                                    MeleeAttackType::Chop, arrow.strength, true, arrow});
+                        }
                     }
                     else if (hit)
                     {
@@ -4600,6 +4709,7 @@ namespace TES3MP::Native
         {
             const size_t owner = request.owner;
             const size_t defender = request.victim;
+            if (defender < playersCount && !sharedPlayer(mBinding.mPlayers[defender])) continue;
             const auto targetScene = victimScene(defender);
             const auto playerAttacker = mBinding.mPlayers[owner];
             if (!opportunityAllows(defender, {playerAttacker.value(), 1, combat->playerLives[owner].generation})) continue;
@@ -4803,12 +4913,20 @@ namespace TES3MP::Native
                     engagements.insert(std::lower_bound(engagements.begin(), engagements.end(), targetScene.mActor,
                         [](const auto& e, uint64_t id) { return e.witness < id; }), {targetScene.mActor, tick.value(), 100});
             }
-            playerHits.push_back(MeleeCombatEvent{playerAttacker,
-                ActorId::fromValue(targetScene.mActor).value(),
-                CombatRevision::fromValue(tick.value()).value(),
-                CombatRevision::fromValue(tick.value()).value(),
-                damage, damagedStat, success, blocked,
-                victim.getHealth().getCurrent() <= 0});
+            if (defender < playersCount)
+                playerVsPlayerHits.push_back(PlayerMeleeCombatEvent{playerAttacker,
+                    mBinding.mPlayers[defender],
+                    CombatRevision::fromValue(tick.value()).value(),
+                    CombatRevision::fromValue(tick.value()).value(),
+                    damage, damagedStat, success, blocked,
+                    victim.getHealth().getCurrent() <= 0});
+            else
+                playerHits.push_back(MeleeCombatEvent{playerAttacker,
+                    ActorId::fromValue(targetScene.mActor).value(),
+                    CombatRevision::fromValue(tick.value()).value(),
+                    CombatRevision::fromValue(tick.value()).value(),
+                    damage, damagedStat, success, blocked,
+                    victim.getHealth().getCurrent() <= 0});
             if (victim.getHealth().getCurrent() <= 0)
             {
                 recordActorDeath(defender, {playerAttacker.value(), 1, combat->playerLives[owner].generation});
@@ -4818,7 +4936,7 @@ namespace TES3MP::Native
                     after = before;
                     report.status = Diagnostics::Status::Idle;
                 }
-                else
+                else if (defender > playersCount)
                 {
                     auto& attack = combat->neighborAttacks.at(defender - (playersCount + 1));
                     const auto idle = mBinding.mNeighborMeleeSet.at(defender - (playersCount + 1))(nullptr, "chop");
@@ -7065,12 +7183,24 @@ namespace TES3MP::Native
                     swing->interruption = PlayerSwing::Incapacitated;
                 else if (!swing->state.mHit && swing->target)
                 {
-                    const auto victim = size_t(std::ranges::find(combat->npcPlacements, swing->target)
-                            - combat->npcPlacements.begin()) + playersCount;
-                    if (victim >= combat->actors.size() || combat->actors[victim][8][2] <= 0
-                        || swing->targetLife != (victim == playersCount ? life->generation
-                            : neighborLives[victim - (playersCount + 1)].generation))
-                        swing->interruption = PlayerSwing::TargetLost;
+                    if (swing->targetKind == 1)
+                    {
+                        const auto pid = PlayerId::fromValue(swing->target);
+                        const auto found = pid ? std::ranges::find(mBinding.mPlayers, *pid) : mBinding.mPlayers.end();
+                        const size_t victim = found == mBinding.mPlayers.end() ? SIZE_MAX : size_t(found - mBinding.mPlayers.begin());
+                        if (victim >= playersCount || combat->actors[victim][8][2] <= 0
+                            || swing->targetLife != combat->playerLives[victim].generation)
+                            swing->interruption = PlayerSwing::TargetLost;
+                    }
+                    else
+                    {
+                        const auto victim = size_t(std::ranges::find(combat->npcPlacements, swing->target)
+                                - combat->npcPlacements.begin()) + playersCount;
+                        if (victim >= combat->actors.size() || combat->actors[victim][8][2] <= 0
+                            || swing->targetLife != (victim == playersCount ? life->generation
+                                : neighborLives[victim - (playersCount + 1)].generation))
+                            swing->interruption = PlayerSwing::TargetLost;
+                    }
                 }
             }
         if (std::ranges::any_of(wear, [&](const auto& change) {
@@ -8394,6 +8524,7 @@ namespace TES3MP::Native
             std::move(wear), std::move(charges), std::move(wornCore), std::move(relocations),
             tick.value(), velocity, report);
         transaction->membership = std::move(membership);
+        transaction->playerVsPlayerHits = std::move(playerVsPlayerHits);
         transaction->memberScene = std::move(memberScene);
         transaction->memberBaselines = std::move(memberBaselines);
         transaction->skippedTime = waitRest.has_value();

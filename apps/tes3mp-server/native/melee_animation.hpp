@@ -39,8 +39,12 @@ namespace TES3MP::Native
         const std::string& group() const { return mGroup; }
         float phaseCompletion() const;
         float phaseRate() const;
+        float windUpDuration() const;
         unsigned direction() const { return mDirection; }
         float windUp() const;
+        // Advance wind-up time for genuine server-observed held charge ticks,
+        // strictly capped at the time required for targetStrength.
+        void fastForwardWindUp(float heldSeconds, float targetStrength);
         // Stock CharacterController plays one of the consecutive hit groups at
         // speed one. A missing group clears recovery on the next update.
         unsigned hitRecoveryTicks(unsigned group) const;

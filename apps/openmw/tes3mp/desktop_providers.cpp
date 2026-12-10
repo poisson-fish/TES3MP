@@ -1034,6 +1034,7 @@ namespace TES3MP::OpenMWAdapter
             const auto drawState = player.getClass().getCreatureStats(player).getDrawState();
             controls.drawState = drawState == MWMechanics::DrawState::Weapon ? 1
                 : drawState == MWMechanics::DrawState::Spell ? 2 : 0;
+            controls.attackIntent = world->getPlayer().localAttackIntent();
             if (!input->controlsDisabled() && input->getControlSwitch("playercontrols"))
             {
                 const auto axis = [](float value) {
@@ -1153,6 +1154,7 @@ namespace TES3MP::OpenMWAdapter
             std::optional<MonotonicInstant> lastAdvance;
             std::array<std::optional<ItemPrototypeId>, static_cast<std::size_t>(EquipmentSlot::Count)> equipment{};
             bool authoritativeEquipment = false;
+            bool werewolf = false;
             std::optional<CharacterAppearance> appearance;
 
             Remote(MWWorld::CellStore* targetCell, std::unique_ptr<MWRender::ReplicatedActor> targetActor,
@@ -1482,8 +1484,6 @@ namespace TES3MP::OpenMWAdapter
                 const auto& prototype = slots[index];
                 if (!prototype)
                     continue;
-                if (index == static_cast<std::size_t>(EquipmentSlot::Ammunition))
-                    continue;
                 const auto* local = itemMapping(*prototype);
                 const auto native = nativeItemRecords.find(prototype->value());
                 if (!local && native == nativeItemRecords.end())
@@ -1563,7 +1563,7 @@ namespace TES3MP::OpenMWAdapter
                         if (nativeItemRecords.empty()) nativeItemRecords = MWWorld::inventoryRecords(*MWBase::Environment::get().getESMStore());
                         std::vector<ESM::RefId> appearance;
                         for (size_t slot = 0; slot < equipment->slots.size(); ++slot)
-                            if (equipment->slots[slot] && slot != static_cast<size_t>(EquipmentSlot::Ammunition))
+                            if (equipment->slots[slot])
                             {
                                 const auto item = nativeItemRecords.find(equipment->slots[slot]->value());
                                 if (item == nativeItemRecords.end()) return ProviderResult::ContentMappingFailed;
@@ -1614,7 +1614,7 @@ namespace TES3MP::OpenMWAdapter
                         return ProviderResult::ContentMappingFailed;
                     std::vector<ESM::RefId> records;
                     for (size_t slot = 0; slot < equipment->slots.size(); ++slot)
-                        if (equipment->slots[slot] && slot != static_cast<size_t>(EquipmentSlot::Ammunition))
+                        if (equipment->slots[slot])
                         {
                             const auto item = nativeItemRecords.find(equipment->slots[slot]->value());
                             if (item == nativeItemRecords.end()) return ProviderResult::ContentMappingFailed;
@@ -1668,7 +1668,7 @@ namespace TES3MP::OpenMWAdapter
                     if (!cell) return ProviderResult::ContentMappingFailed;
                     std::vector<ESM::RefId> appearance;
                     for (const auto& [slot, record] : records)
-                        if (slot != int(EquipmentSlot::Ammunition)) appearance.push_back(record);
+                        appearance.push_back(record);
                     auto remote=nativeRemotes.find(motion->placement);
                     const auto corpseId = ContainerId::fromValue(motion->placement);
                     const bool presentedCorpse = corpseId && observedContainerRevisions.contains(*corpseId);
@@ -1734,7 +1734,8 @@ namespace TES3MP::OpenMWAdapter
                     = MWRender::ReplicatedActor::create(*MWBase::Environment::get().getWorld()->getRenderingManager(),
                         *MWBase::Environment::get().getESMStore(), refId(mapping->avatarNpc), *remote.cell,
                         toOpenMW(remote.lastObserved->transform()), std::span<const ESM::RefId>(records), 1.f,
-                        characterBodies ? &playerBodies.at(remote.lastObserved->playerId()) : nullptr);
+                        characterBodies ? &playerBodies.at(remote.lastObserved->playerId()) : nullptr,
+                        remote.werewolf);
                 const auto mapped = mapReplicatedActorResult(actorResult);
                 if (mapped != ProviderResult::Accepted || !actor)
                     return mapped;
@@ -2082,6 +2083,12 @@ namespace TES3MP::OpenMWAdapter
 
         void appendMeleeTargets(std::vector<MWWorld::Ptr>& targets) const
         {
+            for (const auto& [entity, remote] : remotes)
+            {
+                (void)entity;
+                if (remote.actor)
+                    targets.push_back(remote.actor->ptr());
+            }
             for (const auto& [entity, remote] : actorRemotes)
             {
                 (void)entity;
@@ -2149,30 +2156,46 @@ namespace TES3MP::OpenMWAdapter
                 return std::nullopt;
 
             std::optional<ActorId> target;
+            std::optional<PlayerId> targetPlayer;
             CombatRevision targetRevision = CombatRevision::initial();
             if (!victim.isEmpty())
             {
-                const auto remote = std::ranges::find_if(actorRemotes,
+                const auto peer = std::ranges::find_if(remotes,
                     [&](const auto& entry) { return entry.second.actor && entry.second.actor->ptr() == victim; });
-                if (remote != actorRemotes.end() && remote->second.lastObserved)
-                    target = remote->second.lastObserved->actorId();
+                if (peer != remotes.end() && peer->second.lastObserved)
+                {
+                    targetPlayer = peer->second.lastObserved->playerId();
+                    const auto combat = std::ranges::lower_bound(
+                        combatSnapshot->players(), *targetPlayer, {}, &PlayerCombatSnapshot::playerId);
+                    if (combat == combatSnapshot->players().end() || combat->playerId != *targetPlayer || combat->dead)
+                        return std::nullopt;
+                    targetRevision = combat->combatRevision;
+                    MWBase::Environment::get().getWindowManager()->setEnemy(victim);
+                }
                 else
                 {
-                    const auto native = std::ranges::find_if(nativeRemotes,
+                    const auto remote = std::ranges::find_if(actorRemotes,
                         [&](const auto& entry) { return entry.second.actor && entry.second.actor->ptr() == victim; });
-                    if (native == nativeRemotes.end()) return std::nullopt;
-                    target = ActorId::fromValue(native->first);
-                    if (!target) return std::nullopt;
+                    if (remote != actorRemotes.end() && remote->second.lastObserved)
+                        target = remote->second.lastObserved->actorId();
+                    else
+                    {
+                        const auto native = std::ranges::find_if(nativeRemotes,
+                            [&](const auto& entry) { return entry.second.actor && entry.second.actor->ptr() == victim; });
+                        if (native == nativeRemotes.end()) return std::nullopt;
+                        target = ActorId::fromValue(native->first);
+                        if (!target) return std::nullopt;
+                    }
+                    const auto combat
+                        = std::ranges::lower_bound(combatSnapshot->actors(), *target, {}, &ActorCombatSnapshot::actorId);
+                    if (combat == combatSnapshot->actors().end() || combat->actorId != *target || combat->dead)
+                        return std::nullopt;
+                    targetRevision = combat->combatRevision;
+                    MWBase::Environment::get().getWindowManager()->setEnemy(victim);
                 }
-                const auto combat
-                    = std::ranges::lower_bound(combatSnapshot->actors(), *target, {}, &ActorCombatSnapshot::actorId);
-                if (combat == combatSnapshot->actors().end() || combat->actorId != *target || combat->dead)
-                    return std::nullopt;
-                targetRevision = combat->combatRevision;
-                MWBase::Environment::get().getWindowManager()->setEnemy(victim);
             }
             return MeleeAttackCapture{ target, combatSnapshot->serverTick(), combatSnapshot->selfCombatRevision(),
-                targetRevision, type, attackStrength };
+                targetRevision, type, attackStrength, std::nullopt, targetPlayer };
         }
 
         std::optional<MeleeAttackCapture> captureRangedAttack(float attackStrength) const
@@ -2252,7 +2275,8 @@ namespace TES3MP::OpenMWAdapter
             const auto source = spell.empty() ? item.getClass().getEnchantment(item) : spell;
             const auto* effects = magicVisualEffects(store, uint8_t(result.sourceKind), source.serializeText());
             const bool allowsFreeAim = effects && std::ranges::any_of(effects->mList, [](const auto& effect) {
-                return effect.mData.mRange == ESM::RT_Target || effect.mData.mRange == ESM::RT_Self;
+                return effect.mData.mRange == ESM::RT_Target || effect.mData.mRange == ESM::RT_Self
+                    || effect.mData.mRange == ESM::RT_Touch;
             });
             const auto freeAimFallback = [&]() -> std::optional<MagicUseCapture> {
                 return allowsFreeAim ? std::optional<MagicUseCapture>(result) : std::nullopt;
@@ -2738,6 +2762,42 @@ namespace TES3MP::OpenMWAdapter
                 });
                 return remote == actorRemotes.end() ? nullptr : remote->second.actor.get();
             };
+            const auto peerReplica = [&](PlayerId id) -> MWRender::ReplicatedActor* {
+                const auto found = std::ranges::find_if(remotes, [&](const auto& entry) {
+                    return entry.second.actor && entry.second.lastObserved
+                        && entry.second.lastObserved->playerId() == id;
+                });
+                return found == remotes.end() ? nullptr : found->second.actor.get();
+            };
+            const auto applySelfMeleeDefense = [&](bool blocked, float damage, MeleeDamageStat damagedStat) {
+                if (blocked)
+                {
+                    playerStats.setBlock(true);
+                    auto& inventory = player.getClass().getInventoryStore(player);
+                    const auto shield = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
+                    if (shield != inventory.end())
+                    {
+                        const auto skill = shield->getClass().getEquipmentSkill(*shield);
+                        const auto soundId = skill == ESM::Skill::LightArmor
+                            ? ESM::RefId::stringRefId("Light Armor Hit")
+                            : skill == ESM::Skill::MediumArmor ? ESM::RefId::stringRefId("Medium Armor Hit")
+                                                               : ESM::RefId::stringRefId("Heavy Armor Hit");
+                        sound->playSound3D(player, soundId, 1.f, 1.f);
+                    }
+                    else
+                        sound->playSound3D(player, ESM::RefId::stringRefId("Light Armor Hit"), 1.f, 1.f);
+                }
+                else if (damage > 0.f)
+                {
+                    if (actorTimeline.empty()) playerStats.setHitRecovery(true);
+                    const auto soundId = damagedStat == MeleeDamageStat::Fatigue
+                        ? ESM::RefId::stringRefId("Hand To Hand Hit")
+                        : ESM::RefId::stringRefId("Health Damage");
+                    sound->playSound3D(player, soundId, 1.f, 1.f);
+                    if (damagedStat == MeleeDamageStat::Health)
+                        MWBase::Environment::get().getWindowManager()->activateHitOverlay();
+                }
+            };
             for (const auto& batch : events)
             {
                 for (const auto& event : batch.events())
@@ -2745,16 +2805,24 @@ namespace TES3MP::OpenMWAdapter
                     if (!event.hit)
                         continue;
                     auto* actor = meleeActor(event.targetActorId);
-                    if (actorTimeline.empty() && actor && !replicatedActorResultAccepted(actor->playAction(MWRender::ReplicatedActorAction::Hit)))
-                        return ProviderResult::PresentationFailed;
-                    if (actor && event.damage > 0.f)
+                    if (event.blocked)
                     {
-                        const auto soundId = event.damagedStat == MeleeDamageStat::Fatigue
-                            ? ESM::RefId::stringRefId("Hand To Hand Hit")
-                            : ESM::RefId::stringRefId("Health Damage");
-                        sound->playSound3D(actor->ptr(), soundId, 1.f, 1.f);
-                        if (event.attackerPlayerId == snapshot.selfPlayerId())
-                            MWBase::Environment::get().getWindowManager()->setEnemy(actor->ptr());
+                        if (actor)
+                            (void)actor->playBlock();
+                    }
+                    else
+                    {
+                        if (actorTimeline.empty() && actor && !replicatedActorResultAccepted(actor->playAction(MWRender::ReplicatedActorAction::Hit)))
+                            return ProviderResult::PresentationFailed;
+                        if (actor && event.damage > 0.f)
+                        {
+                            const auto soundId = event.damagedStat == MeleeDamageStat::Fatigue
+                                ? ESM::RefId::stringRefId("Hand To Hand Hit")
+                                : ESM::RefId::stringRefId("Health Damage");
+                            sound->playSound3D(actor->ptr(), soundId, 1.f, 1.f);
+                            if (event.attackerPlayerId == snapshot.selfPlayerId())
+                                MWBase::Environment::get().getWindowManager()->setEnemy(actor->ptr());
+                        }
                     }
                 }
                 for (const auto& event : batch.actorEvents())
@@ -2763,33 +2831,45 @@ namespace TES3MP::OpenMWAdapter
                     if (actorTimeline.empty() && actor && !replicatedActorResultAccepted(actor->playAction(MWRender::ReplicatedActorAction::Attack)))
                         return ProviderResult::PresentationFailed;
                     if (event.targetPlayerId == snapshot.selfPlayerId() && event.hit)
+                        applySelfMeleeDefense(event.blocked, event.damage, event.damagedStat);
+                    else if (event.hit)
+                    {
+                        if (auto* peer = peerReplica(event.targetPlayerId))
+                        {
+                            if (event.blocked)
+                                (void)peer->playBlock();
+                            else if (event.damage > 0.f)
+                            {
+                                if (actorTimeline.empty())
+                                    (void)peer->playAction(MWRender::ReplicatedActorAction::Hit);
+                                const auto soundId = event.damagedStat == MeleeDamageStat::Fatigue
+                                    ? ESM::RefId::stringRefId("Hand To Hand Hit")
+                                    : ESM::RefId::stringRefId("Health Damage");
+                                sound->playSound3D(peer->ptr(), soundId, 1.f, 1.f);
+                            }
+                        }
+                    }
+                }
+                for (const auto& event : batch.playerEvents())
+                {
+                    if (!event.hit)
+                        continue;
+                    if (event.targetPlayerId == snapshot.selfPlayerId())
+                        applySelfMeleeDefense(event.blocked, event.damage, event.damagedStat);
+                    else if (auto* peer = peerReplica(event.targetPlayerId))
                     {
                         if (event.blocked)
-                        {
-                            playerStats.setBlock(true);
-                            auto& inventory = player.getClass().getInventoryStore(player);
-                            const auto shield = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
-                            if (shield != inventory.end())
-                            {
-                                const auto skill = shield->getClass().getEquipmentSkill(*shield);
-                                const auto soundId = skill == ESM::Skill::LightArmor
-                                    ? ESM::RefId::stringRefId("Light Armor Hit")
-                                    : skill == ESM::Skill::MediumArmor ? ESM::RefId::stringRefId("Medium Armor Hit")
-                                                                       : ESM::RefId::stringRefId("Heavy Armor Hit");
-                                sound->playSound3D(player, soundId, 1.f, 1.f);
-                            }
-                            else
-                                sound->playSound3D(player, ESM::RefId::stringRefId("Light Armor Hit"), 1.f, 1.f);
-                        }
+                            (void)peer->playBlock();
                         else if (event.damage > 0.f)
                         {
-                            if (actorTimeline.empty()) playerStats.setHitRecovery(true);
+                            if (actorTimeline.empty())
+                                (void)peer->playAction(MWRender::ReplicatedActorAction::Hit);
                             const auto soundId = event.damagedStat == MeleeDamageStat::Fatigue
                                 ? ESM::RefId::stringRefId("Hand To Hand Hit")
                                 : ESM::RefId::stringRefId("Health Damage");
-                            sound->playSound3D(player, soundId, 1.f, 1.f);
-                            if (event.damagedStat == MeleeDamageStat::Health)
-                                MWBase::Environment::get().getWindowManager()->activateHitOverlay();
+                            sound->playSound3D(peer->ptr(), soundId, 1.f, 1.f);
+                            if (event.attackerPlayerId == snapshot.selfPlayerId())
+                                MWBase::Environment::get().getWindowManager()->setEnemy(peer->ptr());
                         }
                     }
                 }
@@ -3100,6 +3180,11 @@ namespace TES3MP::OpenMWAdapter
                             p.bodyFrame, dead ? deathGroup : p.hitGroup)) return false;
                     if (replica != nullptr)
                     {
+                        const unsigned activeCharge = (!dead && p.bodyState == 1 && !casting
+                            && !(p.phase >= 1 && p.phase <= 3)) ? p.chargeState : 0u;
+                        if (!replicatedActorResultAccepted(replica->setCharge(p.group, activeCharge,
+                                activeCharge ? p.chargeCompletion : 0.f)))
+                            return false;
                         (void)replica->setDrawState(dead ? 0u : p.drawState);
                         const auto soundKey = std::pair(kind, id);
                         if (!dead && p.bodyState == 1 && p.action != 0 && p.phase >= 2 && p.phase <= 3
@@ -3156,8 +3241,47 @@ namespace TES3MP::OpenMWAdapter
                     if (remote.actor && remote.actor->ptr().getRefData().getBaseNode() && !apply(remote.actor->ptr(), remote.actor->animation(), remote.actor.get(), 2, id))
                     { Log(Debug::Error) << "TES3MP NPC combat presentation rejected"; return ProviderResult::PresentationFailed; }
                 for (auto& [id, remote] : remotes)
-                    if (remote.actor && remote.lastObserved && !apply(remote.actor->ptr(), remote.actor->animation(), remote.actor.get(), 1, remote.lastObserved->playerId().value()))
+                {
+                    if (!remote.actor || !remote.lastObserved)
+                        continue;
+                    const auto peerId = remote.lastObserved->playerId();
+                    if (const auto sampled = actorTimeline.sample(1, peerId.value());
+                        sampled && sampled->werewolf != remote.werewolf && mapping && remote.cell)
+                    {
+                        std::vector<ESM::RefId> records;
+                        if (!sampled->werewolf && remote.authoritativeEquipment)
+                        {
+                            for (const auto& prototype : remote.equipment)
+                            {
+                                if (!prototype) continue;
+                                const auto* local = itemMapping(*prototype);
+                                const auto native = nativeItemRecords.find(prototype->value());
+                                if (native != nativeItemRecords.end())
+                                    records.push_back(native->second);
+                                else if (local)
+                                    records.push_back(refId(local->record));
+                            }
+                        }
+                        const ESM::NPC* peerBody = characterBodies && playerBodies.contains(peerId)
+                            ? &playerBodies.at(peerId) : nullptr;
+                        auto [actorResult, rebuilt] = MWRender::ReplicatedActor::create(*world->getRenderingManager(),
+                            *MWBase::Environment::get().getESMStore(), refId(mapping->avatarNpc), *remote.cell,
+                            remote.actor->ptr().getRefData().getPosition(),
+                            remote.authoritativeEquipment
+                                ? std::optional(std::span<const ESM::RefId>(records))
+                                : (characterBodies ? std::optional(std::span<const ESM::RefId>{}) : std::nullopt),
+                            1.f, peerBody, sampled->werewolf);
+                        if (MWRender::replicatedActorResultAccepted(actorResult) && rebuilt)
+                        {
+                            (void)rebuilt->preserveLocomotionFrom(*remote.actor);
+                            remote.actor = std::move(rebuilt);
+                            remote.werewolf = sampled->werewolf;
+                            (void)applyRemotePlayerCombat(*remote.actor, peerId, *combatSnapshot);
+                        }
+                    }
+                    if (!apply(remote.actor->ptr(), remote.actor->animation(), remote.actor.get(), 1, peerId.value()))
                     { Log(Debug::Error) << "TES3MP peer combat presentation rejected"; return ProviderResult::PresentationFailed; }
+                }
                 for (auto& [id, remote] : actorRemotes)
                     if (remote.actor && remote.lastObserved && !apply(remote.actor->ptr(), remote.actor->animation(), remote.actor.get(), 2, remote.lastObserved->actorId().value()))
                     { Log(Debug::Error) << "TES3MP actor combat presentation rejected"; return ProviderResult::PresentationFailed; }
@@ -3276,6 +3400,19 @@ namespace TES3MP::OpenMWAdapter
                     it = visualLoops.erase(it);
                 }
             }
+            const auto replicaSwimming = [&](const MWWorld::Ptr& ptr, const ESM::Position& targetPos) -> bool {
+                if (ptr.isEmpty() || !ptr.isInCell())
+                    return false;
+                const MWWorld::CellStore* cell = ptr.getCell();
+                if (!cell || !cell->getCell()->hasWater())
+                    return false;
+                const auto* swimScale = world->getStore().get<ESM::GameSetting>().search("fSwimHeightScale");
+                const float ratio = swimScale ? swimScale->mValue.getFloat() : 0.9f;
+                float halfZ = world->getHalfExtents(ptr, true).z();
+                if (!(halfZ > 0.f) || !std::isfinite(halfZ))
+                    halfZ = 64.f * ptr.getCellRef().getScale();
+                return targetPos.pos[2] + ratio * 2.f * halfZ < cell->getWaterLevel();
+            };
             for (auto& [identity, remote] : leveledActors)
             {
                 if (!remote.actor->ptr().getRefData().getBaseNode()) continue; // Recreated on scene reentry.
@@ -3283,7 +3420,9 @@ namespace TES3MP::OpenMWAdapter
                 if (remote.lastAdvance && now >= *remote.lastAdvance)
                     seconds = std::min(1.f, float(now.nanoseconds() - remote.lastAdvance->nanoseconds()) / 1e9f);
                 remote.lastAdvance = now;
-                const auto result = remote.actor->update(remote.actor->ptr().getRefData().getPosition(),
+                const auto pos = remote.actor->ptr().getRefData().getPosition();
+                (void)remote.actor->setSwimming(replicaSwimming(remote.actor->ptr(), pos));
+                const auto result = remote.actor->update(pos,
                     MWRender::ReplicatedActorLocomotion::Idle, seconds);
                 if (!MWRender::replicatedActorResultAccepted(result)) return mapReplicatedActorResult(result);
             }
@@ -3300,8 +3439,10 @@ namespace TES3MP::OpenMWAdapter
                 if (remote.lastAdvance && now >= *remote.lastAdvance)
                     animationSeconds = static_cast<float>(now.nanoseconds() - remote.lastAdvance->nanoseconds()) / 1e9f;
                 remote.lastAdvance = now;
+                const auto openmwPos = toOpenMW(*pose);
+                (void)remote.actor->setSwimming(replicaSwimming(remote.actor->ptr(), openmwPos));
                 const MWRender::ReplicatedActorResult actorResult = remote.actor->update(
-                    toOpenMW(*pose), toOpenMW(remoteLocomotionAnimation(*pose)), animationSeconds);
+                    openmwPos, toOpenMW(remoteLocomotionAnimation(*pose)), animationSeconds);
                 const ProviderResult result = mapReplicatedActorResult(actorResult);
                 if (result != ProviderResult::Accepted)
                 {
@@ -3318,7 +3459,9 @@ namespace TES3MP::OpenMWAdapter
                 const float seconds=remote.lastAdvance && now>=*remote.lastAdvance
                     ? float(now.nanoseconds()-remote.lastAdvance->nanoseconds())/1e9f : 0.f;
                 remote.lastAdvance=now;
-                const auto result=remote.actor->update(toOpenMW(*pose),toOpenMW(remoteLocomotionAnimation(*pose)),seconds);
+                const auto openmwPos = toOpenMW(*pose);
+                (void)remote.actor->setSwimming(replicaSwimming(remote.actor->ptr(), openmwPos));
+                const auto result=remote.actor->update(openmwPos,toOpenMW(remoteLocomotionAnimation(*pose)),seconds);
                 if (!MWRender::replicatedActorResultAccepted(result)) return mapReplicatedActorResult(result);
             }
             for (auto& [entity, remote] : actorRemotes)
@@ -3330,8 +3473,10 @@ namespace TES3MP::OpenMWAdapter
                 if (remote.lastAdvance && now >= *remote.lastAdvance)
                     animationSeconds = static_cast<float>(now.nanoseconds() - remote.lastAdvance->nanoseconds()) / 1e9f;
                 remote.lastAdvance = now;
+                const auto openmwPos = toOpenMW(*pose);
+                (void)remote.actor->setSwimming(replicaSwimming(remote.actor->ptr(), openmwPos));
                 const auto actorResult = remote.actor->update(
-                    toOpenMW(*pose), toOpenMW(remoteLocomotionAnimation(*pose)), animationSeconds);
+                    openmwPos, toOpenMW(remoteLocomotionAnimation(*pose)), animationSeconds);
                 const auto result = mapReplicatedActorResult(actorResult);
                 if (result != ProviderResult::Accepted)
                 {

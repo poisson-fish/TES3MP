@@ -25,6 +25,8 @@ struct MeleeCombatEvent;
 
 struct ActorMeleeCombatEvent;
 
+struct PlayerMeleeCombatEvent;
+
 struct MagicUseCombatEvent;
 
 struct MagicEffectCombatEvent;
@@ -335,6 +337,71 @@ FLATBUFFERS_MANUALLY_ALIGNED_STRUCT(8) ActorMeleeCombatEvent FLATBUFFERS_FINAL_C
   }
 };
 FLATBUFFERS_STRUCT_END(ActorMeleeCombatEvent, 40);
+
+FLATBUFFERS_MANUALLY_ALIGNED_STRUCT(8) PlayerMeleeCombatEvent FLATBUFFERS_FINAL_CLASS {
+ private:
+  uint64_t attacker_player_id_;
+  uint64_t target_player_id_;
+  uint64_t attacker_combat_revision_;
+  uint64_t target_combat_revision_;
+  float damage_;
+  uint8_t damage_stat_;
+  uint8_t hit_;
+  uint8_t blocked_;
+  uint8_t target_died_;
+
+ public:
+  PlayerMeleeCombatEvent()
+      : attacker_player_id_(0),
+        target_player_id_(0),
+        attacker_combat_revision_(0),
+        target_combat_revision_(0),
+        damage_(0),
+        damage_stat_(0),
+        hit_(0),
+        blocked_(0),
+        target_died_(0) {
+  }
+  PlayerMeleeCombatEvent(uint64_t _attacker_player_id, uint64_t _target_player_id, uint64_t _attacker_combat_revision, uint64_t _target_combat_revision, float _damage, TES3MP::Protocol::Schema::CombatEvent::MeleeDamageStat _damage_stat, bool _hit, bool _blocked, bool _target_died)
+      : attacker_player_id_(::flatbuffers::EndianScalar(_attacker_player_id)),
+        target_player_id_(::flatbuffers::EndianScalar(_target_player_id)),
+        attacker_combat_revision_(::flatbuffers::EndianScalar(_attacker_combat_revision)),
+        target_combat_revision_(::flatbuffers::EndianScalar(_target_combat_revision)),
+        damage_(::flatbuffers::EndianScalar(_damage)),
+        damage_stat_(::flatbuffers::EndianScalar(static_cast<uint8_t>(_damage_stat))),
+        hit_(::flatbuffers::EndianScalar(static_cast<uint8_t>(_hit))),
+        blocked_(::flatbuffers::EndianScalar(static_cast<uint8_t>(_blocked))),
+        target_died_(::flatbuffers::EndianScalar(static_cast<uint8_t>(_target_died))) {
+  }
+  uint64_t attacker_player_id() const {
+    return ::flatbuffers::EndianScalar(attacker_player_id_);
+  }
+  uint64_t target_player_id() const {
+    return ::flatbuffers::EndianScalar(target_player_id_);
+  }
+  uint64_t attacker_combat_revision() const {
+    return ::flatbuffers::EndianScalar(attacker_combat_revision_);
+  }
+  uint64_t target_combat_revision() const {
+    return ::flatbuffers::EndianScalar(target_combat_revision_);
+  }
+  float damage() const {
+    return ::flatbuffers::EndianScalar(damage_);
+  }
+  TES3MP::Protocol::Schema::CombatEvent::MeleeDamageStat damage_stat() const {
+    return static_cast<TES3MP::Protocol::Schema::CombatEvent::MeleeDamageStat>(::flatbuffers::EndianScalar(damage_stat_));
+  }
+  bool hit() const {
+    return ::flatbuffers::EndianScalar(hit_) != 0;
+  }
+  bool blocked() const {
+    return ::flatbuffers::EndianScalar(blocked_) != 0;
+  }
+  bool target_died() const {
+    return ::flatbuffers::EndianScalar(target_died_) != 0;
+  }
+};
+FLATBUFFERS_STRUCT_END(PlayerMeleeCombatEvent, 40);
 
 FLATBUFFERS_MANUALLY_ALIGNED_STRUCT(8) MagicUseCombatEvent FLATBUFFERS_FINAL_CLASS {
  private:
@@ -900,7 +967,8 @@ struct ReliableCombatEventBatch FLATBUFFERS_FINAL_CLASS : private ::flatbuffers:
     VT_ACTOR_EVENTS = 8,
     VT_MAGIC_EVENTS = 10,
     VT_MAGIC_EFFECT_EVENTS = 12,
-    VT_MAGIC_IMPACT_CUES = 14
+    VT_MAGIC_IMPACT_CUES = 14,
+    VT_PLAYER_EVENTS = 16
   };
   const TES3MP::Protocol::Schema::CombatEvent::CombatEventHeader *header() const {
     return GetPointer<const TES3MP::Protocol::Schema::CombatEvent::CombatEventHeader *>(VT_HEADER);
@@ -920,6 +988,9 @@ struct ReliableCombatEventBatch FLATBUFFERS_FINAL_CLASS : private ::flatbuffers:
   const ::flatbuffers::Vector<::flatbuffers::Offset<TES3MP::Protocol::Schema::CombatEvent::MagicImpactCue>> *magic_impact_cues() const {
     return GetPointer<const ::flatbuffers::Vector<::flatbuffers::Offset<TES3MP::Protocol::Schema::CombatEvent::MagicImpactCue>> *>(VT_MAGIC_IMPACT_CUES);
   }
+  const ::flatbuffers::Vector<const TES3MP::Protocol::Schema::CombatEvent::PlayerMeleeCombatEvent *> *player_events() const {
+    return GetPointer<const ::flatbuffers::Vector<const TES3MP::Protocol::Schema::CombatEvent::PlayerMeleeCombatEvent *> *>(VT_PLAYER_EVENTS);
+  }
   template <bool B = false>
   bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
@@ -936,6 +1007,8 @@ struct ReliableCombatEventBatch FLATBUFFERS_FINAL_CLASS : private ::flatbuffers:
            VerifyOffset(verifier, VT_MAGIC_IMPACT_CUES) &&
            verifier.VerifyVector(magic_impact_cues()) &&
            verifier.VerifyVectorOfTables(magic_impact_cues()) &&
+           VerifyOffset(verifier, VT_PLAYER_EVENTS) &&
+           verifier.VerifyVector(player_events()) &&
            verifier.EndTable();
   }
 };
@@ -962,6 +1035,9 @@ struct ReliableCombatEventBatchBuilder {
   void add_magic_impact_cues(::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<TES3MP::Protocol::Schema::CombatEvent::MagicImpactCue>>> magic_impact_cues) {
     fbb_.AddOffset(ReliableCombatEventBatch::VT_MAGIC_IMPACT_CUES, magic_impact_cues);
   }
+  void add_player_events(::flatbuffers::Offset<::flatbuffers::Vector<const TES3MP::Protocol::Schema::CombatEvent::PlayerMeleeCombatEvent *>> player_events) {
+    fbb_.AddOffset(ReliableCombatEventBatch::VT_PLAYER_EVENTS, player_events);
+  }
   explicit ReliableCombatEventBatchBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
         : fbb_(_fbb) {
     start_ = fbb_.StartTable();
@@ -980,8 +1056,10 @@ inline ::flatbuffers::Offset<ReliableCombatEventBatch> CreateReliableCombatEvent
     ::flatbuffers::Offset<::flatbuffers::Vector<const TES3MP::Protocol::Schema::CombatEvent::ActorMeleeCombatEvent *>> actor_events = 0,
     ::flatbuffers::Offset<::flatbuffers::Vector<const TES3MP::Protocol::Schema::CombatEvent::MagicUseCombatEvent *>> magic_events = 0,
     ::flatbuffers::Offset<::flatbuffers::Vector<const TES3MP::Protocol::Schema::CombatEvent::MagicEffectCombatEvent *>> magic_effect_events = 0,
-    ::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<TES3MP::Protocol::Schema::CombatEvent::MagicImpactCue>>> magic_impact_cues = 0) {
+    ::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<TES3MP::Protocol::Schema::CombatEvent::MagicImpactCue>>> magic_impact_cues = 0,
+    ::flatbuffers::Offset<::flatbuffers::Vector<const TES3MP::Protocol::Schema::CombatEvent::PlayerMeleeCombatEvent *>> player_events = 0) {
   ReliableCombatEventBatchBuilder builder_(_fbb);
+  builder_.add_player_events(player_events);
   builder_.add_magic_impact_cues(magic_impact_cues);
   builder_.add_magic_effect_events(magic_effect_events);
   builder_.add_magic_events(magic_events);
@@ -998,12 +1076,14 @@ inline ::flatbuffers::Offset<ReliableCombatEventBatch> CreateReliableCombatEvent
     const std::vector<TES3MP::Protocol::Schema::CombatEvent::ActorMeleeCombatEvent> *actor_events = nullptr,
     const std::vector<TES3MP::Protocol::Schema::CombatEvent::MagicUseCombatEvent> *magic_events = nullptr,
     const std::vector<TES3MP::Protocol::Schema::CombatEvent::MagicEffectCombatEvent> *magic_effect_events = nullptr,
-    const std::vector<::flatbuffers::Offset<TES3MP::Protocol::Schema::CombatEvent::MagicImpactCue>> *magic_impact_cues = nullptr) {
+    const std::vector<::flatbuffers::Offset<TES3MP::Protocol::Schema::CombatEvent::MagicImpactCue>> *magic_impact_cues = nullptr,
+    const std::vector<TES3MP::Protocol::Schema::CombatEvent::PlayerMeleeCombatEvent> *player_events = nullptr) {
   auto events__ = events ? _fbb.CreateVectorOfStructs<TES3MP::Protocol::Schema::CombatEvent::MeleeCombatEvent>(*events) : 0;
   auto actor_events__ = actor_events ? _fbb.CreateVectorOfStructs<TES3MP::Protocol::Schema::CombatEvent::ActorMeleeCombatEvent>(*actor_events) : 0;
   auto magic_events__ = magic_events ? _fbb.CreateVectorOfStructs<TES3MP::Protocol::Schema::CombatEvent::MagicUseCombatEvent>(*magic_events) : 0;
   auto magic_effect_events__ = magic_effect_events ? _fbb.CreateVectorOfStructs<TES3MP::Protocol::Schema::CombatEvent::MagicEffectCombatEvent>(*magic_effect_events) : 0;
   auto magic_impact_cues__ = magic_impact_cues ? _fbb.CreateVector<::flatbuffers::Offset<TES3MP::Protocol::Schema::CombatEvent::MagicImpactCue>>(*magic_impact_cues) : 0;
+  auto player_events__ = player_events ? _fbb.CreateVectorOfStructs<TES3MP::Protocol::Schema::CombatEvent::PlayerMeleeCombatEvent>(*player_events) : 0;
   return TES3MP::Protocol::Schema::CombatEvent::CreateReliableCombatEventBatch(
       _fbb,
       header,
@@ -1011,7 +1091,8 @@ inline ::flatbuffers::Offset<ReliableCombatEventBatch> CreateReliableCombatEvent
       actor_events__,
       magic_events__,
       magic_effect_events__,
-      magic_impact_cues__);
+      magic_impact_cues__,
+      player_events__);
 }
 
 inline const TES3MP::Protocol::Schema::CombatEvent::ReliableCombatEventBatch *GetReliableCombatEventBatch(const void *buf) {

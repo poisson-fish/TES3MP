@@ -1365,7 +1365,7 @@ namespace TES3MP
                                                     : CommandDisposition::CombatRejected;
                                             }
                                         }
-                                        else if (!prepared.mCombat || !prepared.mInventory || !itemCatalog || !actors
+                                        else if (melee.targetPlayerId || !prepared.mCombat || !prepared.mInventory || !itemCatalog || !actors
                                             || !meleeWeapons || !meleeSettings || !meleePolicy || !meleeContact)
                                             disposition = CommandDisposition::CombatRejected;
                                         else

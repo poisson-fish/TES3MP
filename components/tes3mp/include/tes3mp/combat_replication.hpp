@@ -47,6 +47,10 @@ namespace TES3MP
         float telekinesis = 0.f;
         // 0 nothing, 1 weapon, 2 spell.
         std::uint8_t drawState = 0;
+        bool werewolf = false;
+        // 0 none, 1 chop, 2 slash, 3 thrust, 4 shoot windup, 5 pickprobe.
+        std::uint8_t chargeState = 0;
+        float chargeCompletion = 0.f;
         friend bool operator==(const ActorPresentationSnapshot&, const ActorPresentationSnapshot&) = default;
     };
     inline constexpr std::size_t MaximumCombatSnapshotActors = 248;
@@ -166,6 +170,7 @@ namespace TES3MP
         // World-space point on the camera ray. The server derives flight from
         // its committed player position and owns all contacts.
         std::optional<std::array<float, 3>> aimPoint;
+        std::optional<PlayerId> targetPlayerId;
         friend constexpr bool operator==(ClientMeleeAttackCommand, ClientMeleeAttackCommand) noexcept = default;
     };
 
@@ -379,6 +384,20 @@ namespace TES3MP
         friend constexpr bool operator==(ActorMeleeCombatEvent, ActorMeleeCombatEvent) noexcept = default;
     };
 
+    struct PlayerMeleeCombatEvent
+    {
+        PlayerId attackerPlayerId;
+        PlayerId targetPlayerId;
+        CombatRevision attackerCombatRevision = CombatRevision::initial();
+        CombatRevision targetCombatRevision = CombatRevision::initial();
+        float damage = 0.f;
+        MeleeDamageStat damagedStat = MeleeDamageStat::Health;
+        bool hit = false;
+        bool blocked = false;
+        bool targetDied = false;
+        friend constexpr bool operator==(PlayerMeleeCombatEvent, PlayerMeleeCombatEvent) noexcept = default;
+    };
+
     struct MagicUseCombatEvent
     {
         std::variant<PlayerId, ActorId> caster;
@@ -443,7 +462,8 @@ namespace TES3MP
             std::span<const MeleeCombatEvent> events, std::span<const ActorMeleeCombatEvent> actorEvents = {},
             std::span<const MagicUseCombatEvent> magicEvents = {},
             std::span<const MagicEffectCombatEvent> magicEffectEvents = {},
-            std::span<const MagicImpactCue> magicImpactCues = {});
+            std::span<const MagicImpactCue> magicImpactCues = {},
+            std::span<const PlayerMeleeCombatEvent> playerEvents = {});
         SessionId targetSessionId() const noexcept { return mSession; }
         SessionGeneration targetSessionGeneration() const noexcept { return mGeneration; }
         ServerTick serverTick() const noexcept { return mTick; }
@@ -453,6 +473,7 @@ namespace TES3MP
         std::span<const MagicUseCombatEvent> magicEvents() const noexcept { return mMagicEvents; }
         std::span<const MagicEffectCombatEvent> magicEffectEvents() const noexcept { return mMagicEffectEvents; }
         std::span<const MagicImpactCue> magicImpactCues() const noexcept { return mMagicImpactCues; }
+        std::span<const PlayerMeleeCombatEvent> playerEvents() const noexcept { return mPlayerEvents; }
         friend bool operator==(const ReliableCombatEventBatch&, const ReliableCombatEventBatch&) noexcept = default;
 
     private:
@@ -460,7 +481,8 @@ namespace TES3MP
             CanonicalRevision revision, std::vector<MeleeCombatEvent> events,
             std::vector<ActorMeleeCombatEvent> actorEvents, std::vector<MagicUseCombatEvent> magicEvents,
             std::vector<MagicEffectCombatEvent> magicEffectEvents,
-            std::vector<MagicImpactCue> magicImpactCues)
+            std::vector<MagicImpactCue> magicImpactCues,
+            std::vector<PlayerMeleeCombatEvent> playerEvents)
             : mSession(session)
             , mGeneration(generation)
             , mTick(tick)
@@ -470,6 +492,7 @@ namespace TES3MP
             , mMagicEvents(std::move(magicEvents))
             , mMagicEffectEvents(std::move(magicEffectEvents))
             , mMagicImpactCues(std::move(magicImpactCues))
+            , mPlayerEvents(std::move(playerEvents))
         {
         }
         SessionId mSession;
@@ -481,6 +504,7 @@ namespace TES3MP
         std::vector<MagicUseCombatEvent> mMagicEvents;
         std::vector<MagicEffectCombatEvent> mMagicEffectEvents;
         std::vector<MagicImpactCue> mMagicImpactCues;
+        std::vector<PlayerMeleeCombatEvent> mPlayerEvents;
     };
 
     std::vector<std::byte> encodeClientMeleeAttackCommand(const ClientMeleeAttackCommand& value);

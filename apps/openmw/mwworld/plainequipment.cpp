@@ -796,9 +796,13 @@ namespace MWWorld
                     : record.mType == ESM::Armor::sRecordId
                         ? static_cast<const MWClass::Armor&>(item->getClass()).canBeEquipped(
                             *item, mContext.mActor, mContext.mStore, mCandidate).first
-                        // These bounded actors have no scene or attack simulation. The
-                        // stock weapon check uses content/condition without UI in this context.
-                        : static_cast<const MWClass::Weapon&>(item->getClass()).canBeEquipped(*item, mContext.mActor).first;
+                        : record.mType == ESM::Lockpick::sRecordId || record.mType == ESM::Probe::sRecordId
+                            ? (item->getCellRef().getCharge() != 0 ? 1 : 0)
+                            : record.mType == ESM::Light::sRecordId
+                                ? ((static_cast<const ESM::Light*>(record.mBase)->mData.mFlags & ESM::Light::Carry) ? 1 : 0)
+                                // These bounded actors have no scene or attack simulation. The
+                                // stock weapon check uses content/condition without UI in this context.
+                                : static_cast<const MWClass::Weapon&>(item->getClass()).canBeEquipped(*item, mContext.mActor).first;
                 if (allowed == 0)
                     throw std::invalid_argument("Equipment rejected by actor, condition or occupied hand rules");
             }
