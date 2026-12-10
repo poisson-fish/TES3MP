@@ -18,6 +18,7 @@
 #include <apps/openmw/mwdialogue/filter.hpp>
 #include <apps/openmw/mwclass/classes.hpp>
 #include <components/debug/debuglog.hpp>
+#include <components/esm3/loadacti.hpp>
 #include <components/esm3/loadfact.hpp>
 #include <algorithm>
 #include <charconv>
@@ -1400,6 +1401,7 @@ namespace TES3MP::Native
                             scene->copyPlayersTo(loadout, *fresh);
                             auto restoredStep = fresh->prepareRestore(scene->image(), activeDoors);
                             fresh->install(*restoredStep);
+                            fresh->transferExteriorNavigatorsFrom(*scene);
                             scene->installActorSet(*fresh);
                         }
                         *liveDemand = std::move(demand);
@@ -1592,9 +1594,18 @@ namespace TES3MP::Native
                         for (size_t d = 0; d < dynamicActors.bodies.size(); ++d)
                             existingDynamicImages.push_back(scene->neighborImage(oldStaticActors - 1 + d));
 
-                        // Capture current geometry demand before extending.
+                        // Capture current geometry demand before extending and include newly admitted
+                        // cells when the scene is live so synchronizeCells does not immediately trigger
+                        // a second full exterior region rebuild in mGeometryActivity.
                         auto demand = (*hasStreamedOnce && scene->loaded())
                             ? scene->currentDemand(dyn->actorCells) : *liveDemand;
+                        if (scene->loaded() && demand.filtered && !demand.activeCells.empty())
+                        {
+                            for (const auto& newCell : newEngineCells)
+                                if (demand.activeCells.size() < MaxActiveProcessingCells
+                                    && std::ranges::find(demand.activeCells, newCell) == demand.activeCells.end())
+                                    demand.activeCells.push_back(newCell);
+                        }
 
                         // Stage copies of dyn tables so failure leaves dyn untouched.
                         auto stagedNames = dyn->names;
@@ -2306,17 +2317,22 @@ namespace TES3MP::Native
                     std::span<const InventoryContainerBinding> existingScriptedActivators)
                     -> std::optional<InventoryServiceBinding::StoriesCellAddition> {
                     std::vector<ESM::RefId> newSpeakerBases;
+                    bool hasNewStoryCandidate = false;
                     for (const auto& cell : discovered)
                     {
                         for (const auto& cont : cell.containers)
                         {
-                            if (loadout.store().get<ESM::NPC>().search(cont.mBase))
+                            if (const auto* npc = loadout.store().get<ESM::NPC>().search(cont.mBase))
                             {
                                 const bool alreadyNpc = std::ranges::any_of(dyn->allBoundNpcs,
                                     [&](const auto& existing) { return existing.placement == cont.mId.value(); });
                                 if (!alreadyNpc)
+                                {
                                     dyn->allBoundNpcs.push_back({ cont.mId.value(), cont.mBase, cell.engineCell,
                                         isInitialCorpseRecord(cont.mBase) });
+                                    if (!npc->mScript.empty() && npc->mScript != sharedScript)
+                                        hasNewStoryCandidate = true;
+                                }
                                 newSpeakerBases.push_back(cont.mBase);
                             }
                         }
@@ -2328,8 +2344,14 @@ namespace TES3MP::Native
                                 const auto* esmCont = loadout.store().get<ESM::Container>().search(cont.mBase);
                                 bool leveled = false;
                                 if (esmCont)
+                                {
+                                    if (!esmCont->mScript.empty() && esmCont->mScript != sharedScript)
+                                        hasNewStoryCandidate = true;
+                                    if (!esmCont->mInventory.mList.empty())
+                                        hasNewStoryCandidate = true;
                                     for (const auto& item : esmCont->mInventory.mList)
                                         if (loadout.store().get<ESM::ItemLevList>().search(item.mItem)) { leveled = true; break; }
+                                }
                                 dyn->allBoundContainers.push_back({ cont.mId.value(), cont.mBase, cell.engineCell,
                                     placed && placed->mIsLocked, placed && !placed->mTrap.empty(),
                                     placed && !placed->mKey.empty(), leveled });
@@ -2340,6 +2362,9 @@ namespace TES3MP::Native
                         {
                             if (!dyn->allActivatorBindings.contains(act.mId.value()))
                             {
+                                if (const auto* esmAct = loadout.store().get<ESM::Activator>().search(act.mBase))
+                                    if (!esmAct->mScript.empty() && esmAct->mScript != sharedScript)
+                                        hasNewStoryCandidate = true;
                                 dyn->allBoundActivators.push_back({ act.mId.value(), act.mBase, cell.engineCell });
                                 dyn->allActivatorBindings.emplace(act.mId.value(), act);
                             }
@@ -2354,7 +2379,7 @@ namespace TES3MP::Native
                     InventoryServiceBinding::StoriesCellAddition addition;
                     bool scriptsChanged = false;
 
-                    if (autoStories)
+                    if (autoStories && hasNewStoryCandidate)
                     {
                         auto freshStories = discoverAdmittedStories(
                             loadout.store(), loadout.contentFingerprint(), dyn->allBoundNpcs, dyn->allBoundContainers,

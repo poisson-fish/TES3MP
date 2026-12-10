@@ -71,7 +71,9 @@ independent of OpenMW, rendering, OpenXR, OS and public transport types:
     (`build/logs/playtest-bootstrap.log`, `build/logs/live-openworld-server.out.log`).
 - **Focused regressions (`EXIT=0`):** `tes3mp_server_app_tests`,
   `tes3mp_canonical_persistence_file_tests`, `tes3mp_native_world_script_tests`
-  (`content-admission`), `tes3mp_native_exploration_tests` (`seyda-auto`,
+  (`content-admission`), `tes3mp_headless_client_tests` (`player-controls-backpressure`,
+  dropped-control recovery), `tes3mp_native_exploration_tests` (`open-world-east`
+  150-tick Seyda Neen→Pelagiad per-cell navmesh cache & latency proof, `seyda-auto`,
   `seyda-party`).
 - **Doc gates:** `test_active_document_set_stays_small_and_unambiguous`
   (`build/logs/docs-budget.log`) and `test_active_local_links_resolve`

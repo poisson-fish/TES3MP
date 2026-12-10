@@ -622,6 +622,7 @@ namespace TES3MP::Native
         }
 
         // 9. Install updated InteriorActorScene and erase hydrated dormant cells.
+        sceneUpdate.scene->transferExteriorNavigatorsFrom(*mBinding.mNavigatingActor);
         mBinding.mNavigatingActor->installActorSet(*sceneUpdate.scene);
         if (!mBinding.mDynamicActors.bodies.empty())
             mBinding.mDynamicActors.collisionResources = DynamicActorSet::resources(*mBinding.mNavigatingActor);
@@ -981,6 +982,7 @@ namespace TES3MP::Native
         mRuntime.evictStaticCells(areaRemap, newAreaCount, evictStaticContainerMask);
 
         // 6. Non-throwing installation of compacted InventoryService state!
+        freshScene->transferExteriorNavigatorsFrom(*mBinding.mNavigatingActor);
         mBinding.mNavigatingActor->installActorSet(*freshScene);
         if (!mBinding.mDynamicActors.bodies.empty())
             mBinding.mDynamicActors.collisionResources = DynamicActorSet::resources(*mBinding.mNavigatingActor);

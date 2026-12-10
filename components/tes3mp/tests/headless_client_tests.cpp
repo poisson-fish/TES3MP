@@ -149,11 +149,23 @@ namespace
             const auto queued = client->queueLocomotionIntent(held);
             require(queued.result == ClientRuntimeResult::Accepted && queued.sequence == value<CommandSequence>(i));
         }
+        // Flush and simulate complete unreliable packet loss of all 64 samples.
+        require(client->flushOutbound() == ClientRuntimeResult::Accepted);
+        require(transport.sentChannel == TransportChannel::PlayerControlLatest && !transport.sent.empty());
+        const auto latestControlFrame = transport.sent;
+        transport.sent.clear();
+        transport.sentChannel.reset();
+        clock.advance(100'000'000); // 100 ms so latest-wins control token bucket refills.
         for (size_t i = 0; i < 8; ++i)
         {
             const auto blocked = client->queueLocomotionIntent(jump);
             require(blocked.result == ClientRuntimeResult::QueueRejected && !blocked.sequence);
         }
+        // Backpressure must re-offer the newest retained unreliable control sample
+        // so packet loss or a transient server stall cannot permanently deadlock movement.
+        require(client->flushOutbound() == ClientRuntimeResult::Accepted);
+        require(transport.sentChannel == TransportChannel::PlayerControlLatest
+            && transport.sent == latestControlFrame);
         require(client->session().stateMachine().state() == ClientSessionState::Established);
         const auto full = client->reconcileLocalPresentation();
         require(full && full->physicsReplay.size() == MaximumRetainedLocomotionInputs);

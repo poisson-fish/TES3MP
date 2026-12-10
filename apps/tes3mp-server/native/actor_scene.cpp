@@ -37,6 +37,7 @@
 #include <components/files/hash.hpp>
 #include <components/detournavigator/agentbounds.hpp>
 #include <components/detournavigator/flags.hpp>
+#include <components/detournavigator/makenavmesh.hpp>
 #include <components/detournavigator/navigatorutils.hpp>
 #include <components/settings/categories/navigator.hpp>
 #include <components/settings/parser.hpp>
@@ -252,7 +253,8 @@ namespace TES3MP::Native
             btCollisionWorld& world;
             uint64_t identity = 0;
             osg::Vec2i cell;
-            std::array<float, ESM::Land::LAND_NUM_VERTS> heights;
+            std::shared_ptr<std::array<float, ESM::Land::LAND_NUM_VERTS>> heights
+                = std::make_shared<std::array<float, ESM::Land::LAND_NUM_VERTS>>();
             std::vector<btScalar> collisionHeights;
             float minimum, maximum, water;
             std::unique_ptr<btHeightfieldTerrainShape> shape;
@@ -309,7 +311,22 @@ namespace TES3MP::Native
         std::array<VFS::Path::Normalized, 5> mHitModels;
         bool mAdditionalHitSources = false;
         DetourNavigator::AgentBounds mAgentBounds;
+        static constexpr size_t MaxExteriorNavigators = 8;
+        struct ExteriorNavSlot
+        {
+            osg::Vec2i cell{};
+            std::shared_ptr<DetourNavigator::Navigator> navigator;
+            std::vector<std::shared_ptr<const std::array<float, ESM::Land::LAND_NUM_VERTS>>> pinnedHeights;
+            std::set<ESM::RefId> loadedCells;
+            uint64_t groundSignature = 0;
+            std::vector<DetourNavigator::AgentBounds> agents;
+            std::vector<ActorSceneDoor> syncedDoors;
+            bool doorsValid = false;
+            uint64_t lastUse = 0;
+        };
         std::shared_ptr<DetourNavigator::Navigator> mNavigator;
+        std::map<osg::Vec2i, ExteriorNavSlot> mExteriorNavigators;
+        uint64_t mExteriorNavClock = 0;
         bool mNavigationConfigured = false;
         std::optional<DetourNavigator::Settings> mNavSettings;
         std::vector<DetourNavigator::AgentBounds> mPendingAgents;
@@ -317,59 +334,241 @@ namespace TES3MP::Native
         mutable std::vector<char> mCachedOwnImage;
         mutable bool mCachedOwnImageValid = false;
         void invalidateOwnImage() noexcept { mCachedOwnImageValid = false; mCachedOwnImage.clear(); }
-        void ensureNavigator()
+
+        static DetourNavigator::ObjectId bodyNavId(uint64_t id) noexcept
         {
-            if (mNavigator || !mNavigationConfigured)
-                return;
-            if (mSharedParent)
-            {
-                mSharedParent->ensureNavigator();
-                mNavigator = mSharedParent->mNavigator;
-                if (mNavigator
-                    && std::ranges::find(mSharedParent->mPendingAgents, mAgentBounds)
-                        == mSharedParent->mPendingAgents.end())
-                {
-                    if (!mNavigator->addAgent(mAgentBounds))
-                        throw std::invalid_argument("Interior NPC navigation bounds unsupported");
-                    mSharedParent->mPendingAgents.push_back(mAgentBounds);
-                    mNavigator->update(mActor->mPosition, nullptr);
-                    mNavigator->wait(DetourNavigator::WaitConditionType::allJobsDone, nullptr);
-                }
-                return;
-            }
-            if (!mNavSettings)
-                return;
-            auto navigator = DetourNavigator::makeNavigator(*mNavSettings, {});
-            if (mPendingAgents.empty())
-                mPendingAgents.push_back(mAgentBounds);
-            for (const auto& bounds : mPendingAgents)
-                if (!navigator->addAgent(bounds))
-                    throw std::invalid_argument("Interior NPC navigation bounds unsupported");
-            const osg::Vec3f origin = mActor ? mActor->mPosition : osg::Vec3f{};
-            navigator->updateBounds(ESM::RefId::stringRefId("native-interior"), {}, origin, nullptr);
+            // Odd integers never alias aligned heap pointers used internally by avoid shapes.
+            return DetourNavigator::ObjectId((static_cast<std::size_t>(id) << 1) | std::size_t{1});
+        }
+        static osg::Vec2i exteriorCellCoord(const osg::Vec3f& position) noexcept
+        {
+            return { int(std::floor(position.x() / ESM::Land::REAL_SIZE)),
+                int(std::floor(position.y() / ESM::Land::REAL_SIZE)) };
+        }
+        static osg::Vec3f exteriorCellCenter(const osg::Vec2i& cell) noexcept
+        {
+            return { (float(cell.x()) + 0.5f) * ESM::Land::REAL_SIZE,
+                (float(cell.y()) + 0.5f) * ESM::Land::REAL_SIZE, 0.f };
+        }
+        static bool in3x3(const osg::Vec2i& cell, const osg::Vec2i& center) noexcept
+        {
+            return std::abs(cell.x() - center.x()) <= 1 && std::abs(cell.y() - center.y()) <= 1;
+        }
+        bool isExteriorRegion() const noexcept
+        {
+            const auto& owner = geometryOwner();
+            return !owner.mCells.empty() && owner.mCells.front().is<ESM::ESM3ExteriorCellRefId>();
+        }
+        std::set<ESM::RefId> loadedExterior3x3(const osg::Vec2i& center) const
+        {
+            std::set<ESM::RefId> result;
             for (const auto& terrain : mTerrain)
-            {
-                navigator->addHeightfield(terrain->cell, ESM::Land::REAL_SIZE,
-                    DetourNavigator::HeightfieldSurface{terrain->heights.data(), ESM::Land::LAND_SIZE,
-                        terrain->minimum, terrain->maximum}, nullptr);
-                if (mWaterNavigation)
-                    navigator->addWater(terrain->cell, ESM::Land::REAL_SIZE, terrain->water, nullptr);
-            }
-            if (mWaterNavigation && mInteriorWater)
-                navigator->addWater({0, 0}, std::numeric_limits<int>::max(), *mInteriorWater, nullptr);
+                if (in3x3(terrain->cell, center))
+                    result.insert(ESM::RefId::esm3ExteriorCell(terrain->cell.x(), terrain->cell.y()));
+            return result;
+        }
+        uint64_t groundSignature3x3(const osg::Vec2i& center) const noexcept
+        {
+            uint64_t h = 14695981039346656037ull;
+            const auto mix = [&](uint64_t v) { h ^= v; h *= 1099511628211ull; };
             for (size_t i = 0; i < mBodies.size(); ++i)
             {
                 const auto& body = *mBodies[i];
-                if (body.mHull) continue;
-                navigator->addObject(DetourNavigator::ObjectId(body.mObject.get()),
-                    DetourNavigator::ObjectShapes(body.mResource, mTransforms[i]),
-                    body.mObject->getWorldTransform(), nullptr);
+                if (!body.mGroundItem) continue;
+                const auto* ext = body.mCell.getIf<ESM::ESM3ExteriorCellRefId>();
+                if (!ext || !in3x3({ ext->getX(), ext->getY() }, center)) continue;
+                mix(body.mId);
+                const auto& tr = mTransforms[i];
+                for (float f : tr.mPosition.pos) mix(std::bit_cast<uint32_t>(f));
+                for (float f : tr.mPosition.rot) mix(std::bit_cast<uint32_t>(f));
+                mix(std::bit_cast<uint32_t>(tr.mScale));
             }
-            navigator->update(origin, nullptr);
-            navigator->wait(DetourNavigator::WaitConditionType::allJobsDone, nullptr);
-            mNavigatorOrigin = origin;
-            mNavigatorOriginValid = true;
-            mNavigator = std::move(navigator);
+            return h;
+        }
+        void transferExteriorNavigatorsFrom(Impl& previous) noexcept
+        {
+            if (mSharedParent || previous.mSharedParent || !isExteriorRegion() || !previous.isExteriorRegion())
+                return;
+            if (!mNavigationConfigured || !previous.mNavigationConfigured
+                || mSettingsHash != previous.mSettingsHash
+                || mWaterNavigation != previous.mWaterNavigation
+                || mAvoidanceEnabled != previous.mAvoidanceEnabled)
+                return;
+            for (auto& [cellCoord, slot] : previous.mExteriorNavigators)
+            {
+                if (!slot.navigator || slot.loadedCells.empty()) continue;
+                if (loadedExterior3x3(cellCoord) != slot.loadedCells) continue;
+                if (groundSignature3x3(cellCoord) != slot.groundSignature) continue;
+                slot.doorsValid = false;
+                slot.syncedDoors.clear();
+                mExteriorNavigators.insert_or_assign(cellCoord, std::move(slot));
+            }
+            previous.mExteriorNavigators.clear();
+            mExteriorNavClock = std::max(mExteriorNavClock, previous.mExteriorNavClock);
+        }
+        DetourNavigator::Navigator& acquireExteriorNavigator(const osg::Vec3f& position,
+            const std::optional<osg::Vec3f>& destination, std::span<const ActorSceneDoor> doors)
+        {
+            auto& owner = geometryOwner();
+            if (!owner.mNavigationConfigured || !owner.mNavSettings)
+                throw std::logic_error("Actor navigation unavailable");
+            osg::Vec2i cellCoord = exteriorCellCoord(position);
+            osg::Vec3f center = exteriorCellCenter(cellCoord);
+            if (destination && (*destination - center).length2() > 8000.f * 8000.f)
+            {
+                cellCoord = exteriorCellCoord((position + *destination) * 0.5f);
+                center = exteriorCellCenter(cellCoord);
+            }
+            auto it = owner.mExteriorNavigators.find(cellCoord);
+            if (it == owner.mExteriorNavigators.end())
+            {
+                if (owner.mExteriorNavigators.size() >= MaxExteriorNavigators)
+                {
+                    auto victim = owner.mExteriorNavigators.begin();
+                    for (auto cur = owner.mExteriorNavigators.begin(); cur != owner.mExteriorNavigators.end(); ++cur)
+                        if (cur->second.lastUse < victim->second.lastUse)
+                            victim = cur;
+                    owner.mExteriorNavigators.erase(victim);
+                }
+                auto slotSettings = *owner.mNavSettings;
+                slotSettings.mAsyncNavMeshUpdaterThreads = std::clamp<unsigned>(slotSettings.mAsyncNavMeshUpdaterThreads, 1u, 2u);
+                auto navigator = DetourNavigator::makeNavigator(slotSettings, {});
+                if (!navigator->addAgent(mAgentBounds))
+                    throw std::invalid_argument("Interior NPC navigation bounds unsupported");
+                navigator->updateBounds(ESM::RefId::stringRefId("native-interior"), {}, center, nullptr);
+                ExteriorNavSlot slot;
+                slot.cell = cellCoord;
+                slot.agents.push_back(mAgentBounds);
+                for (const auto& terrain : owner.mTerrain)
+                {
+                    if (!in3x3(terrain->cell, cellCoord)) continue;
+                    navigator->addHeightfield(terrain->cell, ESM::Land::REAL_SIZE,
+                        DetourNavigator::HeightfieldSurface{terrain->heights->data(), ESM::Land::LAND_SIZE,
+                            terrain->minimum, terrain->maximum}, nullptr);
+                    if (owner.mWaterNavigation)
+                        navigator->addWater(terrain->cell, ESM::Land::REAL_SIZE, terrain->water, nullptr);
+                    slot.pinnedHeights.push_back(terrain->heights);
+                    slot.loadedCells.insert(ESM::RefId::esm3ExteriorCell(terrain->cell.x(), terrain->cell.y()));
+                }
+                for (size_t i = 0; i < owner.mBodies.size(); ++i)
+                {
+                    const auto& body = *owner.mBodies[i];
+                    if (body.mHull) continue;
+                    const auto* ext = body.mCell.getIf<ESM::ESM3ExteriorCellRefId>();
+                    if (!ext || !in3x3({ ext->getX(), ext->getY() }, cellCoord)) continue;
+                    navigator->addObject(bodyNavId(body.mId),
+                        DetourNavigator::ObjectShapes(body.mResource, owner.mTransforms[i]),
+                        body.mObject->getWorldTransform(), nullptr);
+                }
+                navigator->update(center, nullptr);
+                navigator->wait(DetourNavigator::WaitConditionType::allJobsDone, nullptr);
+                slot.groundSignature = owner.groundSignature3x3(cellCoord);
+                slot.navigator = std::move(navigator);
+                it = owner.mExteriorNavigators.emplace(cellCoord, std::move(slot)).first;
+            }
+            auto& slot = it->second;
+            slot.lastUse = ++owner.mExteriorNavClock;
+            if (std::ranges::find(slot.agents, mAgentBounds) == slot.agents.end())
+            {
+                if (!slot.navigator->addAgent(mAgentBounds))
+                    throw std::invalid_argument("Interior NPC navigation bounds unsupported");
+                slot.agents.push_back(mAgentBounds);
+                slot.navigator->update(center, nullptr);
+                slot.navigator->wait(DetourNavigator::WaitConditionType::allJobsDone, nullptr);
+            }
+            if (owner.mAvoidanceEnabled && !doors.empty())
+            {
+                std::vector<ActorSceneDoor> local3x3;
+                for (const auto& door : doors)
+                {
+                    const auto found = owner.mOrdinaryDoors.find(door.mId);
+                    if (found == owner.mOrdinaryDoors.end()) continue;
+                    const auto* ext = owner.mBodies[found->second]->mCell.getIf<ESM::ESM3ExteriorCellRefId>();
+                    if (ext && in3x3({ ext->getX(), ext->getY() }, cellCoord))
+                        local3x3.push_back(door);
+                }
+                bool changed = !slot.doorsValid || local3x3.size() != slot.syncedDoors.size();
+                if (!changed)
+                    for (size_t i = 0; i < local3x3.size(); ++i)
+                        if (local3x3[i].mId != slot.syncedDoors[i].mId || local3x3[i].mAngle != slot.syncedDoors[i].mAngle)
+                        { changed = true; break; }
+                if (changed)
+                {
+                    slot.doorsValid = false;
+                    {
+                        auto guard = slot.navigator->makeUpdateGuard();
+                        for (const auto& door : local3x3)
+                        {
+                            const auto index = owner.mOrdinaryDoors.at(door.mId);
+                            auto transform = owner.mTransforms[index];
+                            transform.mPosition.rot[2] = door.mAngle;
+                            const auto& body = *owner.mBodies[index];
+                            slot.navigator->updateObject(bodyNavId(body.mId),
+                                DetourNavigator::ObjectShapes(body.mResource, transform),
+                                btTransform(Misc::Convert::toBullet(Misc::Convert::makeOsgQuat(transform.mPosition)),
+                                    Misc::Convert::toBullet(transform.mPosition.asVec3())), guard.get());
+                        }
+                        slot.navigator->update(center, guard.get());
+                    }
+                    slot.navigator->wait(DetourNavigator::WaitConditionType::allJobsDone, nullptr);
+                    slot.syncedDoors = std::move(local3x3);
+                    slot.doorsValid = true;
+                }
+            }
+            return *slot.navigator;
+        }
+        DetourNavigator::Navigator& acquireNavigator(const osg::Vec3f& position,
+            const std::optional<osg::Vec3f>& destination, std::span<const ActorSceneDoor> doors)
+        {
+            if (isExteriorRegion())
+                return acquireExteriorNavigator(position, destination, doors);
+            ensureInteriorNavigator();
+            auto& owner = geometryOwner();
+            if (!owner.mNavigator)
+                throw std::logic_error("Actor navigation unavailable");
+            owner.syncInteriorNavigation(doors);
+            return *owner.mNavigator;
+        }
+        void ensureInteriorNavigator()
+        {
+            auto& owner = geometryOwner();
+            if (!owner.mNavigationConfigured || !owner.mNavSettings)
+                return;
+            if (!owner.mNavigator)
+            {
+                auto navigator = DetourNavigator::makeNavigator(*owner.mNavSettings, {});
+                if (!navigator->addAgent(mAgentBounds))
+                    throw std::invalid_argument("Interior NPC navigation bounds unsupported");
+                owner.mPendingAgents.clear();
+                owner.mPendingAgents.push_back(mAgentBounds);
+                const osg::Vec3f origin = owner.mActor ? owner.mActor->mPosition : osg::Vec3f{};
+                navigator->updateBounds(ESM::RefId::stringRefId("native-interior"), {}, origin, nullptr);
+                if (owner.mWaterNavigation && owner.mInteriorWater)
+                    navigator->addWater({0, 0}, std::numeric_limits<int>::max(), *owner.mInteriorWater, nullptr);
+                for (size_t i = 0; i < owner.mBodies.size(); ++i)
+                {
+                    const auto& body = *owner.mBodies[i];
+                    if (body.mHull) continue;
+                    navigator->addObject(bodyNavId(body.mId),
+                        DetourNavigator::ObjectShapes(body.mResource, owner.mTransforms[i]),
+                        body.mObject->getWorldTransform(), nullptr);
+                }
+                navigator->update(origin, nullptr);
+                navigator->wait(DetourNavigator::WaitConditionType::allJobsDone, nullptr);
+                owner.mNavigatorOrigin = origin;
+                owner.mNavigatorOriginValid = true;
+                owner.mNavigator = std::move(navigator);
+            }
+            else if (std::ranges::find(owner.mPendingAgents, mAgentBounds) == owner.mPendingAgents.end())
+            {
+                if (!owner.mNavigator->addAgent(mAgentBounds))
+                    throw std::invalid_argument("Interior NPC navigation bounds unsupported");
+                owner.mPendingAgents.push_back(mAgentBounds);
+                owner.mNavigator->update(owner.mNavigatorOrigin, nullptr);
+                owner.mNavigator->wait(DetourNavigator::WaitConditionType::allJobsDone, nullptr);
+            }
+            if (mSharedParent)
+                mNavigator = owner.mNavigator;
         }
         MWMechanics::PathFinder mPath;
         std::vector<DetourNavigator::ObjectTransform> mTransforms;
@@ -523,17 +722,18 @@ namespace TES3MP::Native
             travel.drowning = next.drowning;
         }
 
-        void syncNavigation(std::span<const ActorSceneDoor> doors)
+        void syncInteriorNavigation(std::span<const ActorSceneDoor> doors)
         {
             if (!mAvoidanceEnabled || !mNavigator) return;
             if (mSharedParent && mNavigator == mSharedParent->mNavigator)
             {
-                mSharedParent->syncNavigation(doors);
+                mSharedParent->syncInteriorNavigation(doors);
                 return;
             }
-            bool changed = !mNavigationValid;
-            for (size_t i = 0; i < doors.size(); ++i)
-                changed |= !mNavigationValid || doors[i].mAngle != mNavigationDoors[i].mAngle;
+            bool changed = !mNavigationValid || doors.size() != mNavigationDoors.size();
+            if (!changed)
+                for (size_t i = 0; i < doors.size(); ++i)
+                    changed |= doors[i].mId != mNavigationDoors[i].mId || doors[i].mAngle != mNavigationDoors[i].mAngle;
             if (!changed) return;
             mNavigationValid = false;
             {
@@ -544,39 +744,25 @@ namespace TES3MP::Native
                     auto transform = mTransforms[index];
                     transform.mPosition.rot[2] = door.mAngle;
                     const auto& body = *mBodies[index];
-                    mNavigator->updateObject(DetourNavigator::ObjectId(body.mObject.get()),
+                    mNavigator->updateObject(bodyNavId(body.mId),
                         DetourNavigator::ObjectShapes(body.mResource, transform),
                         btTransform(Misc::Convert::toBullet(Misc::Convert::makeOsgQuat(transform.mPosition)),
                             Misc::Convert::toBullet(transform.mPosition.asVec3())), guard.get());
                 }
-                mNavigator->update(mActor->mPosition, guard.get());
+                mNavigator->update(mNavigatorOriginValid ? mNavigatorOrigin : (mActor ? mActor->mPosition : osg::Vec3f{}),
+                    guard.get());
             }
             mNavigator->wait(DetourNavigator::WaitConditionType::allJobsDone, nullptr);
             mNavigationDoors.assign(doors.begin(), doors.end());
             mNavigationValid = true;
         }
 
-        void syncNavigationPosition(const osg::Vec3f& position)
-        {
-            if (!mExpandedExterior || !mNavigator) return;
-            auto& owner = geometryOwner();
-            if (owner.mNavigatorOriginValid && (position - owner.mNavigatorOrigin).length2() <= 4096.f * 4096.f)
-                return;
-            // The tile cache follows the active query actor, not the region's
-            // initial anchor. It is derived state: every query recenters when
-            // outside the cached tile window, even after rejection.
-            owner.mNavigatorOrigin = position;
-            owner.mNavigatorOriginValid = true;
-            mNavigator->updateBounds(ESM::RefId::stringRefId("native-interior"), {}, position, nullptr);
-            mNavigator->update(position, nullptr);
-            mNavigator->wait(DetourNavigator::WaitConditionType::allJobsDone, nullptr);
-        }
-
-        void rebuildPath(MWMechanics::PathFinder& path, const osg::Vec3f& position, const Travel& travel)
+        void rebuildPath(MWMechanics::PathFinder& path, const osg::Vec3f& position, const Travel& travel,
+            std::span<const ActorSceneDoor> doors)
         {
             path.clearPath();
             if (!travel.hasDestination) return;
-            syncNavigationPosition(position);
+            auto& navigator = acquireNavigator(position, travel.destination, doors);
             if (mAuthoredAi || travel.scriptedWander)
             {
                 ESM::RefId cellId = mCells.front();
@@ -591,7 +777,7 @@ namespace TES3MP::Native
                     graph.emplace(*grid);
                 }
                 const auto converter = Misc::makeCoordinateConverter(cell);
-                MWMechanics::PathfindingContext context{*mNavigator, converter, true,
+                MWMechanics::PathfindingContext context{navigator, converter, true,
                     [&](const osg::Vec3f& from, const osg::Vec3f& to) {
                         struct Ray : btCollisionWorld::ClosestRayResultCallback
                         {
@@ -620,7 +806,7 @@ namespace TES3MP::Native
                 return;
             }
             std::vector<osg::Vec3f> points;
-            const auto status = DetourNavigator::findPath(*mNavigator, mAgentBounds, position,
+            const auto status = DetourNavigator::findPath(navigator, mAgentBounds, position,
                 travel.destination, navigationFlags(),
                 {}, 0, {}, std::back_inserter(points));
             if (points.size() > 2048) throw std::length_error("Interior path exceeds bound");
@@ -985,16 +1171,16 @@ namespace TES3MP::Native
                 if (!std::isfinite(terrain->water)) throw std::invalid_argument("Actor water level outside bounds");
                 const auto* land = loadout.store().get<ESM::Land>().search(exterior.getX(), exterior.getY());
                 const auto* data = land ? land->getLandData(ESM::Land::DATA_VHGT) : nullptr;
-                if (data) terrain->heights = data->mHeights;
-                else terrain->heights.fill(ESM::Land::DEFAULT_HEIGHT);
-                for (float value : terrain->heights)
+                if (data) *terrain->heights = data->mHeights;
+                else terrain->heights->fill(ESM::Land::DEFAULT_HEIGHT);
+                for (float value : *terrain->heights)
                     if (!std::isfinite(value) || std::abs(value) > 1e7f)
                         throw std::invalid_argument("Actor terrain height outside bounds");
-                const auto [lo, hi] = std::minmax_element(terrain->heights.begin(), terrain->heights.end());
+                const auto [lo, hi] = std::minmax_element(terrain->heights->begin(), terrain->heights->end());
                 terrain->minimum = *lo; terrain->maximum = *hi;
                 // Stock HeightField parameters and diamond subdivision. The owned
                 // buffer also supports Bullet builds using double precision.
-                terrain->collisionHeights.assign(terrain->heights.begin(), terrain->heights.end());
+                terrain->collisionHeights.assign(terrain->heights->begin(), terrain->heights->end());
                 terrain->shape = std::make_unique<btHeightfieldTerrainShape>(ESM::Land::LAND_SIZE,
                     ESM::Land::LAND_SIZE, terrain->collisionHeights.data(), 1, *lo, *hi, 2,
                     sizeof(btScalar) == sizeof(float) ? PHY_FLOAT : PHY_DOUBLE, false);
@@ -1145,11 +1331,9 @@ namespace TES3MP::Native
         void navigate(MWPhysics::ActorFrameData& frame, MWMechanics::PathFinder& path,
             std::vector<uint64_t>& contacts, float speed, const ActorMovement& movement, Travel& travel)
         {
-            if (!mNavigator || !std::isfinite(speed) || speed<0 || speed>4096)
+            if (!mNavigationConfigured || !std::isfinite(speed) || speed<0 || speed>4096)
                 throw std::invalid_argument("Interior navigation speed outside bounds");
-            syncNavigationPosition(frame.mPosition);
-            path.update(frame.mPosition, 8, 8, 0, mAgentBounds,
-                navigationFlags(), *mNavigator);
+            path.updateWaypoints(frame.mPosition, 8, 8);
             if (path.isPathConstructed()) frame.mRotation.y()=path.getZAngleToNext(frame.mPosition.x(), frame.mPosition.y());
             osg::Vec3f direction(0, path.isPathConstructed() ? 1.f : 0.f, 0);
             if (movement.evasion && path.isPathConstructed())
@@ -1193,7 +1377,7 @@ namespace TES3MP::Native
             {
                 // Reuse the stock route around floor-level obstructions when
                 // available. Elevated destinations can still fly directly.
-                path.update(frame.mPosition, 8, 8, 0, mAgentBounds, navigationFlags(), *mNavigator);
+                path.updateWaypoints(frame.mPosition, 8, 8);
                 MWPhysics::ActorTracer tracer;
                 const auto offset = Misc::Convert::toOsg(actorTransform(frame).getOrigin()) - frame.mPosition;
                 tracer.doTrace(frame.mCollisionObject, frame.mPosition + offset,
@@ -1227,14 +1411,15 @@ namespace TES3MP::Native
                 }
                 travel.door = 0;
                 travel.avoidance = {};
-                rebuildPath(path, frame.mPosition, travel);
+                rebuildPath(path, frame.mPosition, travel, doors);
             }
             navigate(frame, path, contacts, speed, movement, travel);
             updateBreath(frame, travel, movement);
         }
 
         std::optional<std::array<float, 3>> routineDestination(const MWPhysics::ActorFrameData& frame,
-            MWMechanics::PathFinder& path, Travel& travel, float timeScale, ActorMovement& controls, std::span<const ESM::AIPackage> packages)
+            MWMechanics::PathFinder& path, Travel& travel, float timeScale, ActorMovement& controls,
+            std::span<const ESM::AIPackage> packages, std::span<const ActorSceneDoor> doors)
         {
             auto& r = travel.routine;
             constexpr float dt = 1.f / 30;
@@ -1347,14 +1532,15 @@ namespace TES3MP::Native
             for (int attempt = 0; attempt < 10; ++attempt)
             {
                 const auto candidate = points.empty()
-                    ? MWMechanics::randomWanderDestination(*mNavigator, mAgentBounds, navigationFlags(),
+                    ? MWMechanics::randomWanderDestination(acquireNavigator(frame.mPosition, std::nullopt, doors),
+                        mAgentBounds, navigationFlags(),
                         r.origin, frame.mPosition, data.mDistance, mIntrinsicFlying, travel.random)
                     : std::optional(points[Misc::Rng::rollDice(points.size(), travel.random)]);
                 if (!candidate || !containsPoint(*candidate) || (*candidate - frame.mPosition).length2() < 64.f * 64.f) continue;
                 if (!mIntrinsicFlying && candidate->z() < waterAt(*candidate)) continue;
                 auto probe = travel; probe.hasDestination = true; probe.destination = *candidate;
                 MWMechanics::PathFinder proposed;
-                rebuildPath(proposed, frame.mPosition, probe);
+                rebuildPath(proposed, frame.mPosition, probe, doors);
                 if (!proposed.isPathConstructed()) continue;
                 r.destination = *candidate; r.moving = true; r.obstacle.clear(); r.evasionFrames = 0;
                 path = std::move(proposed);
@@ -1554,6 +1740,26 @@ namespace TES3MP::Native
         mPlayers.swap(candidate.mPlayers);
         mPlayerBindings.swap(candidate.mPlayerBindings);
         mUnloadedPlayerImages.swap(candidate.mUnloadedPlayerImages);
+    }
+
+    void InteriorActorScene::transferExteriorNavigatorsFrom(InteriorActorScene& previous) noexcept
+    {
+        std::vector<Impl*> prevOwners;
+        for (auto* s = &previous; s; s = s->mNeighbor.get())
+            if (s->mImpl && !s->mImpl->mSharedParent && s->mImpl->isExteriorRegion())
+                prevOwners.push_back(s->mImpl.get());
+        for (auto& sc : previous.mScenery)
+            if (sc && sc->mImpl && !sc->mImpl->mSharedParent && sc->mImpl->isExteriorRegion())
+                prevOwners.push_back(sc->mImpl.get());
+        if (prevOwners.empty()) return;
+        for (auto* s = this; s; s = s->mNeighbor.get())
+            if (s->mImpl && !s->mImpl->mSharedParent && s->mImpl->isExteriorRegion())
+                for (auto* prev : prevOwners)
+                    s->mImpl->transferExteriorNavigatorsFrom(*prev);
+        for (auto& sc : mScenery)
+            if (sc && sc->mImpl && !sc->mImpl->mSharedParent && sc->mImpl->isExteriorRegion())
+                for (auto* prev : prevOwners)
+                    sc->mImpl->transferExteriorNavigatorsFrom(*prev);
     }
 
     InteriorActorScene::StagedPlayers::StagedPlayers() = default;
@@ -2013,11 +2219,17 @@ namespace TES3MP::Native
             const size_t r = staged.regionIndex;
             if (!staged.actorNodes.empty())
             {
+                if (!existing[r].actorNodes.empty() && existing[r].actorNodes.front()->mImpl
+                    && staged.actorNodes.front()->mImpl)
+                    staged.actorNodes.front()->mImpl->transferExteriorNavigatorsFrom(
+                        *existing[r].actorNodes.front()->mImpl);
                 for (size_t k = 0; k < staged.actorNodes.size(); ++k)
                     existing[r].actorNodes[k]->mImpl.swap(staged.actorNodes[k]->mImpl);
             }
             else if (staged.sceneryNode && existing[r].sceneryNode)
             {
+                if (existing[r].sceneryNode->mImpl && staged.sceneryNode->mImpl)
+                    staged.sceneryNode->mImpl->transferExteriorNavigatorsFrom(*existing[r].sceneryNode->mImpl);
                 existing[r].sceneryNode->mImpl.swap(staged.sceneryNode->mImpl);
             }
         }
@@ -2129,6 +2341,7 @@ namespace TES3MP::Native
         };
 
         bool navChanged = false;
+        std::set<osg::Vec2i> dirtyExteriorNavs;
         std::set<uint64_t> kept;
         for (size_t i = scene.mBodies.size(); i-- > 0;)
         {
@@ -2148,8 +2361,16 @@ namespace TES3MP::Native
                 continue;
             }
             auto* object = scene.mBodies[i]->mObject.get();
+            const auto oldCell = scene.mBodies[i]->mCell;
             if (scene.mNavigator)
-                scene.mNavigator->removeObject(DetourNavigator::ObjectId(object), nullptr);
+                scene.mNavigator->removeObject(Impl::bodyNavId(id), nullptr);
+            if (const auto* ext = oldCell.getIf<ESM::ESM3ExteriorCellRefId>())
+                for (auto& [cellCoord, slot] : scene.mExteriorNavigators)
+                    if (slot.navigator && Impl::in3x3({ ext->getX(), ext->getY() }, cellCoord))
+                    {
+                        slot.navigator->removeObject(Impl::bodyNavId(id), nullptr);
+                        dirtyExteriorNavs.insert(cellCoord);
+                    }
             scene.mIdentities.erase(object);
             scene.mBodies.erase(scene.mBodies.begin() + i);
             scene.mTransforms.erase(scene.mTransforms.begin() + i);
@@ -2188,17 +2409,35 @@ namespace TES3MP::Native
             scene.mTransforms.push_back({state.mPosition, state.mRef.mScale});
             scene.mBodies.push_back(std::move(body));
             if (scene.mNavigator)
-                scene.mNavigator->addObject(DetourNavigator::ObjectId(object),
+                scene.mNavigator->addObject(Impl::bodyNavId(id),
                     DetourNavigator::ObjectShapes(shape, scene.mTransforms.back()), object->getWorldTransform(), nullptr);
+            if (const auto* ext = cellId.getIf<ESM::ESM3ExteriorCellRefId>())
+                for (auto& [cellCoord, slot] : scene.mExteriorNavigators)
+                    if (slot.navigator && Impl::in3x3({ ext->getX(), ext->getY() }, cellCoord))
+                    {
+                        slot.navigator->addObject(Impl::bodyNavId(id),
+                            DetourNavigator::ObjectShapes(shape, scene.mTransforms.back()), object->getWorldTransform(), nullptr);
+                        dirtyExteriorNavs.insert(cellCoord);
+                    }
             navChanged = true;
         }
         if (scene.mNavigator && navChanged)
         {
-            scene.mNavigator->update(scene.mActor->mPosition, nullptr);
+            const osg::Vec3f origin = scene.mNavigatorOriginValid ? scene.mNavigatorOrigin
+                : (scene.mActor ? scene.mActor->mPosition : osg::Vec3f{});
+            scene.mNavigator->update(origin, nullptr);
             scene.mNavigator->wait(DetourNavigator::WaitConditionType::allJobsDone, nullptr);
-            scene.mNavigatorOrigin = scene.mActor->mPosition;
+            scene.mNavigatorOrigin = origin;
             scene.mNavigatorOriginValid = true;
         }
+        for (const auto& cellCoord : dirtyExteriorNavs)
+            if (const auto it = scene.mExteriorNavigators.find(cellCoord); it != scene.mExteriorNavigators.end() && it->second.navigator)
+            {
+                const auto center = Impl::exteriorCellCenter(cellCoord);
+                it->second.navigator->update(center, nullptr);
+                it->second.navigator->wait(DetourNavigator::WaitConditionType::allJobsDone, nullptr);
+                it->second.groundSignature = scene.groundSignature3x3(cellCoord);
+            }
         if (mNeighbor) mNeighbor->replaceWorld(world);
         for (const auto& scenery : mScenery) scenery->replaceWorld(world);
     }
@@ -2250,7 +2489,7 @@ namespace TES3MP::Native
                 const auto& body = *scene->mBodies[i];
                 if (body.mHull || unique.contains(body.mCell) || pinned.contains(body.mId)) continue;
                 auto* object = body.mObject.get();
-                if (ownsNavigator) scene->mNavigator->removeObject(DetourNavigator::ObjectId(object), nullptr);
+                if (ownsNavigator) scene->mNavigator->removeObject(Impl::bodyNavId(body.mId), nullptr);
                 scene->mOrdinaryDoors.erase(body.mId);
                 std::erase_if(scene->mDoors, [&](const auto& door) { return door.mId == body.mId; });
                 scene->mIdentities.erase(object);
@@ -2273,6 +2512,9 @@ namespace TES3MP::Native
             scene->mPinnedIds = pinned;
             scene->mNavigationValid = false;
             scene->mNavigationDoors.clear();
+            std::erase_if(scene->mExteriorNavigators, [&](const auto& entry) {
+                return scene->loadedExterior3x3(entry.first) != entry.second.loadedCells;
+            });
             if (ownsNavigator)
             {
                 scene->mNavigator->update(scene->mActor->mPosition, nullptr);
@@ -2450,9 +2692,7 @@ namespace TES3MP::Native
     {
         if (mImpl && mImpl->mTravel.hasDestination)
         {
-            mImpl->ensureNavigator();
-            mImpl->syncNavigation(mImpl->mDoors);
-            mImpl->rebuildPath(mImpl->mPath, mImpl->mActor->mPosition, mImpl->mTravel);
+            mImpl->rebuildPath(mImpl->mPath, mImpl->mActor->mPosition, mImpl->mTravel, mImpl->mDoors);
             mImpl->invalidateOwnImage();
         }
         if (mNeighbor) mNeighbor->rebuildTravel();
@@ -3089,19 +3329,10 @@ namespace TES3MP::Native
             mImpl->mUncappedDamageFatigue = parent.mUncappedDamageFatigue;
             mImpl->mClassicReflectedAbsorb = parent.mClassicReflectedAbsorb;
             mImpl->mSettingsHash = parent.mSettingsHash;
+            if (!parent.mNavSettings || !DetourNavigator::isSupportedAgentBounds(parent.mNavSettings->mRecast, mImpl->mAgentBounds))
+                throw std::invalid_argument("Interior NPC navigation bounds unsupported");
             mImpl->mNavigationConfigured = true;
             mImpl->mNavigator = parent.mNavigator;
-            if (std::ranges::find(parent.mPendingAgents, mImpl->mAgentBounds) == parent.mPendingAgents.end())
-            {
-                parent.mPendingAgents.push_back(mImpl->mAgentBounds);
-                if (mImpl->mNavigator)
-                {
-                    if (!mImpl->mNavigator->addAgent(mImpl->mAgentBounds))
-                        throw std::invalid_argument("Interior NPC navigation bounds unsupported");
-                    mImpl->mNavigator->update(mImpl->mActor->mPosition, nullptr);
-                    mImpl->mNavigator->wait(DetourNavigator::WaitConditionType::allJobsDone, nullptr);
-                }
-            }
             auto fingerprint = mImpl->mFingerprint + "navigation-1:" + std::to_string(mImpl->mSettingsHash[0]) + ':'
                 + std::to_string(mImpl->mSettingsHash[1]) + '\n';
             mImpl->mFingerprint.swap(fingerprint);
@@ -3192,22 +3423,12 @@ namespace TES3MP::Native
         // Candidate queries must see this tick's geometry, without the stock
         // background worker's wall-clock debounce (250 ms by default).
         if (mImpl->mAvoidanceEnabled) settings.mMinUpdateInterval = std::chrono::milliseconds(0);
+        if (!DetourNavigator::isSupportedAgentBounds(settings.mRecast, mImpl->mAgentBounds))
+            throw std::invalid_argument("Interior NPC navigation bounds unsupported");
         mImpl->mNavSettings = settings;
         mImpl->mPendingAgents.clear();
-        mImpl->mPendingAgents.push_back(mImpl->mAgentBounds);
-        // Pre-collect all distinct agent bounds sharing this region so a single
-        // navigator update/wait covers every NPC/creature shape in the region.
-        for (auto* next = mNeighbor.get(); next; next = next->mNeighbor.get())
-            if (next->mImpl && next->mImpl->mSharedParent == mImpl.get()
-                && std::ranges::find(mImpl->mPendingAgents, next->mImpl->mAgentBounds) == mImpl->mPendingAgents.end())
-                mImpl->mPendingAgents.push_back(next->mImpl->mAgentBounds);
         mImpl->mSettingsHash = cached.hash;
         mImpl->mNavigationConfigured = true;
-        // Build DetourNavigator eagerly only for non-streamed scenes (unit tests).
-        // Streamed regions build lazily on first navigation query so unloaded
-        // regions and NPC-free buildings never spawn Recast threads or tiles.
-        if (!mImpl->mStreamedGeometry)
-            mImpl->ensureNavigator();
         auto fingerprint = mImpl->mFingerprint + "navigation-1:" + std::to_string(cached.hash[0]) + ':' + std::to_string(cached.hash[1]) + '\n';
         mImpl->mFingerprint.swap(fingerprint);
         if (mNeighbor)
@@ -3220,17 +3441,16 @@ namespace TES3MP::Native
     std::vector<std::array<float, 3>> InteriorActorScene::pathTo(const std::array<float, 3>& destination) const
     {
         if (!mImpl) throw std::logic_error("Actor scene is unloaded");
-        mImpl->ensureNavigator();
-        if (!mImpl->mNavigator) throw std::logic_error("Interior navigation unavailable");
+        if (!mImpl->mNavigationConfigured) throw std::logic_error("Interior navigation unavailable");
         for (float value : destination)
             if (!std::isfinite(value) || std::abs(value) > 1e7f)
                 throw std::invalid_argument("Interior destination outside bounds");
         if (!contains(destination)) throw std::invalid_argument("Travel destination outside processing neighborhood");
-        mImpl->syncNavigation(mImpl->mDoors);
-        mImpl->syncNavigationPosition(mImpl->mActor->mPosition);
+        const osg::Vec3f dest(destination[0], destination[1], destination[2]);
+        auto& navigator = mImpl->acquireNavigator(mImpl->mActor->mPosition, dest, mImpl->mDoors);
         std::vector<osg::Vec3f> path;
-        const auto status = DetourNavigator::findPath(*mImpl->mNavigator, mImpl->mAgentBounds,
-            mImpl->mActor->mPosition, {destination[0], destination[1], destination[2]},
+        const auto status = DetourNavigator::findPath(navigator, mImpl->mAgentBounds,
+            mImpl->mActor->mPosition, dest,
             mImpl->navigationFlags(),
             {}, 0, {}, std::back_inserter(path));
         if (status != DetourNavigator::Status::Success || path.empty() || path.size() > 2048)
@@ -3291,8 +3511,7 @@ namespace TES3MP::Native
     {
         if (retainUnavailable)
         {
-            if (mImpl) mImpl->ensureNavigator();
-            if (!mImpl || !mImpl->mNavigator) throw std::logic_error("Travel navigation unavailable");
+            if (!mImpl || !mImpl->mNavigationConfigured) throw std::logic_error("Travel navigation unavailable");
             for (float value : destination)
                 if (!std::isfinite(value) || std::abs(value) > 1e7f)
                     throw std::invalid_argument("Travel destination outside bounds");
@@ -3301,8 +3520,7 @@ namespace TES3MP::Native
             travel.hasDestination = true;
             travel.destination = {destination[0], destination[1], destination[2]};
             MWMechanics::PathFinder path;
-            mImpl->syncNavigation(mImpl->mDoors);
-            mImpl->rebuildPath(path, mImpl->mActor->mPosition, travel);
+            mImpl->rebuildPath(path, mImpl->mActor->mPosition, travel, mImpl->mDoors);
             mImpl->mPath = std::move(path);
             mImpl->mTravel = std::move(travel);
             mImpl->invalidateOwnImage();
@@ -3408,14 +3626,12 @@ namespace TES3MP::Native
     ActorSceneSnapshot InteriorActorScene::navigate(float speed)
     {
         if (!mImpl) throw std::logic_error("Actor scene is unloaded");
-        mImpl->ensureNavigator();
-        if (!mImpl->mNavigator || !std::isfinite(speed) || speed <= 0 || speed > 4096)
+        if (!mImpl->mNavigationConfigured || !std::isfinite(speed) || speed <= 0 || speed > 4096)
             throw std::invalid_argument("Interior navigation speed outside bounds");
         auto frame=std::make_unique<MWPhysics::ActorFrameData>(*mImpl->mActor);
         auto path=mImpl->mPath;
         auto travel=mImpl->mTravel;
         std::vector<uint64_t> contacts;
-        mImpl->syncNavigation(mImpl->mDoors);
         mImpl->advance(*frame,path,contacts,travel,ActorMovement{.walkSpeed = speed},mImpl->mDoors);
         ActorSceneSnapshot result{mImpl->mActorId,{frame->mPosition.x(),frame->mPosition.y(),frame->mPosition.z()},
             frame->mIsOnGround,contacts,frame->mRotation.y()};
@@ -3801,10 +4017,9 @@ namespace TES3MP::Native
         // Preserve a constructed empty path through the stock completion rule.
         if (completed)
         {
-            mImpl->ensureNavigator();
-            if (!mImpl->mNavigator) throw std::invalid_argument("Actor navigation unavailable");
+            if (!mImpl->mNavigationConfigured) throw std::invalid_argument("Actor navigation unavailable");
             path.addPointToPath(frame->mPosition);
-            path.update(frame->mPosition, 8, 8, 0, mImpl->mAgentBounds, DetourNavigator::Flag_walk, *mImpl->mNavigator);
+            path.updateWaypoints(frame->mPosition, 8, 8);
         }
         for (size_t i=0; i<count; ++i) path.addPointToPath(vector());
         const auto contacts = word();
@@ -3955,11 +4170,9 @@ namespace TES3MP::Native
         const auto localDoors = mImpl->localDoors(doors);
         doors = localDoors;
         mImpl->validateDoors(doors);
-        mImpl->ensureNavigator();
-        if (!mImpl->mNavigator) throw std::logic_error("Actor navigation unavailable");
+        if (!mImpl->mNavigationConfigured) throw std::logic_error("Actor navigation unavailable");
         mImpl->validateMovement(movement);
         const auto& initial = before ? *before->mState->frame : *mImpl->mActor;
-        mImpl->syncNavigationPosition(initial.mPosition);
         auto frame = std::make_unique<MWPhysics::ActorFrameData>(movement.enabled
             ? mImpl->movementFrame(initial, movement) : initial);
         auto path = before ? before->mState->path : mImpl->mPath;
@@ -3996,11 +4209,10 @@ namespace TES3MP::Native
                 throw std::invalid_argument("Actor routine context outside binding");
             if (!destination && movement.walkSpeed > 0)
             {
-                mImpl->syncNavigation(doors);
                 ESM::AIPackage scripted{}; scripted.mType = ESM::AI_Wander;
                 if (movement.wander) scripted.mWander = *movement.wander;
                 destination = mImpl->routineDestination(*frame, path, travel, movement.timeScale, controls,
-                    movement.wander ? std::span<const ESM::AIPackage>(&scripted, 1) : mImpl->mPackages);
+                    movement.wander ? std::span<const ESM::AIPackage>(&scripted, 1) : mImpl->mPackages, doors);
                 if (!destination)
                 {
                     controls.walkSpeed = controls.swimSpeed = controls.flySpeed = 0;
@@ -4024,14 +4236,12 @@ namespace TES3MP::Native
             {
                 travel.hasDestination = true;
                 travel.destination = selected;
-                mImpl->syncNavigation(doors);
-                mImpl->rebuildPath(path, frame->mPosition, travel);
+                mImpl->rebuildPath(path, frame->mPosition, travel, doors);
             }
         }
         std::vector<uint64_t> contacts;
         if (!controls.faceYaw)
         {
-            mImpl->syncNavigation(doors);
             if (mImpl->mAvoidanceEnabled)
             {
                 if (!travel.door)
@@ -4040,8 +4250,9 @@ namespace TES3MP::Native
                 bool changed = false;
                 for (size_t i = 0; i < doors.size(); ++i)
                     changed |= doors[i].mAngle != mImpl->mDoors[i].mAngle;
-                if (!travel.door && (changed || (!path.isPathConstructed() && !path.checkPathCompleted())))
-                    mImpl->rebuildPath(path, frame->mPosition, travel);
+                if (!travel.door && travel.hasDestination
+                    && (changed || (!path.isPathConstructed() && !path.checkPathCompleted())))
+                    mImpl->rebuildPath(path, frame->mPosition, travel, doors);
             }
         }
         // The staged angles participate in stock sweeps/stepping. Restore the
@@ -4232,9 +4443,7 @@ namespace TES3MP::Native
         const ActorMovement& movement, std::span<const ActorSceneDoor> doors,
         const std::array<float, 3>& enemy)
     {
-        if (!mImpl) throw std::logic_error("Flee movement unavailable");
-        mImpl->ensureNavigator();
-        if (!mImpl->mNavigator) throw std::logic_error("Flee movement unavailable");
+        if (!mImpl || !mImpl->mNavigationConfigured) throw std::logic_error("Flee movement unavailable");
         const auto localDoors = mImpl->localDoors(doors);
         doors = localDoors;
         mImpl->validateDoors(doors);

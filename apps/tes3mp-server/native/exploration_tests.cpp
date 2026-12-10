@@ -26,6 +26,7 @@
 #include <tes3mp/player_identity.hpp>
 #include <tes3mp/server_authentication.hpp>
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -3510,6 +3511,232 @@ namespace
                   << "+ dynamic interior doors (Arrille + Eldafire) + incremental stock dialogue/stories + TS3WLD01 sparse "
                   << "CanonicalPersistenceFile durability + corruption/policy mismatch rejection + dormant interior hydration + replay safety verified\n";
     }
+
+    void checkOpenWorldEastTransition(const std::filesystem::path& scratch, const std::filesystem::path& config,
+        const std::filesystem::path& settings)
+    {
+        using Clock = std::chrono::steady_clock;
+        const auto msSince = [](Clock::time_point t0) {
+            return std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+        };
+        require(std::filesystem::create_directories(scratch), "Open-world-east scratch creation failed");
+        const auto configArg = config.string();
+        const char* loadoutArgs[]{"open-world-east", "--config", configArg.c_str()};
+        Loadout content(readLoadoutOptions(3, loadoutArgs));
+        const auto& store = content.store();
+        const auto extCell = [](int32_t x, int32_t y) {
+            return CellId::exterior(id<CellSpaceId>(MWWorld::DefaultExteriorCellSpaceId), x, y);
+        };
+        const auto manifest = ContentManifest::createOpenWorld(testContentManifestId(),
+            id<CellSpaceId>(MWWorld::DefaultExteriorCellSpaceId), id<AppearanceId>(4), testMovementProfile()).value();
+        const auto manifestId = manifest.id();
+        const auto seydaExt = extCell(-2, -9);
+
+        const auto descriptor = scratch / "native.txt";
+        {
+            std::ofstream out(descriptor);
+            out << "native-runtime-1\nmanifest ";
+            for (auto byte : manifestId.bytes())
+                out << std::hex << std::setw(2) << std::setfill('0') << std::to_integer<unsigned>(byte);
+            out << std::dec << "\nconfig " << std::quoted(config.string())
+                << "\nplayers auto\nactors \"player\"\nloot 1 0\n"
+                << "exterior -2 -9\ndoors auto\ncell exterior:1:-2:-9\nareas auto\n"
+                << "actors auto " << std::quoted(settings.string()) << "\nrespawn 27000\n"
+                << "authored_ai 1\nstories auto\nstarting_items 1\n\"iron shortsword\" 1 16\n";
+        }
+
+        const auto toTransform = [](CellId cell, float x, float y, float z, float yaw = 0.f) {
+            double turns = -double(yaw) / (2.0 * 3.141592653589793);
+            turns -= std::floor(turns);
+            const auto zero = Turn32::fromValue(0);
+            return Transform(cell,
+                Position3(std::llround(double(x) * 1024), std::llround(double(y) * 1024), std::llround(double(z) * 1024)),
+                Orientation3(zero, zero, Turn32::fromValue(uint32_t(uint64_t(std::llround(turns * 4294967296.0))))));
+        };
+        // Position just west of the (-2,-9)/(-1,-9) seam (x = -8192), facing East (yaw = +pi/2),
+        // at open flat ground near the southern road / coast heading East toward Pelagiad.
+        const float eastYaw = 1.57079632679f;
+        const float startX = -8280.f, startY = -71500.f;
+        float groundZ = 300.f;
+        if (const auto* land = store.get<ESM::Land>().search(-2, -9))
+        {
+            const auto data = land->getLandData(ESM::Land::DATA_VHGT);
+            if (data)
+            {
+                const int lx = std::clamp(int((startX - (-2.f * 8192.f)) / 128.f), 0, 64);
+                const int ly = std::clamp(int((startY - (-9.f * 8192.f)) / 128.f), 0, 64);
+                groundZ = std::max(0.f, data->mHeights[ly * 65 + lx]) + 16.f;
+            }
+        }
+        const auto startTransform = toTransform(seydaExt, startX, startY, groundZ, eastYaw);
+
+        std::vector<CanonicalPlayerEntityState> entities{
+            CanonicalPlayerEntityState(id<PlayerId>(1), id<EntityId>(1), id<AppearanceId>(4),
+                startTransform, LinearVelocity3(0, 0, 0), EntityRevision::initial(),
+                AuthorityEpoch::initial(), ServerTick::initial())
+        };
+        std::vector<CanonicalSessionProgress> sessions{
+            CanonicalSessionProgress(id<SessionId>(1), SessionGeneration::initial(), id<PlayerId>(1), id<EntityId>(1), std::nullopt)
+        };
+        auto authority = std::get<CanonicalServerState>(createCanonicalServerState(entities, sessions));
+        auto crypto = makeProductionCredentialCrypto(); require(bool(crypto), "Crypto unavailable");
+        struct Storage : PlayerIdentityPersistence
+        { bool replace(std::span<const PersistedPlayerIdentity>) noexcept override { return true; } } storage;
+        CredentialDigest digest; digest.bytes.fill(std::byte(31));
+        std::vector<PersistedPlayerIdentity> records{
+            {{id<PlayerId>(1), id<EntityId>(1), id<AppearanceId>(4), manifestId}, digest, std::nullopt, CharacterProfile::fresh()}
+        };
+        auto registry = std::get<std::unique_ptr<PlayerIdentityRegistry>>(
+            PlayerIdentityRegistry::create(*crypto, storage, records));
+
+        const auto tBoot = Clock::now();
+        auto host = std::make_unique<InventoryHost>(descriptor, manifest, *registry, *crypto, std::span<const std::byte>{});
+        auto* nativePtr = &dynamic_cast<InventoryService&>(host->service());
+        std::cout << "[east-repro] boot_ms=" << msSince(tBoot) << std::endl;
+
+        const auto catalog = host->characterContent(manifestId, startTransform, startTransform);
+        require(bool(catalog), "Catalog unavailable");
+        const CharacterRaceDefinition* race = nullptr;
+        for (const auto& value : store.get<ESM::Race>())
+            if (auto rid = characterRecordId(value.mId.getRefIdString()))
+                if (auto found = catalog->find(id<RaceRecordId>(*rid)); found && !found->appearances.empty())
+                { race = found; break; }
+        const CharacterClassDefinition* cls = nullptr;
+        for (const auto& value : store.get<ESM::Class>())
+            if (auto cid = characterRecordId(value.mId.getRefIdString()))
+                if (auto found = catalog->find(id<ClassRecordId>(*cid))) { cls = found; break; }
+        std::optional<BirthsignRecordId> sign;
+        for (const auto& value : store.get<ESM::BirthSign>())
+            if (auto bid = characterRecordId(value.mId.getRefIdString()))
+                if (catalog->find(id<BirthsignRecordId>(*bid))) { sign = id<BirthsignRecordId>(*bid); break; }
+        require(race && cls && sign, "Character choices unavailable");
+        {
+            auto profile = CharacterProfile::fresh();
+            for (const auto& choice : std::array<CharacterCreationChoice, 5>{
+                     SetCharacterName{"Alice"}, SetCharacterAppearance{race->appearances.front()},
+                     SetCharacterClass{CharacterClass{cls->id}}, SetCharacterBirthsign{*sign},
+                     CompleteCharacterCreation{}})
+                profile = std::get<CharacterProfile>(applyCharacterCreation(profile, *catalog, {profile.revision(), choice}));
+            auto done = host->service().prepareCharacterCompletion(authority, id<PlayerId>(1), profile, id<ServerTick>(1));
+            require(done && done->commit([](auto) { return CanonicalDurabilityResult::Committed; })
+                == CanonicalDurabilityResult::Committed, "Chargen commit failed");
+        }
+
+        CanonicalWorldTimeState time;
+        time.daysPassed = 1; time.day = 16; time.month = 7; time.year = 427;
+        time.millisecondsSinceMidnight = 12 * 3600 * 1000;
+        const auto makeWorld = [&]() {
+            return CanonicalWorldState::initial(time, GlobalVariableCatalog::create({}).value(),
+                QuestJournalCatalog::create(manifestId, {}, {}).value(),
+                FactionDialogueCatalog::create(manifestId, {}, {}).value()).value();
+        };
+        uint64_t tick = 2, cmdSeq = 1;
+        const auto stepTick = [&](bool walkEast) {
+            const auto* plr = authority.findPlayer(id<PlayerId>(1));
+            std::vector<ServerCommandProposal> controls;
+            if (walkEast)
+            {
+                const uint64_t seq = cmdSeq++;
+                PlayerMovementControls ctrl{};
+                ctrl.forward = 1024;
+                const LocomotionIntent intent(LocomotionMode::Run, plr->transform().orientation().z(),
+                    LinearVelocity3(0, 0, 0), plr->transform().position(), plr->transform().orientation(), ctrl);
+                controls.emplace_back(id<SessionId>(1), SessionGeneration::initial(),
+                    id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
+                    EntityPrecondition(plr->entityId(), plr->entityRevision(), plr->authorityEpoch()),
+                    PlayerLocomotionCommandProposal(id<LocomotionInputTick>(tick), id<LocomotionInputSequence>(seq), intent));
+            }
+            const auto world = makeWorld();
+            const auto tPrep = Clock::now();
+            auto step = host->service().prepareNativePlayerTick(
+                authority, id<ServerTick>(tick), 1.f / 30, {}, &world, {}, controls);
+            require(bool(step), "East tick failed to prepare");
+            const auto motions = step->playerMotions();
+            require(step->commit([](auto) { return CanonicalDurabilityResult::Committed; })
+                == CanonicalDurabilityResult::Committed, "East tick failed to commit");
+            const double prepMs = msSince(tPrep);
+            for (const auto& motion : motions)
+            {
+                require(!motion.physics.blocked, "Player blocked on exterior crossing!");
+                entities[0] = std::get<CanonicalPlayerEntityState>(advanceCanonicalSpatialState(
+                    entities[0], id<ServerTick>(tick), motion.root, motion.velocity, motion.mode));
+            }
+            authority = std::get<CanonicalServerState>(createCanonicalServerState(entities, sessions));
+            const auto tSync = Clock::now();
+            host->service().synchronizeCells(authority);
+            const double syncMs = msSince(tSync);
+            ++tick;
+            return std::pair{prepMs, syncMs};
+        };
+
+        // Initial synchronize + let gravity settle on terrain before walking East.
+        {
+            const auto t0 = Clock::now();
+            host->service().synchronizeCells(authority);
+            std::cout << "[east-repro] initial_sync_ms=" << msSince(t0) << std::endl;
+        }
+        for (int s = 0; s < 10; ++s)
+        {
+            const auto [pMs, sMs] = stepTick(false);
+            if (s < 3)
+                std::cout << "[east-repro] settle[" << s << "] prep_ms=" << pMs << " sync_ms=" << sMs
+                          << " x=" << (double(entities[0].transform().position().x()) / 1024.0) << std::endl;
+        }
+
+        // Walk East across (-2,-9) -> (-1,-9) (admitting Pelagiad (0,-8), (0,-9), (0,-10)) and run
+        // 150 post-crossing ticks (5 full seconds) so both Seyda Neen and Pelagiad NPCs wander
+        // simultaneously without navmesh thrashing or rubberbanding!
+        bool crossedIntoMinus1 = false;
+        double maxPostCrossTickMs = 0.0;
+        double admissionSyncMs = 0.0;
+        double xAtCross = 0.0;
+        std::vector<double> postTickTimes;
+        postTickTimes.reserve(150);
+        for (int t = 0; t < 260 && postTickTimes.size() < 150; ++t)
+        {
+            const auto [pMs, sMs] = stepTick(true);
+            const CellId afterCell = entities[0].transform().cell();
+            const double xNow = double(entities[0].transform().position().x()) / 1024.0;
+            if (!crossedIntoMinus1 && afterCell == extCell(-1, -9))
+            {
+                crossedIntoMinus1 = true;
+                admissionSyncMs = sMs;
+                xAtCross = xNow;
+                std::cout << "[east-repro] CROSSED into (-1,-9) at step=" << t << " x=" << xNow
+                          << " prep_ms=" << pMs << " admission_sync_ms=" << sMs
+                          << " admitted_cells=" << nativePtr->admittedCellCount()
+                          << " has_pelagiad=" << nativePtr->hasAdmittedCell(extCell(0, -8)) << std::endl;
+            }
+            else if (crossedIntoMinus1)
+            {
+                const double totalMs = pMs + sMs;
+                postTickTimes.push_back(totalMs);
+                maxPostCrossTickMs = std::max(maxPostCrossTickMs, totalMs);
+                if (postTickTimes.size() <= 5 || totalMs > 50.0)
+                    std::cout << "[east-repro] post[" << postTickTimes.size() << "] x=" << xNow
+                              << " prep_ms=" << pMs << " sync_ms=" << sMs << std::endl;
+            }
+        }
+        const double xFinal = double(entities[0].transform().position().x()) / 1024.0;
+        std::vector<double> sortedTicks = postTickTimes;
+        std::ranges::sort(sortedTicks);
+        const double p95Ms = sortedTicks.empty() ? 0.0 : sortedTicks[(sortedTicks.size() * 95) / 100];
+        const double medianMs = sortedTicks.empty() ? 0.0 : sortedTicks[sortedTicks.size() / 2];
+        std::cout << "[east-repro] SUMMARY crossed=" << crossedIntoMinus1
+                  << " xAtCross=" << xAtCross << " xFinal=" << xFinal
+                  << " deltaX=" << (xFinal - xAtCross)
+                  << " admission_sync_ms=" << admissionSyncMs
+                  << " median_post_ms=" << medianMs
+                  << " p95_post_ms=" << p95Ms
+                  << " max_post_tick_ms=" << maxPostCrossTickMs << std::endl;
+        require(crossedIntoMinus1, "Player failed to cross East from (-2,-9) into (-1,-9)");
+        require(nativePtr->hasAdmittedCell(extCell(0, -8)) && nativePtr->hasAdmittedCell(extCell(0, -9)),
+            "Entering (-1,-9) did not dynamically admit Pelagiad (0,-8) and (0,-9)");
+        require(xFinal - xAtCross > 200.0, "Player got stuck / rubberbanded after crossing into (-1,-9)");
+        require(admissionSyncMs < 2000.0, "Exterior cell admission exceeded latency bound");
+        require(p95Ms < 50.0, "Steady-state exterior ticks after Pelagiad admission are thrashing!");
+        std::cout << "PASS exploration-open-world-east\n";
+    }
 }
 
 int main(int argc, char** argv)
@@ -3531,6 +3758,7 @@ int main(int argc, char** argv)
         if (filter == "seyda-party") checkSeydaParty(scratch / "seyda-party", config, settings);
         if (filter == "tr-party") checkTrParty(scratch / "tr-party", config, settings);
         if (filter == "open-world") checkOpenWorldSparsePersistence(scratch / "open-world", config, settings);
+        if (filter == "open-world-east") checkOpenWorldEastTransition(scratch / "open-world-east", config, settings);
         return 0;
     }
     catch (const std::exception& error) { std::cerr << "FAIL exploration-host: " << error.what() << '\n'; return 1; }

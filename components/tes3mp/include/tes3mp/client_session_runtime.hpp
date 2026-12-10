@@ -207,6 +207,8 @@ namespace TES3MP
         ClientLocomotionHistory mLocomotionHistory;
         std::optional<LocomotionInputTick> mLastLocomotionInputTick;
         std::optional<LocomotionInputSequence> mLastLocomotionInputSequence;
+        std::optional<SessionGeneration> mLastRetainedControlGeneration;
+        std::vector<std::byte> mLastRetainedControlPayload;
         std::optional<LatestWinsCombatSnapshot> mCombatSnapshot;
         std::optional<ReliableAmbientBatch> mLastAmbient;
         std::vector<ReliablePersonalDialogue> mPersonalDialogue;

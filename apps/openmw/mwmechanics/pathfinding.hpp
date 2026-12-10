@@ -147,6 +147,10 @@ namespace MWMechanics
             UpdateFlags updateFlags, const DetourNavigator::AgentBounds& agentBounds,
             DetourNavigator::Flags pathFlags, const DetourNavigator::Navigator& navigator);
 
+        // Advance along already-constructed waypoints without querying a navigator.
+        void updateWaypoints(
+            const osg::Vec3f& position, float pointTolerance, float destinationTolerance, bool canMoveByZ = false);
+
         bool checkPathCompleted() const { return mConstructed && mPath.empty(); }
 
         /// In radians

@@ -656,11 +656,19 @@ namespace TES3MP
             || negotiatedHello->selectedVersion().minor < 3)
             return { ClientRuntimeResult::NotConnected, std::nullopt };
         // A delayed physics acknowledgement fills prediction history without
-        // losing the session. Leave the latest semantic controls with the caller
-        // and retry after reconciliation retires the bounded outstanding inputs.
+        // losing the session. Re-offer the newest retained unreliable control
+        // sample so packet loss or a transient server stall cannot permanently
+        // stall acknowledgement, while leaving new semantic controls with the
+        // caller to retry once reconciliation drains history.
         if (mLocomotionHistory.size() == MaximumRetainedLocomotionInputs)
+        {
+            if (intent.controls() && !mLastRetainedControlPayload.empty() && mLastRetainedControlGeneration
+                && *mLastRetainedControlGeneration == snapshot->header().targetSessionGeneration())
+                (void)queue(MessageClass::PlayerControlSample, MessageKind::ClientPlayerControls,
+                    mLastRetainedControlPayload);
             return { intent.controls() ? ClientRuntimeResult::QueueRejected : ClientRuntimeResult::NotConnected,
                 std::nullopt };
+        }
         const auto self = std::ranges::find_if(snapshot->view().entries(), [&](const auto& entry) {
             return entry.playerId() == snapshot->header().targetPlayerId()
                 && entry.entityId() == snapshot->header().targetEntityId();
@@ -680,6 +688,7 @@ namespace TES3MP
 
         const PlayerLocomotionInput input(*inputTick, *inputSequence, intent);
         ClientRuntimeQueueResult queued{ClientRuntimeResult::EncodeRejected, std::nullopt};
+        std::vector<std::byte> encodedControls;
         if (intent.controls())
         {
             if (!negotiated(mSession->stateMachine(), playerPhysicsCapability())
@@ -695,8 +704,9 @@ namespace TES3MP
             const auto* value = std::get_if<ReliableOperation>(&operation);
             if (!value) return queued;
             // Reuse the bounded owned locomotion payload, on its own sample lane.
+            encodedControls = encodeReliableOperation(*value);
             const auto result = queue(MessageClass::PlayerControlSample, MessageKind::ClientPlayerControls,
-                encodeReliableOperation(*value));
+                encodedControls);
             queued = {result, result == ClientRuntimeResult::Accepted ? sequence : std::nullopt};
         }
         else queued = queueReliable(ReliableOperationBody(input));
@@ -707,6 +717,11 @@ namespace TES3MP
         {
             mLastLocomotionInputTick = *inputTick;
             mLastLocomotionInputSequence = *inputSequence;
+            if (!encodedControls.empty())
+            {
+                mLastRetainedControlGeneration = snapshot->header().targetSessionGeneration();
+                mLastRetainedControlPayload = std::move(encodedControls);
+            }
         }
         return queued;
     }
@@ -715,7 +730,11 @@ namespace TES3MP
     {
         auto queued = queueReliable(ReliableOperationBody(std::move(transition)));
         if (queued.result == ClientRuntimeResult::Accepted)
+        {
             mLocomotionHistory.clear();
+            mLastRetainedControlGeneration.reset();
+            mLastRetainedControlPayload.clear();
+        }
         return queued;
     }
 
@@ -994,8 +1013,14 @@ namespace TES3MP
             ? (snapshot->playerPhysics() ? CommandSequence::fromValue(snapshot->playerPhysics()->consumedCommand)
                                         : std::nullopt)
             : snapshot->header().acknowledgedCommandSequence();
-        return mLocomotionHistory.reconcile(*self, acknowledgement, hardDiscontinuity,
+        const auto reconciled = mLocomotionHistory.reconcile(*self, acknowledgement, hardDiscontinuity,
             snapshot->playerPhysics());
+        if (mLocomotionHistory.size() == 0)
+        {
+            mLastRetainedControlGeneration.reset();
+            mLastRetainedControlPayload.clear();
+        }
+        return reconciled;
     }
 
     ClientRuntimeResult ClientSessionRuntime::queuePoseSample(const ClientVrPoseSample& sample)
@@ -1103,6 +1128,8 @@ namespace TES3MP
         mMayAcceptPlayerCredential = false;
         mOutbound.clear();
         mLocomotionHistory.clear();
+        mLastRetainedControlGeneration.reset();
+        mLastRetainedControlPayload.clear();
         mSession->close();
         return { result, ClientSessionAction::SessionClosed };
     }
@@ -1404,6 +1431,8 @@ namespace TES3MP
         mMayAcceptPlayerCredential = false;
         mOutbound.clear();
         mLocomotionHistory.clear();
+        mLastRetainedControlGeneration.reset();
+        mLastRetainedControlPayload.clear();
         mPendingCharacterProfile.reset();
         return mSession->close(mode);
     }

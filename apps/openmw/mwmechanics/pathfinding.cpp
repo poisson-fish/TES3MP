@@ -359,6 +359,24 @@ namespace MWMechanics
         }
     }
 
+    void PathFinder::updateWaypoints(
+        const osg::Vec3f& position, float pointTolerance, float destinationTolerance, bool canMoveByZ)
+    {
+        if (mPath.empty())
+            return;
+
+        while (mPath.size() > 1 && sqrDistanceIgnoreZ(mPath.front(), position) < pointTolerance * pointTolerance)
+            mPath.pop_front();
+
+        if (mPath.size() == 1)
+        {
+            const float distSqr = canMoveByZ ? (mPath.front() - position).length2()
+                                             : sqrDistanceIgnoreZ(mPath.front(), position);
+            if (distSqr < destinationTolerance * destinationTolerance)
+                mPath.pop_front();
+        }
+    }
+
     void PathFinder::buildStraightPath(const osg::Vec3f& endPoint)
     {
         mPath.clear();

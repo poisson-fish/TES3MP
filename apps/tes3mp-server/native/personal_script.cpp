@@ -26,6 +26,7 @@
 #include <limits>
 #include <source_location>
 #include <sstream>
+#include <unordered_set>
 
 namespace TES3MP::Native
 {
@@ -1182,7 +1183,8 @@ namespace TES3MP::Native
                 infos += dialogue.mInfo.size();
                 require(stockDialogue ? (infos <= 131072 && dialogue.mInfo.size() <= MWScript::DialogueState::MaximumCatalogueInfos)
                     : infos <= MWScript::DialogueState::MaximumInfos);
-                std::vector<ESM::RefId> identities;
+                std::unordered_set<ESM::RefId> identities;
+                identities.reserve(dialogue.mInfo.size());
                 for (const auto& info : dialogue.mInfo)
                 {
                     catalogueBytes += info.mResponse.size() + info.mResultScript.size();
@@ -1196,7 +1198,7 @@ namespace TES3MP::Native
                         && info.mResponse.size() <= 4096
                         && info.mResponse.find('\0') == std::string::npos
                         && info.mResultScript.size() <= MWScript::WorldScript::MaximumSourceBytes
-                        && info.mSelects.size() <= 16 && std::ranges::find(identities, info.mId) == identities.end());
+                        && info.mSelects.size() <= 16 && identities.insert(info.mId).second);
                     for (const auto& name : {info.mActor, info.mRace, info.mClass, info.mFaction, info.mPcFaction, info.mCell})
                         require(name.empty() || (name.is<ESM::StringRefId>()
                             && name.getRefIdString().size() <= MWScript::WorldScript::MaximumNameBytes
@@ -1207,7 +1209,6 @@ namespace TES3MP::Native
                             && select.mVariable.find('\0') == std::string::npos);
                         if (const auto* value = std::get_if<float>(&select.mValue)) require(std::isfinite(*value));
                     }
-                    identities.push_back(info.mId);
                     if (!stockDialogue && dialogue.mType == ESM::Dialogue::Topic)
                     {
                         // Both owner and bound guest NPCs can execute scoped dialogue results;

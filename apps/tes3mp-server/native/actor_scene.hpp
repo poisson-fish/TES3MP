@@ -222,6 +222,9 @@ namespace TES3MP::Native
         // Both scenes are detached from the host during preparation. Commit can
         // install the complete collision membership without allocating.
         void installActorSet(InteriorActorScene& candidate) noexcept;
+        // Transfer unchanged per-cell exterior navmeshes from a previous scene
+        // into a freshly rebuilt scene before installation.
+        void transferExteriorNavigatorsFrom(InteriorActorScene& previous) noexcept;
         // Replace the ground-reference domain on a detached scene, before publication.
         // Physics, contact queries and every neighbor's navigator use this image.
         void replaceWorld(const ActorSceneWorld& world);
