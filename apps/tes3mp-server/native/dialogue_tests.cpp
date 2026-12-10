@@ -1,4 +1,5 @@
 #include "personal_script.hpp"
+#include <tes3mp/test_support/test_runner.hpp>
 #include <apps/openmw/mwscript/aiextensions.hpp>
 #include <apps/openmw/mwscript/cellextensions.hpp>
 #include <apps/openmw/mwscript/containerextensions.hpp>
@@ -372,9 +373,9 @@ namespace
             view.response = matched.response;
             view.goodbye = matched.goodbye;
             const auto wireBytes = encodeReliablePersonalDialogue(view);
-            require(!wireBytes.empty() && wireBytes[0] == std::byte{5}
+            require(!wireBytes.empty() && wireBytes[0] == std::byte{1}
                 && decodeReliablePersonalDialogue(wireBytes) == view && view.topics.size() == 20,
-                "Stock Goodbye + 20 topics failed wire v5 round-trip");
+                "Stock Goodbye + 20 topics failed wire round-trip");
             // Quest stories in town campaigns must accept Function_PcLevel (function=6) when full player context is staged,
             // and computeSpeakerTopics must isolate per-speaker options and deduplicate overlaps by canonical priority.
             auto questWithLevel = fixture.definitions;
@@ -3555,9 +3556,9 @@ namespace
         require(helperView.encounter && helperView.encounter->partyId == 901
             && helperView.encounter->controller == 11 && helperView.encounter->physicalScope == 2
             && helperView.encounter->helper && helperView.encounter->separated
-            && !encodedHelperView.empty() && encodedHelperView[0] == std::byte{4}
+            && !encodedHelperView.empty() && encodedHelperView[0] == std::byte{1}
             && decodeReliablePersonalDialogue(encodedHelperView) == helperView,
-            "Wire v4 DialogueEncounterStatus failed to round-trip party ownership, separation, and helper status");
+            "Wire DialogueEncounterStatus failed to round-trip party ownership, separation, and helper status");
 
         // 6. Helper OnDeath credit & fair-opportunity reservation: helper kill credits participant 11, never helper 22.
         MWMechanics::NpcStats deadStats(fixture.content);
@@ -3688,46 +3689,36 @@ namespace
             "per-character costs/rewards, durable reward receipts, incompatible physical split, helper/party OnDeath, "
             "offline suspension/leader loss, controller selection, leave/kick/rejoin and exact recovery\n";
     }
-}
-int main(int argc, char** argv)
-{
-    try
+    TES3MP::CredentialCrypto& dialogueTestCrypto()
     {
-        require(argc == 2, "Usage: tes3mp_native_dialogue_tests isolation|rollback|recovery|stock|intents|client|player-stats|disposition|npc-state|encounter|enable|substitutions|journal|parties");
-        MWClass::registerClasses(); auto crypto = TES3MP::makeProductionCredentialCrypto(); require(bool(crypto), "Crypto unavailable");
-        const std::string_view filter = argv[1];
-        if (filter == "isolation") isolation(*crypto);
-        else if (filter == "rollback") rollback(*crypto);
-        else if (filter == "recovery") recovery(*crypto);
-        else if (filter == "intents")
-            intents(*crypto);
-        else if (filter == "client")
-            client(*crypto);
-        else if (filter == "player-stats")
-            playerStats(*crypto);
-        else if (filter == "disposition")
-            disposition(*crypto);
-        else if (filter == "npc-state") disposition(*crypto, true);
-        else if (filter == "town") town(*crypto);
-        else if (filter == "container-activation") containerActivation(*crypto);
-        else if (filter == "town-story") townStory(*crypto);
-        else if (filter == "encounter") encounter(*crypto);
-        else if (filter == "enable") encounter(*crypto, true);
-        else if (filter == "activities") activities(*crypto);
-        else if (filter == "npc-banks") npcBanks(*crypto);
-        else if (filter == "parties") parties(*crypto);
-        else if (filter == "relocation") relocation(*crypto);
-        else if (filter == "relocation-return") relocation(*crypto, true);
-        else if (filter == "source-waits") sourceWaits(*crypto);
-        else if (filter == "health") healthReads(*crypto);
-        else if (filter == "life-events") lifeEvents(*crypto);
-        else if (filter == "opportunities") lifeEvents(*crypto, true);
-        else if (filter == "substitutions")
-            substitutions(*crypto);
-        else if (filter == "journal") journal(*crypto);
-        else if (filter == "stock") stock(*crypto);
-        else throw std::invalid_argument("Unknown dialogue filter");
-        std::cout << "PASS dialogue " << filter << '\n'; return 0;
+        static auto crypto = TES3MP::makeProductionCredentialCrypto();
+        require(bool(crypto), "Crypto unavailable");
+        return *crypto;
     }
-    catch (const std::exception& error) { std::cerr << "FAIL: " << error.what() << '\n'; return 1; }
 }
+
+TES3MP_TEST_CASE("native.unit.dialogue.isolation") { isolation(dialogueTestCrypto()); }
+TES3MP_TEST_CASE("native.unit.dialogue.rollback") { rollback(dialogueTestCrypto()); }
+TES3MP_TEST_CASE("native.unit.dialogue.recovery") { recovery(dialogueTestCrypto()); }
+TES3MP_TEST_CASE("native.unit.dialogue.intents") { intents(dialogueTestCrypto()); }
+TES3MP_TEST_CASE("native.unit.dialogue.client") { client(dialogueTestCrypto()); }
+TES3MP_TEST_CASE("native.unit.dialogue.player_stats") { playerStats(dialogueTestCrypto()); }
+TES3MP_TEST_CASE("native.unit.dialogue.disposition") { disposition(dialogueTestCrypto()); }
+TES3MP_TEST_CASE("native.unit.dialogue.npc_state") { disposition(dialogueTestCrypto(), true); }
+TES3MP_TEST_CASE("native.unit.dialogue.town") { town(dialogueTestCrypto()); }
+TES3MP_TEST_CASE("native.unit.dialogue.container_activation") { containerActivation(dialogueTestCrypto()); }
+TES3MP_TEST_CASE("native.unit.dialogue.town_story") { townStory(dialogueTestCrypto()); }
+TES3MP_TEST_CASE("native.unit.dialogue.encounter") { encounter(dialogueTestCrypto()); }
+TES3MP_TEST_CASE("native.unit.dialogue.enable") { encounter(dialogueTestCrypto(), true); }
+TES3MP_TEST_CASE("native.unit.dialogue.activities") { activities(dialogueTestCrypto()); }
+TES3MP_TEST_CASE("native.unit.dialogue.npc_banks") { npcBanks(dialogueTestCrypto()); }
+TES3MP_TEST_CASE("native.unit.dialogue.parties") { parties(dialogueTestCrypto()); }
+TES3MP_TEST_CASE("native.unit.dialogue.relocation") { relocation(dialogueTestCrypto()); }
+TES3MP_TEST_CASE("native.unit.dialogue.relocation_return") { relocation(dialogueTestCrypto(), true); }
+TES3MP_TEST_CASE("native.unit.dialogue.source_waits") { sourceWaits(dialogueTestCrypto()); }
+TES3MP_TEST_CASE("native.unit.dialogue.health") { healthReads(dialogueTestCrypto()); }
+TES3MP_TEST_CASE("native.unit.dialogue.life_events") { lifeEvents(dialogueTestCrypto()); }
+TES3MP_TEST_CASE("native.unit.dialogue.opportunities") { lifeEvents(dialogueTestCrypto(), true); }
+TES3MP_TEST_CASE("native.unit.dialogue.substitutions") { substitutions(dialogueTestCrypto()); }
+TES3MP_TEST_CASE("native.unit.dialogue.journal") { journal(dialogueTestCrypto()); }
+TES3MP_TEST_CASE("native.unit.dialogue.stock") { stock(dialogueTestCrypto()); }

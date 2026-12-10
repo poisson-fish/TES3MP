@@ -4,7 +4,7 @@
 #include "equipment_command.hpp"
 #include <apps/openmw/mwmechanics/boundequipment.hpp>
 #include "inventory_transfer_command.hpp"
-#include "equipment_file.hpp"
+#include "equipment_session.hpp"
 #include "session_commit.hpp"
 #include <deque>
 #include <functional>
@@ -42,10 +42,6 @@ namespace TES3MP::Native
     class EquipmentRuntime
     {
         friend class InventoryService; // Read-only wire projection; runtime remains the only writer.
-        friend class MWWorld::Testing::PlainEquipmentFixture; // Seed/inspect/fault injection only.
-        friend PersistenceResult executeEquipment(EquipmentRuntime&, EquipmentCaller, EquipmentCommand,
-            EquipmentFileSink&, const EquipmentBindings&, std::unique_ptr<const EquipmentSuccess>&,
-            std::vector<char>&, FileFaults&);
         struct Listener final : InventoryStoreListener, ContainerStoreListener
         {
             int mCalls = 0;
@@ -96,10 +92,6 @@ namespace TES3MP::Native
         EquipmentSessionValues::WorldCells mPlacedItemCells;
         size_t mCellCount = 1;
         size_t mWorldCapacity = PreparedPlainEquipment::MaxItems;
-        std::optional<DoorBinding> mDoorBinding;
-        std::shared_ptr<const ESM::DoorState> mDoorState;
-        uint64_t mDoorMotion = 1; // Volatile: reconnect/restart establishes a new session generation.
-        bool mDoorBlocked = false;
         void validateWorldItems(const EquipmentSessionValues& values) const;
         bool mFailedClosed = false;
         const bool mConnected;
@@ -185,8 +177,6 @@ namespace TES3MP::Native
         size_t ownerCount() const noexcept { return mActors.size() + mContainers.size(); }
         size_t registryBound() const { return ownerCount() * (PlainEquipmentValues::MaxItems + 1); }
         std::vector<PlainEquipmentValues> installedPlayerValues() const;
-        PersistenceResult persistSession(EquipmentSessionValues values, EquipmentFileSink& file,
-            EquipmentBytes& bytes, FileFaults& faults) const;
         void encodeSession(EquipmentSessionValues values, EquipmentBytes& bytes,
             std::span<const EquipmentContainerBinding> membership = {}) const;
         void bindEffects(size_t actor);
@@ -201,17 +191,8 @@ namespace TES3MP::Native
         std::unique_ptr<RestartInstallation> stageRestart(size_t actor, const Ptr& caller,
             const EquipmentBindings& bindings, const RestartBindings& fresh,
             std::unique_ptr<const RestoredPlainEquipment>& input);
-        void installRestart(size_t actor, const Ptr& caller, const EquipmentBindings& bindings,
-            std::unique_ptr<RestartInstallation>& staged, EquipmentBytes& accepted,
-            std::unique_ptr<const PlainEquipmentValues>& output, EquipmentBytes& bytes);
-        FileReadResult restartEquipment(size_t actor, const Ptr& caller, const std::filesystem::path& path,
-            const EquipmentBindings& bindings, const RestartBindings& fresh,
-            std::unique_ptr<const PlainEquipmentValues>& output, EquipmentBytes& bytes, FileFaults& faults);
         std::unique_ptr<Installation> stageInstallation(size_t actor, const Ptr& caller, PreparedPlainEquipment input,
             size_t initiator = 0);
-        PersistenceResult commitEquipment(size_t actor, const Ptr& caller, PreparedPlainEquipment input,
-            EquipmentFileSink& file, const EquipmentBindings& bindings,
-            std::unique_ptr<const PlainEquipmentResult>& output, EquipmentBytes& bytes, FileFaults& faults);
         PlainEquipmentValues installedValues(size_t actor) const;
         PlainEquipmentContext preparationContext(size_t owner, size_t initiator = 0) const;
         static auto cellValues(const ESM::CellRef& ref);
@@ -220,9 +201,6 @@ namespace TES3MP::Native
         static bool sameValues(const PlainEquipmentValues& a, const PlainEquipmentValues& b);
         static InventoryInstanceId ownedId(ESM::RefNum id);
         size_t validateCommand(EquipmentCaller caller, const EquipmentCommand& command) const;
-        PersistenceResult execute(EquipmentCaller caller, EquipmentCommand command, EquipmentFileSink& file,
-            const EquipmentBindings& bindings, std::unique_ptr<const EquipmentSuccess>& output,
-            EquipmentBytes& bytes, FileFaults& faults);
 
         EquipmentEnvelope expectedEnvelope(ESM::RefNum actor) const;
 
@@ -298,24 +276,6 @@ namespace TES3MP::Native
             const std::function<void()>& drawWeapon, bool extraSpellRemains = false);
         bool stageEquipmentSelection(EquipmentSessionValues& values, size_t owner, ESM::RefNum item, int slot);
         bool stageSoulCapture(EquipmentSessionValues& values, size_t owner, ESM::RefId soul, int value);
-        class PreparedDoor
-        {
-            friend class EquipmentRuntime;
-            const EquipmentRuntime* mOwner;
-            std::weak_ptr<const void> mLifetime;
-            std::shared_ptr<const ESM::DoorState> mBefore, mAfter;
-            uint64_t mRegistryRevision, mMotion;
-            bool mBlocked;
-            EquipmentBytes mImage;
-            PreparedDoor(const EquipmentRuntime& owner, PreparedDoorChange change, bool activation, bool blocked);
-        public:
-            std::span<const char> image() const { return mImage; }
-            const ESM::DoorState& state() const { return *mAfter; }
-            uint64_t motion() const { return mMotion; }
-            bool blocked() const { return mBlocked; }
-        };
-        PreparedDoor prepareDoor(bool activation, float seconds, bool blocked);
-        PersistenceResult commit(PreparedDoor& prepared, EquipmentSessionCommitter& durability, EquipmentBytes& bytes);
 
         class PreparedWorldTransfer
         {
@@ -389,40 +349,19 @@ namespace TES3MP::Native
             std::span<const EquipmentActorBinding> actors,
             std::shared_ptr<const EquipmentScriptLocals> locals = {},
             MWBase::ScriptManager* declarations = nullptr,
-            std::optional<size_t> restartActor = {}, bool connected = false,
+            std::optional<size_t> restartActor = {}, bool connected = true,
             std::vector<EquipmentContainerBinding> containers = {}, int lootLevel = 1, uint32_t lootSeed = 0,
-            std::optional<std::vector<ESM::CellRef>> worldItems = {}, std::optional<ESM::CellRef> door = {},
+            std::optional<std::vector<ESM::CellRef>> worldItems = {},
             std::optional<EquipmentSessionValues::WorldCells> cells = {}, size_t cellCount = 2,
             size_t worldCapacity = PreparedPlainEquipment::MaxItems, bool constantEffects = false);
-        // Diagnostic convenience; delegates to the same multi-owner runtime.
-        EquipmentRuntime(const ESMStore& content, WorldModel& world, LocalScripts& scripts,
-            std::string runtime, std::array<unsigned char, 32> contentIdentity,
-            std::span<const EquipmentActorBinding> actors,
-            std::shared_ptr<const EquipmentScriptLocals> locals, MWBase::ScriptManager* declarations,
-            std::optional<size_t> restartActor, bool connected, ESM::RefId container);
         EquipmentRuntime(const EquipmentRuntime&) = delete;
         EquipmentRuntime& operator=(const EquipmentRuntime&) = delete;
 
         // Owned intent/observation; no borrowed engine object is published.
-        EquipmentCommand command(size_t actor, bool equip) const;
-        PersistenceResult execute(EquipmentCaller caller, EquipmentCommand command,
-            EquipmentFileSink& file, std::unique_ptr<const EquipmentSuccess>& output,
-            EquipmentBytes& bytes, FileFaults& faults);
         InventoryTransferCommand transferCommand(size_t source, InventoryInstanceId item, int quantity,
             size_t destination = SIZE_MAX) const;
         InventoryTransferCommand containerCommand(size_t actor, bool drop, InventoryInstanceId item, int quantity,
             size_t container = 0) const;
-        PersistenceResult execute(InventoryTransferCaller caller, InventoryTransferCommand command,
-            EquipmentFileSink& file, std::unique_ptr<const InventoryTransferSuccess>& output,
-            EquipmentBytes& bytes, FileFaults& faults);
-        FileReadResult restartSession(const std::filesystem::path& path, std::span<const ESM::RefId> referenceIds,
-            std::unique_ptr<const EquipmentSessionValues>& output, EquipmentBytes& bytes, FileFaults& faults);
-        void restoreSession(EquipmentBytes image, std::span<const ESM::RefId> referenceIds,
-            std::unique_ptr<const EquipmentSessionValues>& output, EquipmentBytes& bytes,
-            const std::function<void(const EquipmentSessionValues&)>& validate = {});
-        FileReadResult restart(size_t actor, const std::filesystem::path& path,
-            std::span<const ESM::RefId> referenceIds, std::unique_ptr<const PlainEquipmentValues>& output,
-            EquipmentBytes& bytes, FileFaults& faults);
         struct AdmittedCellInventory
         {
             uint32_t cellIndex = 0;

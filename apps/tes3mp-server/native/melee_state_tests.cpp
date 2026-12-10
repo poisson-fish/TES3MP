@@ -1,5 +1,6 @@
-﻿#include <apps/openmw/mwmechanics/creaturestats.hpp>
+#include <apps/openmw/mwmechanics/creaturestats.hpp>
 #include <apps/openmw/mwmechanics/meleestate.hpp>
+#include <tes3mp/test_support/test_runner.hpp>
 #include <apps/openmw/mwworld/esmstore.hpp>
 #include <components/esm3/creaturestats.hpp>
 #include <components/esm3/loadmgef.hpp>
@@ -524,14 +525,8 @@ namespace
             resumed.restore(saved);
             require(resumed.snapshot() == saved && !resumed.advance(1.f / 30),
                 "Recovered committed swing replayed its hit proposal");
-            std::vector<char> corrupt;
-            putAreaWord(corrupt, CanonicalActorCampaignMagic ^ 1ull);
-            bool invalid = false;
-            try { (void)readActorCampaign(corrupt); }
-            catch (const std::invalid_argument&) { invalid = true; }
-            require(invalid, "Invalid actor campaign magic was accepted");
             auto wrong = saved; wrong.mHit = false;
-            invalid = false;
+            bool invalid = false;
             try { resumed.restore(wrong); }
             catch (const std::invalid_argument&) { invalid = true; }
             require(invalid && resumed.snapshot() == saved, "Invalid saved swing changed the live schedule");
@@ -678,28 +673,12 @@ namespace
     }
 }
 
-int main(int argc, char** argv)
-{
-    try
-    {
-        if (argc != 2) throw std::invalid_argument("Select melee-context, melee-timing or melee-scheduling");
-        const std::string_view filter = argv[1];
-        if (filter == "melee-context") mechanics();
-        else if (filter == "melee-timing") timing();
-        else if (filter == "melee-scheduling") scheduling();
-        else if (filter == "hit-resources") hitResources();
-        else if (filter == "knockout-timing") knockoutTiming();
-        else if (filter == "hit-knockdown") hitKnockdown();
-        else if (filter == "attack-modes") attackModes();
-        else if (filter == "projectile-mechanics") projectileMechanics();
-        else if (filter == "creature-scheduling") creatureScheduling();
-        else throw std::invalid_argument("Unknown melee filter");
-        std::cout << "PASS " << filter << " (synthetic content, shared stock primitives, no Environment)\n";
-        return 0;
-    }
-    catch (const std::exception& error)
-    {
-        std::cerr << "FAIL native melee: " << error.what() << '\n';
-        return 1;
-    }
-}
+TES3MP_TEST_CASE("native.unit.melee_state.melee_context") { mechanics(); }
+TES3MP_TEST_CASE("native.unit.melee_state.melee_timing") { timing(); }
+TES3MP_TEST_CASE("native.unit.melee_state.melee_scheduling") { scheduling(); }
+TES3MP_TEST_CASE("native.unit.melee_state.hit_resources") { hitResources(); }
+TES3MP_TEST_CASE("native.unit.melee_state.knockout_timing") { knockoutTiming(); }
+TES3MP_TEST_CASE("native.unit.melee_state.hit_knockdown") { hitKnockdown(); }
+TES3MP_TEST_CASE("native.unit.melee_state.attack_modes") { attackModes(); }
+TES3MP_TEST_CASE("native.unit.melee_state.projectile_mechanics") { projectileMechanics(); }
+TES3MP_TEST_CASE("native.unit.melee_state.creature_scheduling") { creatureScheduling(); }

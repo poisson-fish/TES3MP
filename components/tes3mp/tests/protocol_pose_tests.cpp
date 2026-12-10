@@ -1,6 +1,7 @@
 #include <tes3mp/protocol_frame.hpp>
 #include <tes3mp/protocol_handshake.hpp>
 #include <tes3mp/protocol_pose.hpp>
+#include <tes3mp/test_support/test_runner.hpp>
 
 #include "generated/client_vr_pose_sample_generated.h"
 
@@ -324,38 +325,24 @@ namespace
             std::cout << std::hex << static_cast<unsigned>(std::to_integer<std::uint8_t>(byte));
         std::cout << '\n';
     }
+    int writeCorpusHandler(const std::filesystem::path& directory) { return writeCorpus(directory) ? 0 : 1; }
+    int verifyCorpusHandler(const std::filesystem::path& directory) { return verifyCorpus(directory) ? 0 : 1; }
 }
 
-int main(int argc, char** argv)
+TES3MP_REGISTER_CORPUS("protocol_pose", writeCorpusHandler, verifyCorpusHandler);
+
+TES3MP_TEST_CASE("protocol.pose")
 {
     static_assert(!std::is_default_constructible_v<TES3MP::VrPoseOffset3>);
     static_assert(!std::is_default_constructible_v<TES3MP::ClientVrPoseSample>);
     static_assert(!std::is_default_constructible_v<TES3MP::ServerVrPoseSnapshot>);
 
-    if (argc == 2 && std::string_view(argv[1]) == "--print-golden")
-    {
-        printBytes(TES3MP::encodeClientVrPoseSample(clientSample()));
-        printBytes(TES3MP::encodeServerVrPoseSnapshot(serverSample()));
-        return 0;
-    }
-    if (argc == 3 && std::string_view(argv[1]) == "--write-corpus")
-        return writeCorpus(argv[2]) ? 0 : 1;
-    if (argc == 3 && std::string_view(argv[1]) == "--verify-corpus")
-        return verifyCorpus(argv[2]) ? 0 : 1;
-
-    const auto check = [](bool passed, std::string_view name) {
-        if (!passed)
-            std::cerr << "failed: " << name << '\n';
-        return passed;
-    };
-    bool passed = true;
-    passed &= check(capability_is_stable_optional_and_fail_closed(), "capability negotiation");
-    passed &= check(directional_roots_and_frames_are_distinct_and_bounded(), "directional bounded framing");
-    passed &= check(pose_round_trips_as_owned_bounded_values(), "owned pose round trips");
-    passed &= check(semantic_failures_reject_without_partial_values(), "semantic validation");
-    passed &= check(malformed_inputs_reject_without_partial_values(), "malformed input rejection");
-    passed &= check(verified_additive_optional_fields_remain_compatible(), "additive optional compatibility");
-    passed &= check(recency_is_scoped_to_source_generation_and_content(), "pose recency");
-    passed &= check(deterministic_pose_properties_round_trip(), "deterministic properties");
-    return passed ? 0 : 1;
+    TES3MP_REQUIRE(capability_is_stable_optional_and_fail_closed());
+    TES3MP_REQUIRE(directional_roots_and_frames_are_distinct_and_bounded());
+    TES3MP_REQUIRE(pose_round_trips_as_owned_bounded_values());
+    TES3MP_REQUIRE(semantic_failures_reject_without_partial_values());
+    TES3MP_REQUIRE(malformed_inputs_reject_without_partial_values());
+    TES3MP_REQUIRE(verified_additive_optional_fields_remain_compatible());
+    TES3MP_REQUIRE(recency_is_scoped_to_source_generation_and_content());
+    TES3MP_REQUIRE(deterministic_pose_properties_round_trip());
 }

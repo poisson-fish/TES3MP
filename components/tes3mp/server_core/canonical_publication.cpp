@@ -21,35 +21,7 @@ namespace TES3MP
             && left.mChecksum == right.mChecksum && *left.mState == *right.mState && left.mChanges == right.mChanges
             && left.mJoinedSessions == right.mJoinedSessions && left.mSpatialTicks == right.mSpatialTicks
             && left.mSessionLifecycle == right.mSessionLifecycle
-            && left.mDialogueChoices == right.mDialogueChoices && left.mWeatherChanges == right.mWeatherChanges;
-    }
-
-    CanonicalPublicationReadAction classifyCanonicalPublication(
-        CanonicalStateVersion lastConsumedVersion, const CanonicalStatePublication& publication) noexcept
-    {
-        if (publication.stateVersion() == lastConsumedVersion)
-            return CanonicalPublicationReadAction::NoChange;
-        if (publication.stateVersion() < lastConsumedVersion)
-            return CanonicalPublicationReadAction::OlderPublication;
-
-        const auto changes = publication.changes();
-        const auto expectedVersion = lastConsumedVersion.next();
-        if (expectedVersion && !changes.empty() && changes.front().stateVersion() == *expectedVersion
-            && changes.back().stateVersion() == publication.stateVersion())
-            return CanonicalPublicationReadAction::ApplyContiguousChanges;
-        const auto joins = publication.joinedSessions();
-        if (expectedVersion && joins.size() == 1 && joins.front().stateVersion == *expectedVersion
-            && joins.front().stateVersion == publication.stateVersion())
-            return CanonicalPublicationReadAction::ApplyContiguousChanges;
-        const auto spatialTicks = publication.spatialTicks();
-        if (expectedVersion && !spatialTicks.empty() && spatialTicks.front().stateVersion == *expectedVersion
-            && spatialTicks.back().stateVersion == publication.stateVersion())
-            return CanonicalPublicationReadAction::ApplyContiguousChanges;
-        const auto lifecycle = publication.sessionLifecycle();
-        if (expectedVersion && lifecycle.size() == 1 && lifecycle.front().stateVersion == *expectedVersion
-            && lifecycle.front().stateVersion == publication.stateVersion())
-            return CanonicalPublicationReadAction::ApplyContiguousChanges;
-        return CanonicalPublicationReadAction::ReplaceFromSnapshot;
+            && left.mWeatherChanges == right.mWeatherChanges;
     }
 
     bool canReserveCanonicalStateVersions(CanonicalStateVersion currentVersion, std::size_t maximumChanges) noexcept

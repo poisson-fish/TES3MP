@@ -1,4 +1,5 @@
 #include "world_script.hpp"
+#include <tes3mp/test_support/test_runner.hpp>
 #include "personal_script.hpp"
 #include "content_admission.hpp"
 #include "loadout.hpp"
@@ -1459,32 +1460,20 @@ namespace
                   << "+ foreign container (GetItemCount/RemoveItem/AddItem), dialogue routing, character isolation, "
                   << "capability gate, rollback & encode/restore verified\n";
     }
+    TES3MP::CredentialCrypto& worldScriptTestCrypto()
+    {
+        static auto crypto = TES3MP::makeProductionCredentialCrypto();
+        require(bool(crypto), "Crypto unavailable");
+        return *crypto;
+    }
 }
 
-int main(int argc, char** argv)
-{
-    try
-    {
-        require(argc == 2 || argc == 3, "Usage: tes3mp_native_world_script_tests FILTER [CONTENT_CONFIG]");
-        MWClass::registerClasses();
-        auto crypto = TES3MP::makeProductionCredentialCrypto(); require(bool(crypto), "Crypto unavailable");
-        const std::string_view filter = argv[1];
-        if (filter == "content" && argc == 3) content(*crypto, argv[2]);
-        else if (filter == "content-admission" && argc == 3) contentAdmission(*crypto, argv[2]);
-        else if (filter == "foreign-router" && argc == 2) foreignRouter(*crypto);
-        else if (filter == "quest-content" && argc == 3) questContent(*crypto, argv[2], false);
-        else if (filter == "tr-quest-content" && argc == 3) questContent(*crypto, argv[2], true);
-        else if (filter == "quest-audit" && argc == 2) questAudit(*crypto);
-        else if (filter == "shared" && argc == 2) shared(*crypto);
-        else if (filter == "rollback") rollback(*crypto);
-        else if (filter == "recovery") recovery(*crypto);
-        else if (filter == "admission") admission(*crypto);
-        else if (filter == "personal") personal(*crypto);
-        else if (filter == "personal-scheduling") personalScheduling(*crypto);
-        else if (filter == "script-banks") scriptBanks(*crypto);
-        else throw std::invalid_argument("Unknown filter");
-        std::cout << "PASS shared-world-script " << filter << '\n'; return 0;
-    }
-    catch (const std::exception& error)
-    { std::cerr << "FAIL: " << error.what() << '\n'; return 1; }
-}
+TES3MP_TEST_CASE("native.unit.world_script.foreign_router") { foreignRouter(worldScriptTestCrypto()); }
+TES3MP_TEST_CASE("native.unit.world_script.quest_audit") { questAudit(worldScriptTestCrypto()); }
+TES3MP_TEST_CASE("native.unit.world_script.shared") { shared(worldScriptTestCrypto()); }
+TES3MP_TEST_CASE("native.unit.world_script.rollback") { rollback(worldScriptTestCrypto()); }
+TES3MP_TEST_CASE("native.unit.world_script.recovery") { recovery(worldScriptTestCrypto()); }
+TES3MP_TEST_CASE("native.unit.world_script.admission") { admission(worldScriptTestCrypto()); }
+TES3MP_TEST_CASE("native.unit.world_script.personal") { personal(worldScriptTestCrypto()); }
+TES3MP_TEST_CASE("native.unit.world_script.personal_scheduling") { personalScheduling(worldScriptTestCrypto()); }
+TES3MP_TEST_CASE("native.unit.world_script.script_banks") { scriptBanks(worldScriptTestCrypto()); }

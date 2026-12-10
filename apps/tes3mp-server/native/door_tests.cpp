@@ -1,8 +1,8 @@
 #include "door_tests.hpp"
+#include "door_codec.hpp"
 #include "loadout.hpp"
 #include "ordinary_door.hpp"
 #include "equipment_session.hpp"
-#include "test_allocations.hpp"
 
 #include <apps/openmw/mwclass/classes.hpp>
 #include <apps/openmw/mwworld/class.hpp>
@@ -185,22 +185,6 @@ namespace TES3MP::Native::Testing
         auto ref = placement();
         ref.mGlobalVariable = std::string(256, 'g'); // Exercise non-SSO bound text.
         DoorBinding door(baseDoor(), ref);
-        MWWorld::ESMStore store;
-        const std::array<EquipmentEnvelope, 2> envelopes{{{"door-codec", {1, 2, 3}, {1, -1}},
-            {"door-codec", {1, 2, 3}, {2, -1}}}};
-        const std::array<EquipmentBindings, 2> bindings{{{envelopes[0], store, {}}, {envelopes[1], store, {}}}};
-        EquipmentSessionValues values;
-        values.mActors.resize(2);
-        values.mRevision = 7;
-        for (size_t i = 0; i < 2; ++i)
-        {
-            values.mActors[i].mActor = envelopes[i].mActor;
-            values.mActors[i].mLastGenerated = {2, -1};
-        }
-        values.mWorldItems = values.mActors[0];
-        EquipmentBytes legacy;
-        encodeEquipmentSession(values, bindings, legacy, {}, &bindings[0]);
-        require(std::string_view(legacy.data(), 8) == "TS3SESN1", "Canonical world session magic changed");
         const auto initial = door.door().initialState();
         const auto moving = door.door().advance(door.door().activate(initial).mState, .3f,
             [](const auto&, float) { return false; }).mState;
@@ -208,26 +192,24 @@ namespace TES3MP::Native::Testing
         {
             auto state = moving;
             state.mDoorState = direction;
-            values.mDoor = std::make_shared<const ESM::DoorState>(state);
-            EquipmentBytes image;
-            encodeEquipmentSession(values, bindings, image, {}, &bindings[0], &door);
-            EquipmentSessionValues decoded;
-            decodeEquipmentSession(image, bindings, decoded, {}, &bindings[0], &door);
-            require(decoded.mDoor && save(*decoded.mDoor) == save(state) && decoded.mRevision == 7,
-                "Door session lost partial position or motion direction");
-            EquipmentBytes roundTrip;
-            encodeEquipmentSession(decoded, bindings, roundTrip, {}, &bindings[0], &door);
-            require(roundTrip == image, "Door session round trip changed bytes");
+            std::vector<char> bytes;
+            encodeDoor(state, door, bytes);
+            const auto decoded = decodeDoor(bytes, door);
+            require(decoded && save(*decoded) == save(state),
+                "Door codec lost partial position or motion direction");
+            std::vector<char> roundTrip;
+            encodeDoor(*decoded, door, roundTrip);
+            require(roundTrip == bytes, "Door codec round trip changed bytes");
         }
         for (auto state : {initial, door.door().advance(door.door().activate(initial).mState, 1.f,
                  [](const auto&, float) { return false; }).mState})
         {
-            EquipmentBytes bytes;
+            std::vector<char> bytes;
             encodeDoor(state, door, bytes);
             require(save(*decodeDoor(bytes, door)) == save(state), "Door endpoint/default state changed");
         }
         const auto locked = door.door().applyLockMagic(moving, OrdinaryDoor::LockMagic::Lock, 50).mState;
-        EquipmentBytes lockedBytes;
+        std::vector<char> lockedBytes;
         encodeDoor(locked, door, lockedBytes);
         require(save(*decodeDoor(lockedBytes, door)) == save(locked),
             "Stock FLTV lock field did not round trip through the bounded door codec");
@@ -239,39 +221,20 @@ namespace TES3MP::Native::Testing
             auto corrupt = lockedBytes;
             const size_t value = size_t(lockAt - lockedBytes.begin()) + 8;
             for (unsigned byte = 0; byte < 4; ++byte) corrupt[value + byte] = char(unsigned(invalid) >> (8 * byte));
-            MWWorld::Testing::Allocations::Trace trace;
             bool rejected = false;
-            {
-                MWWorld::Testing::Allocations::Observe observe(trace);
-                try { door.preflight(corrupt); } catch (const std::invalid_argument&) { rejected = true; }
-            }
-            require(rejected && trace.mTotal <= 1, "Unbounded saved lock level passed preflight");
+            try { door.preflight(corrupt); } catch (const std::invalid_argument&) { rejected = true; }
+            require(rejected, "Unbounded saved lock level passed preflight");
         }
-        values.mDoor = std::make_shared<const ESM::DoorState>(moving);
-        EquipmentBytes image, bytes;
-        encodeEquipmentSession(values, bindings, image, {}, &bindings[0], &door);
+        std::vector<char> bytes;
         encodeDoor(moving, door, bytes);
-        EquipmentSessionValues retained = values;
-        const auto* previous = retained.mDoor.get();
         const auto reject = [&](std::span<const char> bad) {
-            MWWorld::Testing::Allocations::Trace trace;
             bool failed = false;
-            {
-                MWWorld::Testing::Allocations::Observe observe(trace);
-                try { decodeEquipmentSession(bad, bindings, retained, {}, &bindings[0], &door); }
-                catch (const std::invalid_argument&) { failed = true; }
-            }
-            require(failed && retained.mDoor.get() == previous && retained.mRevision == 7,
-                "Malformed door session changed retained output");
-            require(trace.mTotal <= 1, "Door preflight allocated before rejection");
+            try { (void)decodeDoor(bad, door); }
+            catch (const std::invalid_argument&) { failed = true; }
+            require(failed, "Malformed door bytes accepted");
         };
-        for (size_t end = 0; end < image.size(); ++end) reject(std::span(image).first(end));
-        auto bad = image; bad.push_back(0); reject(bad);
-        for (size_t offset : {size_t(0), size_t(8), size_t(24), size_t(32), size_t(40), size_t(64)})
-        {
-            bad = image; bad[offset] = char(255); reject(bad);
-        }
-        const auto start = image.size() - bytes.size();
+        for (size_t end = 0; end < bytes.size(); ++end) reject(std::span(bytes).first(end));
+        auto bad = bytes; bad.push_back(0); reject(bad);
         const auto field = [&](std::string_view tag) {
             const auto it = std::search(bytes.begin(), bytes.end(), tag.begin(), tag.end());
             require(it != bytes.end(), "Door codec fixture field missing");
@@ -282,26 +245,25 @@ namespace TES3MP::Native::Testing
         };
         for (auto tag : {"FORM", "HEDR", "DOOR", "FRMR", "NAME", "XSCL", "ANAM", "BNAM", "CNAM", "DATA", "POS_", "ANIM"})
         {
-            bad = image; bad[start + field(tag)] ^= 1; reject(bad);
-            bad = image; put32(bad, start + field(tag) + 4, UINT32_MAX); reject(bad);
+            bad = bytes; bad[field(tag)] ^= 1; reject(bad);
+            bad = bytes; put32(bad, field(tag) + 4, UINT32_MAX); reject(bad);
         }
-        bad = image; bad[start + field("NAME") + 9] ^= 1; reject(bad);
-        bad = image; bad[start + field("FRMR") + 8] ^= 1; reject(bad);
+        bad = bytes; bad[field("NAME") + 9] ^= 1; reject(bad);
+        bad = bytes; bad[field("FRMR") + 8] ^= 1; reject(bad);
         for (uint32_t direction : {0u, 3u, UINT32_MAX})
         {
-            bad = image; put32(bad, start + field("ANIM") + 8, direction); reject(bad);
+            bad = bytes; put32(bad, field("ANIM") + 8, direction); reject(bad);
         }
         for (size_t component = 0; component < 6; ++component)
         {
-            bad = image;
-            put32(bad, start + field("POS_") + 8 + 4 * component, std::bit_cast<uint32_t>(std::numeric_limits<float>::quiet_NaN()));
+            bad = bytes;
+            put32(bad, field("POS_") + 8 + 4 * component, std::bit_cast<uint32_t>(std::numeric_limits<float>::quiet_NaN()));
             reject(bad);
         }
         for (float angle : {ref.mPos.rot[2] - .1f, ref.mPos.rot[2] + 2.f})
         {
-            bad = image; put32(bad, start + field("POS_") + 28, std::bit_cast<uint32_t>(angle)); reject(bad);
+            bad = bytes; put32(bad, field("POS_") + 28, std::bit_cast<uint32_t>(angle)); reject(bad);
         }
-        // Stock can encode unsupported locals/flags; our bounded domain must not.
         for (int kind = 0; kind < 4; ++kind)
         {
             auto state = moving;
@@ -309,29 +271,11 @@ namespace TES3MP::Native::Testing
             if (kind == 1) state.mEnabled = 0;
             if (kind == 2) state.mHasCustomState = false;
             if (kind == 3) state.mRef.mRefNum.mIndex++;
-            const auto raw = save(state);
-            bad.assign(image.begin(), image.begin() + start);
-            bad.insert(bad.end(), raw.begin(), raw.end());
-            put32(bad, 64, uint32_t(raw.size()));
-            reject(bad);
+            reject(save(state));
         }
         auto changed = ref; changed.mRefNum.mIndex++;
         DoorBinding other(baseDoor(), changed);
-        rejects([&] { decodeEquipmentSession(image, bindings, retained, {}, &bindings[0], &other); },
-            "Different door placement accepted saved state");
-        rejects([&] { decodeEquipmentSession(image, bindings, retained, {}, &bindings[0]); }, "V8 accepted V9 state");
-        rejects([&] { decodeEquipmentSession(legacy, bindings, retained, {}, &bindings[0], &door); }, "V9 silently upgraded V8");
-        auto wrongEnvelopes = envelopes;
-        wrongEnvelopes[0].mContent[0]++;
-        const std::array<EquipmentBindings, 2> wrongBindings{{{wrongEnvelopes[0], store, {}}, {wrongEnvelopes[1], store, {}}}};
-        rejects([&] { decodeEquipmentSession(image, wrongBindings, retained, {}, &wrongBindings[0], &door); },
-            "Door session accepted mismatched content");
-        require(retained.mDoor.get() == previous, "Binding rejection changed output");
-        decodeEquipmentSession(legacy, bindings, retained, {}, &bindings[0]);
-        EquipmentBytes legacyAgain;
-        encodeEquipmentSession(retained, bindings, legacyAgain, {}, &bindings[0]);
-        require(legacyAgain == legacy && !retained.mDoor, "Legacy campaign bytes changed");
-        std::cout << "door codec: stock fields, endpoints/partial/idle motion, session v5, bounded allocation-free rejection, content binding, unchanged v4\n";
+        rejects([&] { (void)decodeDoor(bytes, other); }, "Different door placement accepted saved state");
     }
 
     void checkOrdinaryDoor()
@@ -544,20 +488,43 @@ namespace TES3MP::Native::Testing
         Loadout loadout(readLoadoutOptions(3, args));
         MWClass::registerClasses();
         std::optional<ESM::CellRef> candidate;
+        std::string resolvedCell(cell);
         {
             MWWorld::WorldModel world(loadout.store(), loadout.readers(), 1);
-            world.getInterior(cell).forEachType<ESM::Door>([&](const MWWorld::Ptr& ptr) {
-                if (candidate || !ptr.getRefData().isEnabled() || ptr.getRefData().isDeletedByContentFile()) return true;
-                ESM::DoorState state;
-                ptr.getCellRef().writeState(state);
-                try { OrdinaryDoor supported(*ptr.get<ESM::Door>()->mBase, state.mRef); }
-                catch (const std::invalid_argument&) { return true; }
-                candidate = state.mRef;
-                return true;
-            });
+            const auto scanCell = [&](std::string_view name) {
+                world.getInterior(name).forEachType<ESM::Door>([&](const MWWorld::Ptr& ptr) {
+                    if (candidate || !ptr.getRefData().isEnabled() || ptr.getRefData().isDeletedByContentFile())
+                        return true;
+                    ESM::DoorState state;
+                    ptr.getCellRef().writeState(state);
+                    try
+                    {
+                        OrdinaryDoor supported(*ptr.get<ESM::Door>()->mBase, state.mRef);
+                    }
+                    catch (const std::invalid_argument&)
+                    {
+                        return true;
+                    }
+                    candidate = state.mRef;
+                    resolvedCell = std::string(name);
+                    return true;
+                });
+            };
+            if (!cell.empty())
+                scanCell(cell);
+            else
+            {
+                const auto& cells = loadout.store().get<ESM::Cell>();
+                for (auto it = cells.intBegin(); it != cells.intEnd() && !candidate; ++it)
+                {
+                    if (it->mName.empty())
+                        continue;
+                    scanCell(it->mName);
+                }
+            }
         }
         require(candidate.has_value(), "Real interior has no supported ordinary door");
-        const auto selected = loadout.resolveDoor(cell,
+        const auto selected = loadout.resolveDoor(resolvedCell,
             loadout.options().mContent.at(candidate->mRefNum.mContentFile), candidate->mRefNum.mIndex);
         const auto& base = *loadout.store().get<ESM::Door>().find(selected.mRef.mRefID);
         const OrdinaryDoor door(base, selected.mRef);
@@ -576,7 +543,7 @@ namespace TES3MP::Native::Testing
                 == save(door.advance(moving.mState, .25f, clear).mState),
             "Real-content door save changed resumed motion");
         std::cout << "door: " << selected.mPlugin << ':' << selected.mRef.mRefNum.mIndex
-                  << " record=" << base.mId << " cell=" << cell << " identity=" << selected.mIdentity
+                  << " record=" << base.mId << " cell=" << resolvedCell << " identity=" << selected.mIdentity
                   << "\nReal content + stock ESM fields; synthetic clear collision query; no live clients\n";
     }
 }

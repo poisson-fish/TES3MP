@@ -4,8 +4,8 @@
 #include "combat_replication.hpp"
 #include "command_primitives.hpp"
 #include "fixed_tick_scheduler.hpp"
-#include "interactive_object_world.hpp"
-#include "inventory_world.hpp"
+#include "interactive_object_replication.hpp"
+#include "inventory_replication.hpp"
 #include "magic_use.hpp"
 #include "movement_policy.hpp"
 #include "observability.hpp"
@@ -25,39 +25,6 @@ namespace TES3MP
     inline constexpr std::size_t MaximumPendingServerCommands = 4096;
     inline constexpr std::size_t MaximumPendingServerCommandsPerSessionGeneration = 128;
     inline constexpr std::size_t MaximumServerCommandsPerTick = 1024;
-
-    class PlayerMotionCommandProposal
-    {
-    public:
-        constexpr explicit PlayerMotionCommandProposal(LinearVelocity3 desiredVelocity) noexcept
-            : mDesiredVelocity(desiredVelocity)
-        {
-        }
-
-        constexpr LinearVelocity3 desiredVelocity() const noexcept { return mDesiredVelocity; }
-
-        friend constexpr bool operator==(PlayerMotionCommandProposal, PlayerMotionCommandProposal) noexcept = default;
-
-    private:
-        LinearVelocity3 mDesiredVelocity;
-    };
-
-    class CellTransitionCommandProposal
-    {
-    public:
-        constexpr explicit CellTransitionCommandProposal(CellId requestedCell) noexcept
-            : mRequestedCell(requestedCell)
-        {
-        }
-
-        constexpr const CellId& requestedCell() const noexcept { return mRequestedCell; }
-
-        friend constexpr bool operator==(
-            const CellTransitionCommandProposal&, const CellTransitionCommandProposal&) noexcept = default;
-
-    private:
-        CellId mRequestedCell;
-    };
 
     class PlayerLocomotionCommandProposal
     {
@@ -178,22 +145,6 @@ namespace TES3MP
         ClientMagicUseCommand mCommand;
     };
 
-    class DialogueChoiceCommandProposal
-    {
-    public:
-        constexpr explicit DialogueChoiceCommandProposal(DialogueChoiceId choice) noexcept
-            : mChoice(choice)
-        {
-        }
-
-        constexpr DialogueChoiceId choice() const noexcept { return mChoice; }
-        friend constexpr bool operator==(DialogueChoiceCommandProposal, DialogueChoiceCommandProposal) noexcept
-            = default;
-
-    private:
-        DialogueChoiceId mChoice;
-    };
-
     class WaitRestCommandProposal
     {
     public:
@@ -227,9 +178,8 @@ namespace TES3MP
         bool operator==(const PartyCommandProposal&) const = default;
     };
 
-    using ServerCommandPayload = std::variant<PlayerMotionCommandProposal, CellTransitionCommandProposal,
-        PlayerLocomotionCommandProposal, InteractiveObjectCommandProposal, InventoryCommandProposal,
-        MeleeAttackCommandProposal, MagicUseCommandProposal, DialogueChoiceCommandProposal, WaitRestCommandProposal,
+    using ServerCommandPayload = std::variant<PlayerLocomotionCommandProposal, InteractiveObjectCommandProposal,
+        InventoryCommandProposal, MeleeAttackCommandProposal, MagicUseCommandProposal, WaitRestCommandProposal,
         PlayerRespawnCommandProposal, DialogueIntentCommandProposal, PartyCommandProposal>;
 
     class ServerCommandProposal
@@ -267,19 +217,6 @@ namespace TES3MP
             : mSessionId(sessionId), mSessionGeneration(sessionGeneration), mCommandSequence(commandSequence),
               mCommandId(commandId), mObservedCanonicalRevision(observedCanonicalRevision),
               mEntityPrecondition(entityPrecondition), mPayload(respawn) {}
-
-        constexpr ServerCommandProposal(SessionId sessionId, SessionGeneration sessionGeneration,
-            CommandSequence commandSequence, CommandId commandId, CanonicalRevision observedCanonicalRevision,
-            EntityPrecondition entityPrecondition, PlayerMotionCommandProposal motion) noexcept
-            : mSessionId(sessionId)
-            , mSessionGeneration(sessionGeneration)
-            , mCommandSequence(commandSequence)
-            , mCommandId(commandId)
-            , mObservedCanonicalRevision(observedCanonicalRevision)
-            , mEntityPrecondition(entityPrecondition)
-            , mPayload(motion)
-        {
-        }
 
         ServerCommandProposal(SessionId sessionId, SessionGeneration sessionGeneration, CommandSequence commandSequence,
             CommandId commandId, CanonicalRevision observedCanonicalRevision, EntityPrecondition entityPrecondition,
@@ -335,19 +272,6 @@ namespace TES3MP
 
         constexpr ServerCommandProposal(SessionId sessionId, SessionGeneration sessionGeneration,
             CommandSequence commandSequence, CommandId commandId, CanonicalRevision observedCanonicalRevision,
-            EntityPrecondition entityPrecondition, DialogueChoiceCommandProposal dialogue) noexcept
-            : mSessionId(sessionId)
-            , mSessionGeneration(sessionGeneration)
-            , mCommandSequence(commandSequence)
-            , mCommandId(commandId)
-            , mObservedCanonicalRevision(observedCanonicalRevision)
-            , mEntityPrecondition(entityPrecondition)
-            , mPayload(dialogue)
-        {
-        }
-
-        constexpr ServerCommandProposal(SessionId sessionId, SessionGeneration sessionGeneration,
-            CommandSequence commandSequence, CommandId commandId, CanonicalRevision observedCanonicalRevision,
             EntityPrecondition entityPrecondition, WaitRestCommandProposal waitRest) noexcept
             : mSessionId(sessionId)
             , mSessionGeneration(sessionGeneration)
@@ -369,19 +293,6 @@ namespace TES3MP
             , mObservedCanonicalRevision(observedCanonicalRevision)
             , mEntityPrecondition(entityPrecondition)
             , mPayload(locomotion)
-        {
-        }
-
-        constexpr ServerCommandProposal(SessionId sessionId, SessionGeneration sessionGeneration,
-            CommandSequence commandSequence, CommandId commandId, CanonicalRevision observedCanonicalRevision,
-            EntityPrecondition entityPrecondition, CellTransitionCommandProposal transition) noexcept
-            : mSessionId(sessionId)
-            , mSessionGeneration(sessionGeneration)
-            , mCommandSequence(commandSequence)
-            , mCommandId(commandId)
-            , mObservedCanonicalRevision(observedCanonicalRevision)
-            , mEntityPrecondition(entityPrecondition)
-            , mPayload(transition)
         {
         }
 

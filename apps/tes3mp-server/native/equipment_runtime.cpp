@@ -2,7 +2,6 @@
 #include "equipment_runtime.hpp"
 #include <source_location>
 #include "actor_inventory.hpp"
-#include "runtime_phases.hpp"
 #include <components/esm3/loadweap.hpp>
 #include <apps/openmw/mwclass/classes.hpp>
 #include <apps/openmw/mwclass/armor.hpp>
@@ -102,7 +101,7 @@ namespace TES3MP::Native
         std::span<const EquipmentActorBinding> actors,
         std::shared_ptr<const EquipmentScriptLocals> locals, MWBase::ScriptManager* declarations,
         std::optional<size_t> restartActor, bool connected, std::vector<EquipmentContainerBinding> containers,
-        int lootLevel, uint32_t lootSeed, std::optional<std::vector<ESM::CellRef>> worldItems, std::optional<ESM::CellRef> door,
+        int lootLevel, uint32_t lootSeed, std::optional<std::vector<ESM::CellRef>> worldItems,
         std::optional<EquipmentSessionValues::WorldCells> cells, size_t cellCount, size_t worldCapacity,
         bool constantEffects)
         : mStore(content), mWorld(world), mScripts(scripts), mRuntime(std::move(runtime)), mContent(contentIdentity)
@@ -155,14 +154,6 @@ namespace TES3MP::Native
             mWorldCells = restartActor ? EquipmentSessionValues::WorldCells{} : std::move(*cells);
         }
         std::set<ESM::RefNum> placements;
-        if (door)
-        {
-            if (!connected || !worldItems || !content.getLuaScriptsCfg().mScripts.empty())
-                throw std::invalid_argument("Native door requires a connected world domain without Lua services");
-            mDoorBinding.emplace(*content.get<ESM::Door>().find(door->mRefID), *door);
-            placements.insert(door->mRefNum);
-            if (!restartActor) mDoorState = std::make_shared<const ESM::DoorState>(mDoorBinding->door().initialState());
-        }
         for (const auto& binding : containers)
         {
             const auto& placement = binding.mPlacement;
@@ -398,91 +389,9 @@ namespace TES3MP::Native
             }});
     }
 
-    EquipmentRuntime::EquipmentRuntime(const ESMStore& content, WorldModel& world, LocalScripts& scripts,
-        std::string runtime, std::array<unsigned char, 32> contentIdentity,
-        std::span<const EquipmentActorBinding> actors,
-        std::shared_ptr<const EquipmentScriptLocals> locals, MWBase::ScriptManager* declarations,
-        std::optional<size_t> restartActor, bool connected, ESM::RefId container)
-        : EquipmentRuntime(content, world, scripts, std::move(runtime), contentIdentity, actors,
-            std::move(locals), declarations, restartActor, connected, container.empty()
-                ? std::vector<EquipmentContainerBinding>{} : std::vector<EquipmentContainerBinding>{{container, {}}}) {}
-
     EquipmentEnvelope EquipmentRuntime::expectedEnvelope(ESM::RefNum actor) const
     {
         return { mRuntime, mContent, actor };
-    }
-
-    EquipmentCommand EquipmentRuntime::command(size_t actor, bool equip) const
-    {
-        const auto& inventory = mInventories.at(actor);
-        const auto item = equip ? inventory.begin()
-            : ConstContainerStoreIterator(inventory.mSlots[InventoryStore::Slot_Shirt]);
-        if (item == inventory.end())
-            throw std::invalid_argument("Equipment command requires a current active shirt");
-        return { ownedId(mActors[actor]->getPtr().getCellRef().getRefNum()),
-            ownedId(item->getCellRef().getRefNum()), mWorld.getPtrRegistryRevision(),
-            equip ? EquipmentRequestedState::Equipped : EquipmentRequestedState::Unequipped };
-    }
-
-    PersistenceResult EquipmentRuntime::execute(EquipmentCaller caller, EquipmentCommand command,
-        EquipmentFileSink& file, std::unique_ptr<const EquipmentSuccess>& output, EquipmentBytes& bytes, FileFaults& faults)
-    {
-        Allocations::InPhase phase(Allocations::Phase::Validation);
-        if (mFailedClosed || file.failedClosed())
-        {
-            mFailedClosed = true;
-            return PersistenceResult::Uncertain;
-        }
-        const auto actor = validateCommand(caller, command);
-        // Current trusted records only. External save bytes never intern IDs.
-        std::vector<ESM::RefId> ids;
-        {
-            const auto values = installedValues(actor);
-            if (values.mNpcStats)
-            {
-                ids.push_back(values.mNpcStats->mBase);
-                for (auto id : values.mNpcStats->mSpells)
-                    if (!id.empty()) ids.push_back(id);
-            }
-            for (const auto& object : values.mObjects)
-                for (auto id : { object.mRef.mRefID, object.mRef.mOwner, object.mRef.mSoul,
-                         object.mRef.mFaction, object.mRef.mKey, object.mRef.mTrap })
-                    if (!id.empty()) ids.push_back(id);
-        }
-        const auto envelope = expectedEnvelope({ command.mActor.mIndex, command.mActor.mContentFile });
-        return execute(caller, command, file, { envelope, mStore, ids, mScriptLocals }, output, bytes, faults);
-    }
-
-    FileReadResult EquipmentRuntime::restart(size_t actor, const std::filesystem::path& path,
-        std::span<const ESM::RefId> referenceIds, std::unique_ptr<const PlainEquipmentValues>& output,
-        EquipmentBytes& bytes, FileFaults& faults)
-    {
-        Allocations::InPhase phase(Allocations::Phase::Validation);
-        if (mConnected) throw std::invalid_argument("Connected runtime requires pair recovery");
-        const auto caller = mActors.at(actor)->getPtr();
-        const auto envelope = expectedEnvelope(caller.getCellRef().getRefNum());
-        const EquipmentBindings bindings{ envelope, mStore, referenceIds, mScriptLocals };
-        auto fresh = restartBindings(mWorld.getLastGeneratedRefNum());
-        validateRestart(actor, caller, bindings, fresh);
-        phase.set(Allocations::Phase::Preparation);
-        // One opened-file read supplies both the validated counter and installation bytes.
-        std::unique_ptr<const RestoredPlainEquipment> restored;
-        EquipmentBytes accepted;
-        const auto result = restartEquipmentFile(path, bindings, restored, faults, &accepted);
-        if (result != FileReadResult::Read) return result;
-        PlainEquipmentValues values;
-        restored->exportValues(values);
-        fresh.mSavedCounter = values.mLastGenerated;
-        auto staged = stageRestart(actor, caller, bindings, fresh, restored);
-        installRestart(actor, caller, bindings, staged, accepted, output, bytes);
-        return result;
-    }
-
-    PersistenceResult executeEquipment(EquipmentRuntime& runtime, EquipmentCaller caller, EquipmentCommand command,
-        EquipmentFileSink& file, const EquipmentBindings& bindings, std::unique_ptr<const EquipmentSuccess>& output,
-        std::vector<char>& bytes, FileFaults& faults)
-    {
-        return runtime.execute(caller, command, file, bindings, output, bytes, faults);
     }
 
     void EquipmentRuntime::bindEffects(size_t actor)
@@ -621,8 +530,6 @@ namespace TES3MP::Native
         const EquipmentBindings& bindings, const RestartBindings& fresh,
         std::unique_ptr<const RestoredPlainEquipment>& input)
     {
-        using namespace Allocations;
-        InPhase phase(Phase::Validation);
         validateRestart(actor, caller, bindings, fresh);
         if (!input)
             throw std::invalid_argument("Equipment restart requires detached storage");
@@ -636,7 +543,6 @@ namespace TES3MP::Native
             if (fresh.mRegistry.contains(object.mRef.mRefNum))
                 throw std::invalid_argument("Equipment restart identity collides with fresh runtime");
 
-        phase.set(Phase::Setup);
         auto& live = mInventories[actor];
         auto staged = std::make_unique<RestartInstallation>(fresh, live);
         staged->mRegistry = fresh.mRegistry;
@@ -653,7 +559,6 @@ namespace TES3MP::Native
             if (staged->mItem.isEmpty() && ref.mRef.getCount(false) != 0)
                 staged->mItem = node;
         });
-        phase.set(Phase::Result);
         if (saved.mNpcStats.has_value() != static_cast<bool>(mNpcStats[actor]))
             throw std::invalid_argument("Equipment restart stat context/save mode mismatch");
         if (saved.mNpcStats)
@@ -663,108 +568,13 @@ namespace TES3MP::Native
             staged->mNpcStats->restore(*saved.mNpcStats, candidate);
         }
         staged->mValues = std::make_unique<const PlainEquipmentValues>(std::move(saved));
-        phase.set(Phase::Revalidation);
         validateRestart(actor, caller, bindings, fresh);
         staged->mRestored.swap(input); // Only complete staging consumes input.
         return staged;
     }
 
-    void EquipmentRuntime::installRestart(size_t actor, const Ptr& caller, const EquipmentBindings& bindings,
-        std::unique_ptr<EquipmentRuntime::RestartInstallation>& staged, EquipmentBytes& accepted,
-        std::unique_ptr<const PlainEquipmentValues>& output, EquipmentBytes& bytes)
-    {
-        using namespace Allocations;
-        InPhase phase(Phase::Revalidation);
-        if (!staged || !staged->mRestored || !staged->mValues)
-            throw std::invalid_argument("Equipment restart installation is incomplete or consumed");
-        validateRestart(actor, caller, bindings, staged->mFresh);
-        auto& candidate = staged->mRestored->installationCandidate(
-            mStore, bindings.mEnvelope.mActor, staged->mFresh.mSavedCounter);
-        PlainEquipmentValues restored;
-        staged->mRestored->exportValues(restored);
-        EquipmentBytes encoded;
-        encodeEquipment(restored, bindings, encoded);
-        if (encoded != accepted || !sameValues(restored, *staged->mValues))
-            throw std::invalid_argument("Equipment restart values differ from accepted file");
-        if (static_cast<bool>(staged->mNpcStats) != restored.mNpcStats.has_value())
-            throw std::invalid_argument("Equipment restart candidate stat mode changed");
-        if (staged->mNpcStats)
-        {
-            staged->mNpcStats->validate(caller, mStore);
-            if (staged->mNpcStats->values() != *restored.mNpcStats)
-                throw std::invalid_argument("Equipment restart candidate stats differ from saved values");
-            const auto& stats = staged->mNpcStats->stats();
-            stats.getActiveSpells().validateConstantFortifyLuck(caller, candidate, mStore, stats);
-        }
-        auto& live = mInventories[actor];
-        if (staged->mRegistry.size() != staged->mFresh.mRegistry.size() + restored.mObjects.size())
-            throw std::invalid_argument("Equipment restart relocation membership changed");
-        for (const auto& [id, node] : staged->mFresh.mRegistry)
-            if (!sameReference(node, staged->mRegistry.at(id)))
-                throw std::invalid_argument("Equipment restart changed unrelated registry binding");
-        std::vector<ContainerStoreIterator> slots(InventoryStore::Slots, live.end());
-        auto selected = live.end();
-        Ptr first;
-        candidate.forEachStored([&](auto& ref, auto it) {
-            it.mContainer = &live;
-            Ptr node(&ref, nullptr);
-            node.mContainerStore = &live;
-            const auto id = ref.mRef.getRefNum();
-            if (!sameReference(node, staged->mRegistry.at(id)))
-                throw std::invalid_argument("Equipment restart node relocation changed");
-            for (int slot = 0; slot < InventoryStore::Slots; ++slot)
-                if (id == restored.mSlots[slot]) slots[slot] = it;
-            if (id == restored.mSelected)
-                selected = it;
-            if (first.isEmpty() && ref.mRef.getCount(false) != 0)
-                first = node;
-        });
-        if (slots != staged->mSlots || selected != staged->mSelected || !sameReference(first, staged->mItem))
-            throw std::invalid_argument("Equipment restart slot, selection or item relocation changed");
-        validateRestart(actor, caller, bindings, staged->mFresh);
-
-        // All reading, decoding, allocation, validation and relocation is
-        // complete. No equip/removal callbacks are replayed on restart.
-        const auto install = [&]() noexcept {
-            phase.set(Phase::Installation);
-            installInventory(actor, candidate, staged->mSlots, staged->mSelected, staged->mItem, staged->mNpcStats, true);
-            auto& registry = mWorld.mPtrRegistry;
-            registry.mIndex.swap(staged->mRegistry);
-            // Format 1 saves the generation counter, not a registry epoch.
-            // Invalidate old fresh-runtime preparations with one revision.
-            registry.mRevision = staged->mFresh.mRevision + 1;
-            registry.mLastGenerated = restored.mLastGenerated;
-            mRestartActor.reset();
-            phase.set(Phase::Publication);
-            output.swap(staged->mValues);
-            bytes.swap(accepted);
-            phase.set(Phase::Retirement);
-            staged.reset();
-        };
-        install();
-    }
-
-    FileReadResult EquipmentRuntime::restartEquipment(size_t actor, const Ptr& caller, const std::filesystem::path& path,
-        const EquipmentBindings& bindings, const RestartBindings& fresh,
-        std::unique_ptr<const PlainEquipmentValues>& output, EquipmentBytes& bytes, FileFaults& faults)
-    {
-        Allocations::InPhase phase(Allocations::Phase::Validation);
-        validateRestart(actor, caller, bindings, fresh);
-        phase.set(Allocations::Phase::Preparation);
-        std::unique_ptr<const RestoredPlainEquipment> restored;
-        EquipmentBytes accepted;
-        const auto result = restartEquipmentFile(path, bindings, restored, faults, &accepted);
-        if (result != FileReadResult::Read)
-            return result;
-        auto staged = stageRestart(actor, caller, bindings, fresh, restored);
-        installRestart(actor, caller, bindings, staged, accepted, output, bytes);
-        return FileReadResult::Read;
-    }
-
     std::unique_ptr<EquipmentRuntime::Installation> EquipmentRuntime::stageInstallation(size_t actor, const Ptr& caller, PreparedPlainEquipment input, size_t initiator)
     {
-        using namespace Allocations;
-        InPhase phase(Phase::Validation);
         validateCaller(actor, caller);
         const auto context = preparationContext(actor, initiator);
         auto& live = storage(actor);
@@ -782,7 +592,6 @@ namespace TES3MP::Native
         if (actor < playerCount() && !mItems[actor].isEmpty() && (!mItems[actor].hasLiveReference() || mItems[actor].mContainerStore != &live))
             throw std::invalid_argument("Equipment runtime item lifetime or binding changed");
 
-        phase.set(Phase::Setup);
         auto staged = std::make_unique<Installation>(std::move(input), live);
         staged->mPrepared.exportValues(context, staged->mSaved);
         staged->mRegistry = mWorld.mPtrRegistry.mIndex;
@@ -845,70 +654,10 @@ namespace TES3MP::Native
                     throw std::invalid_argument("Unsupported equipment effect kind");
             }
         }
-        phase.set(Phase::Result);
         staged->mResult = std::make_unique<const PlainEquipmentResult>(result);
-        phase.set(Phase::Revalidation);
         validateCaller(actor, caller);
         staged->mPrepared.validate(context);
         return staged;
-    }
-
-    PersistenceResult EquipmentRuntime::commitEquipment(size_t actor, const Ptr& caller, PreparedPlainEquipment input,
-        EquipmentFileSink& file, const EquipmentBindings& bindings,
-        std::unique_ptr<const PlainEquipmentResult>& output, EquipmentBytes& bytes, FileFaults& faults)
-    {
-        using namespace Allocations;
-        InPhase phase(Phase::Validation);
-        if (mFailedClosed || file.failedClosed())
-        {
-            mFailedClosed = true;
-            return PersistenceResult::Uncertain;
-        }
-        if (mRestartActor || file.session() != mConnected)
-            throw std::invalid_argument("Equipment runtime recovery or persistence mode mismatch");
-        validateCaller(actor, caller);
-        const auto trusted = expectedEnvelope(caller.getCellRef().getRefNum());
-        if (bindings.mScriptLocals != mScriptLocals
-            || &bindings.mContent != &mStore || bindings.mEnvelope.mActor != trusted.mActor
-            || bindings.mEnvelope.mRuntime != trusted.mRuntime || bindings.mEnvelope.mContent != trusted.mContent)
-            throw std::invalid_argument("Equipment commit runtime/content/actor binding changed");
-        auto staged = stageInstallation(actor, caller, std::move(input));
-        phase.set(Phase::Revalidation);
-        auto& live = mInventories[actor];
-        auto& candidate = staged->mPrepared.installationCandidate(preparationContext(actor), live);
-        EquipmentBytes encoded;
-        phase.set(Phase::Persistence);
-        auto sessionValues = [&] {
-            EquipmentSessionValues values{ installedPlayerValues(), staged->mRevision };
-            values.mActors[actor] = staged->mSaved;
-            return values;
-        };
-        const auto outcome = mConnected
-            ? persistSession(sessionValues(), file, encoded, faults)
-            : file.write(staged->mSaved, bindings, encoded, faults);
-        if (outcome != PersistenceResult::Accepted)
-        {
-            mFailedClosed = outcome == PersistenceResult::Uncertain;
-            return outcome;
-        }
-
-        // Acceptance is the last fallible call. All Ptrs, iterators, map
-        // capacity, effects and owned publication storage already exist.
-        const auto install = [&]() noexcept {
-            phase.set(Phase::Installation);
-            installPrepared(actor, *staged, candidate);
-            auto& registry = mWorld.mPtrRegistry;
-            registry.mIndex.swap(staged->mRegistry);
-            registry.mRevision = staged->mRevision;
-            registry.mLastGenerated = staged->mSaved.mLastGenerated;
-            phase.set(Phase::Publication);
-            output.swap(staged->mResult);
-            bytes.swap(encoded);
-            phase.set(Phase::Retirement);
-            staged.reset();
-        };
-        install();
-        return PersistenceResult::Accepted;
     }
 
     PlainEquipmentValues EquipmentRuntime::stageActorInventory(ESM::RefId record, ESM::RefNum counter,
@@ -1048,43 +797,5 @@ namespace TES3MP::Native
         if (!item.hasLiveReference() || item.getContainerStore() != &mInventories[actor])
             throw std::invalid_argument("Equipment command item ownership or lifetime mismatch");
         return actor;
-    }
-
-    PersistenceResult EquipmentRuntime::execute(EquipmentCaller caller, EquipmentCommand command, EquipmentFileSink& file,
-        const EquipmentBindings& bindings, std::unique_ptr<const EquipmentSuccess>& output,
-        EquipmentBytes& bytes, FileFaults& faults)
-    {
-        using namespace Allocations;
-        InPhase phase(Phase::Validation);
-        if (mFailedClosed || file.failedClosed())
-        {
-            mFailedClosed = true;
-            return PersistenceResult::Uncertain;
-        }
-        const auto actor = validateCommand(caller, command);
-        const auto actorPtr = mActors[actor]->getPtr();
-        const ESM::RefNum itemId{ command.mItem.mIndex, command.mItem.mContentFile };
-        const auto item = mWorld.getPtr(itemId);
-        phase.set(Phase::Preparation);
-        auto prepared = PreparedPlainEquipment::prepare(ContainerStoreResolution(mInventories[actor], actorPtr),
-            item, itemId, static_cast<size_t>(command.mExpectedRevision),
-            command.mState == EquipmentRequestedState::Equipped, preparationContext(actor), command.mSlot);
-        const auto& result = prepared.result();
-        auto revision = mWorld.getPtrRegistryRevision();
-        for (const auto& effect : result.mEffects)
-            if (effect.mKind == PlainEquipmentResult::EffectKind::RegisterSplit)
-                ++revision; // Same stock counter semantics as commitEquipment.
-        phase.set(Phase::Result);
-        auto staged = std::make_unique<const EquipmentSuccess>(EquipmentSuccess{ command,
-            ownedId(result.mSlots[InventoryStore::Slot_Shirt]), ownedId(result.mSelected), ownedId(result.mLastGenerated), revision, result.mLuck, result.mSkipped });
-        std::unique_ptr<const PlainEquipmentResult> internal;
-        const auto outcome = commitEquipment(actor, actorPtr, std::move(prepared), file, bindings, internal, bytes, faults);
-        if (outcome == PersistenceResult::Accepted)
-        {
-            phase.set(Phase::Publication);
-            output.swap(staged);
-        }
-        phase.set(Phase::Retirement);
-        return outcome;
     }
 }

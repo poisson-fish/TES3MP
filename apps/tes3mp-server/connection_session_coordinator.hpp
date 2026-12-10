@@ -2,13 +2,8 @@
 #define TES3MP_SERVER_CONNECTION_SESSION_COORDINATOR_HPP
 
 #include "native_inventory_service.hpp"
-#include "tes3mp/actor_simulation.hpp"
 #include "tes3mp/authenticated_join.hpp"
 #include "tes3mp/character_creation_protocol.hpp"
-#include "tes3mp/combat_world.hpp"
-#include "tes3mp/dialogue_choice_protocol.hpp"
-#include "tes3mp/interactive_object_world.hpp"
-#include "tes3mp/inventory_world.hpp"
 #include "tes3mp/server_session.hpp"
 #include "tes3mp/transport.hpp"
 #include "tes3mp/world_state.hpp"
@@ -41,11 +36,7 @@ namespace TES3MP::ServerApp
     public:
         ConnectionSessionCoordinator(MonotonicClock& clock, Observability& observability, SessionTimeoutPolicy timeouts,
             CapabilityOffer offer, ServerAuthenticationService& authentication, OutboundQueueSet& queues,
-            std::size_t capacity, const CanonicalActorWorld* actors = nullptr,
-            const CanonicalInteractiveObjectWorld* objects = nullptr, CanonicalInventoryWorld* inventory = nullptr,
-            CanonicalCombatWorld* combat = nullptr, const CanonicalPlayerCombatTemplate* playerCombatTemplate = nullptr,
-            const ItemPrototypeCatalog* itemCatalog = nullptr,
-            const CharacterContentCatalog* characterContent = nullptr,
+            std::size_t capacity, const CharacterContentCatalog* characterContent = nullptr,
             const CanonicalWorldState* world = nullptr, NativeInventoryService* nativeInventory = nullptr) noexcept;
 
         ConnectionSessionResult accept(TransportConnectionId connection, AdmissionScopeId scope) noexcept;
@@ -61,6 +52,7 @@ namespace TES3MP::ServerApp
             AuthenticatedJoinCoordinator& joins, CredentialCrypto& crypto, ServerTick tick) noexcept;
         ConnectionSessionResult checkTimeout(TransportConnectionId connection) noexcept;
         const NativeInventoryService* nativeInventoryService() const noexcept { return mNativeInventory; }
+        const CharacterContentCatalog* characterContentCatalog() const noexcept { return mCharacterContent; }
         std::size_t size() const noexcept { return mConnections.size(); }
         std::vector<TransportConnectionId> connections() const;
         std::optional<TransportConnectionId> connectionForSession(SessionId session) const noexcept;
@@ -72,8 +64,6 @@ namespace TES3MP::ServerApp
             AdmissionScopeId scope;
             std::unique_ptr<ServerSessionStateMachine> session;
             std::optional<SessionResyncRequest> pendingResync;
-            std::optional<LocomotionInputTick> lastLocomotionInputTick;
-            std::optional<LocomotionInputSequence> lastLocomotionInputSequence;
             std::optional<CommandSequence> lastCharacterCommandSequence;
         };
 
@@ -84,13 +74,7 @@ namespace TES3MP::ServerApp
         ServerAuthenticationService& mAuthentication;
         OutboundQueueSet& mQueues;
         std::size_t mCapacity;
-        const CanonicalActorWorld* mActors;
-        const CanonicalInteractiveObjectWorld* mObjects;
-        CanonicalInventoryWorld* mInventory;
         NativeInventoryService* mNativeInventory;
-        CanonicalCombatWorld* mCombat;
-        const CanonicalPlayerCombatTemplate* mPlayerCombatTemplate;
-        const ItemPrototypeCatalog* mItemCatalog;
         const CharacterContentCatalog* mCharacterContent;
         const CanonicalWorldState* mWorld;
         std::map<TransportConnectionId, Connection> mConnections;

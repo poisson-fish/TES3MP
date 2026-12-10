@@ -1,4 +1,5 @@
 #include <apps/openmw/mwclass/classes.hpp>
+#include <tes3mp/test_support/test_runner.hpp>
 #include <apps/openmw/mwbase/environment.hpp>
 #include <apps/openmw/mwlua/context.hpp>
 #include <apps/openmw/mwlua/globalscripts.hpp>
@@ -1701,26 +1702,13 @@ return {
     }
 }
 
-int main(int argc, char** argv)
-{
-    try
-    {
-        require(argc == 2,
-            "Usage: tes3mp_native_script_context_tests lookup|rollback|stock|reference-effects|cross-script|cross-script-rollback|cross-script-stock|lua-context|lua-rollback|lua-stock");
-        MWClass::registerClasses();
-        const std::string_view filter = argv[1];
-        if (filter == "lookup") lookup();
-        else if (filter == "rollback") rollback();
-        else if (filter == "stock") stock();
-        else if (filter == "reference-effects") referenceEffects();
-        else if (filter == "cross-script") crossScript();
-        else if (filter == "cross-script-rollback") crossScriptRollback();
-        else if (filter == "cross-script-stock") crossScriptStock();
-        else if (filter == "lua-context" || filter == "lua") luaContext();
-        else if (filter == "lua-rollback") luaRollback();
-        else if (filter == "lua-stock") luaStock();
-        else throw std::invalid_argument("Unknown script context filter");
-        std::cout << "PASS script-context " << filter << '\n'; return 0;
-    }
-    catch (const std::exception& error) { std::cerr << "FAIL: " << error.what() << '\n'; return 1; }
-}
+TES3MP_TEST_CASE("native.unit.script_context.lookup") { lookup(); }
+TES3MP_TEST_CASE("native.unit.script_context.rollback") { rollback(); }
+TES3MP_TEST_CASE("native.unit.script_context.stock") { stock(); }
+TES3MP_TEST_CASE("native.unit.script_context.reference_effects") { referenceEffects(); }
+TES3MP_TEST_CASE("native.unit.script_context.cross_script") { crossScript(); }
+TES3MP_TEST_CASE("native.unit.script_context.cross_script_rollback") { crossScriptRollback(); }
+TES3MP_TEST_CASE("native.unit.script_context.cross_script_stock") { crossScriptStock(); }
+TES3MP_TEST_CASE("native.unit.script_context.lua_context") { luaContext(); }
+TES3MP_TEST_CASE("native.unit.script_context.lua_rollback") { luaRollback(); }
+TES3MP_TEST_CASE("native.unit.script_context.lua_stock") { luaStock(); }

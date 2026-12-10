@@ -1,5 +1,6 @@
 #include <tes3mp/server_authentication.hpp>
 #include <tes3mp/player_identity.hpp>
+#include <tes3mp/test_support/test_runner.hpp>
 
 #include <algorithm>
 #include <array>
@@ -713,52 +714,24 @@ namespace
     }
 }
 
-int main(int argc, char** argv)
+TES3MP_TEST_CASE("server_core.authentication")
 {
-    if (argc != 1 && argc != 2) return 2;
-    struct Test
-    {
-        std::string_view name;
-        bool (*run)();
-    };
-    constexpr std::array tests{
-        Test{ "live-binding", live_binding_renews_resume_inactivity_only },
-        Test{ "join_password_provider_handles_open_protected_and_denied_inputs",
-            join_password_provider_handles_open_protected_and_denied_inputs },
-        Test{ "join_password_operation_is_cancellable_and_one_shot",
-            join_password_operation_is_cancellable_and_one_shot },
-        Test{ "admission_scope_is_exact_and_opaque", admission_scope_is_exact_and_opaque },
-        Test{ "rate_policy_bounds_are_closed", rate_policy_bounds_are_closed },
-        Test{ "source_and_global_buckets_refill_at_exact_edges", source_and_global_buckets_refill_at_exact_edges },
-        Test{ "source_state_survives_repeated_calls_and_table_saturation",
-            source_state_survives_repeated_calls_and_table_saturation },
-        Test{ "clock_regression_and_concurrent_attempts_fail_closed",
-            clock_regression_and_concurrent_attempts_fail_closed },
-        Test{ "policy_bounds_are_closed", policy_bounds_are_closed },
-        Test{ "issue_resume_rotate_and_replay_are_atomic", issue_resume_rotate_and_replay_are_atomic },
-        Test{ "prepared_resume_commit_and_cancel_are_failure_atomic",
-            prepared_resume_commit_and_cancel_are_failure_atomic },
-        Test{ "precommit_failures_preserve_the_old_token", precommit_failures_preserve_the_old_token },
-        Test{ "concurrent_replay_has_exactly_one_winner", concurrent_replay_has_exactly_one_winner },
-        Test{ "expiry_overflow_and_crypto_failure_fail_closed", expiry_overflow_and_crypto_failure_fail_closed },
-        Test{ "fixed_capacity_and_restart_invalidation_are_enforced",
-            fixed_capacity_and_restart_invalidation_are_enforced },
-        Test{ "shared_service_gates_routes_and_defers_resume_consumption",
-            shared_service_gates_routes_and_defers_resume_consumption },
-        Test{ "shared_service_resolves_durable_player_after_password_authentication",
-            shared_service_resolves_durable_player_after_password_authentication },
-        Test{ "shared_service_authenticates_named_profiles_and_rejects_wrong_passwords",
-            shared_service_authenticates_named_profiles_and_rejects_wrong_passwords },
-    };
-    for (const auto& test : tests)
-    {
-        if (argc == 2 && test.name != argv[1]) continue;
-        if (!test.run())
-        {
-            std::cerr << "FAILED: " << test.name << '\n';
-            return 1;
-        }
-        if (argc == 2) { std::cout << "PASS " << test.name << '\n'; return 0; }
-    }
-    return argc == 1 ? 0 : 2;
+    TES3MP_REQUIRE(live_binding_renews_resume_inactivity_only());
+    TES3MP_REQUIRE(join_password_provider_handles_open_protected_and_denied_inputs());
+    TES3MP_REQUIRE(join_password_operation_is_cancellable_and_one_shot());
+    TES3MP_REQUIRE(admission_scope_is_exact_and_opaque());
+    TES3MP_REQUIRE(rate_policy_bounds_are_closed());
+    TES3MP_REQUIRE(source_and_global_buckets_refill_at_exact_edges());
+    TES3MP_REQUIRE(source_state_survives_repeated_calls_and_table_saturation());
+    TES3MP_REQUIRE(clock_regression_and_concurrent_attempts_fail_closed());
+    TES3MP_REQUIRE(policy_bounds_are_closed());
+    TES3MP_REQUIRE(issue_resume_rotate_and_replay_are_atomic());
+    TES3MP_REQUIRE(prepared_resume_commit_and_cancel_are_failure_atomic());
+    TES3MP_REQUIRE(precommit_failures_preserve_the_old_token());
+    TES3MP_REQUIRE(concurrent_replay_has_exactly_one_winner());
+    TES3MP_REQUIRE(expiry_overflow_and_crypto_failure_fail_closed());
+    TES3MP_REQUIRE(fixed_capacity_and_restart_invalidation_are_enforced());
+    TES3MP_REQUIRE(shared_service_gates_routes_and_defers_resume_consumption());
+    TES3MP_REQUIRE(shared_service_resolves_durable_player_after_password_authentication());
+    TES3MP_REQUIRE(shared_service_authenticates_named_profiles_and_rejects_wrong_passwords());
 }

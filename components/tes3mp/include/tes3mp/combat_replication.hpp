@@ -2,7 +2,6 @@
 #define TES3MP_COMBAT_REPLICATION_HPP
 
 #include "command_primitives.hpp"
-#include "direct_magic.hpp"
 #include "magic_use.hpp"
 #include "melee_combat.hpp"
 #include "session_types.hpp"

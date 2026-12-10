@@ -332,8 +332,7 @@ namespace TES3MP::Native
             weather.regions.push_back(region);
         }
         weather.nativeEnvironment = encode(state);
-        auto result = CanonicalWorldState::create(time, base.globals(), *base.questJournalCatalog(),
-            *base.factionDialogueCatalog(), *mCatalog, base.questJournal(), base.factionStates(), std::move(weather));
+        auto result = CanonicalWorldState::create(time, *mCatalog, std::move(weather));
         require(result.has_value(), "Native environment projection invalid");
         return std::move(*result);
     }

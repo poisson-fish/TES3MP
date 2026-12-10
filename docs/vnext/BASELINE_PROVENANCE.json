@@ -20,49 +20,14 @@
       "purpose": "Pins byte-hashed FlatBuffers, GameNetworkingSockets, and c-ares proof inputs to LF and TES3MP fuzz seeds as binary so exact cross-platform evidence is independent of checkout conversion."
     },
     {
+      "path": ".github/workflows/ci.yml",
+      "status": "A",
+      "purpose": "Consolidated cross-platform product build, CTest, and ASan+UBSan runtime-safety CI workflow."
+    },
+    {
       "path": ".github/workflows/push.yml",
       "status": "D",
       "purpose": "Inherited floating push workflow removed after dedicated vNext Linux, Windows, and macOS baseline workflows replaced all of its jobs."
-    },
-    {
-      "path": ".github/workflows/vnext-baseline-linux.yml",
-      "status": "A",
-      "purpose": "Manually dispatched phase-exit Ubuntu 24.04 GCC 13 and Clang 18 full-build, install, upstream-test, and retained-evidence CI gates."
-    },
-    {
-      "path": ".github/workflows/vnext-baseline-macos.yml",
-      "status": "A",
-      "purpose": "Manually dispatched phase-exit macOS 15 arm64 and Intel Xcode 16 full-build, install, upstream-test, and retained-evidence CI gates."
-    },
-    {
-      "path": ".github/workflows/vnext-baseline-windows.yml",
-      "status": "A",
-      "purpose": "Manually dispatched phase-exit Windows Server 2022 MSVC v143 full-build, install, upstream-test, and retained-evidence CI gate."
-    },
-    {
-      "path": ".github/workflows/vnext-cares-proof.yml",
-      "status": "A",
-      "purpose": "Manually dispatched supported desktop compiler matrix for the exact-pin caller-pumped c-ares resolver selection proof, sanitizer coverage, and retained evidence."
-    },
-    {
-      "path": ".github/workflows/vnext-flatbuffers-proof.yml",
-      "status": "A",
-      "purpose": "Manually dispatched phase-exit supported desktop compiler matrix for the pinned bounded FlatBuffers selection proof, sanitizer-backed fuzz smoke, and retained evidence."
-    },
-    {
-      "path": ".github/workflows/vnext-gamenetworkingsockets-proof.yml",
-      "status": "A",
-      "purpose": "Manually dispatched phase-exit supported desktop compiler matrix for the pinned encrypted GameNetworkingSockets selection proof, sanitizer coverage, and retained evidence."
-    },
-    {
-      "path": ".github/workflows/vnext-runtime-safety.yml",
-      "status": "A",
-      "purpose": "Manually dispatched phase-exit Linux Clang 18 ASan/UBSan/libFuzzer and ThreadSanitizer smoke jobs with retained logs, evidence, and reproducers."
-    },
-    {
-      "path": ".github/workflows/vnext-transport-lifecycle.yml",
-      "status": "A",
-      "purpose": "Manually dispatched supported desktop compiler, ASan/UBSan, and ThreadSanitizer matrix for the verified Slice 6.1 production adapter and focused lifecycle checks."
     },
     {
       "path": "AGENTS.md",
@@ -115,9 +80,159 @@
       "purpose": "Composes either automatic or dormant menu-driven desktop multiplayer startup with sanitized endpoints, endpoint-scoped credentials, local canonical content mappings, hosted-server paths, and runtime status reporting."
     },
     {
+      "path": "apps/openmw/mwbase/dialoguemanager.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
       "path": "apps/openmw/mwbase/environment.hpp",
       "status": "M",
       "purpose": "Exposes the nullable app-owned multiplayer coordinator to the main-menu UI without transferring ownership, and provides Environment::tryGet() for detached native callers without a global singleton."
+    },
+    {
+      "path": "apps/openmw/mwbase/journal.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwbase/world.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwclass/actor.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwclass/armor.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwclass/armor.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwclass/clothing.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwclass/clothing.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwclass/creature.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwclass/creature.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwclass/creaturelevlist.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwclass/creaturelevlist.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwclass/door.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwclass/misc.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwclass/misc.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwclass/npc.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwclass/npc.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwclass/npcmodel.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwclass/npcmovement.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwclass/weapon.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwdialogue/dialoguemanagerimp.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwdialogue/dialoguemanagerimp.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwdialogue/filter.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwdialogue/filter.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwdialogue/journalimp.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwdialogue/journalimp.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwdialogue/quest.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwdialogue/quest.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwdialogue/topic.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwdialogue/topic.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
     },
     {
       "path": "apps/openmw/mwgui/charactercreation.cpp",
@@ -145,9 +260,29 @@
       "purpose": "Exposes the read-only primary container reference required for canonical container mapping."
     },
     {
+      "path": "apps/openmw/mwgui/dialogue.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwgui/dialogue.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
       "path": "apps/openmw/mwgui/draganddrop.cpp",
       "status": "M",
       "purpose": "Handles an intercepted authoritative transfer without dereferencing an absent locally moved item."
+    },
+    {
+      "path": "apps/openmw/mwgui/hud.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwgui/hud.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
     },
     {
       "path": "apps/openmw/mwgui/inventoryitemmodel.hpp",
@@ -175,6 +310,11 @@
       "purpose": "Declares the bounded process-local inventory transfer interceptor seam."
     },
     {
+      "path": "apps/openmw/mwgui/journalwindow.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
       "path": "apps/openmw/mwgui/mainmenu.cpp",
       "status": "M",
       "purpose": "Adds the no-game Multiplayer action and opens the bounded connect-or-host dialog when multiplayer composition is available."
@@ -183,6 +323,16 @@
       "path": "apps/openmw/mwgui/mainmenu.hpp",
       "status": "M",
       "purpose": "Owns the lazily created multiplayer dialog and its main-menu button."
+    },
+    {
+      "path": "apps/openmw/mwgui/mapwindow.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwgui/mapwindow.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
     },
     {
       "path": "apps/openmw/mwgui/multiplayerdialog.cpp",
@@ -195,9 +345,39 @@
       "purpose": "Declares the modal multiplayer connection dialog without adding TES3MP ownership to generic GUI infrastructure."
     },
     {
+      "path": "apps/openmw/mwgui/profiledialog.cpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwgui/profiledialog.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwgui/quickkeysmenu.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwgui/referenceinterface.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
       "path": "apps/openmw/mwgui/waitdialog.cpp",
       "status": "M",
       "purpose": "Routes confirmed wait and rest choices to multiplayer authority before stock local time or resource mutation."
+    },
+    {
+      "path": "apps/openmw/mwgui/windowmanagerimp.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwgui/worlditemmodel.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
     },
     {
       "path": "apps/openmw/mwlua/context.hpp",
@@ -225,14 +405,309 @@
       "purpose": "Validates active scoped execution context and live object references before queueing local Lua events from object:sendEvent."
     },
     {
+      "path": "apps/openmw/mwmechanics/activespells.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/activespells.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/actors.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/actorutil.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/aiavoiddoor.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/aiavoiddoor.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/aicombat.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/aicombataction.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/aiescort.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/aiescort.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/aifollow.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/aifollow.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/airating.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/aitravel.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/aitravel.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/aiwander.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/aiwander.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/autocalcspell.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/autocalcspell.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/boundequipment.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/breathing.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
       "path": "apps/openmw/mwmechanics/character.cpp",
       "status": "M",
       "purpose": "Routes native player melee contact through the authoritative capture boundary while preserving local single-player behavior."
     },
     {
+      "path": "apps/openmw/mwmechanics/character.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
       "path": "apps/openmw/mwmechanics/combat.cpp",
       "status": "M",
       "purpose": "Shares OpenMW melee hit chance, fatigue, weapon damage, hand-to-hand damage, wear, and death ordering with the engine-independent resolver."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/combat.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/creaturestats.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/creaturestats.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/crimeresult.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/deathanimation.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/disease.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/disposition.cpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/disposition.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/dooravoidance.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/jump.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/levelledlist.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/levelledlist.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/mechanicsmanagerimp.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/meleestate.cpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/meleestate.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/npcstats.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/npcstats.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/objectmagic.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/obstacle.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/obstacle.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/pathfinding.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/pathfinding.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/playerconstruction.cpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/playerconstruction.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/powercooldown.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/security.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/security.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/spellcasting.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/spellcasting.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/spelleffects.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/spelleffects.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/spellpriority.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/spellpriority.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/spellresistance.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/spellresistance.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/spells.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/spells.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
     },
     {
       "path": "apps/openmw/mwmechanics/spellutil.cpp",
@@ -245,6 +720,166 @@
       "purpose": "Declare explicit content/settings overloads for shared effect and enchantment calculations without actor or presentation initialization."
     },
     {
+      "path": "apps/openmw/mwmechanics/steering.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/steering.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/summoning.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/summoning.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/wanderpolicy.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/weaponpriority.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/weaponpriority.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwmechanics/werewolfstats.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwphysics/actor.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwphysics/actor.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwphysics/actorconvexcallback.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwphysics/actorconvexcallback.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwphysics/actorshape.cpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwphysics/actorshape.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwphysics/collisioneffects.cpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwphysics/collisioneffects.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwphysics/doorcontact.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwphysics/movementdata.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwphysics/movementsolver.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwphysics/movementsolver.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwphysics/mtphysics.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwphysics/mtphysics.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwphysics/physicssystem.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwphysics/physicssystem.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwphysics/projectileconvexcallback.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwphysics/projectileconvexcallback.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwphysics/stepper.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwphysics/stepper.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwphysics/trace.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwphysics/trace.h",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwrender/actorutil.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwrender/actorutil.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
       "path": "apps/openmw/mwrender/animation.cpp",
       "status": "M",
       "purpose": "Adds the explicit replicated-actor animation context and prevents replica animation completion from reaching Lua."
@@ -253,6 +888,16 @@
       "path": "apps/openmw/mwrender/animation.hpp",
       "status": "M",
       "purpose": "Declares the explicit gameplay-versus-replicated-actor rendering context."
+    },
+    {
+      "path": "apps/openmw/mwrender/effectmanager.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwrender/effectmanager.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
     },
     {
       "path": "apps/openmw/mwrender/npcanimation.cpp",
@@ -280,6 +925,11 @@
       "purpose": "Includes replicas in configured actor shadows while excluding them from all intersection traversal."
     },
     {
+      "path": "apps/openmw/mwrender/renderingmanager.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
       "path": "apps/openmw/mwrender/replicatedactor.cpp",
       "status": "A",
       "purpose": "Implements C-R1 immutable appearance projection, canonical locomotion-driven loop selection, typed lifecycle, and RAII cleanup without gameplay authority. Retains locomotion loop phase when replacing equipped player replicas."
@@ -288,6 +938,16 @@
       "path": "apps/openmw/mwrender/replicatedactor.hpp",
       "status": "A",
       "purpose": "Declares the opaque capacity-bounded replicated-actor API and typed outcomes. Includes locomotion presentation preservation across replica replacement."
+    },
+    {
+      "path": "apps/openmw/mwrender/scenequery.cpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwrender/scenequery.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
     },
     {
       "path": "apps/openmw/mwrender/vismask.hpp",
@@ -300,6 +960,76 @@
       "purpose": "Includes replicas in the same configured water render passes as ordinary actors."
     },
     {
+      "path": "apps/openmw/mwrender/weaponanimation.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwscript/aiextensions.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwscript/aiextensions.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwscript/cellextensions.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwscript/cellextensions.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwscript/containerextensions.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwscript/containerextensions.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwscript/controlextensions.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwscript/controlextensions.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwscript/dialogueextensions.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwscript/dialogueextensions.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwscript/dialoguestate.cpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwscript/dialoguestate.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwscript/executioncontext.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
       "path": "apps/openmw/mwscript/globalscripts.cpp",
       "status": "M",
       "purpose": "Share global-script creation with an explicit script manager while preserving global local initialization and stock callers."
@@ -310,9 +1040,24 @@
       "purpose": "Expose explicit-service global-script creation for native initialization checks."
     },
     {
+      "path": "apps/openmw/mwscript/interpretercontext.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
       "path": "apps/openmw/mwscript/interpretercontext.hpp",
       "status": "M",
       "purpose": "Exposes scoped ExecutionContext, reference lookup, and staged ScriptState::Binding access for transactional MWScript and MWLua callers."
+    },
+    {
+      "path": "apps/openmw/mwscript/itemlocals.cpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwscript/itemlocals.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
     },
     {
       "path": "apps/openmw/mwscript/locals.cpp",
@@ -325,6 +1070,96 @@
       "purpose": "Declare explicit script-service overloads for local initialization and assignment."
     },
     {
+      "path": "apps/openmw/mwscript/miscextensions.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwscript/miscextensions.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwscript/ref.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwscript/referencestate.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwscript/referencestaterouter.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwscript/scriptstate.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwscript/statsextensions.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwscript/statsextensions.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwscript/transformationextensions.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwscript/transformationextensions.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwscript/worldscript.cpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwscript/worldscript.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwsound/soundmanagerimp.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwstate/statemanagerimp.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwworld/calendar.cpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwworld/calendar.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwworld/cell.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwworld/cell.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
       "path": "apps/openmw/mwworld/cellref.cpp",
       "status": "M",
       "purpose": "Share count mutation and zero-count script cleanup with explicit LocalScripts while retaining the stock World service wrapper."
@@ -333,6 +1168,16 @@
       "path": "apps/openmw/mwworld/cellref.hpp",
       "status": "M",
       "purpose": "Declare the LocalScripts-explicit count setter used by headless ContainerStore removal."
+    },
+    {
+      "path": "apps/openmw/mwworld/cellspaceid.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwworld/containeradd.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
     },
     {
       "path": "apps/openmw/mwworld/containerstore.cpp",
@@ -345,6 +1190,56 @@
       "purpose": "Declare explicit inventory add/remove, registered owner access, detached item preparation and owned destination script/notification intents for resolved base stores; equipment and transfer installation remain excluded."
     },
     {
+      "path": "apps/openmw/mwworld/datetimemanager.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwworld/datetimemanager.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwworld/defaultglobals.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwworld/doormotion.cpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwworld/doormotion.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwworld/equipmentslots.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwworld/globals.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwworld/intervention.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwworld/inventoryitem.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwworld/inventoryrecordid.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
       "path": "apps/openmw/mwworld/inventorystore.cpp",
       "status": "M",
       "purpose": "Preserve equipment-aware virtual stacking through the shared explicit ESMStore overload."
@@ -353,6 +1248,26 @@
       "path": "apps/openmw/mwworld/inventorystore.hpp",
       "status": "M",
       "purpose": "Expose inherited stock stacking and override the explicit-store stacking seam."
+    },
+    {
+      "path": "apps/openmw/mwworld/itemplacement.cpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwworld/itemplacement.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwworld/livecellref.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwworld/livecellref.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
     },
     {
       "path": "apps/openmw/mwworld/localscripts.cpp",
@@ -365,6 +1280,21 @@
       "purpose": "Expose explicit-service registration and item-pointer-free script/cell preparation intents alongside stock callers."
     },
     {
+      "path": "apps/openmw/mwworld/placedrefid.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwworld/plainequipment.cpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwworld/plainequipment.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
       "path": "apps/openmw/mwworld/player.cpp",
       "status": "M",
       "purpose": "Provides the clean activation interceptor seam on MWWorld::Player to route interactive object activation raycasts to multiplayer input before stock single-player activation."
@@ -375,9 +1305,24 @@
       "purpose": "Declares the activation interceptor callback and setter/clearer methods on MWWorld::Player."
     },
     {
+      "path": "apps/openmw/mwworld/projectilemanager.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
       "path": "apps/openmw/mwworld/ptr.cpp",
       "status": "M",
       "purpose": "Uses Environment::tryGet() in SafePtr and clears non-live references so detached native tests operate without a global Environment singleton."
+    },
+    {
+      "path": "apps/openmw/mwworld/ptr.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwworld/ptrregistry.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
     },
     {
       "path": "apps/openmw/mwworld/refdata.cpp",
@@ -388,6 +1333,46 @@
       "path": "apps/openmw/mwworld/refdata.hpp",
       "status": "M",
       "purpose": "Expose explicit-service local initialization, const local inspection, and isolated container-transfer value preparation."
+    },
+    {
+      "path": "apps/openmw/mwworld/regionalweather.cpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwworld/regionalweather.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwworld/scene.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwworld/scene.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwworld/weather.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwworld/weather.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwworld/worldimp.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "apps/openmw/mwworld/worldimp.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW multiplayer authority, presentation, or open-world addressing seam (tracked in OPENMW_PATCH_REGISTRY.json)."
     },
     {
       "path": "apps/openmw/mwworld/worldmodel.cpp",
@@ -408,6 +1393,11 @@
       "path": "apps/openmw/tes3mp/CMakeLists.txt",
       "status": "A",
       "purpose": "Defines the approved OpenMW adapter leaf target, build alias, dependency allowlist, C++20 contract, and opt-in owned-target runtime-safety registration."
+    },
+    {
+      "path": "apps/openmw/tes3mp/actor_presentation.hpp",
+      "status": "A",
+      "purpose": "TES3MP OpenMW adapter, desktop presentation providers, and consolidated adapter tests."
     },
     {
       "path": "apps/openmw/tes3mp/adapter.cpp",
@@ -470,6 +1460,21 @@
       "purpose": "Declares engine-independent desktop movement mapping and intent tracking helpers. Documents engine-space input yaw."
     },
     {
+      "path": "apps/openmw/tes3mp/native_inventory_automation.cpp",
+      "status": "A",
+      "purpose": "TES3MP OpenMW adapter, desktop presentation providers, and consolidated adapter tests."
+    },
+    {
+      "path": "apps/openmw/tes3mp/player_profile_manager.cpp",
+      "status": "A",
+      "purpose": "TES3MP OpenMW adapter, desktop presentation providers, and consolidated adapter tests."
+    },
+    {
+      "path": "apps/openmw/tes3mp/player_profile_manager.hpp",
+      "status": "A",
+      "purpose": "TES3MP OpenMW adapter, desktop presentation providers, and consolidated adapter tests."
+    },
+    {
       "path": "apps/openmw/tes3mp/providers.hpp",
       "status": "A",
       "purpose": "Separates semantic input, authoritative presentation, optional pose samples, and pose-weight fallback using domain types. Separates committed character installation from public equipment presentation."
@@ -495,39 +1500,9 @@
       "purpose": "Tests finite-pose validation, capacity, visibility-role separation, and animation fallback semantics."
     },
     {
-      "path": "apps/tes3mp-headless-client/CMakeLists.txt",
-      "status": "A",
-      "purpose": "Defines the approved thin real headless-client process target with explicit engine-independent session and verified-transport dependencies."
-    },
-    {
-      "path": "apps/tes3mp-headless-client/main.cpp",
-      "status": "A",
-      "purpose": "Composes the reusable complete client orchestrator with bounded proof scenarios, credential input, and credential-free identity evidence."
-    },
-    {
       "path": "apps/tes3mp-server/CMakeLists.txt",
       "status": "A",
       "purpose": "Defines the app-owned testable dedicated-server composition library, focused contracts, and verified-transport executable root."
-    },
-    {
-      "path": "apps/tes3mp-server/actor_content.cpp",
-      "status": "A",
-      "purpose": "Loads and validates the bounded manifest-scoped actor artifact, exact cells, AI packages, and collision-occupiable points before server listen."
-    },
-    {
-      "path": "apps/tes3mp-server/actor_content.hpp",
-      "status": "A",
-      "purpose": "Declares the dedicated-server actor content loader and closed startup failure boundary."
-    },
-    {
-      "path": "apps/tes3mp-server/actor_interest_projection.cpp",
-      "status": "A",
-      "purpose": "Derives deterministic exact-cell actor membership and views with atomic bounded output admission."
-    },
-    {
-      "path": "apps/tes3mp-server/actor_interest_projection.hpp",
-      "status": "A",
-      "purpose": "Declares separate capability-gated actor baseline, view, and projection boundaries."
     },
     {
       "path": "apps/tes3mp-server/authenticated_join_composition.cpp",
@@ -540,39 +1515,19 @@
       "purpose": "Defines the app-owned authenticated-join composition and atomic response-queue boundary."
     },
     {
-      "path": "apps/tes3mp-server/character_content.cpp",
+      "path": "apps/tes3mp-server/canonical_persistence_file.cpp",
       "status": "A",
-      "purpose": "Loads and atomically validates the manifest-scoped authoritative character catalog and official creation spawn."
+      "purpose": "TES3MP dedicated-server application, configuration, persistence file I/O, and consolidated server-app tests."
     },
     {
-      "path": "apps/tes3mp-server/character_content.hpp",
+      "path": "apps/tes3mp-server/canonical_persistence_file.hpp",
       "status": "A",
-      "purpose": "Declares owned bounded character-content loading results without exposing parser internals."
+      "purpose": "TES3MP dedicated-server application, configuration, persistence file I/O, and consolidated server-app tests."
     },
     {
-      "path": "apps/tes3mp-server/combat_content.cpp",
+      "path": "apps/tes3mp-server/canonical_persistence_file_tests.cpp",
       "status": "A",
-      "purpose": "Loads and atomically validates bounded manifest-scoped combat settings, player defaults, actor seeds, weapons, and deterministic random state."
-    },
-    {
-      "path": "apps/tes3mp-server/combat_content.hpp",
-      "status": "A",
-      "purpose": "Declares the dedicated-server combat bootstrap artifact, hard size bound, typed diagnostics, and loaded production bundle."
-    },
-    {
-      "path": "apps/tes3mp-server/combat_interest_projection.cpp",
-      "status": "A",
-      "purpose": "Projects private player and exact-cell actor combat snapshots plus reliable authoritative hit and death events."
-    },
-    {
-      "path": "apps/tes3mp-server/combat_interest_projection.hpp",
-      "status": "A",
-      "purpose": "Declares capability-gated combat snapshot and reliable event projection boundaries."
-    },
-    {
-      "path": "apps/tes3mp-server/combat_interest_projection_tests.cpp",
-      "status": "A",
-      "purpose": "Focused combat interest, privacy, ordering, snapshot, and reliable event projection contracts."
+      "purpose": "TES3MP dedicated-server application, configuration, persistence file I/O, and consolidated server-app tests."
     },
     {
       "path": "apps/tes3mp-server/connection_session_coordinator.cpp",
@@ -585,36 +1540,6 @@
       "purpose": "Defines the approved app-local live connection and server-session ownership boundary."
     },
     {
-      "path": "apps/tes3mp-server/content_collision.cpp",
-      "status": "A",
-      "purpose": "Loads bounded manifest-bound collision content and deterministically resolves swept canonical root steps against pre-inflated static volumes."
-    },
-    {
-      "path": "apps/tes3mp-server/content_collision.hpp",
-      "status": "A",
-      "purpose": "Declares the app-layer content collision provider, hard bounds, and closed startup failure categories."
-    },
-    {
-      "path": "apps/tes3mp-server/interactive_object_content.cpp",
-      "status": "A",
-      "purpose": "Loads and validates the optional bounded manifest-scoped interactive-object artifact before server listen."
-    },
-    {
-      "path": "apps/tes3mp-server/interactive_object_content.hpp",
-      "status": "A",
-      "purpose": "Declares the dedicated-server interactive-object content loader and closed startup failure boundary."
-    },
-    {
-      "path": "apps/tes3mp-server/interactive_object_interest_projection.cpp",
-      "status": "A",
-      "purpose": "Implements exact-cell interactive object baseline projection and atomic output admission."
-    },
-    {
-      "path": "apps/tes3mp-server/interactive_object_interest_projection.hpp",
-      "status": "A",
-      "purpose": "Declares exact-cell interactive object baseline projection and capability-gated admission."
-    },
-    {
       "path": "apps/tes3mp-server/interest_projection.cpp",
       "status": "A",
       "purpose": "Derives deterministic server-owned exact-cell interest deltas, complete baselines and scoped views, and admits paired output atomically."
@@ -625,14 +1550,14 @@
       "purpose": "Declares bounded exact-cell interest projection, baseline, and atomic delivery boundaries."
     },
     {
-      "path": "apps/tes3mp-server/inventory_content.cpp",
+      "path": "apps/tes3mp-server/inventory_command_binding.cpp",
       "status": "A",
-      "purpose": "Loads and validates the optional bounded manifest-scoped inventory artifact before server listen."
+      "purpose": "TES3MP dedicated-server application, configuration, persistence file I/O, and consolidated server-app tests."
     },
     {
-      "path": "apps/tes3mp-server/inventory_content.hpp",
+      "path": "apps/tes3mp-server/inventory_command_binding.hpp",
       "status": "A",
-      "purpose": "Declares the dedicated-server inventory content loader, composition bounds, and closed startup failures."
+      "purpose": "TES3MP dedicated-server application, configuration, persistence file I/O, and consolidated server-app tests."
     },
     {
       "path": "apps/tes3mp-server/inventory_interest_projection.cpp",
@@ -655,19 +1580,304 @@
       "purpose": "Opt-in M1 native loadout, inventory, and enchantment probe with filtered synthetic tests, explicit temporary OpenMW links, and mode-specific dependency evidence."
     },
     {
-      "path": "apps/tes3mp-server/native/diagnostic.hpp",
+      "path": "apps/tes3mp-server/native/actor_campaign.hpp",
       "status": "A",
-      "purpose": "Engine-free owned diagnostic record/effect/GMST values and fixed sample count/string/report limits."
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
     },
     {
-      "path": "apps/tes3mp-server/native/enchantment.cpp",
+      "path": "apps/tes3mp-server/native/actor_inventory.hpp",
       "status": "A",
-      "purpose": "Bound and stage engine enchantment cost/charge diagnostics from the retained loadout, validating numeric conversion and multiplication before calling engine calculations."
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
     },
     {
-      "path": "apps/tes3mp-server/native/inventory.cpp",
+      "path": "apps/tes3mp-server/native/actor_physics_tests.cpp",
       "status": "A",
-      "purpose": "Exercise real ContainerStore and WorldModel lifecycle with an explicitly registered owner and resolved empty store plus compiler-derived script locals, registration, and OnPCAdd assignment; execute no script instructions."
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/actor_processing_regions.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/actor_region_tests.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/actor_scene.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/actor_scene.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/actor_spawns.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/ai_magic.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/ai_magic.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/ai_magic_tests.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/area_doors.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/bootstrap.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/cast_animation.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/cast_animation.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/cell_selection.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/character_construction.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/character_construction.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/character_construction_tests.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/connected_runtime.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/content_admission.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/content_admission.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/dialogue_tests.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/door_codec.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/door_codec.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/door_tests.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/door_tests.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/dynamic_actor_ownership.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/dynamic_actor_set.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/dynamic_actor_tests.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/environment.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/environment.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/environment_tests.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/environment_tests.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/equipment_codec.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/equipment_codec.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/equipment_command.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/equipment_runtime.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/equipment_runtime.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/equipment_session.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/equipment_session.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/exploration_tests.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/faction_scripts.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/faction_scripts.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/hit_animation.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/hit_animation.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/inventory_host.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/inventory_host.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/inventory_identity.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/inventory_service.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/inventory_service.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/inventory_service_cells.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/inventory_service_helpers.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/inventory_service_internal.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/inventory_service_player.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/inventory_service_projection.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/inventory_service_recovery.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/inventory_service_stories.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/inventory_transfer_command.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/inventory_transfer_command.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
     },
     {
       "path": "apps/tes3mp-server/native/loadout.cpp",
@@ -685,24 +1895,174 @@
       "purpose": "OpenMW-written synthetic loadouts exercise configuration, normalized enumeration, bounded projection, inventory/script initialization, two-owner add/remove isolation and notification rejection, and per-store enchantment calculations."
     },
     {
-      "path": "apps/tes3mp-server/native/main.cpp",
+      "path": "apps/tes3mp-server/native/lua_runtime.cpp",
       "status": "A",
-      "purpose": "Headless native probe entry point with documented normalized record IDs, separate diagnostic/report streams, sample/inventory/enchantment selection, and visible failures."
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
     },
     {
-      "path": "apps/tes3mp-server/phase7_proof_profile.hpp",
+      "path": "apps/tes3mp-server/native/lua_runtime.hpp",
       "status": "A",
-      "purpose": "Pins the owner-approved bounded Phase 7 protocol, authentication, connection, and grace mapping proof profile."
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
     },
     {
-      "path": "apps/tes3mp-server/phase7_queue_telemetry.cpp",
+      "path": "apps/tes3mp-server/native/magic_runtime.cpp",
       "status": "A",
-      "purpose": "Captures bounded Phase 7 outbound queue high-water and zero-drain process evidence."
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
     },
     {
-      "path": "apps/tes3mp-server/phase7_queue_telemetry.hpp",
+      "path": "apps/tes3mp-server/native/magic_runtime.hpp",
       "status": "A",
-      "purpose": "Declares the bounded Phase 7 queue-drain telemetry sink and evidence value."
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/melee_animation.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/melee_animation.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/melee_presentation_tests.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/melee_state_tests.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/native_integration_tests_main.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/native_unit_tests_main.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/ordinary_door.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/ordinary_door.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/persistence.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/personal_script.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/personal_script.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/placed_containers.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/placed_door.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/placement_scene.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/placement_scene.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/placement_tests.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/placement_tests.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/player_physics.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/script_context_tests.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/session_commit.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/sparse_world_save.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/sparse_world_save.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/stock_actor_script.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/world_items.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/world_script.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/world_script.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/world_script_admission.hpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native/world_script_tests.cpp",
+      "status": "A",
+      "purpose": "OpenMW-backed authoritative server native runtime, bootstrap tool, and consolidated native unit/integration tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native_environment_service.hpp",
+      "status": "A",
+      "purpose": "TES3MP dedicated-server application, configuration, persistence file I/O, and consolidated server-app tests."
+    },
+    {
+      "path": "apps/tes3mp-server/native_inventory_service.hpp",
+      "status": "A",
+      "purpose": "TES3MP dedicated-server application, configuration, persistence file I/O, and consolidated server-app tests."
     },
     {
       "path": "apps/tes3mp-server/player_identity_file.cpp",
@@ -713,6 +2073,16 @@
       "path": "apps/tes3mp-server/player_identity_file.hpp",
       "status": "A",
       "purpose": "Declares the dedicated-server player identity file persistence boundary and closed load errors."
+    },
+    {
+      "path": "apps/tes3mp-server/queue_telemetry.cpp",
+      "status": "A",
+      "purpose": "TES3MP dedicated-server application, configuration, persistence file I/O, and consolidated server-app tests."
+    },
+    {
+      "path": "apps/tes3mp-server/queue_telemetry.hpp",
+      "status": "A",
+      "purpose": "TES3MP dedicated-server application, configuration, persistence file I/O, and consolidated server-app tests."
     },
     {
       "path": "apps/tes3mp-server/resume_token_context.cpp",
@@ -728,6 +2098,11 @@
       "path": "apps/tes3mp-server/server_app_tests.cpp",
       "status": "A",
       "purpose": "Focused collision content, configuration, lifecycle, join, fixture-observation projection, and token/queue failure-atomicity contracts."
+    },
+    {
+      "path": "apps/tes3mp-server/server_app_tests_main.cpp",
+      "status": "A",
+      "purpose": "TES3MP dedicated-server application, configuration, persistence file I/O, and consolidated server-app tests."
     },
     {
       "path": "apps/tes3mp-server/server_application.cpp",
@@ -748,6 +2123,41 @@
       "path": "apps/tes3mp-server/server_config.hpp",
       "status": "A",
       "purpose": "Owned minimal server configuration values, limits, errors, and secret-loading interface."
+    },
+    {
+      "path": "apps/tes3mp-server/server_protocol_profile.hpp",
+      "status": "A",
+      "purpose": "TES3MP dedicated-server application, configuration, persistence file I/O, and consolidated server-app tests."
+    },
+    {
+      "path": "apps/tes3mp-server/weather_projection.cpp",
+      "status": "A",
+      "purpose": "TES3MP dedicated-server application, configuration, persistence file I/O, and consolidated server-app tests."
+    },
+    {
+      "path": "apps/tes3mp-server/weather_projection.hpp",
+      "status": "A",
+      "purpose": "TES3MP dedicated-server application, configuration, persistence file I/O, and consolidated server-app tests."
+    },
+    {
+      "path": "apps/tes3mp-server/world_content.cpp",
+      "status": "A",
+      "purpose": "TES3MP dedicated-server application, configuration, persistence file I/O, and consolidated server-app tests."
+    },
+    {
+      "path": "apps/tes3mp-server/world_content.hpp",
+      "status": "A",
+      "purpose": "TES3MP dedicated-server application, configuration, persistence file I/O, and consolidated server-app tests."
+    },
+    {
+      "path": "apps/tes3mp-server/world_time_projection.cpp",
+      "status": "A",
+      "purpose": "TES3MP dedicated-server application, configuration, persistence file I/O, and consolidated server-app tests."
+    },
+    {
+      "path": "apps/tes3mp-server/world_time_projection.hpp",
+      "status": "A",
+      "purpose": "TES3MP dedicated-server application, configuration, persistence file I/O, and consolidated server-app tests."
     },
     {
       "path": "build.sh",
@@ -778,6 +2188,56 @@
       "path": "cmake/TES3MPVerifyTargetBoundaries.cmake",
       "status": "A",
       "purpose": "Fail-closed direct-link allowlist and forbidden-include-family checks for approved TES3MP target boundaries."
+    },
+    {
+      "path": "components/CMakeLists.txt",
+      "status": "M",
+      "purpose": "Registered OpenMW shared component seam for scoped script/Lua/interpreter execution (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "components/detournavigator/settings.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW shared component seam for scoped script/Lua/interpreter execution (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "components/detournavigator/settings.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW shared component seam for scoped script/Lua/interpreter execution (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "components/esm3/aipackage.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW shared component seam for scoped script/Lua/interpreter execution (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "components/interpreter/context.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW shared component seam for scoped script/Lua/interpreter execution (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "components/interpreter/defines.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW shared component seam for scoped script/Lua/interpreter execution (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "components/interpreter/defines.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW shared component seam for scoped script/Lua/interpreter execution (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "components/interpreter/interpreter.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW shared component seam for scoped script/Lua/interpreter execution (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "components/interpreter/interpreter.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW shared component seam for scoped script/Lua/interpreter execution (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "components/interpreter/localopcodes.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW shared component seam for scoped script/Lua/interpreter execution (tracked in OPENMW_PATCH_REGISTRY.json)."
     },
     {
       "path": "components/lua/asyncpackage.cpp",
@@ -830,6 +2290,21 @@
       "purpose": "Declares LuaStorage byte serialization, transactional SectionSnapshot/Snapshot state, and read/write access validators."
     },
     {
+      "path": "components/resource/scenemanager.cpp",
+      "status": "M",
+      "purpose": "Registered OpenMW shared component seam for scoped script/Lua/interpreter execution (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "components/resource/scenemanager.hpp",
+      "status": "M",
+      "purpose": "Registered OpenMW shared component seam for scoped script/Lua/interpreter execution (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
+      "path": "components/sceneutil/animationkeys.hpp",
+      "status": "A",
+      "purpose": "Registered OpenMW shared component seam for scoped script/Lua/interpreter execution (tracked in OPENMW_PATCH_REGISTRY.json)."
+    },
+    {
       "path": "components/tes3mp/CMakeLists.txt",
       "status": "A",
       "purpose": "Defines the standalone-capable owned target graph, pinned FlatBuffers runtime input, opt-in verified GameNetworkingSockets/c-ares adapter, focused OpenMW adapter-provider contracts, target-scoped safety registration, golden-corpus verification, and bounded parser fuzz targets."
@@ -843,11 +2318,6 @@
       "path": "components/tes3mp/README.md",
       "status": "A",
       "purpose": "Documents the approved target graph, boundary enforcement, implemented engine-independent slices, observability boundary, and runtime-safety entry points."
-    },
-    {
-      "path": "components/tes3mp/client_session/anchor.cpp",
-      "status": "A",
-      "purpose": "Behavior-free translation-unit anchor for the engine-independent client-session target."
     },
     {
       "path": "components/tes3mp/client_session/client_locomotion.cpp",
@@ -870,24 +2340,14 @@
       "purpose": "Caller-pumped single-attempt/single-connection headless client fa\u00e7ade over owned transport and client-session state."
     },
     {
-      "path": "components/tes3mp/include/tes3mp/actor_catalog.hpp",
-      "status": "A",
-      "purpose": "Declares the bounded manifest-bound stable actor catalog and closed idle, travel, and wander package values."
-    },
-    {
-      "path": "components/tes3mp/include/tes3mp/actor_replication.hpp",
-      "status": "A",
-      "purpose": "Declares bounded actor membership and latest-view wire values separate from player replication."
-    },
-    {
-      "path": "components/tes3mp/include/tes3mp/actor_simulation.hpp",
-      "status": "A",
-      "purpose": "Declares separate immutable canonical actor state and the deterministic server-only simulation boundary."
-    },
-    {
       "path": "components/tes3mp/include/tes3mp/admission_scope.hpp",
       "status": "A",
       "purpose": "Owner-approved opaque fixed-size admission-scope value shared across the existing protocol, transport, and server-core target graph."
+    },
+    {
+      "path": "components/tes3mp/include/tes3mp/ambient_replication.hpp",
+      "status": "A",
+      "purpose": "TES3MP engine-independent Protocol v2.0, transport, server-core, or client-session library component."
     },
     {
       "path": "components/tes3mp/include/tes3mp/authenticated_join.hpp",
@@ -905,6 +2365,11 @@
       "purpose": "Owner-approved explicit canonical V1 byte encoding constants, CRC-64/ECMA-182 divergence checksum value, and dependency-free encoder interfaces."
     },
     {
+      "path": "components/tes3mp/include/tes3mp/canonical_persistence.hpp",
+      "status": "A",
+      "purpose": "TES3MP engine-independent Protocol v2.0, transport, server-core, or client-session library component."
+    },
+    {
       "path": "components/tes3mp/include/tes3mp/canonical_publication.hpp",
       "status": "A",
       "purpose": "Owner-approved immutable canonical publication with checked version, checkpoint tick, checksum, typed replacement records, latest handle, and reader gap classification."
@@ -913,11 +2378,6 @@
       "path": "components/tes3mp/include/tes3mp/canonical_resync.hpp",
       "status": "A",
       "purpose": "Owner-approved metadata-only current-session resync request and immutable latest-publication result values without client state upload or runtime transport semantics."
-    },
-    {
-      "path": "components/tes3mp/include/tes3mp/canonical_sinks.hpp",
-      "status": "A",
-      "purpose": "Owner-approved nominal persistence, replay, script, and metrics domain sink ports, bounded non-owning bundle, and explicit post-commit delivery report values."
     },
     {
       "path": "components/tes3mp/include/tes3mp/canonical_state.hpp",
@@ -955,14 +2415,14 @@
       "purpose": "Declares bounded authoritative melee commands, private combat snapshots, reliable outcomes, and verifier-first codecs."
     },
     {
-      "path": "components/tes3mp/include/tes3mp/combat_world.hpp",
-      "status": "A",
-      "purpose": "Declares canonical combatants, manifest-bound weapons, server contact validation, and atomic combat preparation."
-    },
-    {
       "path": "components/tes3mp/include/tes3mp/command_primitives.hpp",
       "status": "A",
       "purpose": "Owner-approved value-only client-command, entity-precondition, writer-admission, and authoritative spatial-snapshot records."
+    },
+    {
+      "path": "components/tes3mp/include/tes3mp/compact_wire.hpp",
+      "status": "A",
+      "purpose": "TES3MP engine-independent Protocol v2.0, transport, server-core, or client-session library component."
     },
     {
       "path": "components/tes3mp/include/tes3mp/content_identity.hpp",
@@ -985,19 +2445,9 @@
       "purpose": "Bounded typed production headless client command, pump, state, and snapshot interface."
     },
     {
-      "path": "components/tes3mp/include/tes3mp/interactive_object_catalog.hpp",
-      "status": "A",
-      "purpose": "Declares bounded manifest-scoped interactive object catalog, transforms, door, lock, and trap configurations."
-    },
-    {
       "path": "components/tes3mp/include/tes3mp/interactive_object_replication.hpp",
       "status": "A",
       "purpose": "Declares interactive object wire types, size-prefixed verified FlatBuffers codecs, and replication capability."
-    },
-    {
-      "path": "components/tes3mp/include/tes3mp/interactive_object_world.hpp",
-      "status": "A",
-      "purpose": "Declares server-authoritative canonical interactive object world, discrete states, and interaction reducer."
     },
     {
       "path": "components/tes3mp/include/tes3mp/inventory_replication.hpp",
@@ -1005,14 +2455,9 @@
       "purpose": "Declares bounded private/public inventory wire values, owned codecs, and the negotiated replication capability."
     },
     {
-      "path": "components/tes3mp/include/tes3mp/inventory_world.hpp",
+      "path": "components/tes3mp/include/tes3mp/magic_use.hpp",
       "status": "A",
-      "purpose": "Declares bounded canonical player, container, equipment, and ground-item state plus the server-authoritative atomic transaction reducer."
-    },
-    {
-      "path": "components/tes3mp/include/tes3mp/item_catalog.hpp",
-      "status": "A",
-      "purpose": "Declares the bounded manifest-scoped item prototype catalog, item categories, equipment slots, and stack metadata."
+      "purpose": "TES3MP engine-independent Protocol v2.0, transport, server-core, or client-session library component."
     },
     {
       "path": "components/tes3mp/include/tes3mp/melee_combat.hpp",
@@ -1025,19 +2470,29 @@
       "purpose": "Project-owned monotonic nanosecond instant and minimal injected-clock boundary for deterministic host scheduling."
     },
     {
-      "path": "components/tes3mp/include/tes3mp/movement_kernel.hpp",
-      "status": "A",
-      "purpose": "Declares the deterministic fixed-tick movement kernel and manifest-scoped engine-neutral server collision query boundary."
-    },
-    {
       "path": "components/tes3mp/include/tes3mp/movement_policy.hpp",
       "status": "A",
       "purpose": "Declares bounded manifest movement profiles, input ordinals, semantic locomotion intent, and the version 1.2 velocity safety envelope."
     },
     {
+      "path": "components/tes3mp/include/tes3mp/native_door.hpp",
+      "status": "A",
+      "purpose": "TES3MP engine-independent Protocol v2.0, transport, server-core, or client-session library component."
+    },
+    {
+      "path": "components/tes3mp/include/tes3mp/native_inventory.hpp",
+      "status": "A",
+      "purpose": "TES3MP engine-independent Protocol v2.0, transport, server-core, or client-session library component."
+    },
+    {
       "path": "components/tes3mp/include/tes3mp/observability.hpp",
       "status": "A",
       "purpose": "Owner-approved server-core metric/event values, explicit non-owning sink bundle, and no-op sink interfaces without backend or global state."
+    },
+    {
+      "path": "components/tes3mp/include/tes3mp/personal_dialogue.hpp",
+      "status": "A",
+      "purpose": "TES3MP engine-independent Protocol v2.0, transport, server-core, or client-session library component."
     },
     {
       "path": "components/tes3mp/include/tes3mp/player_identity.hpp",
@@ -1110,6 +2565,11 @@
       "purpose": "Engine-independent explicit semantic-value policy template with validity, ordering, hashing, formatting, and checked counter advancement."
     },
     {
+      "path": "components/tes3mp/include/tes3mp/test_support/adverse_profiles.hpp",
+      "status": "A",
+      "purpose": "TES3MP engine-independent Protocol v2.0, transport, server-core, or client-session library component."
+    },
+    {
       "path": "components/tes3mp/include/tes3mp/test_support/deterministic_harness.hpp",
       "status": "A",
       "purpose": "Reusable scripted deterministic harness and explicitly non-canonical test trace digest interface."
@@ -1125,19 +2585,14 @@
       "purpose": "Test-support-only bounded deterministic byte-message duplex interface with explicit directional backpressure and close state."
     },
     {
+      "path": "components/tes3mp/include/tes3mp/test_support/in_memory_peer.hpp",
+      "status": "A",
+      "purpose": "TES3MP engine-independent Protocol v2.0, transport, server-core, or client-session library component."
+    },
+    {
       "path": "components/tes3mp/include/tes3mp/test_support/manual_clock.hpp",
       "status": "A",
       "purpose": "Checked manually advanced implementation of the injected monotonic-clock interface for deterministic tests."
-    },
-    {
-      "path": "components/tes3mp/include/tes3mp/test_support/phase4_in_memory_peer.hpp",
-      "status": "A",
-      "purpose": "Reusable synchronous deterministic Phase 4 fake-peer interface spanning framed negotiation, typed authentication, session binding, command, and snapshot exchange."
-    },
-    {
-      "path": "components/tes3mp/include/tes3mp/test_support/phase7_adverse_profiles.hpp",
-      "status": "A",
-      "purpose": "Owner-approved typed Slice 7.7 adverse-network profile names, deterministic seed, bounds, reconnect count, and soak thresholds."
     },
     {
       "path": "components/tes3mp/include/tes3mp/test_support/recording_observability.hpp",
@@ -1155,6 +2610,11 @@
       "purpose": "Test-support-only deterministic spatial snapshot byte round-trip interface; explicitly not a released wire schema."
     },
     {
+      "path": "components/tes3mp/include/tes3mp/test_support/test_runner.hpp",
+      "status": "A",
+      "purpose": "TES3MP engine-independent Protocol v2.0, transport, server-core, or client-session library component."
+    },
+    {
       "path": "components/tes3mp/include/tes3mp/transport.hpp",
       "status": "A",
       "purpose": "Selected-library-free owned endpoint, bounded lifecycle and two-channel byte-delivery commands, opaque identity and inbound admission scope, closed result, security, failure, value-event, stable-reason, and bounded telemetry interfaces."
@@ -1170,19 +2630,29 @@
       "purpose": "Owner-approved player, actor, prototype, entity, tick, canonical-state-version, sequence, revision, command, epoch, generation, ingress-ordinal, and cell-space semantic catalog."
     },
     {
-      "path": "components/tes3mp/protocol/actor_catalog.cpp",
+      "path": "components/tes3mp/include/tes3mp/wait_rest.hpp",
       "status": "A",
-      "purpose": "Validates bounded actor packages, stable actor/entity uniqueness, and exact manifest-cell catalog binding."
+      "purpose": "TES3MP engine-independent Protocol v2.0, transport, server-core, or client-session library component."
     },
     {
-      "path": "components/tes3mp/protocol/actor_replication.cpp",
+      "path": "components/tes3mp/include/tes3mp/weather_replication.hpp",
       "status": "A",
-      "purpose": "Encodes and decodes capability-gated reliable actor baselines and latest-wins actor snapshots with strict bounds."
+      "purpose": "TES3MP engine-independent Protocol v2.0, transport, server-core, or client-session library component."
     },
     {
-      "path": "components/tes3mp/protocol/anchor.cpp",
+      "path": "components/tes3mp/include/tes3mp/world_state.hpp",
       "status": "A",
-      "purpose": "Behavior-free translation-unit anchor for the engine-independent protocol target."
+      "purpose": "TES3MP engine-independent Protocol v2.0, transport, server-core, or client-session library component."
+    },
+    {
+      "path": "components/tes3mp/include/tes3mp/world_time_replication.hpp",
+      "status": "A",
+      "purpose": "TES3MP engine-independent Protocol v2.0, transport, server-core, or client-session library component."
+    },
+    {
+      "path": "components/tes3mp/protocol/ambient_replication.cpp",
+      "status": "A",
+      "purpose": "TES3MP engine-independent Protocol v2.0, transport, server-core, or client-session library component."
     },
     {
       "path": "components/tes3mp/protocol/authentication.cpp",
@@ -1198,6 +2668,11 @@
       "path": "components/tes3mp/protocol/combat_replication.cpp",
       "status": "A",
       "purpose": "Implements bounded verifier-first melee command, latest-wins combat snapshot, and reliable combat event codecs."
+    },
+    {
+      "path": "components/tes3mp/protocol/compact_wire.cpp",
+      "status": "A",
+      "purpose": "TES3MP engine-independent Protocol v2.0, transport, server-core, or client-session library component."
     },
     {
       "path": "components/tes3mp/protocol/content_identity.cpp",
@@ -1240,6 +2715,11 @@
       "purpose": "Pinned FlatBuffers 25.12.19 generated C++ for authenticated inventory transaction commands."
     },
     {
+      "path": "components/tes3mp/protocol/generated/client_magic_use_command_generated.h",
+      "status": "A",
+      "purpose": "Pinned FlatBuffers 25.12.19 generated C++ header for TES3MP Protocol v2.0."
+    },
+    {
       "path": "components/tes3mp/protocol/generated/client_melee_attack_command_generated.h",
       "status": "A",
       "purpose": "Pinned FlatBuffers 25.12.19 generated C++ for bounded physical attack and world-aim intent."
@@ -1248,11 +2728,6 @@
       "path": "components/tes3mp/protocol/generated/client_vr_pose_sample_generated.h",
       "status": "A",
       "purpose": "Pinned FlatBuffers 25.12.19 generated C++ for the size-prefixed T3VP client pose schema."
-    },
-    {
-      "path": "components/tes3mp/protocol/generated/latest_wins_actor_snapshot_generated.h",
-      "status": "A",
-      "purpose": "Pinned FlatBuffers 25.12.19 generated C++ for bounded latest-wins actor views."
     },
     {
       "path": "components/tes3mp/protocol/generated/latest_wins_combat_snapshot_generated.h",
@@ -1268,11 +2743,6 @@
       "path": "components/tes3mp/protocol/generated/latest_wins_snapshot_generated.h",
       "status": "A",
       "purpose": "Pinned FlatBuffers 25.12.19 generated C++ for the size-prefixed closed-union T3LS spatial-view schema."
-    },
-    {
-      "path": "components/tes3mp/protocol/generated/reliable_actor_interest_baseline_generated.h",
-      "status": "A",
-      "purpose": "Pinned FlatBuffers 25.12.19 generated C++ for bounded complete actor membership."
     },
     {
       "path": "components/tes3mp/protocol/generated/reliable_character_profile_generated.h",
@@ -1295,11 +2765,6 @@
       "purpose": "Pinned FlatBuffers 25.12.19 generated C++ for chunked exact-cell ground items."
     },
     {
-      "path": "components/tes3mp/protocol/generated/reliable_interactive_object_interest_baseline_generated.h",
-      "status": "A",
-      "purpose": "Generated FlatBuffers C++ header for reliable interactive object interest baseline."
-    },
-    {
       "path": "components/tes3mp/protocol/generated/reliable_interest_baseline_generated.h",
       "status": "A",
       "purpose": "Pinned FlatBuffers 25.12.19 generated C++ for the bounded T3IB complete interest baseline schema."
@@ -1318,6 +2783,16 @@
       "path": "components/tes3mp/protocol/generated/reliable_player_inventory_baseline_generated.h",
       "status": "A",
       "purpose": "Pinned FlatBuffers 25.12.19 generated C++ for chunked owner-private player inventory."
+    },
+    {
+      "path": "components/tes3mp/protocol/generated/reliable_weather_state_generated.h",
+      "status": "A",
+      "purpose": "Pinned FlatBuffers 25.12.19 generated C++ header for TES3MP Protocol v2.0."
+    },
+    {
+      "path": "components/tes3mp/protocol/generated/reliable_world_time_state_generated.h",
+      "status": "A",
+      "purpose": "Pinned FlatBuffers 25.12.19 generated C++ header for TES3MP Protocol v2.0."
     },
     {
       "path": "components/tes3mp/protocol/generated/server_hello_generated.h",
@@ -1340,11 +2815,6 @@
       "purpose": "Pinned FlatBuffers 25.12.19 generated C++ for the metadata-only T3RS session resync request schema."
     },
     {
-      "path": "components/tes3mp/protocol/interactive_object_catalog.cpp",
-      "status": "A",
-      "purpose": "Implements manifest-scoped interactive object catalog validation, transform consistency, and bounds checks."
-    },
-    {
       "path": "components/tes3mp/protocol/interactive_object_replication.cpp",
       "status": "A",
       "purpose": "Implements size-prefixed verified FlatBuffers encoding and decoding for interactive object replication."
@@ -1355,14 +2825,24 @@
       "purpose": "Implements verifier-first bounded inventory, container, ground-item, equipment, and transaction codecs."
     },
     {
-      "path": "components/tes3mp/protocol/item_catalog.cpp",
+      "path": "components/tes3mp/protocol/magic_use.cpp",
       "status": "A",
-      "purpose": "Implements bounded item prototype catalog validation, canonical ordering, and lookup."
+      "purpose": "TES3MP engine-independent Protocol v2.0, transport, server-core, or client-session library component."
     },
     {
       "path": "components/tes3mp/protocol/melee_combat.cpp",
       "status": "A",
       "purpose": "Implements deterministic OpenMW-aligned hit chance, fatigue cost, damage, resistance, wear, and death resolution."
+    },
+    {
+      "path": "components/tes3mp/protocol/native_door.cpp",
+      "status": "A",
+      "purpose": "TES3MP engine-independent Protocol v2.0, transport, server-core, or client-session library component."
+    },
+    {
+      "path": "components/tes3mp/protocol/personal_dialogue.cpp",
+      "status": "A",
+      "purpose": "TES3MP engine-independent Protocol v2.0, transport, server-core, or client-session library component."
     },
     {
       "path": "components/tes3mp/protocol/protocol_exchange.cpp",
@@ -1420,6 +2900,11 @@
       "purpose": "Explicit-ID T3IT schema for authenticated inventory transaction commands."
     },
     {
+      "path": "components/tes3mp/protocol/schema/client_magic_use_command.fbs",
+      "status": "A",
+      "purpose": "TES3MP Protocol v2.0 FlatBuffers schema definition."
+    },
+    {
       "path": "components/tes3mp/protocol/schema/client_melee_attack_command.fbs",
       "status": "A",
       "purpose": "Explicit-ID T3MC schema for bounded player physical attacks and optional world aim without client-authored outcomes."
@@ -1428,11 +2913,6 @@
       "path": "components/tes3mp/protocol/schema/client_vr_pose_sample.fbs",
       "status": "A",
       "purpose": "Explicit-ID T3VP presentation-only client head and optional-hand pose schema."
-    },
-    {
-      "path": "components/tes3mp/protocol/schema/latest_wins_actor_snapshot.fbs",
-      "status": "A",
-      "purpose": "Explicit-ID schema for bounded capability-gated latest-wins actor views."
     },
     {
       "path": "components/tes3mp/protocol/schema/latest_wins_combat_snapshot.fbs",
@@ -1448,11 +2928,6 @@
       "path": "components/tes3mp/protocol/schema/latest_wins_snapshot.fbs",
       "status": "A",
       "purpose": "Explicit-ID T3LS schema for bounded latest-wins spatial views with additive canonical locomotion metadata and no one-shot events."
-    },
-    {
-      "path": "components/tes3mp/protocol/schema/reliable_actor_interest_baseline.fbs",
-      "status": "A",
-      "purpose": "Explicit-ID schema for bounded complete actor membership and completion metadata."
     },
     {
       "path": "components/tes3mp/protocol/schema/reliable_character_profile.fbs",
@@ -1475,11 +2950,6 @@
       "purpose": "Explicit-ID T3GI schema for chunked exact-cell ground items."
     },
     {
-      "path": "components/tes3mp/protocol/schema/reliable_interactive_object_interest_baseline.fbs",
-      "status": "A",
-      "purpose": "FlatBuffers schema for reliable interactive object interest baseline with file identifier T3IO."
-    },
-    {
       "path": "components/tes3mp/protocol/schema/reliable_interest_baseline.fbs",
       "status": "A",
       "purpose": "Explicit-ID T3IB schema for bounded complete session interest membership and completion metadata."
@@ -1498,6 +2968,16 @@
       "path": "components/tes3mp/protocol/schema/reliable_player_inventory_baseline.fbs",
       "status": "A",
       "purpose": "Explicit-ID T3PI schema for chunked owner-private player inventory and equipment bindings."
+    },
+    {
+      "path": "components/tes3mp/protocol/schema/reliable_weather_state.fbs",
+      "status": "A",
+      "purpose": "TES3MP Protocol v2.0 FlatBuffers schema definition."
+    },
+    {
+      "path": "components/tes3mp/protocol/schema/reliable_world_time_state.fbs",
+      "status": "A",
+      "purpose": "TES3MP Protocol v2.0 FlatBuffers schema definition."
     },
     {
       "path": "components/tes3mp/protocol/schema/server_hello.fbs",
@@ -1520,14 +3000,14 @@
       "purpose": "Explicit-ID T3RS schema for authenticated metadata-only bounded session resync requests."
     },
     {
-      "path": "components/tes3mp/server_core/actor_simulation.cpp",
+      "path": "components/tes3mp/protocol/weather_replication.cpp",
       "status": "A",
-      "purpose": "Implements atomic server-owned actor idle, travel, and wander simulation with exact-cell freeze and checked collision movement."
+      "purpose": "TES3MP engine-independent Protocol v2.0, transport, server-core, or client-session library component."
     },
     {
-      "path": "components/tes3mp/server_core/anchor.cpp",
+      "path": "components/tes3mp/protocol/world_time_replication.cpp",
       "status": "A",
-      "purpose": "Behavior-free translation-unit anchor for the deterministic server-core target."
+      "purpose": "TES3MP engine-independent Protocol v2.0, transport, server-core, or client-session library component."
     },
     {
       "path": "components/tes3mp/server_core/authenticated_join.cpp",
@@ -1538,6 +3018,11 @@
       "path": "components/tes3mp/server_core/canonical_checksum.cpp",
       "status": "A",
       "purpose": "Stable explicit little-endian complete Phase 5 state encoding and allocation-free CRC-64/ECMA-182 V1 checkpoint implementation."
+    },
+    {
+      "path": "components/tes3mp/server_core/canonical_persistence.cpp",
+      "status": "A",
+      "purpose": "TES3MP engine-independent Protocol v2.0, transport, server-core, or client-session library component."
     },
     {
       "path": "components/tes3mp/server_core/canonical_publication.cpp",
@@ -1560,11 +3045,6 @@
       "purpose": "Validates phased character selections atomically and derives canonical attributes, skills, spells, and initial inventory."
     },
     {
-      "path": "components/tes3mp/server_core/combat_world.cpp",
-      "status": "A",
-      "purpose": "Implements canonical combat bootstrap, inventory-bound weapon resolution and wear, authoritative contact/timing checks, and atomic combat candidates."
-    },
-    {
       "path": "components/tes3mp/server_core/credential_crypto.cpp",
       "status": "A",
       "purpose": "Profile-gated private exact-pinned OpenSSL credential crypto implementation with owned factory, bounded random input, SHA-256, constant-time comparison, and temporary cleansing."
@@ -1578,21 +3058,6 @@
       "path": "components/tes3mp/server_core/fixed_tick_scheduler.cpp",
       "status": "A",
       "purpose": "Checked rational-deadline 30 Hz scheduler implementation with bounded sequential batches and no sleep, callback, reducer, or thread."
-    },
-    {
-      "path": "components/tes3mp/server_core/interactive_object_world.cpp",
-      "status": "A",
-      "purpose": "Implements canonical interactive object world state, spatial reach validation, key verification, trap triggers, and reducer transitions."
-    },
-    {
-      "path": "components/tes3mp/server_core/inventory_world.cpp",
-      "status": "A",
-      "purpose": "Implements validated canonical inventories and atomic exact-stack transactions using canonical player location and revision fencing."
-    },
-    {
-      "path": "components/tes3mp/server_core/movement_kernel.cpp",
-      "status": "A",
-      "purpose": "Implements checked fixed-tick movement and delegates the sole canonical root result to the injected server collision query."
     },
     {
       "path": "components/tes3mp/server_core/observability.cpp",
@@ -1630,9 +3095,9 @@
       "purpose": "Atomic server session transitions, negotiation composition, provider polling/cancellation, stale-completion rejection, and typed lifecycle observations."
     },
     {
-      "path": "components/tes3mp/test_support/anchor.cpp",
+      "path": "components/tes3mp/server_core/world_state.cpp",
       "status": "A",
-      "purpose": "Behavior-free translation-unit anchor for reusable multiplayer test support."
+      "purpose": "TES3MP engine-independent Protocol v2.0, transport, server-core, or client-session library component."
     },
     {
       "path": "components/tes3mp/test_support/deterministic_harness.cpp",
@@ -1650,14 +3115,14 @@
       "purpose": "Owned FIFO message queues enforcing independent message/byte budgets, atomic enqueue, and per-direction close semantics."
     },
     {
+      "path": "components/tes3mp/test_support/in_memory_peer.cpp",
+      "status": "A",
+      "purpose": "TES3MP engine-independent test support library and zero-dependency test runner."
+    },
+    {
       "path": "components/tes3mp/test_support/manual_clock.cpp",
       "status": "A",
       "purpose": "Overflow-checked nonnegative manual monotonic-clock advancement implementation."
-    },
-    {
-      "path": "components/tes3mp/test_support/phase4_in_memory_peer.cpp",
-      "status": "A",
-      "purpose": "Deterministic no-socket Phase 4 fake-peer composition over existing in-memory link, frame, hello, authentication, exchange-codec, and session-guard boundaries."
     },
     {
       "path": "components/tes3mp/test_support/recording_observability.cpp",
@@ -1675,19 +3140,9 @@
       "purpose": "Bounded little-endian owned-value round-trip implementation used only by Slice 3.3 independent contract tests."
     },
     {
-      "path": "components/tes3mp/tests/actor_catalog_tests.cpp",
+      "path": "components/tes3mp/tests/CMakeLists.txt",
       "status": "A",
-      "purpose": "Focused actor package, manifest binding, identity uniqueness, ordering, lookup, and capacity contracts."
-    },
-    {
-      "path": "components/tes3mp/tests/actor_replication_tests.cpp",
-      "status": "A",
-      "purpose": "Focused actor baseline/snapshot codec bounds, capability completion, stale handling, and client application contracts."
-    },
-    {
-      "path": "components/tes3mp/tests/actor_simulation_tests.cpp",
-      "status": "A",
-      "purpose": "Focused actor identity separation, inactive freeze, AI movement, collision, lifecycle, overflow, and atomic failure contracts."
+      "purpose": "TES3MP engine-independent consolidated CTest suite and test sources."
     },
     {
       "path": "components/tes3mp/tests/authenticated_join_tests.cpp",
@@ -1695,9 +3150,9 @@
       "purpose": "Focused authenticated join identity, fixture snapshot, capacity, exhaustion, preparation visibility, cancellation, and stale-commit contracts."
     },
     {
-      "path": "components/tes3mp/tests/canonical_sink_tests.cpp",
+      "path": "components/tes3mp/tests/canonical_persistence_tests.cpp",
       "status": "A",
-      "purpose": "Approved committed-publication sink identity, post-install ordering, mixed failure, acknowledgement-only, observability-independence, retention, gap, and public-surface contracts."
+      "purpose": "TES3MP engine-independent consolidated CTest suite and test sources."
     },
     {
       "path": "components/tes3mp/tests/canonical_state_tests.cpp",
@@ -1720,19 +3175,14 @@
       "purpose": "Focused bounded input-history, acknowledgement replay, no-feedback, and hard-discontinuity clearing contracts."
     },
     {
-      "path": "components/tes3mp/tests/combat_command_reducer_tests.cpp",
-      "status": "A",
-      "purpose": "Focused atomic combat, inventory wear, equipment revision, command finalization, and canonical commit contracts."
-    },
-    {
       "path": "components/tes3mp/tests/combat_replication_tests.cpp",
       "status": "A",
       "purpose": "Focused bounded melee command, private snapshot, reliable outcome, malformed payload, and round-trip contracts."
     },
     {
-      "path": "components/tes3mp/tests/combat_world_tests.cpp",
+      "path": "components/tes3mp/tests/compact_wire_tests.cpp",
       "status": "A",
-      "purpose": "Focused combat bootstrap, canonical weapon sourcing, contact, timing, revision, wear, damage, death, and atomic failure contracts."
+      "purpose": "TES3MP engine-independent consolidated CTest suite and test sources."
     },
     {
       "path": "components/tes3mp/tests/credential_crypto_tests.cpp",
@@ -2125,24 +3575,9 @@
       "purpose": "Focused single-attempt, transport establishment/failure, fixed script capacity, and bounded timeline contracts."
     },
     {
-      "path": "components/tes3mp/tests/interactive_object_catalog_tests.cpp",
-      "status": "A",
-      "purpose": "Focused unit contracts for interactive object catalog parsing, duplicate detection, and transform validation."
-    },
-    {
       "path": "components/tes3mp/tests/interactive_object_replication_tests.cpp",
       "status": "A",
       "purpose": "Unit contracts for interactive object replication encoding, decoding, corrupted buffer rejection, and boundary limits."
-    },
-    {
-      "path": "components/tes3mp/tests/interactive_object_world_tests.cpp",
-      "status": "A",
-      "purpose": "Focused unit contracts for canonical interactive object world state, door opening, locking, trapping, and reach checks."
-    },
-    {
-      "path": "components/tes3mp/tests/inventory_catalog_tests.cpp",
-      "status": "A",
-      "purpose": "Focused unit contracts for item prototype catalog validation, lookup, category, and equipment-slot bounds."
     },
     {
       "path": "components/tes3mp/tests/inventory_replication_tests.cpp",
@@ -2150,19 +3585,9 @@
       "purpose": "Focused wire round-trip, corruption, payload-bound, frame-class, and capability contracts for inventory replication."
     },
     {
-      "path": "components/tes3mp/tests/inventory_world_tests.cpp",
-      "status": "A",
-      "purpose": "Executable inventory validation, atomicity, authority, concurrency, equipment, and conservation tests, with compile-time immutable lookup contracts."
-    },
-    {
       "path": "components/tes3mp/tests/melee_combat_tests.cpp",
       "status": "A",
       "purpose": "Focused deterministic OpenMW melee formula, ordering, weapon wear, resistance, fatigue, and invalid-input contracts."
-    },
-    {
-      "path": "components/tes3mp/tests/movement_evidence_tests.cpp",
-      "status": "A",
-      "purpose": "Deterministic desktop/PC-VR walk-turn-stop capture under direct, jitter, loss, and stall schedules with bounded movement and pose observations."
     },
     {
       "path": "components/tes3mp/tests/observability_tests.cpp",
@@ -2245,6 +3670,11 @@
       "purpose": "Independent compile-time and runtime tests for semantic separation, validity, ordering, hashing, formatting, advancement, and exhaustion."
     },
     {
+      "path": "components/tes3mp/tests/test_main.cpp",
+      "status": "A",
+      "purpose": "TES3MP engine-independent consolidated CTest suite and test sources."
+    },
+    {
       "path": "components/tes3mp/tests/transport_gns_schedule_tests.cpp",
       "status": "A",
       "purpose": "Deterministic fake-resolution, candidate-race, handle-generation, and keyed IPv4/IPv6 admission-scope checks including bounds, replay, cancellation, winner finality, and exhaustion."
@@ -2265,9 +3695,19 @@
       "purpose": "Deterministic contracts for bounded reliable/latest outbound retention, fair servicing, rate refill, backpressure, isolated slow-peer eviction, exact telemetry, saturation, and sink-failure isolation."
     },
     {
-      "path": "components/tes3mp/transport/anchor.cpp",
+      "path": "components/tes3mp/tests/weather_replication_tests.cpp",
       "status": "A",
-      "purpose": "Behavior-free translation-unit anchor for the owned transport-abstraction target."
+      "purpose": "TES3MP engine-independent consolidated CTest suite and test sources."
+    },
+    {
+      "path": "components/tes3mp/tests/world_state_tests.cpp",
+      "status": "A",
+      "purpose": "TES3MP engine-independent consolidated CTest suite and test sources."
+    },
+    {
+      "path": "components/tes3mp/tests/world_time_replication_tests.cpp",
+      "status": "A",
+      "purpose": "TES3MP engine-independent consolidated CTest suite and test sources."
     },
     {
       "path": "components/tes3mp/transport/transport.cpp",
@@ -2430,9 +3870,19 @@
       "purpose": "Registers the multiplayer dialog layout for build-tree resource copying and installation."
     },
     {
+      "path": "files/data/l10n/OMWEngine/en.yaml",
+      "status": "M",
+      "purpose": "TES3MP client UI layout, localization, or default server configuration asset."
+    },
+    {
       "path": "files/data/mygui/openmw_multiplayer_dialog.layout",
       "status": "A",
       "purpose": "Defines the compact native MyGUI server address, Connect, Host, and Cancel dialog layout."
+    },
+    {
+      "path": "files/data/mygui/openmw_profile_dialog.layout",
+      "status": "A",
+      "purpose": "TES3MP client UI layout, localization, or default server configuration asset."
     },
     {
       "path": "files/data/tes3mp/join-password.txt",
@@ -2443,21 +3893,6 @@
       "path": "files/data/tes3mp/server.cfg",
       "status": "A",
       "purpose": "Supplies a runnable localhost dedicated-server configuration for the packaged vanilla host path."
-    },
-    {
-      "path": "files/data/tes3mp/vanilla-actors.txt",
-      "status": "A",
-      "purpose": "Supplies the manifest-matched empty actor catalog required by the focused vanilla first-join profile."
-    },
-    {
-      "path": "files/data/tes3mp/vanilla-characters.txt",
-      "status": "A",
-      "purpose": "Packages the installed vanilla manifest's playable character records and official Imperial Prison Ship startup transform."
-    },
-    {
-      "path": "files/data/tes3mp/vanilla-collision.txt",
-      "status": "A",
-      "purpose": "Declares the packaged vanilla first-join cells as occupiable for authoritative startup validation."
     },
     {
       "path": "launch_client.bat",
@@ -2490,49 +3925,79 @@
       "purpose": "Portable shell entry point for launching the packaged TES3MP dedicated server."
     },
     {
-      "path": "scripts/capture_vnext_linux_ci.py",
+      "path": "scripts/capture_desktop_window.ps1",
       "status": "A",
-      "purpose": "Fail-closed Ubuntu runner, compiler, package, repository, and package-license evidence capture."
+      "purpose": "TES3MP provisioning, playtest setup, desktop capture support, or verification script."
     },
     {
-      "path": "scripts/capture_vnext_macos_ci.py",
+      "path": "scripts/capture_native_character_desktop.py",
       "status": "A",
-      "purpose": "Fail-closed macOS runner, Xcode/AppleClang, Homebrew, vcpkg, Qt, package, and license evidence capture."
+      "purpose": "TES3MP provisioning, playtest setup, desktop capture support, or verification script."
     },
     {
-      "path": "scripts/capture_vnext_windows_ci.py",
+      "path": "scripts/capture_native_connected_interiors_desktop.py",
       "status": "A",
-      "purpose": "Fail-closed Windows runner, MSVC toolchain, dependency-manifest, package, and license evidence capture."
+      "purpose": "TES3MP provisioning, playtest setup, desktop capture support, or verification script."
+    },
+    {
+      "path": "scripts/capture_native_dialogue_desktop.py",
+      "status": "A",
+      "purpose": "TES3MP provisioning, playtest setup, desktop capture support, or verification script."
+    },
+    {
+      "path": "scripts/capture_native_town_desktop.py",
+      "status": "A",
+      "purpose": "TES3MP provisioning, playtest setup, desktop capture support, or verification script."
+    },
+    {
+      "path": "scripts/capture_native_town_dialogue_desktop.py",
+      "status": "A",
+      "purpose": "TES3MP provisioning, playtest setup, desktop capture support, or verification script."
+    },
+    {
+      "path": "scripts/desktop_capture_support.py",
+      "status": "A",
+      "purpose": "TES3MP provisioning, playtest setup, desktop capture support, or verification script."
+    },
+    {
+      "path": "scripts/native_quest_acquisition_capture.py",
+      "status": "A",
+      "purpose": "TES3MP provisioning, playtest setup, desktop capture support, or verification script."
+    },
+    {
+      "path": "scripts/native_story_encounter_capture.py",
+      "status": "A",
+      "purpose": "TES3MP provisioning, playtest setup, desktop capture support, or verification script."
+    },
+    {
+      "path": "scripts/native_story_quest_capture.py",
+      "status": "A",
+      "purpose": "TES3MP provisioning, playtest setup, desktop capture support, or verification script."
+    },
+    {
+      "path": "scripts/native_story_wait_capture.py",
+      "status": "A",
+      "purpose": "TES3MP provisioning, playtest setup, desktop capture support, or verification script."
+    },
+    {
+      "path": "scripts/native_town_nuccius_capture.py",
+      "status": "A",
+      "purpose": "TES3MP provisioning, playtest setup, desktop capture support, or verification script."
+    },
+    {
+      "path": "scripts/native_town_ring_capture.py",
+      "status": "A",
+      "purpose": "TES3MP provisioning, playtest setup, desktop capture support, or verification script."
+    },
+    {
+      "path": "scripts/prepare_native_dialogue_fixture.py",
+      "status": "A",
+      "purpose": "TES3MP provisioning, playtest setup, desktop capture support, or verification script."
     },
     {
       "path": "scripts/provision_vnext_transport.py",
       "status": "A",
       "purpose": "Fail-closed production provisioner for the accepted exact GameNetworkingSockets, OpenSSL, Protobuf, Abseil, utf8_range, and c-ares source, install, license, profile, and evidence inputs."
-    },
-    {
-      "path": "scripts/run_phase12_movement_capture.py",
-      "status": "A",
-      "purpose": "Runs bounded two-peer desktop or PC-VR movement capture through deterministic localhost direct, jitter, loss, and stall relay profiles."
-    },
-    {
-      "path": "scripts/run_phase13_actor_lifecycle_capture.py",
-      "status": "A",
-      "purpose": "Runs the bounded representative-content two-desktop actor lifecycle, resume, authenticated resync, and durable-credential rejoin proof."
-    },
-    {
-      "path": "scripts/run_phase7_join_demo.py",
-      "status": "A",
-      "purpose": "Runs the bounded real Phase 7 server/client process proof with an injected credential failure and exact distinct non-orphan identity assertions."
-    },
-    {
-      "path": "scripts/run_phase7_soak.py",
-      "status": "A",
-      "purpose": "Runs the 60-second two-client process soak with portable RSS, matching canonical-view, and bounded queue-drain evidence."
-    },
-    {
-      "path": "scripts/run_phase8_desktop_demo.py",
-      "status": "A",
-      "purpose": "Runs phase-isolated fixed-role real OpenMW flow, reconnect, and soak processes with retained diagnostics plus bounded credential-free RSS and queue evidence."
     },
     {
       "path": "scripts/run_tes3mp_runtime_safety.py",
@@ -2560,29 +4025,24 @@
       "purpose": "Fail-closed dependency-lock validation, verified acquisition, safe extraction, restricted source build, scenario execution, and evidence runner."
     },
     {
+      "path": "scripts/setup_fresh_seyda_playtest.py",
+      "status": "A",
+      "purpose": "TES3MP provisioning, playtest setup, desktop capture support, or verification script."
+    },
+    {
       "path": "scripts/setup_msvc_env.ps1",
       "status": "A",
       "purpose": "Initializes an x64 MSVC, CMake, Ninja, vcpkg, and Qt environment while allowing product builds to match newer provisioned STL inputs."
     },
     {
-      "path": "scripts/tests/test_capture_vnext_linux_ci.py",
+      "path": "scripts/tests/test_actor_presentation_evidence.py",
       "status": "A",
-      "purpose": "Unit and workflow-policy tests for the Linux baseline evidence gate."
+      "purpose": "Python contract, boundary, preset, safety, or provenance verification test."
     },
     {
-      "path": "scripts/tests/test_capture_vnext_macos_ci.py",
+      "path": "scripts/tests/test_ci_workflow.py",
       "status": "A",
-      "purpose": "Unit and workflow-policy tests for the macOS baseline evidence gate."
-    },
-    {
-      "path": "scripts/tests/test_capture_vnext_windows_ci.py",
-      "status": "A",
-      "purpose": "Unit and workflow-policy tests for the Windows baseline evidence gate."
-    },
-    {
-      "path": "scripts/tests/test_combat_bootstrap_contract.py",
-      "status": "A",
-      "purpose": "Production-wiring contract for manifest-scoped combat bootstrap, canonical inventory weapon sources, and deliberately disabled capability advertisement."
+      "purpose": "Python contract, boundary, preset, safety, or provenance verification test."
     },
     {
       "path": "scripts/tests/test_interactive_object_contract.py",
@@ -2600,44 +4060,19 @@
       "purpose": "Positive and schema contracts for the OpenMW semantic patch registry verifier."
     },
     {
-      "path": "scripts/tests/test_phase12_movement_capture.py",
-      "status": "A",
-      "purpose": "Contracts for bounded movement-capture routing, profile validation, evidence completeness, and safe process cleanup."
-    },
-    {
-      "path": "scripts/tests/test_phase13_actor_lifecycle_capture.py",
-      "status": "A",
-      "purpose": "Contracts for actor lifecycle capture configuration, credential-file isolation, bounded evidence, and exact shared canonical samples."
-    },
-    {
-      "path": "scripts/tests/test_phase8_desktop_harness.py",
-      "status": "A",
-      "purpose": "Contracts for fixed desktop automation roles, credential-file-only launch, disconnect-grace phase isolation, retained diagnostics, bounded typed completion, and testing-only exposure."
-    },
-    {
-      "path": "scripts/tests/test_phase9_dual_engine_composition.py",
-      "status": "A",
-      "purpose": "Contracts for shared adapter, separate desktop provider, dual executable linkage, and fail-closed VR composition."
-    },
-    {
-      "path": "scripts/tests/test_phase9_pose_protocol.py",
-      "status": "A",
-      "purpose": "Contracts for presentation-only directional pose schemas, protocol dependency isolation, and disabled production routing."
-    },
-    {
       "path": "scripts/tests/test_product_build_presets.py",
       "status": "A",
       "purpose": "Contracts that product presets build only shipping binaries and keep checks and headless tooling explicit."
     },
     {
+      "path": "scripts/tests/test_provision_vnext_transport.py",
+      "status": "A",
+      "purpose": "Python contract, boundary, preset, safety, or provenance verification test."
+    },
+    {
       "path": "scripts/tests/test_replicated_actor_contract.py",
       "status": "A",
       "purpose": "Source-level negative-registration, visibility, typed-result, idempotent-reconcile, bounded-scratch, and retired-proxy contracts for C-R1."
-    },
-    {
-      "path": "scripts/tests/test_run_phase7_join_demo.py",
-      "status": "A",
-      "purpose": "Unit tests for the Phase 7 soak RSS-window bound and insufficient-sample rejection."
     },
     {
       "path": "scripts/tests/test_run_tes3mp_runtime_safety.py",
@@ -2685,9 +4120,14 @@
       "purpose": "Enforces the active vNext document allowlist, combined word budget, and local-link integrity."
     },
     {
-      "path": "scripts/tests/test_vnext_transport_lifecycle_workflow.py",
+      "path": "scripts/tests/test_wait_rest_contract.py",
       "status": "A",
-      "purpose": "Policy test requiring the manually dispatched supported-platform transport matrix to run every Phase 6 lifecycle, queue, authentication, scheduling, encrypted-loopback, and deterministic fault contract."
+      "purpose": "Python contract, boundary, preset, safety, or provenance verification test."
+    },
+    {
+      "path": "scripts/verify_actor_presentation.py",
+      "status": "A",
+      "purpose": "TES3MP provisioning, playtest setup, desktop capture support, or verification script."
     },
     {
       "path": "scripts/verify_openmw_patch_registry.py",
@@ -2736,12 +4176,16 @@
       ],
       "files": [
         {
+          "path": ".github/workflows/ci.yml",
+          "sha256": "93a3153bab5f9f3e0cd7ea538f3594ee5b9044cc3abdb28809a73e304bc16193"
+        },
+        {
           "path": "CMakeLists.txt",
-          "sha256": "7ade4272d1c758435a05ffba0afcc46fcbacefc00e8f431ad67e89027a6cafd7"
+          "sha256": "662432fc119cfda206f2b3025b728ad893d4ec03834e07dd42d2ad06153f7844"
         },
         {
           "path": "CMakePresets.json",
-          "sha256": "482de097bc6a6195c43caa57bfd0d779eb1778807fc565d117f6c903341ff46f"
+          "sha256": "f940a3960c64ab852be3005b03293b57c4f72e6171371b7bc76c9f178a4c1112"
         },
         {
           "path": "extern/CMakeLists.txt",
@@ -2781,10 +4225,6 @@
       ],
       "files": [
         {
-          "path": ".github/workflows/vnext-cares-proof.yml",
-          "sha256": "d4c7313353ba99574758a0d33f98f03cae302df4bc248c08e18461cab9570f74"
-        },
-        {
           "path": "docs/vnext/proofs/cares/CMakeLists.txt",
           "sha256": "c31a6df779c6d6ded37b68a4bd7f90789d268c43fa31528569aa154ba36fc214"
         },
@@ -2802,7 +4242,7 @@
         },
         {
           "path": "scripts/tests/test_run_vnext_cares_proof.py",
-          "sha256": "e291ba2ee0312a26736419e12c577f9f9f19bc6e4d4284f1a5f5572747395e59"
+          "sha256": "63d1031c4432dcdb39bf329621acbe14c8dec484c6005cf8c9f621448a8093d2"
         },
         {
           "path": "scripts/vnext_cares_proof.json",
@@ -2836,12 +4276,8 @@
           "sha256": "37ad67ccac88f43bd082464885e2d6ae562f6a8091febde22cb2646fc309aef7"
         },
         {
-          "path": ".github/workflows/vnext-flatbuffers-proof.yml",
-          "sha256": "400482dc7dded9419b7ecb07a62c2399f88ac143cea48770b9ebf03dd6d0715e"
-        },
-        {
           "path": "components/tes3mp/CMakeLists.txt",
-          "sha256": "368308b7ae2eeb04d21e3c2b46ebb40fe0aec3157faf2103863a4fd7549e54b4"
+          "sha256": "302c7f71cb39ac3752799eca7b96d75c9bc5ec2e0d84f3da78a85f62e091f761"
         },
         {
           "path": "components/tes3mp/protocol/generated/authentication_accepted_generated.h",
@@ -2853,7 +4289,11 @@
         },
         {
           "path": "components/tes3mp/protocol/generated/authentication_request_generated.h",
-          "sha256": "c10f1429e9f357110a69b2e64e18658b76138b0e8429b7418986600ab5e6a52a"
+          "sha256": "93d4ef120897fd7ab17acd74c3ff59d812b65f7cc592dfaa373c5a93217c6768"
+        },
+        {
+          "path": "components/tes3mp/protocol/generated/client_character_creation_command_generated.h",
+          "sha256": "c1a190b2bd766b91bcda9e909c8a9ece554d28a9ac0f2f54d33945ca2502c698"
         },
         {
           "path": "components/tes3mp/protocol/generated/client_hello_generated.h",
@@ -2861,43 +4301,51 @@
         },
         {
           "path": "components/tes3mp/protocol/generated/client_interact_object_command_generated.h",
-          "sha256": "80d1302e4a3f4bd9da40048c2c34c27bf75e04eadc2a4c8b5fc45111eded263c"
+          "sha256": "586c1ddf56c4dcdf18b7647e6446ec56d23421e8ff794e0145a7488cbe6ba8d9"
         },
         {
           "path": "components/tes3mp/protocol/generated/client_inventory_transaction_command_generated.h",
-          "sha256": "18b542d10986acc0ccd1f6683ae986a8ad0539ab08373a55543dde72a6ec6547"
+          "sha256": "dea04515acb5a2d1a78047e12ed4a2d0e68ac7efdc0946b1749c930062533f4c"
+        },
+        {
+          "path": "components/tes3mp/protocol/generated/client_magic_use_command_generated.h",
+          "sha256": "f0feeec83b37e892f8fa56e61c0e5f3efd6f51bade331ff080346d98b3af41c9"
+        },
+        {
+          "path": "components/tes3mp/protocol/generated/client_melee_attack_command_generated.h",
+          "sha256": "83452a2b13fef8b9b53c22447ff99a529d597365b40f6cd99e473eaf55640547"
         },
         {
           "path": "components/tes3mp/protocol/generated/client_vr_pose_sample_generated.h",
           "sha256": "b1ac92e791922b4cbf42a7f4ae27b3d0ee318f6e893ee3cf6d520cd5d7ce3927"
         },
         {
-          "path": "components/tes3mp/protocol/generated/latest_wins_actor_snapshot_generated.h",
-          "sha256": "e6d272936e5ff1681d3f36167c74c50159544554bf4bd5a1ed4e8d55eff59b49"
+          "path": "components/tes3mp/protocol/generated/latest_wins_combat_snapshot_generated.h",
+          "sha256": "4dfcd36a39826399b4290bafad7c74a0959f4b8c74a09a838276c43f9aa5c2fa"
         },
         {
           "path": "components/tes3mp/protocol/generated/latest_wins_equipment_snapshot_generated.h",
-          "sha256": "d153a442022e98b16e6397c3172c29a99659792611773f1a226cfa9b48798019"
+          "sha256": "0a620da2221662a1725844fd2c8d8e526bc16f3131b0efb5412dcce28e4ba873"
         },
         {
           "path": "components/tes3mp/protocol/generated/latest_wins_snapshot_generated.h",
-          "sha256": "9b1135ccb51a371dad5afc1df794c9c78872f3fcc9a7e2b0c6c4840023ae5c5a"
+          "sha256": "75ea21a6abbadd7a2efe6bd1634fc1b160aa2dff3eeff9856f7dfb6a3509a7cd"
         },
         {
-          "path": "components/tes3mp/protocol/generated/reliable_actor_interest_baseline_generated.h",
-          "sha256": "dc03796473e9e3de898c507b871cbb2b218815347ea036ff843391290d696c3e"
+          "path": "components/tes3mp/protocol/generated/reliable_character_profile_generated.h",
+          "sha256": "3965d13cd21f822c84a639884e385b6cb456bdc9f916b8eec1d6a3b8c7cefaa8"
+        },
+        {
+          "path": "components/tes3mp/protocol/generated/reliable_combat_event_batch_generated.h",
+          "sha256": "5c54fbcd55872e2fadf530f62a0ba57e59e31a99b1a7ecae9a0390fe31e9f534"
         },
         {
           "path": "components/tes3mp/protocol/generated/reliable_container_inventory_baseline_generated.h",
-          "sha256": "0ecd664bd98dea35db4e794e0a657af34f0c1a68cdc66f4c4dcb6e2c13fd110f"
+          "sha256": "8169450425acc3aa3d14b5cbeca8d9c3130d491e84f62f33f8221341263220fa"
         },
         {
           "path": "components/tes3mp/protocol/generated/reliable_ground_item_baseline_generated.h",
-          "sha256": "922cb41f28a199353ea17613efabb0b46074f75cc2429b9b16512e6ca80e94a4"
-        },
-        {
-          "path": "components/tes3mp/protocol/generated/reliable_interactive_object_interest_baseline_generated.h",
-          "sha256": "8bbab357d83fdd9fbc7c407b15c3130e31cedf7cce636ca2f77aec8b7d26ed37"
+          "sha256": "1f25aea6417a222abf96c7554defee12a64cc6c7daf86f8b61015be5e7211d91"
         },
         {
           "path": "components/tes3mp/protocol/generated/reliable_interest_baseline_generated.h",
@@ -2909,11 +4357,19 @@
         },
         {
           "path": "components/tes3mp/protocol/generated/reliable_operation_generated.h",
-          "sha256": "0db954c6d22a4815562ceece3e5a6f1c24558dc53721b8c91721d178ac5d6704"
+          "sha256": "873ac2ecf6dfd17a09d55c0dca0d5a509abb9885825f02cd0a1d05047b021755"
         },
         {
           "path": "components/tes3mp/protocol/generated/reliable_player_inventory_baseline_generated.h",
           "sha256": "8be14c7cf2fc877edbc9c43c58083210040f49480fbdc34e96e4f7d8fa0b4f3c"
+        },
+        {
+          "path": "components/tes3mp/protocol/generated/reliable_weather_state_generated.h",
+          "sha256": "b0fcb599da0ebb25573767a02f2a2b8ab7dafdcf2d0e9a8e65c4eab6ed90c529"
+        },
+        {
+          "path": "components/tes3mp/protocol/generated/reliable_world_time_state_generated.h",
+          "sha256": "bf04ff48260da6997945809303fbe71f1f525937efb7a48db7b3ff732f30af5d"
         },
         {
           "path": "components/tes3mp/protocol/generated/server_hello_generated.h",
@@ -2941,7 +4397,11 @@
         },
         {
           "path": "components/tes3mp/protocol/schema/authentication_request.fbs",
-          "sha256": "273faa5c65ab8e6737dd334ff8433e1b24a430a5d72a44b6e938e85914731c79"
+          "sha256": "4c5fdcd8f3366007a48ff3762724e0d865d051cfeec0967682a07d56195ffbd4"
+        },
+        {
+          "path": "components/tes3mp/protocol/schema/client_character_creation_command.fbs",
+          "sha256": "f44cd447393aded722d89ace3cf0889085033cd8cc4c3ba375bb2252d2ed98de"
         },
         {
           "path": "components/tes3mp/protocol/schema/client_hello.fbs",
@@ -2949,43 +4409,51 @@
         },
         {
           "path": "components/tes3mp/protocol/schema/client_interact_object_command.fbs",
-          "sha256": "1b44aaafcd0438bb86b6c95067633f1481d9cd8993e708c3f7e685e07aacc742"
+          "sha256": "d6cf781afc6631a08d441a8cf450734e915b213fcc87705af0d8025fe2263c31"
         },
         {
           "path": "components/tes3mp/protocol/schema/client_inventory_transaction_command.fbs",
-          "sha256": "c56054574c0de3add29e7d5baaa99a748ea2e011b6d62163d3821a4fbcfa24f0"
+          "sha256": "e190d1ad910a7e84d2c6a7c18a769374f6f773a280d251beaf42d463583806e5"
+        },
+        {
+          "path": "components/tes3mp/protocol/schema/client_magic_use_command.fbs",
+          "sha256": "d567703c7aabcaea32c3072540b2cd886f399e2836394574bfcf92f019efea59"
+        },
+        {
+          "path": "components/tes3mp/protocol/schema/client_melee_attack_command.fbs",
+          "sha256": "2b54f53a265c428a2ae9811f21cae8931a982c7f321cc6249c6d271c2aa7a5aa"
         },
         {
           "path": "components/tes3mp/protocol/schema/client_vr_pose_sample.fbs",
           "sha256": "8a41fd9287361e87a03e602244754ff070f7f28b9a473ca92ef8e9ec6358c942"
         },
         {
-          "path": "components/tes3mp/protocol/schema/latest_wins_actor_snapshot.fbs",
-          "sha256": "29d34a5aebbd745362d2aa19ebc5825c3b0e6113f6efd918fd565e050f54e37b"
+          "path": "components/tes3mp/protocol/schema/latest_wins_combat_snapshot.fbs",
+          "sha256": "69a3fca8410a02af77451de49fe8a18a27da1e5eebf3f504f014b7a864053426"
         },
         {
           "path": "components/tes3mp/protocol/schema/latest_wins_equipment_snapshot.fbs",
-          "sha256": "60060fab5576313ee60a17d546e3e81402629c7ab3444abb0893d8287fae4c2e"
+          "sha256": "0e4da2d4e40138fc14ce41070f55a7608425954108b42efef369e9e596831108"
         },
         {
           "path": "components/tes3mp/protocol/schema/latest_wins_snapshot.fbs",
-          "sha256": "2cd9d65f3550a27f04335511dc33754e5e8315c788822931310119b5bd8f2f2b"
+          "sha256": "2b483c323e6cd99ce3fa07bb2b2ebef724e92925c3e24af230bc47bc187c63c6"
         },
         {
-          "path": "components/tes3mp/protocol/schema/reliable_actor_interest_baseline.fbs",
-          "sha256": "ac77f035e9c2c200b183f060dbb6641d5fcd92d4eabeff1bc5c4ebf5425239ce"
+          "path": "components/tes3mp/protocol/schema/reliable_character_profile.fbs",
+          "sha256": "c627ab829fd758e552bfdfbac00caa3b4928310b89c517250b014741eb8a5ae6"
+        },
+        {
+          "path": "components/tes3mp/protocol/schema/reliable_combat_event_batch.fbs",
+          "sha256": "251ca559588a1161e381a0bb691429e61a3851be069dfc63a15cf31e9ebb518f"
         },
         {
           "path": "components/tes3mp/protocol/schema/reliable_container_inventory_baseline.fbs",
-          "sha256": "fb983176035136b58f98892f39bc1a6c7b7246e09e6de6ef7ab9dade457dae97"
+          "sha256": "886e4f80900e97216f0d1edad5ef61f4cb9167ec49e6f21851b9f1e83027d81e"
         },
         {
           "path": "components/tes3mp/protocol/schema/reliable_ground_item_baseline.fbs",
-          "sha256": "96e6f368f789d1e3ac1edc9b2fd7ef55134b20df2fb74a9209a1bbd40f7c745f"
-        },
-        {
-          "path": "components/tes3mp/protocol/schema/reliable_interactive_object_interest_baseline.fbs",
-          "sha256": "1b00638ac68b9f26f7eb6ada61ea15e0783a5a062ad32aa1e64960b9b4063072"
+          "sha256": "657fda9a4d9a388f03a2f716b12da53cf345810d26970313ed3bbcc2c4310f2d"
         },
         {
           "path": "components/tes3mp/protocol/schema/reliable_interest_baseline.fbs",
@@ -2997,11 +4465,19 @@
         },
         {
           "path": "components/tes3mp/protocol/schema/reliable_operation.fbs",
-          "sha256": "a73083a63cd7dc0b3939f605ec10654658d28c3f73cf9f7927a4ec300106fa56"
+          "sha256": "aafa0ff8b7b439e449def39c7c70d94faecbf1a6c6d86a3fef4239578bfdfe59"
         },
         {
           "path": "components/tes3mp/protocol/schema/reliable_player_inventory_baseline.fbs",
           "sha256": "bdd755ec24e78d6c561b855c86db6fb2c6ee5392a43647ef961441e0ff3b5f1e"
+        },
+        {
+          "path": "components/tes3mp/protocol/schema/reliable_weather_state.fbs",
+          "sha256": "7c7345f9304c4f453a8e131b057eaf87b943bc258f6ab25498fd8067459b7c8a"
+        },
+        {
+          "path": "components/tes3mp/protocol/schema/reliable_world_time_state.fbs",
+          "sha256": "56a29d92e7f20359f8822ac1865b3e74e7a54d19a8c1348525ebceeb1af15ae7"
         },
         {
           "path": "components/tes3mp/protocol/schema/server_hello.fbs",
@@ -3069,11 +4545,11 @@
         },
         {
           "path": "scripts/tests/test_run_vnext_flatbuffers_proof.py",
-          "sha256": "9fababad30bb7750be9f4ced490cd33e63215fe8e50c77a0fc953a92f576da50"
+          "sha256": "fac770d095e82a34ec0f11ea23931af8bfc0a3028be786bdf81e0dee8123b9ec"
         },
         {
           "path": "scripts/vnext_flatbuffers_proof.json",
-          "sha256": "14aa4bddd4faf533ccd97e6d8e1a7345996c1e9051b10d05ad6bd87d286927d1"
+          "sha256": "9289388e6b3426583c800dc966f24afad05ff3a0a48c5262d11a631f74d512b4"
         }
       ],
       "repositories": [
@@ -3099,10 +4575,6 @@
       ],
       "files": [
         {
-          "path": ".github/workflows/vnext-gamenetworkingsockets-proof.yml",
-          "sha256": "33210ba63be4e5f6b3b5dafa37ae0662e5713b37fec426d5e9944560d5386bb5"
-        },
-        {
           "path": "docs/vnext/proofs/gamenetworkingsockets/ANDROID_ARM64.md",
           "sha256": "e9cd56237b7c056ea41478455bd7ad347d180716502214d52b95a12e063c1112"
         },
@@ -3124,7 +4596,7 @@
         },
         {
           "path": "scripts/tests/test_run_vnext_gamenetworkingsockets_proof.py",
-          "sha256": "ded2fc811c7c7237bb3d5886679e21283ee69b101f10e82aca7e357f25889b65"
+          "sha256": "59ccba8390f02cd93597a01e26201552c91891e5d00f58994a412fbda1a1ad03"
         },
         {
           "path": "scripts/vnext_gamenetworkingsockets_proof.json",
@@ -3154,16 +4626,8 @@
       ],
       "files": [
         {
-          "path": ".github/workflows/vnext-baseline-linux.yml",
-          "sha256": "59fcf40273587dc9569ea31996e8cf2c6ec07a56646b4bfe4348ed0e1cacd7fe"
-        },
-        {
           "path": "CI/install_debian_deps.sh",
           "sha256": "b50c4f6f0a344d9fc6d44ec715fdc713eaf95ceb78fc8d104fd6b8bdda195bd1"
-        },
-        {
-          "path": "scripts/capture_vnext_linux_ci.py",
-          "sha256": "5865e20aec8cd3f8e39856e0bfa59a0d9ca09313996d206538e58fe333a41729"
         }
       ],
       "repositories": [
@@ -3190,20 +4654,12 @@
           "sha256": "5db4209e50d5109ec0705e06687bd84a7243d54a6c6e89c96a6c9c12531e9804"
         },
         {
-          "path": ".github/workflows/vnext-baseline-macos.yml",
-          "sha256": "1f8746330eee5be44019776670ab259dcbfd889343423ca6c832853e4c22c7ba"
-        },
-        {
           "path": "CI/before_install.macos.sh",
           "sha256": "30ee4a3ff8ed904b6dcd09810588e7ad26098310cbf7e2de127ae9292920dc78"
         },
         {
           "path": "CI/macos/deps_versions.sh",
           "sha256": "4a996f0c9a327bfcbd5b24b625c14d55cee10007fe5a311fd6a54d46b9cda608"
-        },
-        {
-          "path": "scripts/capture_vnext_macos_ci.py",
-          "sha256": "cabddc1e21be5509913c627d8ca997f64c9145636ce8a21bec7fe2eb13e60a52"
         }
       ],
       "repositories": [
@@ -3246,10 +4702,6 @@
       ],
       "files": [
         {
-          "path": ".github/workflows/vnext-baseline-windows.yml",
-          "sha256": "f8935c6ca82bf2ad3734c10fd6ab8278d75ba3606fbcbd76bdcf01e98bde67b7"
-        },
-        {
           "path": ".github/workflows/windows.yml",
           "sha256": "0892b031f83ce6d5b258b6040b02c461186fef5b7d9e616df72fcb8ffe670fe2"
         },
@@ -3260,10 +4712,6 @@
         {
           "path": "CI/deps_versions.msvc.sh",
           "sha256": "f942260610088085a196c63cba9d29ac1db90a4491d894e7eac79d7203fc0313"
-        },
-        {
-          "path": "scripts/capture_vnext_windows_ci.py",
-          "sha256": "1b43249430388938858bed12c0e7716d0668e34f12a698efb7cde59d37492795"
         }
       ],
       "repositories": [

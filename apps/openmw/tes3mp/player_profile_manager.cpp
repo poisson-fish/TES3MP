@@ -429,28 +429,16 @@ namespace TES3MP::OpenMWAdapter
                 if (objectEnd == std::string::npos)
                     return false;
                 const auto [credentialText, credentialEnd] = findStringValue(userEnd, "credential", objectEnd);
-                if (credentialEnd != std::string::npos)
-                {
-                    auto credential = credentialFromHex(credentialText);
-                    if (!isValidUsername(user) || !credential
-                        || profiles.size() >= MaximumLocalPlayerProfiles
-                        || std::ranges::any_of(profiles,
-                            [&](const auto& profile) { return equalIgnoreCase(profile.username, user); }))
-                        return false;
-                    profiles.push_back({ user, *credential });
-                    currentPos = credentialEnd;
-                    continue;
-                }
-
-                // One-time migration from the initial plaintext profile format.
-                const auto [password, passwordEnd] = findStringValue(userEnd, "password", objectEnd);
-                if (passwordEnd == std::string::npos || !isValidUsername(user) || !isValidPassword(password)
+                if (credentialEnd == std::string::npos)
+                    return false;
+                auto credential = credentialFromHex(credentialText);
+                if (!isValidUsername(user) || !credential
                     || profiles.size() >= MaximumLocalPlayerProfiles
                     || std::ranges::any_of(profiles,
                         [&](const auto& profile) { return equalIgnoreCase(profile.username, user); }))
                     return false;
-                profiles.push_back({ user, computeCredentialHash(user, password) });
-                currentPos = passwordEnd;
+                profiles.push_back({ user, *credential });
+                currentPos = credentialEnd;
             }
         }
 

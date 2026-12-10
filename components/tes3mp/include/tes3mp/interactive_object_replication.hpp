@@ -3,8 +3,6 @@
 
 #include "command_primitives.hpp"
 #include "content_identity.hpp"
-#include "interactive_object_catalog.hpp"
-#include "interactive_object_world.hpp"
 #include "session_types.hpp"
 #include "spatial_types.hpp"
 #include "value_types.hpp"
@@ -13,13 +11,18 @@
 #include <cstdint>
 #include <optional>
 #include <span>
-#include <utility>
 #include <variant>
 #include <vector>
 
 namespace TES3MP
 {
-    inline constexpr std::size_t MaximumInteractiveObjectInterestMembers = 512;
+    enum class ObjectInteractionKind : std::uint8_t
+    {
+        Activate,
+        UnlockWithKey,
+        PickLock,
+        DisarmTrap,
+    };
 
     enum class InteractiveObjectReplicationDecodeErrorCode : std::uint8_t
     {
@@ -30,11 +33,6 @@ namespace TES3MP
         VerificationFailed,
         MissingHeader,
         InvalidStrongValue,
-        TooManyEntries,
-        EntriesNotStrictlySorted,
-        InvalidDoorState,
-        InvalidLockState,
-        InvalidTrapState,
         InvalidInteractionKind,
         InvalidInteractionParameters,
         InvalidCellKind,
@@ -50,54 +48,6 @@ namespace TES3MP
 
         friend constexpr bool operator==(InteractiveObjectReplicationDecodeError,
             InteractiveObjectReplicationDecodeError) noexcept = default;
-    };
-
-    struct InteractiveObjectInterestMember
-    {
-        InteractiveObjectId objectId;
-        ObjectRevision revision;
-        DoorState doorState;
-        LockState lockState;
-        TrapState trapState;
-
-        friend constexpr bool operator==(const InteractiveObjectInterestMember&,
-            const InteractiveObjectInterestMember&) noexcept = default;
-        friend constexpr auto operator<=>(const InteractiveObjectInterestMember&,
-            const InteractiveObjectInterestMember&) noexcept = default;
-    };
-
-    class ReliableInteractiveObjectInterestBaseline
-    {
-    public:
-        static std::variant<ReliableInteractiveObjectInterestBaseline, InteractiveObjectReplicationDecodeError> create(
-            SessionId targetSessionId, SessionGeneration targetSessionGeneration, ServerTick serverTick,
-            CanonicalRevision canonicalRevision, std::span<const InteractiveObjectInterestMember> members);
-
-        constexpr SessionId targetSessionId() const noexcept { return mTargetSessionId; }
-        constexpr SessionGeneration targetSessionGeneration() const noexcept { return mTargetSessionGeneration; }
-        constexpr ServerTick serverTick() const noexcept { return mServerTick; }
-        constexpr CanonicalRevision canonicalRevision() const noexcept { return mCanonicalRevision; }
-        std::span<const InteractiveObjectInterestMember> members() const noexcept { return mMembers; }
-
-        friend bool operator==(const ReliableInteractiveObjectInterestBaseline&,
-            const ReliableInteractiveObjectInterestBaseline&) noexcept = default;
-
-    private:
-        ReliableInteractiveObjectInterestBaseline(SessionId session, SessionGeneration generation, ServerTick tick,
-            CanonicalRevision canonicalRevision, std::vector<InteractiveObjectInterestMember> members)
-            : mTargetSessionId(session)
-            , mTargetSessionGeneration(generation)
-            , mServerTick(tick)
-            , mCanonicalRevision(canonicalRevision)
-            , mMembers(std::move(members))
-        {
-        }
-
-        SessionId mTargetSessionId;
-        SessionGeneration mTargetSessionGeneration;
-        ServerTick mServerTick;
-        CanonicalRevision mCanonicalRevision;
-        std::vector<InteractiveObjectInterestMember> mMembers;
     };
 
     struct ClientInteractObjectCommand
@@ -121,20 +71,11 @@ namespace TES3MP
             const ClientInteractObjectCommand&) noexcept = default;
     };
 
-    using ReliableInteractiveObjectInterestBaselineDecodeResult
-        = std::variant<ReliableInteractiveObjectInterestBaseline, InteractiveObjectReplicationDecodeError>;
     using ClientInteractObjectCommandDecodeResult
         = std::variant<ClientInteractObjectCommand, InteractiveObjectReplicationDecodeError>;
 
-    std::vector<std::byte> encodeReliableInteractiveObjectInterestBaseline(
-        const ReliableInteractiveObjectInterestBaseline& value);
-    std::vector<std::byte> encodeClientInteractObjectCommand(
-        const ClientInteractObjectCommand& value);
-
-    ReliableInteractiveObjectInterestBaselineDecodeResult decodeReliableInteractiveObjectInterestBaseline(
-        std::span<const std::byte> payload);
-    ClientInteractObjectCommandDecodeResult decodeClientInteractObjectCommand(
-        std::span<const std::byte> payload);
+    std::vector<std::byte> encodeClientInteractObjectCommand(const ClientInteractObjectCommand& value);
+    ClientInteractObjectCommandDecodeResult decodeClientInteractObjectCommand(std::span<const std::byte> payload);
 }
 
 #endif

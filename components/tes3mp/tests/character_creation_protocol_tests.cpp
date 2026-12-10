@@ -1,4 +1,5 @@
 #include <tes3mp/character_creation_protocol.hpp>
+#include <tes3mp/test_support/test_runner.hpp>
 
 #include <array>
 #include <cstddef>
@@ -175,31 +176,21 @@ namespace
             && profileBytes && std::holds_alternative<ReliableCharacterProfile>(
                                    decodeReliableCharacterProfile(*profileBytes));
     }
+    int writeCorpusHandler(const std::filesystem::path& directory) { return writeCorpus(directory) ? 0 : 1; }
+    int verifyCorpusHandler(const std::filesystem::path& directory) { return verifyCorpus(directory) ? 0 : 1; }
 }
 
-int main(int argc, char** argv)
+TES3MP_REGISTER_CORPUS("character_creation_protocol", writeCorpusHandler, verifyCorpusHandler);
+
+TES3MP_TEST_CASE("protocol.character_creation")
 {
     static_assert(static_cast<std::uint8_t>(CharacterConfirmationResult::InvalidAppearance) == 6);
     static_assert(static_cast<std::uint8_t>(CharacterSex::Female) == 0
         && static_cast<std::uint8_t>(CharacterSex::Male) == 1);
-    if (argc == 3 && std::string_view(argv[1]) == "--write-corpus")
-        return writeCorpus(argv[2]) ? 0 : 1;
-    if (argc == 3 && std::string_view(argv[1]) == "--verify-corpus")
-        return verifyCorpus(argv[2]) ? 0 : 1;
-    if (argc == 2)
-    {
-        constexpr char digits[] = "0123456789abcdef";
-        for (const auto byte : encodeClientCharacterCreationCommand(command(SetCharacterName{ "Jiub" })))
-        {
-            const auto value = std::to_integer<unsigned char>(byte);
-            std::cout << digits[value >> 4] << digits[value & 15];
-        }
-        std::cout << '\n';
-        return 0;
-    }
-    if (!commandRoundTrips() || !profileRoundTrips() || !confirmationResultNamesAreStable()
-        || !verified_unaligned_scalar_vectors_are_copied_before_access() || !malformedInputIsRejected()
-        || !goldenVectorIsStable())
-        return 1;
-    std::cout << "character creation protocol contracts passed\n";
+    TES3MP_REQUIRE(commandRoundTrips());
+    TES3MP_REQUIRE(profileRoundTrips());
+    TES3MP_REQUIRE(confirmationResultNamesAreStable());
+    TES3MP_REQUIRE(verified_unaligned_scalar_vectors_are_copied_before_access());
+    TES3MP_REQUIRE(malformedInputIsRejected());
+    TES3MP_REQUIRE(goldenVectorIsStable());
 }

@@ -1,4 +1,6 @@
+#include "actor_processing_regions.hpp"
 #include <apps/openmw/mwmechanics/jump.hpp>
+#include <tes3mp/test_support/test_runner.hpp>
 #include <apps/openmw/mwmechanics/dooravoidance.hpp>
 #include <apps/openmw/mwclass/npcmovement.hpp>
 #include <apps/openmw/mwmechanics/breathing.hpp>
@@ -436,37 +438,53 @@ namespace
         actor.setWorldTransform(btTransform(btQuaternion::getIdentity(), {60, -80, 32}));
         require(!blocked(.05f, false, &actor), "Separated NPC blocked the door");
     }
+
+    void regionPartitioning()
+    {
+        using namespace TES3MP::Native;
+        const auto cell = [](int x) { return ESM::RefId::esm3ExteriorCell(x, 100); };
+        const auto interior = ESM::RefId::stringRefId("Region Interior");
+        std::vector<ESM::RefId> cells;
+        for (int x = -2; x <= 9; ++x)
+            cells.push_back(cell(x));
+        cells.push_back(cell(20));
+        cells.push_back(interior);
+        const auto regions = actorProcessingRegions(cells);
+        require(regions.size() == 3 && regions[0].size() == 12 && regions[1] == std::vector{ cell(20) }
+                && regions[2] == std::vector{ interior },
+            "Connected cells or separate spaces were partitioned incorrectly");
+        const auto rejects = [](auto&& op) {
+            bool rejected = false;
+            try
+            {
+                op();
+            }
+            catch (const std::invalid_argument&)
+            {
+                rejected = true;
+            }
+            require(rejected, "Invalid processing domain was accepted");
+        };
+        rejects([&] { actorProcessingRegions(std::vector{ cell(0), cell(0) }); });
+        rejects([&] { actorProcessingRegions(std::vector{ cell(32768) }); });
+        std::vector<ESM::RefId> tooMany;
+        tooMany.reserve(MaxBoundWorldCells + 1);
+        for (std::size_t i = 0; i <= MaxBoundWorldCells; ++i)
+            tooMany.push_back(ESM::RefId::esm3ExteriorCell(int(i % 256), 100 + int(i / 256)));
+        rejects([&] { actorProcessingRegions(tooMany); });
+        require(actorProcessingRegions(std::span<const ESM::RefId>(tooMany).first(512))[0].size() == 512,
+            "Scaled >256-cell region was rejected");
+        const auto legacy = actorProcessingRegions(std::vector{ cell(-1), cell(0), cell(1) });
+        require(legacy[0] == std::vector{ cell(0), cell(-1), cell(1) }, "Legacy neighborhood anchor changed");
+    }
 }
 
-int main(int argc, char** argv)
-{
-    try
-    {
-        if (argc != 2)
-            throw std::invalid_argument("Select movement-collision, movement-environment or collision-effects");
-        const std::string_view filter = argv[1];
-        if (filter == "actor-geometry") actorGeometry();
-        else if (filter == "jump-fall") jumpFall();
-        else if (filter == "movement-collision")
-            collision();
-        else if (filter == "movement-environment")
-            environment();
-        else if (filter == "collision-effects")
-            collisionEffects();
-        else if (filter == "movement-rules")
-            movementRules();
-        else if (filter == "door-contact")
-            doorContact();
-        else if (filter == "door-avoidance")
-            doorAvoidance();
-        else
-            throw std::invalid_argument("Unknown actor physics filter");
-        std::cout << "PASS " << filter << " (synthetic geometry, stock OpenMW solver, no engine environment)\n";
-        return 0;
-    }
-    catch (const std::exception& error)
-    {
-        std::cerr << "FAIL actor physics: " << error.what() << '\n';
-        return 1;
-    }
-}
+TES3MP_TEST_CASE("native.unit.actor_physics.actor_geometry") { actorGeometry(); }
+TES3MP_TEST_CASE("native.unit.actor_physics.jump_fall") { jumpFall(); }
+TES3MP_TEST_CASE("native.unit.actor_physics.movement_collision") { collision(); }
+TES3MP_TEST_CASE("native.unit.actor_physics.movement_environment") { environment(); }
+TES3MP_TEST_CASE("native.unit.actor_physics.collision_effects") { collisionEffects(); }
+TES3MP_TEST_CASE("native.unit.actor_physics.movement_rules") { movementRules(); }
+TES3MP_TEST_CASE("native.unit.actor_physics.door_contact") { doorContact(); }
+TES3MP_TEST_CASE("native.unit.actor_physics.door_avoidance") { doorAvoidance(); }
+TES3MP_TEST_CASE("native.unit.actor_physics.region_partitioning") { regionPartitioning(); }

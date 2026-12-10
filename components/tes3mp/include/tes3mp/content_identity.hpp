@@ -9,14 +9,10 @@
 #include <optional>
 #include <span>
 #include <string_view>
-#include <utility>
-#include <vector>
 
 namespace TES3MP
 {
     inline constexpr std::size_t ContentManifestIdBytes = 32;
-    inline constexpr std::size_t MaximumContentCellSpaces = 16384;
-    inline constexpr std::size_t MaximumContentCells = 65536;
     inline constexpr std::uint64_t DerivedInteriorCellSpaceMask = 0xc000000000000000ull;
     inline constexpr std::uint64_t DerivedInteriorCellSpaceTag = 0x8000000000000000ull;
     inline constexpr std::int32_t MinimumOpenWorldExteriorGrid = -32768;
@@ -31,15 +27,6 @@ namespace TES3MP
     {
         Interior = 0,
         Exterior = 1,
-    };
-
-    struct CellSpaceDeclaration
-    {
-        CellSpaceId id;
-        CellSpaceKind kind;
-
-        friend constexpr bool operator==(CellSpaceDeclaration, CellSpaceDeclaration) noexcept = default;
-        friend constexpr auto operator<=>(CellSpaceDeclaration, CellSpaceDeclaration) noexcept = default;
     };
 
     class ContentManifestId
@@ -59,50 +46,45 @@ namespace TES3MP
         std::array<std::byte, ContentManifestIdBytes> mBytes{};
     };
 
+    // Open-world manifest bound to a matched ESM loadout: accepts any exterior
+    // coordinate in exteriorWorldspace (-32768..32767) and any loadout-derived
+    // interior CellSpaceId (high-bit tagged 0b10...).
     class ContentManifest
     {
     public:
-        static std::optional<ContentManifest> create(ContentManifestId id,
-            std::span<const CellSpaceDeclaration> cellSpaces, std::span<const CellId> cells,
-            AppearanceId defaultAppearance, MovementProfile movementProfile) noexcept;
-        // Open-world manifest bound to a matched ESM loadout: accepts any exterior
-        // coordinate in exteriorWorldspace (-32768..32767) and any loadout-derived
-        // interior CellSpaceId (high-bit tagged 0b10...), avoiding static cell allowlists.
         static std::optional<ContentManifest> createOpenWorld(ContentManifestId id,
             CellSpaceId exteriorWorldspace, AppearanceId defaultAppearance,
             MovementProfile movementProfile) noexcept;
 
         constexpr ContentManifestId id() const noexcept { return mId; }
+        constexpr CellSpaceId exteriorWorldspace() const noexcept { return mExteriorWorldspace; }
         constexpr AppearanceId defaultAppearance() const noexcept { return mDefaultAppearance; }
         constexpr MovementProfile movementProfile() const noexcept { return mMovementProfile; }
-        constexpr bool openWorld() const noexcept { return mOpenWorld; }
-        std::span<const CellSpaceDeclaration> cellSpaces() const noexcept { return mCellSpaces; }
-        std::span<const CellId> cells() const noexcept { return mCells; }
         bool contains(const CellId& cell) const noexcept;
         std::optional<CellSpaceKind> kind(CellSpaceId id) const noexcept;
 
-        friend bool operator==(const ContentManifest&, const ContentManifest&) noexcept = default;
+        friend constexpr bool operator==(const ContentManifest&, const ContentManifest&) noexcept = default;
 
     private:
-        ContentManifest(ContentManifestId id, std::vector<CellSpaceDeclaration> cellSpaces,
-            std::vector<CellId> cells, AppearanceId defaultAppearance, MovementProfile movementProfile,
-            bool openWorld = false) noexcept
-            : mId(id), mDefaultAppearance(defaultAppearance), mCellSpaces(std::move(cellSpaces)),
-              mCells(std::move(cells)), mMovementProfile(movementProfile), mOpenWorld(openWorld) {}
+        constexpr ContentManifest(ContentManifestId id, CellSpaceId exteriorWorldspace,
+            AppearanceId defaultAppearance, MovementProfile movementProfile) noexcept
+            : mId(id)
+            , mExteriorWorldspace(exteriorWorldspace)
+            , mDefaultAppearance(defaultAppearance)
+            , mMovementProfile(movementProfile)
+        {
+        }
 
         ContentManifestId mId;
+        CellSpaceId mExteriorWorldspace;
         AppearanceId mDefaultAppearance;
-        std::vector<CellSpaceDeclaration> mCellSpaces;
-        std::vector<CellId> mCells;
         MovementProfile mMovementProfile;
-        bool mOpenWorld = false;
     };
 
-    // Deterministic identity for engine-independent tests and proof fixtures only.
+    // Deterministic identity for engine-independent tests only.
     ContentManifestId testContentManifestId() noexcept;
     ContentManifest testContentManifest() noexcept;
-    std::optional<std::vector<CellSpaceDeclaration>> parseCellSpaceDeclarations(std::string_view value);
-    std::optional<std::vector<CellId>> parseContentCells(std::string_view value);
+    std::optional<CellId> parseCellId(std::string_view value) noexcept;
     std::optional<MovementProfile> parseMovementProfile(std::string_view value) noexcept;
 }
 

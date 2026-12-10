@@ -1,4 +1,5 @@
 #include <tes3mp/test_support/deterministic_harness.hpp>
+#include <tes3mp/test_support/test_runner.hpp>
 
 #include <array>
 #include <cstddef>
@@ -120,12 +121,10 @@ namespace
     }
 }
 
-int main()
+TES3MP_TEST_CASE("server_core.deterministic_harness")
 {
-    return in_memory_link_enforces_independent_message_and_byte_budgets()
-            && in_memory_link_preserves_fifo_message_boundaries_and_explicit_close()
-            && same_script_seed_and_clock_produce_identical_trace_bytes_and_digest()
-            && test_trace_digest_is_not_a_server_core_or_protocol_dependency()
-        ? 0
-        : 1;
+    TES3MP_REQUIRE(in_memory_link_enforces_independent_message_and_byte_budgets());
+    TES3MP_REQUIRE(in_memory_link_preserves_fifo_message_boundaries_and_explicit_close());
+    TES3MP_REQUIRE(same_script_seed_and_clock_produce_identical_trace_bytes_and_digest());
+    TES3MP_REQUIRE(test_trace_digest_is_not_a_server_core_or_protocol_dependency());
 }

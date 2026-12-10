@@ -41,6 +41,7 @@
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
         "CMAKE_EXPORT_COMPILE_COMMANDS": true,
         "BUILD_TESTING": false,
+        "TES3MP_BUILD_TESTS": true,
         "TES3MP_ENABLE_DESKTOP_AUTOMATION": false,
         "BUILD_OPENMW": true,
         "BUILD_LAUNCHER": false,
@@ -287,10 +288,19 @@
       "targets": ["tes3mp_server"]
     },
     {
-      "name": "vnext-product-headless-windows",
-      "displayName": "TES3MP headless client (Windows x86-64)",
+      "name": "vnext-product-tests-windows",
+      "displayName": "TES3MP consolidated test suites (Windows x86-64)",
       "configurePreset": "vnext-product-windows",
-      "targets": ["tes3mp_headless_client"]
+      "targets": [
+        "tes3mp_protocol_tests",
+        "tes3mp_transport_tests",
+        "tes3mp_transport_gns_tests",
+        "tes3mp_server_core_tests",
+        "tes3mp_client_session_tests",
+        "tes3mp_server_app_tests",
+        "openmw_tes3mp_adapter_tests",
+        "tes3mp_native_unit_tests"
+      ]
     },
     {
       "name": "vnext-product-checks-windows",
@@ -299,30 +309,30 @@
       "targets": [
         "openmw",
         "tes3mp_server",
-        "openmw_tes3mp_adapter_tests_run",
-        "tes3mp_server_app_tests_run"
+        "openmw_tes3mp_adapter_tests",
+        "tes3mp_server_app_tests"
       ]
     },
     {
       "name": "vnext-protocol-contracts-windows",
-      "displayName": "TES3MP protocol contracts (Windows x86-64)",
+      "displayName": "TES3MP protocol tests (Windows x86-64)",
       "configurePreset": "vnext-product-windows",
-      "targets": ["tes3mp_protocol_contracts_run"]
+      "targets": ["tes3mp_protocol_tests"]
     },
     {
       "name": "vnext-server-logic-windows",
-      "displayName": "TES3MP server logic & app tests (Windows x86-64)",
+      "displayName": "TES3MP server core & app tests (Windows x86-64)",
       "configurePreset": "vnext-product-windows",
       "targets": [
-        "tes3mp_server_logic_tests_run",
-        "tes3mp_server_app_tests_run"
+        "tes3mp_server_core_tests",
+        "tes3mp_server_app_tests"
       ]
     },
     {
       "name": "vnext-adapter-tests-windows",
       "displayName": "TES3MP OpenMW adapter tests (Windows x86-64)",
       "configurePreset": "vnext-product-windows",
-      "targets": ["openmw_tes3mp_adapter_tests_run"]
+      "targets": ["openmw_tes3mp_adapter_tests"]
     },
     {
       "name": "vnext-desktop-evidence-windows",
@@ -352,10 +362,19 @@
       "targets": ["tes3mp_server"]
     },
     {
-      "name": "vnext-product-headless-linux",
-      "displayName": "TES3MP headless client (Linux x86-64)",
+      "name": "vnext-product-tests-linux",
+      "displayName": "TES3MP consolidated test suites (Linux x86-64)",
       "configurePreset": "vnext-product-linux",
-      "targets": ["tes3mp_headless_client"]
+      "targets": [
+        "tes3mp_protocol_tests",
+        "tes3mp_transport_tests",
+        "tes3mp_transport_gns_tests",
+        "tes3mp_server_core_tests",
+        "tes3mp_client_session_tests",
+        "tes3mp_server_app_tests",
+        "openmw_tes3mp_adapter_tests",
+        "tes3mp_native_unit_tests"
+      ]
     },
     {
       "name": "vnext-product-checks-linux",
@@ -364,30 +383,30 @@
       "targets": [
         "openmw",
         "tes3mp_server",
-        "openmw_tes3mp_adapter_tests_run",
-        "tes3mp_server_app_tests_run"
+        "openmw_tes3mp_adapter_tests",
+        "tes3mp_server_app_tests"
       ]
     },
     {
       "name": "vnext-protocol-contracts-linux",
-      "displayName": "TES3MP protocol contracts (Linux x86-64)",
+      "displayName": "TES3MP protocol tests (Linux x86-64)",
       "configurePreset": "vnext-product-linux",
-      "targets": ["tes3mp_protocol_contracts_run"]
+      "targets": ["tes3mp_protocol_tests"]
     },
     {
       "name": "vnext-server-logic-linux",
-      "displayName": "TES3MP server logic & app tests (Linux x86-64)",
+      "displayName": "TES3MP server core & app tests (Linux x86-64)",
       "configurePreset": "vnext-product-linux",
       "targets": [
-        "tes3mp_server_logic_tests_run",
-        "tes3mp_server_app_tests_run"
+        "tes3mp_server_core_tests",
+        "tes3mp_server_app_tests"
       ]
     },
     {
       "name": "vnext-adapter-tests-linux",
       "displayName": "TES3MP OpenMW adapter tests (Linux x86-64)",
       "configurePreset": "vnext-product-linux",
-      "targets": ["openmw_tes3mp_adapter_tests_run"]
+      "targets": ["openmw_tes3mp_adapter_tests"]
     },
     {
       "name": "vnext-desktop-evidence-linux",
@@ -417,10 +436,19 @@
       "targets": ["tes3mp_server"]
     },
     {
-      "name": "vnext-product-headless-macos",
-      "displayName": "TES3MP headless client (macOS)",
+      "name": "vnext-product-tests-macos",
+      "displayName": "TES3MP consolidated test suites (macOS)",
       "configurePreset": "vnext-product-macos",
-      "targets": ["tes3mp_headless_client"]
+      "targets": [
+        "tes3mp_protocol_tests",
+        "tes3mp_transport_tests",
+        "tes3mp_transport_gns_tests",
+        "tes3mp_server_core_tests",
+        "tes3mp_client_session_tests",
+        "tes3mp_server_app_tests",
+        "openmw_tes3mp_adapter_tests",
+        "tes3mp_native_unit_tests"
+      ]
     },
     {
       "name": "vnext-product-checks-macos",
@@ -429,30 +457,30 @@
       "targets": [
         "openmw",
         "tes3mp_server",
-        "openmw_tes3mp_adapter_tests_run",
-        "tes3mp_server_app_tests_run"
+        "openmw_tes3mp_adapter_tests",
+        "tes3mp_server_app_tests"
       ]
     },
     {
       "name": "vnext-protocol-contracts-macos",
-      "displayName": "TES3MP protocol contracts (macOS)",
+      "displayName": "TES3MP protocol tests (macOS)",
       "configurePreset": "vnext-product-macos",
-      "targets": ["tes3mp_protocol_contracts_run"]
+      "targets": ["tes3mp_protocol_tests"]
     },
     {
       "name": "vnext-server-logic-macos",
-      "displayName": "TES3MP server logic & app tests (macOS)",
+      "displayName": "TES3MP server core & app tests (macOS)",
       "configurePreset": "vnext-product-macos",
       "targets": [
-        "tes3mp_server_logic_tests_run",
-        "tes3mp_server_app_tests_run"
+        "tes3mp_server_core_tests",
+        "tes3mp_server_app_tests"
       ]
     },
     {
       "name": "vnext-adapter-tests-macos",
       "displayName": "TES3MP OpenMW adapter tests (macOS)",
       "configurePreset": "vnext-product-macos",
-      "targets": ["openmw_tes3mp_adapter_tests_run"]
+      "targets": ["openmw_tes3mp_adapter_tests"]
     },
     {
       "name": "vnext-desktop-evidence-macos",
@@ -504,6 +532,50 @@
       "name": "vnext-baseline-macos-ci",
       "displayName": "vNext OpenMW 0.51 full baseline (macOS CI)",
       "configurePreset": "vnext-baseline-macos-ci"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "vnext-product-windows",
+      "displayName": "Run TES3MP unit & adapter tests (Windows x86-64)",
+      "configurePreset": "vnext-product-windows",
+      "output": { "outputOnFailure": true },
+      "filter": { "exclude": { "label": "native-integration" } }
+    },
+    {
+      "name": "vnext-product-checks-windows",
+      "displayName": "Run adapter & server app tests (Windows x86-64)",
+      "configurePreset": "vnext-product-windows",
+      "output": { "outputOnFailure": true },
+      "filter": { "include": { "label": "adapter|server-app" } }
+    },
+    {
+      "name": "vnext-product-linux",
+      "displayName": "Run TES3MP unit & adapter tests (Linux x86-64)",
+      "configurePreset": "vnext-product-linux",
+      "output": { "outputOnFailure": true },
+      "filter": { "exclude": { "label": "native-integration" } }
+    },
+    {
+      "name": "vnext-product-checks-linux",
+      "displayName": "Run adapter & server app tests (Linux x86-64)",
+      "configurePreset": "vnext-product-linux",
+      "output": { "outputOnFailure": true },
+      "filter": { "include": { "label": "adapter|server-app" } }
+    },
+    {
+      "name": "vnext-product-macos",
+      "displayName": "Run TES3MP unit & adapter tests (macOS)",
+      "configurePreset": "vnext-product-macos",
+      "output": { "outputOnFailure": true },
+      "filter": { "exclude": { "label": "native-integration" } }
+    },
+    {
+      "name": "vnext-product-checks-macos",
+      "displayName": "Run adapter & server app tests (macOS)",
+      "configurePreset": "vnext-product-macos",
+      "output": { "outputOnFailure": true },
+      "filter": { "include": { "label": "adapter|server-app" } }
     }
   ]
 }

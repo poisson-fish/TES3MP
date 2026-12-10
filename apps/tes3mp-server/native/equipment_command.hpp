@@ -12,8 +12,6 @@
 namespace TES3MP::Native
 {
     class EquipmentRuntime;
-    struct FileFaults;
-    class EquipmentFileSink;
     struct EquipmentBindings;
 
     enum class EquipmentRequestedState : std::uint8_t
@@ -48,20 +46,6 @@ namespace TES3MP::Native
         bool mSkipped = false; // PCSkipEquip committed locals, without an equipment change.
         bool operator==(const EquipmentSuccess&) const = default;
     };
-
-    // App-local OpenMW runtime implementation. Serialized,
-    // synchronous access; trusted content/bindings/sink outlive the call and may
-    // not mutate/reenter. Resolve current actors/items; keep all engine views
-    // inside the runtime. Unsupported input throws before persistence. Safe I/O
-    // failure returns Rejected; Uncertain closes the entire composition until
-    // recovery into an explicitly fresh runtime. All failures preserve output
-    // allocation/value and bytes. Owned success swaps only after durable install.
-    // Preserve stock counters (including revision rollover), 64-node preparation
-    // and 65-node saves (legacy 1/5/6; full slot table 7).
-    // Revision is not a request-deduplication token.
-    PersistenceResult executeEquipment(EquipmentRuntime& runtime, EquipmentCaller caller,
-        EquipmentCommand command, EquipmentFileSink& file, const EquipmentBindings& bindings,
-        std::unique_ptr<const EquipmentSuccess>& output, std::vector<char>& bytes, FileFaults& faults);
 }
 
 #endif

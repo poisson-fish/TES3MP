@@ -109,14 +109,6 @@ class TES3MPTargetBoundaryTests(unittest.TestCase):
         # Consolidated from the inventory/object source-contract files. Keep
         # public engine/legacy type guards as well as CMake's link/include checks.
         sources = (
-            "components/tes3mp/protocol/item_catalog.cpp",
-            "components/tes3mp/server_core/inventory_world.cpp",
-            "components/tes3mp/include/tes3mp/item_catalog.hpp",
-            "components/tes3mp/include/tes3mp/inventory_world.hpp",
-            "components/tes3mp/protocol/interactive_object_catalog.cpp",
-            "components/tes3mp/server_core/interactive_object_world.cpp",
-            "components/tes3mp/include/tes3mp/interactive_object_catalog.hpp",
-            "components/tes3mp/include/tes3mp/interactive_object_world.hpp",
             "components/tes3mp/protocol/interactive_object_replication.cpp",
             "components/tes3mp/include/tes3mp/interactive_object_replication.hpp",
             "components/tes3mp/protocol/native_door.cpp",
@@ -126,8 +118,8 @@ class TES3MPTargetBoundaryTests(unittest.TestCase):
             "components/tes3mp/include/tes3mp/native_inventory.hpp",
             "components/tes3mp/include/tes3mp/inventory_replication.hpp",
             "components/tes3mp/protocol/inventory_replication.cpp",
-            "apps/tes3mp-server/interactive_object_interest_projection.cpp",
-            "apps/tes3mp-server/interactive_object_interest_projection.hpp",
+            "apps/tes3mp-server/inventory_interest_projection.cpp",
+            "apps/tes3mp-server/inventory_interest_projection.hpp",
         )
         forbidden = (
             "openmw", "mwclass", "mwmechanics", "mwworld", "components/esm", "components/sceneutil",
@@ -233,9 +225,10 @@ class TES3MPTargetBoundaryTests(unittest.TestCase):
             f"""
             cmake_minimum_required(VERSION 3.16)
             project(tes3mp_strong_value_contract LANGUAGES CXX)
+            enable_testing()
             add_subdirectory("{ENGINE_INDEPENDENT_SOURCE.as_posix()}" tes3mp)
             """,
-            build_target="tes3mp_protocol_tests_run",
+            build_target="tes3mp_protocol_tests",
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -416,10 +409,10 @@ class TES3MPTargetBoundaryTests(unittest.TestCase):
             )
         self.assertIn("SteamAPI_ISteamNetworkingUtils_AllocateMessage", adapter)
         self.assertNotIn("SteamNetworkingUtils()->AllocateMessage", adapter)
-        self.assertIn("priorities{ 0, 0, 0 }", adapter)
-        self.assertIn("weights{ 1, 1, 1 }", adapter)
-        self.assertIn("k_nSteamNetworkingSend_Reliable", adapter)
-        self.assertIn("k_nSteamNetworkingSend_UnreliableNoDelay", adapter)
+        self.assertTrue("priorities{ 2, 0, 1, 0 }" in adapter, "missing 4-lane GNS priorities")
+        self.assertTrue("weights{ 1, 4, 2, 4 }" in adapter, "missing 4-lane GNS weights")
+        self.assertTrue("k_nSteamNetworkingSend_Reliable" in adapter, "missing GNS reliable flag")
+        self.assertTrue("k_nSteamNetworkingSend_UnreliableNoDelay" in adapter, "missing GNS unreliable flag")
 
         credential_header = (
             ENGINE_INDEPENDENT_SOURCE

@@ -110,26 +110,26 @@ struct MagicEffectCombatEvent {
 }
 
 table MagicImpactCue {
-  caster_kind:ubyte;
-  source_kind:ubyte;
-  caster:ulong;
-  caster_life:ulong;
-  command:ulong;
-  record:string;
-  x:float;
-  y:float;
-  z:float;
-  range:ubyte = 2; // 0..2 hit range; 3 committed cast.
-  presentation:ubyte;
-  target_kind:ubyte;
-  outcome:ubyte;
-  school:ubyte;
-  target:ulong;
-  target_life:ulong;
-  ordinal:ushort;
-  actor_hit:bool;
-  from_projectile:bool;
-  object_sound:ubyte;
+  caster_kind:ubyte (id: 0);
+  source_kind:ubyte (id: 1);
+  caster:ulong (id: 2);
+  caster_life:ulong (id: 3);
+  command:ulong (id: 4);
+  record:string (id: 5);
+  x:float (id: 6);
+  y:float (id: 7);
+  z:float (id: 8);
+  range:ubyte = 2 (id: 9); // 0..2 hit range; 3 committed cast.
+  presentation:ubyte (id: 10);
+  target_kind:ubyte (id: 11);
+  outcome:ubyte (id: 12);
+  school:ubyte (id: 13);
+  target:ulong (id: 14);
+  target_life:ulong (id: 15);
+  ordinal:ushort (id: 16);
+  actor_hit:bool (id: 17);
+  from_projectile:bool (id: 18);
+  object_sound:ubyte (id: 19);
 }
 
 table ReliableCombatEventBatch {

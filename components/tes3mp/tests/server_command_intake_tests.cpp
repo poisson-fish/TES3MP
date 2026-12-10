@@ -2,6 +2,7 @@
 #include <tes3mp/server_command_intake.hpp>
 #include <tes3mp/test_support/manual_clock.hpp>
 #include <tes3mp/test_support/recording_observability.hpp>
+#include <tes3mp/test_support/test_runner.hpp>
 
 #include <array>
 #include <cstdint>
@@ -30,13 +31,19 @@ namespace
         std::uint64_t source, std::uint64_t sequence, std::uint64_t observedTick = 0, std::uint64_t generation = 1)
     {
         const std::uint64_t identity = (source - 1) * MaximumPendingServerCommandsPerSessionGeneration + sequence;
+        const PlayerMovementControls controls{
+            static_cast<std::int16_t>((identity % 1024) - 512),
+            static_cast<std::int16_t>(1024 - static_cast<std::int16_t>(source % 1024)),
+            0, Turn32::fromValue(0), false
+        };
         return ServerCommandProposal(SessionId::fromValue(source).value(),
             SessionGeneration::fromValue(generation).value(), CommandSequence::fromValue(sequence).value(),
             CommandId::fromValue(identity).value(), CanonicalRevision::fromValue(observedTick).value(),
             EntityPrecondition(
                 EntityId::fromValue(source).value(), EntityRevision::initial(), AuthorityEpoch::initial()),
-            PlayerMotionCommandProposal(
-                LinearVelocity3(static_cast<std::int64_t>(identity), -static_cast<std::int64_t>(source), 0)));
+            PlayerLocomotionCommandProposal(*LocomotionInputTick::fromValue(sequence),
+                *LocomotionInputSequence::fromValue(sequence),
+                LocomotionIntent(LocomotionMode::Run, Turn32::fromValue(static_cast<std::uint32_t>(identity)), controls)));
     }
 
     class IntakeFixture
@@ -100,10 +107,10 @@ namespace
                 mix(command.proposal().entityPrecondition().entityId().value());
                 mix(command.proposal().entityPrecondition().expectedRevision().value());
                 mix(command.proposal().entityPrecondition().expectedAuthorityEpoch().value());
-                const auto& motion = std::get<PlayerMotionCommandProposal>(command.proposal().payload());
-                mix(static_cast<std::uint64_t>(motion.desiredVelocity().x()));
-                mix(static_cast<std::uint64_t>(motion.desiredVelocity().y()));
-                mix(static_cast<std::uint64_t>(motion.desiredVelocity().z()));
+                const auto& motion = std::get<PlayerLocomotionCommandProposal>(command.proposal().payload());
+                mix(static_cast<std::uint64_t>(motion.intent().rootFacing().value()));
+                mix(static_cast<std::uint64_t>(motion.intent().controls().right));
+                mix(static_cast<std::uint64_t>(motion.intent().controls().forward));
             }
         }
         return digest;
@@ -386,47 +393,20 @@ namespace
     }
 }
 
-int main(int argc, char** argv)
+TES3MP_TEST_CASE("server_core.command_intake")
 {
-    const std::array tests{
-        std::pair{ "same_clock_and_submission_stream_produces_identical_ordered_trace",
-            &same_clock_and_submission_stream_produces_identical_ordered_trace },
-        std::pair{ "writer_observation_order_wins_ties_not_client_observed_tick",
-            &writer_observation_order_wins_ties_not_client_observed_tick },
-        std::pair{
-            "tick_cutoff_seals_prefix_and_late_submission_waits", &tick_cutoff_seals_prefix_and_late_submission_waits },
-        std::pair{ "scheduler_stall_emits_at_most_four_sequential_bounded_batches",
-            &scheduler_stall_emits_at_most_four_sequential_bounded_batches },
-        std::pair{ "single_tick_pumps_preserve_backlog_and_fifo_after_a_stall",
-            &single_tick_pumps_preserve_backlog_and_fifo_after_a_stall },
-        std::pair{ "tick_budget_stamps_1024_and_defers_fifo_suffix_without_loss",
-            &tick_budget_stamps_1024_and_defers_fifo_suffix_without_loss },
-        std::pair{ "session_generation_pending_limit_rejects_129th_without_consuming_ordinal",
-            &session_generation_pending_limit_rejects_129th_without_consuming_ordinal },
-        std::pair{ "global_pending_limit_rejects_4097th_without_removing_accepted_work",
-            &global_pending_limit_rejects_4097th_without_removing_accepted_work },
-        std::pair{ "one_full_session_queue_does_not_reserve_other_session_capacity",
-            &one_full_session_queue_does_not_reserve_other_session_capacity },
-        std::pair{ "ordinal_exhaustion_emits_no_partial_batch_and_never_wraps",
-            &ordinal_exhaustion_emits_no_partial_batch_and_never_wraps },
-        std::pair{ "queued_proposal_owns_values_and_contains_no_wire_or_generated_view",
-            &queued_proposal_owns_values_and_contains_no_wire_or_generated_view },
-        std::pair{ "intake_does_not_deduplicate_validate_or_mutate_canonical_state",
-            &intake_does_not_deduplicate_validate_or_mutate_canonical_state },
-        std::pair{ "server_core_intake_has_no_openmw_socket_platform_script_or_database_dependency",
-            &server_core_intake_has_no_openmw_socket_platform_script_or_database_dependency },
-        std::pair{ "every_scheduler_pump_observes_identity_free_tick_lag",
-            &every_scheduler_pump_observes_identity_free_tick_lag },
-    };
-    for (const auto& [name, test] : tests)
-    {
-        if (argc > 1 && std::string_view(argv[1]) != name) continue;
-        if (!test())
-        {
-            std::cerr << "failed: " << name << '\n';
-            return 1;
-        }
-        if (argc > 1) std::cout << "PASS " << name << '\n';
-    }
-    return 0;
+    TES3MP_REQUIRE(same_clock_and_submission_stream_produces_identical_ordered_trace());
+    TES3MP_REQUIRE(writer_observation_order_wins_ties_not_client_observed_tick());
+    TES3MP_REQUIRE(tick_cutoff_seals_prefix_and_late_submission_waits());
+    TES3MP_REQUIRE(scheduler_stall_emits_at_most_four_sequential_bounded_batches());
+    TES3MP_REQUIRE(single_tick_pumps_preserve_backlog_and_fifo_after_a_stall());
+    TES3MP_REQUIRE(tick_budget_stamps_1024_and_defers_fifo_suffix_without_loss());
+    TES3MP_REQUIRE(session_generation_pending_limit_rejects_129th_without_consuming_ordinal());
+    TES3MP_REQUIRE(global_pending_limit_rejects_4097th_without_removing_accepted_work());
+    TES3MP_REQUIRE(one_full_session_queue_does_not_reserve_other_session_capacity());
+    TES3MP_REQUIRE(ordinal_exhaustion_emits_no_partial_batch_and_never_wraps());
+    TES3MP_REQUIRE(queued_proposal_owns_values_and_contains_no_wire_or_generated_view());
+    TES3MP_REQUIRE(intake_does_not_deduplicate_validate_or_mutate_canonical_state());
+    TES3MP_REQUIRE(server_core_intake_has_no_openmw_socket_platform_script_or_database_dependency());
+    TES3MP_REQUIRE(every_scheduler_pump_observes_identity_free_tick_lag());
 }

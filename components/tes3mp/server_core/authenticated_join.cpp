@@ -149,9 +149,9 @@ namespace TES3MP
                 const auto authority = saved->authorityEpoch().next();
                 if (!revision || !authority)
                     return AuthenticatedJoinError::CanonicalStateRejected;
-                canonicalPlayer
-                    = CanonicalPlayerEntityState(claim.player, claim.entity, claim.appearance, saved->transform(),
-                        LinearVelocity3(0, 0, 0), *revision, *authority, serverTick, LocomotionMode::Walk);
+                canonicalPlayer = CanonicalPlayerEntityState(claim.player, claim.entity, claim.appearance,
+                    saved->transform(), LinearVelocity3(0, 0, 0), *revision, *authority, serverTick,
+                    LocomotionMode::Walk);
             }
         if (const auto* existing = mReducer.state().findPlayer(claim.player))
         {
@@ -199,8 +199,7 @@ namespace TES3MP
         return AuthenticatedJoinPreparation{ preparationId, std::move(result) };
     }
 
-    AuthenticatedJoinOutcome AuthenticatedJoinCoordinator::commit(
-        std::uint64_t preparationId, const CanonicalInventoryWorld* inventory, const CanonicalCombatWorld* combat)
+    AuthenticatedJoinOutcome AuthenticatedJoinCoordinator::commit(std::uint64_t preparationId)
     {
         if (!mPending || mPending->id != preparationId)
             return AuthenticatedJoinError::StalePreparation;
@@ -214,7 +213,7 @@ namespace TES3MP
             mPending.reset();
             return AuthenticatedJoinError::CanonicalStateRejected;
         }
-        if (!mReducer.commit(std::move(mPending->state), inventory, combat))
+        if (!mReducer.commit(std::move(mPending->state)))
         {
             if (identityPreparation && mPlayerIdentities)
                 (void)mPlayerIdentities->rollback(*identityPreparation);
@@ -329,9 +328,7 @@ namespace TES3MP
     }
 
     CharacterCreationPrepareOutcome AuthenticatedJoinCoordinator::prepareCharacterCreation(PlayerId player,
-        const CharacterContentCatalog& catalog, const CharacterCreationCommand& command, ServerTick tick,
-        CanonicalInventoryWorld* inventory, CanonicalCombatWorld* combat,
-        const CanonicalPlayerCombatTemplate* playerCombatTemplate, const ItemPrototypeCatalog* itemCatalog) noexcept
+        const CharacterContentCatalog& catalog, const CharacterCreationCommand& command, ServerTick tick) noexcept
     try
     {
         if (!mPlayerIdentities)
@@ -351,40 +348,12 @@ namespace TES3MP
         const CanonicalPlayerEntityState* checkpoint = nullptr;
         if (profile->lifecycle() == CharacterLifecycle::EstablishedCharacter)
         {
-            if (mReducer.nativeInventoryAuthority() && (inventory || combat))
-                return CharacterProfileError::InvalidInitialState;
             prepared.mSafePoint = mReducer.prepareCharacterCompletion(player, catalog.completionSpawn(), *profile, tick);
             if (!prepared.mSafePoint)
                 return CharacterProfileError::InvalidInitialState;
             checkpoint = prepared.mSafePoint->candidateState().findPlayer(player);
             if (!checkpoint)
                 return CharacterProfileError::InvalidInitialState;
-
-            if (inventory)
-            {
-                if (!itemCatalog || inventory->contentManifestId() != catalog.manifest()
-                    || itemCatalog->contentManifestId() != catalog.manifest())
-                    return CharacterProfileError::InvalidInitialState;
-                prepared.mInventory = *inventory;
-                if (!prepared.mInventory->initializePlayerFromCharacter(
-                        player, profile->revision(), profile->startingInventory(), tick))
-                    return CharacterProfileError::InvalidInitialState;
-                prepared.mInventoryTarget = inventory;
-            }
-            if (combat)
-            {
-                if (!prepared.mInventory || !itemCatalog || !playerCombatTemplate)
-                    return CharacterProfileError::InvalidInitialState;
-                auto characterTemplate = deriveCharacterCombatTemplate(*profile, *playerCombatTemplate, &catalog);
-                const auto* playerInventory = prepared.mInventory->findPlayer(player);
-                if (!characterTemplate || !playerInventory)
-                    return CharacterProfileError::InvalidInitialState;
-                prepared.mCombat = *combat;
-                if (!prepared.mCombat->initializePlayerFromCharacter(
-                        player, *characterTemplate, playerInventory->totalWeight(*itemCatalog), profile->revision()))
-                    return CharacterProfileError::InvalidInitialState;
-                prepared.mCombatTarget = combat;
-            }
         }
         auto identity = mPlayerIdentities->prepareCharacterCreation(player, catalog, command, checkpoint);
         auto* identityPreparation = std::get_if<PreparedCharacterProfile>(&identity);
@@ -412,17 +381,11 @@ namespace TES3MP
             (void)mPlayerIdentities->cancelCharacterCreation(prepared.mIdentityPreparation);
             return false;
         }
-        if (prepared.mSafePoint
-            && !mReducer.commit(std::move(*prepared.mSafePoint), prepared.mInventory ? &*prepared.mInventory : nullptr,
-                prepared.mCombat ? &*prepared.mCombat : nullptr))
+        if (prepared.mSafePoint && !mReducer.commit(std::move(*prepared.mSafePoint)))
         {
             (void)mPlayerIdentities->rollbackCharacterCreation(prepared.mIdentityPreparation);
             return false;
         }
-        if (prepared.mInventory && prepared.mInventoryTarget)
-            *prepared.mInventoryTarget = std::move(*prepared.mInventory);
-        if (prepared.mCombat && prepared.mCombatTarget)
-            *prepared.mCombatTarget = std::move(*prepared.mCombat);
         return mPlayerIdentities->finalizeCharacterCreation(prepared.mIdentityPreparation);
     }
 

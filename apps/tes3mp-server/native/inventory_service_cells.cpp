@@ -143,7 +143,6 @@ namespace TES3MP::Native
 
     bool InventoryService::admitCellNeighborhood(CellId center)
     {
-        if (!mBinding.mDynamicCells) return false;
         std::vector<CellId> wanted;
         wanted.push_back(center);
         if (const auto* ext = center.asExterior())
@@ -162,7 +161,7 @@ namespace TES3MP::Native
 
     bool InventoryService::admitCells(std::span<const CellId> requested)
     {
-        if (!mBinding.mDynamicCells || !mBinding.mDiscoverCell || !mBinding.mRebuildSceneForCells
+        if (!mBinding.mDiscoverCell || !mBinding.mRebuildSceneForCells
             || !mBinding.mNavigatingActor || !mCombat || !mLife)
             return false;
 
@@ -648,7 +647,7 @@ namespace TES3MP::Native
 
     void InventoryService::maybeEvictColdCells(bool urgent)
     {
-        if (!mBinding.mDynamicCells || !mBinding.mRebuildSceneAfterEviction || !mBinding.mNavigatingActor
+        if (!mBinding.mRebuildSceneAfterEviction || !mBinding.mNavigatingActor
             || !mCombat || !mLife)
             return;
         const bool overSoftCells = mBinding.mAreas.size() > mEvictionSoftCellLimit;
@@ -665,7 +664,7 @@ namespace TES3MP::Native
 
     size_t InventoryService::evictColdCells(size_t maxRetainedCells, bool ignoreCooldown)
     {
-        if (!mBinding.mDynamicCells || !mBinding.mRebuildSceneAfterEviction || !mBinding.mNavigatingActor
+        if (!mBinding.mRebuildSceneAfterEviction || !mBinding.mNavigatingActor
             || !mCombat || !mLife || mBinding.mAreas.size() <= 1)
             return 0;
         const size_t areaCount = mBinding.mAreas.size();
@@ -1613,7 +1612,6 @@ namespace TES3MP::Native
                 stagedEquip.emplace();
                 decodeEquipmentSession(coreSpan, bindings, *stagedEquip, contBindings,
                     mRuntime.mWorldItems ? &worldBinding : nullptr,
-                    mRuntime.mDoorBinding ? &*mRuntime.mDoorBinding : nullptr,
                     mRuntime.mWorldCells.has_value(), mRuntime.mCellCount);
             }
         }

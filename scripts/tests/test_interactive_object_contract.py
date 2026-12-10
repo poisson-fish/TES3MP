@@ -20,23 +20,17 @@ class InteractiveObjectContractTests(unittest.TestCase):
 
     def test_desktop_door_presentation_retains_validation_guards(self):
         source = (ROOT / "apps/openmw/tes3mp/desktop_providers.cpp").read_text(encoding="utf-8")
-        start = source.index("ProviderResult applyInteractiveObjects(")
-        end = source.index("std::optional<ObjectRevision> observedObjectRevision", start)
+        start = source.index("ProviderResult applyNativeDoors(")
+        end = source.index("nativeDoors.swap(installedDoors);", start)
         body = source[start:end]
         for guard in (
-            "member.objectId.value() > std::numeric_limits<std::uint32_t>::max()",
-            "member.revision < found->second.lastRevision",
-            "member.revision == found->second.lastRevision",
-            "doorPtr.getCellRef().getTeleport()",
-            "teleportDoor && member.doorState != TES3MP::DoorState::Closed",
-            "!teleportDoor",
+            "MWWorld::localPlacedRef(next.placement",
+            "if (ptr.isEmpty()) return ProviderResult::ContentMappingFailed;",
+            "if (next.angle < closed || next.angle > opened) return ProviderResult::ContentMappingFailed;",
+            "if (!world->applyDoorAngle(ptr, next.angle)) return ProviderResult::PresentationFailed;",
+            "world->clearDoorAuthority();",
         ):
-            self.assertTrue(guard in body, f"applyInteractiveObjects: missing guard {guard}")
-
-    def test_object_mapping_rejects_numeric_suffixes(self):
-        source = (ROOT / "apps/openmw/main.cpp").read_text(encoding="utf-8")
-        for guard in ("parsedRef.ptr != refNumEnd", "parsedFile.ptr != refPart.data() + refPart.size()"):
-            self.assertTrue(guard in source, f"OpenMW object mapping: missing full-number check {guard}")
+            self.assertTrue(guard in body, f"applyNativeDoors: missing guard {guard}")
 
 
 if __name__ == "__main__":

@@ -112,7 +112,6 @@ namespace
     {
         return false;
     }
-
 }
 
 namespace TES3MP::ServerApp
@@ -190,40 +189,10 @@ namespace TES3MP::ServerApp
         return latest ? std::optional(latest->checkpointTick()) : std::nullopt;
     }
 
-    const CanonicalDurableInventoryState* CanonicalPersistenceFile::restoredInventory() const noexcept
-    {
-        const auto* latest = mPrefix.latest();
-        return latest && latest->inventory() ? &*latest->inventory() : nullptr;
-    }
-
-    const CanonicalDurableCombatState* CanonicalPersistenceFile::restoredCombat() const noexcept
-    {
-        const auto* latest = mPrefix.latest();
-        return latest && latest->combat() ? &*latest->combat() : nullptr;
-    }
-
-    const CanonicalDurableInteractiveObjectState* CanonicalPersistenceFile::restoredObjects() const noexcept
-    {
-        const auto* latest = mPrefix.latest();
-        return latest && latest->objects() ? &*latest->objects() : nullptr;
-    }
-
-    const CanonicalDurableActorState* CanonicalPersistenceFile::restoredActors() const noexcept
-    {
-        const auto* latest = mPrefix.latest();
-        return latest && latest->actors() ? &*latest->actors() : nullptr;
-    }
-
     const CanonicalWorldState* CanonicalPersistenceFile::restoredWorld() const noexcept
     {
         const auto* latest = mPrefix.latest();
         return latest && latest->world() ? &*latest->world() : nullptr;
-    }
-
-    const CanonicalScriptState* CanonicalPersistenceFile::restoredScriptState() const noexcept
-    {
-        const auto* latest = mPrefix.latest();
-        return latest && latest->scriptState() ? &*latest->scriptState() : nullptr;
     }
 
     CanonicalPersistenceFile::~CanonicalPersistenceFile()
@@ -253,9 +222,7 @@ namespace TES3MP::ServerApp
         auto pending = std::move(*mPending);
         mPending.reset();
         const auto result = commitToDisk(pending.stateVersion, pending.canonicalRevision, pending.checkpointTick,
-            pending.durablePlayers, pending.commands, nullptr, pending.combat ? &*pending.combat : nullptr,
-            pending.objects ? &*pending.objects : nullptr, pending.actors ? &*pending.actors : nullptr,
-            pending.world ? &*pending.world : nullptr, pending.scriptState ? &*pending.scriptState : nullptr,
+            pending.durablePlayers, pending.commands, pending.world ? &*pending.world : nullptr,
             pending.nativeInventory);
         if (result != CanonicalDurabilityResult::Committed)
         {
@@ -272,33 +239,23 @@ namespace TES3MP::ServerApp
     CanonicalDurabilityResult CanonicalPersistenceFile::commitToDisk(CanonicalStateVersion stateVersion,
         CanonicalRevision canonicalRevision, ServerTick checkpointTick,
         std::span<const CanonicalPlayerEntityState> durablePlayers, std::span<const DurableCommandOrder> commands,
-        const CanonicalInventoryWorld* inventory, const CanonicalCombatWorld* combat,
-        const CanonicalInteractiveObjectWorld* objects, const CanonicalActorWorld* actors,
-        const CanonicalWorldState* world, const CanonicalScriptState* scriptState,
-        std::span<const std::byte> nativeInventory) noexcept
+        const CanonicalWorldState* world, std::span<const std::byte> nativeInventory) noexcept
     try
     {
-        // Leave one maximum record of headroom for prefix metadata. Large native
-        // images must compact before the file limit, not fail permanently while
-        // waiting for the old transaction-count threshold.
         constexpr std::size_t nonNativeRecordBound = 18 * 1024 * 1024;
         constexpr auto fileBound = MaximumPersistenceFileBytes / nonNativeRecordBound - 1;
-        // Native ticks contain complete engine snapshots. Keep the prior and
-        // newest images without rehashing and rewriting a growing image journal
-        // on every physics tick; atomic replacement still preserves either save.
-        const auto transactionLimit = nativeInventory.empty()
-            ? (std::min)(MaximumPersistenceTransactions, fileBound) : std::size_t{2};
+        const auto transactionLimit
+            = nativeInventory.empty() ? (std::min)(MaximumPersistenceTransactions, fileBound) : std::size_t{ 2 };
         std::vector<CanonicalDurableTick> transactions;
         if (mPrefix.transactions().size() >= transactionLimit)
         {
             const auto& previous = mPrefix.transactions().back();
             auto checkpoint = CanonicalDurableTick::create(previous.stateVersion(), previous.canonicalRevision(),
-                previous.checkpointTick(), previous.players(), {}, CanonicalChecksum(0), previous.inventory(),
-                previous.combat(), previous.objects(), previous.actors(), previous.world(), previous.scriptState(),
+                previous.checkpointTick(), previous.players(), {}, CanonicalChecksum(0), previous.world(),
                 previous.nativeInventory());
             auto newest = CanonicalDurableTick::create(stateVersion, canonicalRevision, checkpointTick, durablePlayers,
-                commands, checkpoint ? checkpoint->transactionChecksum() : CanonicalChecksum(0), inventory, combat,
-                objects, actors, world, scriptState, nativeInventory);
+                commands, checkpoint ? checkpoint->transactionChecksum() : CanonicalChecksum(0), world,
+                nativeInventory);
             if (!checkpoint || !newest)
                 return CanonicalDurabilityResult::Rejected;
             transactions.reserve(2);
@@ -309,7 +266,7 @@ namespace TES3MP::ServerApp
         {
             const auto prior = mPrefix.latest() ? mPrefix.latest()->transactionChecksum() : CanonicalChecksum(0);
             auto transaction = CanonicalDurableTick::create(stateVersion, canonicalRevision, checkpointTick,
-                durablePlayers, commands, prior, inventory, combat, objects, actors, world, scriptState, nativeInventory);
+                durablePlayers, commands, prior, world, nativeInventory);
             if (!transaction)
                 return CanonicalDurabilityResult::Rejected;
             transactions.assign(mPrefix.transactions().begin(), mPrefix.transactions().end());
@@ -333,22 +290,16 @@ namespace TES3MP::ServerApp
 
     CanonicalDurabilityResult CanonicalPersistenceFile::commit(
         const std::shared_ptr<const CanonicalStatePublication>& candidate, CanonicalRevision canonicalRevision,
-        std::span<const DurableCommandOrder> commands, const CanonicalInventoryWorld* inventory,
-        const CanonicalCombatWorld* combat, const CanonicalInteractiveObjectWorld* objects,
-        const CanonicalActorWorld* actors, const CanonicalWorldState* world,
-        const CanonicalScriptState* scriptState, std::span<const std::byte> nativeInventory) noexcept
+        std::span<const DurableCommandOrder> commands, const CanonicalWorldState* world,
+        std::span<const std::byte> nativeInventory) noexcept
     try
     {
         if (!candidate)
             return CanonicalDurabilityResult::Rejected;
-        if (nativeInventory.size() > MaximumNativeInventoryImageBytes || (inventory && !nativeInventory.empty())
-            || (mPrefix.latest() && !mPrefix.latest()->nativeInventory().empty() && nativeInventory.empty())
-            || (mPrefix.latest() && mPrefix.latest()->inventory() && !nativeInventory.empty()))
+        if (nativeInventory.size() > MaximumNativeInventoryImageBytes
+            || (mPrefix.latest() && !mPrefix.latest()->nativeInventory().empty() && nativeInventory.empty()))
             return CanonicalDurabilityResult::Rejected;
-        if (!scriptState
-            || ((!scriptState->variables().empty() || !mPrefix.identity().scriptStateCatalog().entries().empty())
-                && !CanonicalScriptState::restore(mPrefix.identity().scriptStateCatalog(), scriptState->variables())))
-            return CanonicalDurabilityResult::Rejected;
+
         std::vector<CanonicalPlayerEntityState> durablePlayers;
         durablePlayers.reserve(candidate->state().players().size());
         for (const auto& player : candidate->state().players())
@@ -392,11 +343,8 @@ namespace TES3MP::ServerApp
                 pending.checkpointTick = candidate->checkpointTick();
                 pending.durablePlayers = std::move(durablePlayers);
                 pending.commands.assign(commands.begin(), commands.end());
-                if (combat) pending.combat = *combat;
-                if (objects) pending.objects = *objects;
-                if (actors) pending.actors = *actors;
-                if (world) pending.world = *world;
-                pending.scriptState = *scriptState;
+                if (world)
+                    pending.world = *world;
                 pending.nativeInventory.assign(nativeInventory.begin(), nativeInventory.end());
                 mPending = std::move(pending);
                 mLastActiveSessions = activeSessions;
@@ -407,7 +355,7 @@ namespace TES3MP::ServerApp
         auto previousPending = std::move(mPending);
         mPending.reset();
         const auto result = commitToDisk(candidate->stateVersion(), canonicalRevision, candidate->checkpointTick(),
-            durablePlayers, commands, inventory, combat, objects, actors, world, scriptState, nativeInventory);
+            durablePlayers, commands, world, nativeInventory);
         if (result == CanonicalDurabilityResult::Committed)
         {
             mLastActiveSessions = activeSessions;

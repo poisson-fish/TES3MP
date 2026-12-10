@@ -1,6 +1,7 @@
 #include <tes3mp/deterministic_random.hpp>
 #include <tes3mp/fixed_tick_scheduler.hpp>
 #include <tes3mp/test_support/manual_clock.hpp>
+#include <tes3mp/test_support/test_runner.hpp>
 
 #include <algorithm>
 #include <array>
@@ -280,42 +281,22 @@ namespace
     }
 }
 
-int main(int argc, char** argv)
+TES3MP_TEST_CASE("server_core.deterministic_scheduler")
 {
-    if (argc > 1)
-    {
-        if (argc != 2 || std::string_view(argv[1]) != "scheduler")
-            return 64;
-        return thirty_hz_scheduler_has_no_accumulated_rounding_drift()
-                && scheduler_pump_executes_at_most_four_due_ticks()
-                && stall_never_produces_variable_delta_or_tick_reordering()
-                && scheduler_rejects_backwards_clock_deadline_overflow_and_tick_exhaustion()
-                && restored_tick_uses_a_fresh_monotonic_epoch()
-            ? 0 : 12;
-    }
-    if (!restored_tick_uses_a_fresh_monotonic_epoch())
-        return 12;
-    if (!manual_clock_advances_checked_monotonic_instants_only())
-        return 1;
-    if (!thirty_hz_scheduler_has_no_accumulated_rounding_drift())
-        return 2;
-    if (!scheduler_pump_executes_at_most_four_due_ticks())
-        return 3;
-    if (!stall_never_produces_variable_delta_or_tick_reordering())
-        return 4;
-    if (!scheduler_rejects_backwards_clock_deadline_overflow_and_tick_exhaustion())
-        return 5;
-    if (!splitmix64_matches_version_one_test_vectors())
-        return 6;
-    if (!xoshiro256_star_star_matches_version_one_test_vectors())
-        return 7;
-    if (!labeled_rng_streams_are_isolated_from_unrelated_draws())
-        return 8;
-    if (!rng_snapshot_restore_reproduces_future_values())
-        return 9;
-    if (!uniform_below_is_unbiased_by_construction_and_zero_bound_does_not_consume())
-        return 10;
-    if (!deterministic_facilities_compile_without_openmw_transport_runtime_or_platform_headers())
-        return 11;
-    return 0;
+    TES3MP_REQUIRE(manual_clock_advances_checked_monotonic_instants_only());
+    TES3MP_REQUIRE(thirty_hz_scheduler_has_no_accumulated_rounding_drift());
+    TES3MP_REQUIRE(scheduler_pump_executes_at_most_four_due_ticks());
+    TES3MP_REQUIRE(stall_never_produces_variable_delta_or_tick_reordering());
+    TES3MP_REQUIRE(scheduler_rejects_backwards_clock_deadline_overflow_and_tick_exhaustion());
+    TES3MP_REQUIRE(restored_tick_uses_a_fresh_monotonic_epoch());
+}
+
+TES3MP_TEST_CASE("server_core.deterministic_random")
+{
+    TES3MP_REQUIRE(splitmix64_matches_version_one_test_vectors());
+    TES3MP_REQUIRE(xoshiro256_star_star_matches_version_one_test_vectors());
+    TES3MP_REQUIRE(labeled_rng_streams_are_isolated_from_unrelated_draws());
+    TES3MP_REQUIRE(rng_snapshot_restore_reproduces_future_values());
+    TES3MP_REQUIRE(uniform_below_is_unbiased_by_construction_and_zero_bound_does_not_consume());
+    TES3MP_REQUIRE(deterministic_facilities_compile_without_openmw_transport_runtime_or_platform_headers());
 }

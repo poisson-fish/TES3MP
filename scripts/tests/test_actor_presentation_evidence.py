@@ -11,7 +11,7 @@ from scripts.verify_actor_presentation import verify
 class ActorPresentationEvidenceTests(unittest.TestCase):
     def test_capture_reader_preserves_flushed_tail_and_restarts(self):
         with patch.object(sys, "path", [str(Path(__file__).resolve().parents[1]), *sys.path]):
-            from scripts.run_native_navigation_capture import records
+            from scripts.desktop_capture_support import records
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "Alice.ndjson"
             path.write_bytes(b'{"tick":1}\n{"tick":')

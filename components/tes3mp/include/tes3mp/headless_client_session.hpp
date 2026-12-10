@@ -42,10 +42,6 @@ namespace TES3MP
         LatestWinsSnapshotReceiveResult receiveLatestWinsSnapshot(LatestWinsSnapshot snapshot);
         ReliableObservationReceiveResult receiveReliableObservationBatch(ReliableObservationBatch batch);
         ReliableInterestBaselineReceiveResult receiveReliableInterestBaseline(ReliableInterestBaseline baseline);
-        ActorReplicationReceiveResult receiveLatestWinsActorSnapshot(LatestWinsActorSnapshot snapshot);
-        ActorReplicationReceiveResult receiveReliableActorInterestBaseline(ReliableActorInterestBaseline baseline);
-        InteractiveObjectReplicationReceiveResult receiveReliableInteractiveObjectInterestBaseline(
-            ReliableInteractiveObjectInterestBaseline baseline);
         InventoryReplicationReceiveResult receiveReliablePlayerInventoryBaseline(
             ReliablePlayerInventoryBaseline baseline);
         InventoryReplicationReceiveResult receiveReliableContainerInventoryBaseline(
@@ -67,10 +63,6 @@ namespace TES3MP
         std::optional<ConnectAttemptId> attempt() const noexcept { return mAttempt; }
         std::optional<TransportConnectionId> connection() const noexcept { return mConnection; }
         std::span<const ObservedPlayer> observedPlayers() const noexcept { return mState->observedPlayers(); }
-        std::span<const InteractiveObjectInterestMember> observedInteractiveObjects() const noexcept
-        {
-            return mState->observedInteractiveObjects();
-        }
 
     private:
         HeadlessClientSession(TransportRuntime& transport, std::unique_ptr<ClientSessionStateMachine> state) noexcept;

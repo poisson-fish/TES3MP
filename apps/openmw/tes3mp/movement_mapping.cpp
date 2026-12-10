@@ -6,43 +6,6 @@
 
 namespace TES3MP::OpenMWAdapter
 {
-    namespace
-    {
-        std::int64_t roundTiesToEven(double value) noexcept
-        {
-            const double lower = std::floor(value);
-            const double fraction = value - lower;
-            if (fraction < 0.5)
-                return static_cast<std::int64_t>(lower);
-            if (fraction > 0.5)
-                return static_cast<std::int64_t>(lower + 1.0);
-            const auto lowerInteger = static_cast<std::int64_t>(lower);
-            return lowerInteger % 2 == 0 ? lowerInteger : lowerInteger + 1;
-        }
-    }
-
-    LocomotionIntent mapPlanarMovement(
-        double right, double forward, double yawRadians, LocomotionMode mode) noexcept
-    {
-        if (!std::isfinite(right) || !std::isfinite(forward) || !std::isfinite(yawRadians))
-            return LocomotionIntent(mode, Turn32::fromValue(0), LinearVelocity3(0, 0, 0));
-        right = std::clamp(right, -1.0, 1.0);
-        forward = std::clamp(forward, -1.0, 1.0);
-        const double length = std::hypot(right, forward);
-        if (length > 1.0)
-        {
-            right /= length;
-            forward /= length;
-        }
-        const double sine = std::sin(yawRadians);
-        const double cosine = std::cos(yawRadians);
-        const double worldX = cosine * right + sine * forward;
-        const double worldY = -sine * right + cosine * forward;
-        return LocomotionIntent(mode, networkTurnFromOpenMW(yawRadians),
-            LinearVelocity3(roundTiesToEven(worldX * DesktopFixtureSpeedQuantaPerTick),
-                roundTiesToEven(worldY * DesktopFixtureSpeedQuantaPerTick), 0));
-    }
-
     std::uint64_t movementCorrectionDistanceQuanta(
         Position3 authoritative, double localXQuanta, double localYQuanta, double localZQuanta) noexcept
     {
@@ -56,20 +19,20 @@ namespace TES3MP::OpenMWAdapter
 
     void MotionIntentTracker::sample(LocomotionIntent intent, MonotonicInstant sampledAt) noexcept
     {
-        if (intent.controls())
-        {
-            if (intent.controls()->jump && !mLastSampleJump) mJumpPending = true;
-            mLastSampleJump = intent.controls()->jump;
-        }
-        if (!mDesired || mDesired->intent != intent || intent.controls())
-            mDesired.emplace(DesiredIntent{ intent, sampledAt });
+        if (intent.controls().jump && !mLastSampleJump)
+            mJumpPending = true;
+        mLastSampleJump = intent.controls().jump;
+        mDesired.emplace(DesiredIntent{ intent, sampledAt });
     }
 
     void MotionIntentTracker::observeAcknowledgement(
         std::optional<CommandSequence> acknowledgement, MonotonicInstant observedAt) noexcept
     {
         if (mJumpQueuedSequence && acknowledgement && *acknowledgement >= *mJumpQueuedSequence)
-        { mJumpQueuedSequence.reset(); mJumpPending = false; }
+        {
+            mJumpQueuedSequence.reset();
+            mJumpPending = false;
+        }
         if (mPending && acknowledgement && *acknowledgement >= mPending->sequence)
         {
             if (mMetrics && observedAt >= mPending->queuedAt)
@@ -84,65 +47,47 @@ namespace TES3MP::OpenMWAdapter
         }
     }
 
-    std::optional<LocomotionIntent> MotionIntentTracker::next(LinearVelocity3 authoritativeVelocity) const noexcept
+    std::optional<LocomotionIntent> MotionIntentTracker::next() const noexcept
     {
-        if (!mDesired) return std::nullopt;
-        if (mDesired->intent.controls())
+        if (!mDesired)
+            return std::nullopt;
+        if (!mNextControlSampleAt || mDesired->sampledAt >= *mNextControlSampleAt)
         {
-            if (!mNextControlSampleAt || mDesired->sampledAt >= *mNextControlSampleAt)
-            {
-                auto controls = *mDesired->intent.controls();
-                controls.jump |= mJumpPending;
-                return LocomotionIntent(mDesired->intent.mode(), mDesired->intent.rootFacing(), LinearVelocity3(0,0,0),
-                    {}, {}, controls);
-            }
-            return std::nullopt;
+            auto controls = mDesired->intent.controls();
+            controls.jump |= mJumpPending;
+            return LocomotionIntent(mDesired->intent.mode(), mDesired->intent.rootFacing(), controls);
         }
-        if (mPending)
-            return std::nullopt;
-
-        if (mDesired->intent.position().has_value())
-        {
-            if (mLastQueued && *mLastQueued == mDesired->intent)
-                return std::nullopt;
-            return mDesired->intent;
-        }
-
-        if (mDesired->intent.desiredVelocity() == authoritativeVelocity)
-            return std::nullopt;
-        return mDesired->intent;
+        return std::nullopt;
     }
 
     bool MotionIntentTracker::markQueued(
         CommandSequence sequence, LocomotionIntent intent, MonotonicInstant queuedAt) noexcept
     {
-        if (mPending && !intent.controls())
-            return false;
         std::optional<MonotonicInstant> stopObservedAt;
-        const bool stopped = intent.controls()
-            ? (intent.controls()->right == 0 && intent.controls()->forward == 0 && intent.controls()->vertical == 0 && !intent.controls()->jump)
-            : intent.desiredVelocity() == LinearVelocity3(0, 0, 0);
-        if (stopped && mDesired
-            && mDesired->intent.desiredVelocity() == intent.desiredVelocity())
-            stopObservedAt = mDesired->sampledAt;
+        const auto& controls = intent.controls();
+        const bool stopped = controls.right == 0 && controls.forward == 0 && controls.vertical == 0 && !controls.jump;
+        if (stopped && mDesired)
+        {
+            const auto& desired = mDesired->intent.controls();
+            if (desired.right == 0 && desired.forward == 0 && desired.vertical == 0 && !desired.jump)
+                stopObservedAt = mDesired->sampledAt;
+        }
         if (!mPending || (stopObservedAt && !mPending->stopObservedAt))
             mPending.emplace(PendingIntent{ sequence, queuedAt, stopObservedAt });
         mLastQueued = intent;
-        if (intent.controls())
-        {
-            // Preserve the 30 Hz phase across render-frame rounding. Starting
-            // each interval at the actual send turns a 60 Hz renderer into a
-            // 20 Hz sender whenever two frames take just under one interval.
-            constexpr uint64_t interval = 33'333'334;
-            const auto now = queuedAt.nanoseconds();
-            const auto phase = mNextControlSampleAt ? mNextControlSampleAt->nanoseconds() : now;
-            const auto remaining = now >= phase ? interval - (now - phase) % interval : interval;
-            mNextControlSampleAt = MonotonicInstant::fromNanoseconds(
-                now + std::min(remaining, std::numeric_limits<uint64_t>::max() - now));
-            mLastControlQueuedAt = queuedAt;
-            mLastControlSequence = sequence;
-        }
-        if (intent.controls() && intent.controls()->jump && !mJumpQueuedSequence) mJumpQueuedSequence = sequence;
+        // Preserve the 30 Hz phase across render-frame rounding. Starting
+        // each interval at the actual send turns a 60 Hz renderer into a
+        // 20 Hz sender whenever two frames take just under one interval.
+        constexpr std::uint64_t interval = 33'333'334;
+        const auto now = queuedAt.nanoseconds();
+        const auto phase = mNextControlSampleAt ? mNextControlSampleAt->nanoseconds() : now;
+        const auto remaining = now >= phase ? interval - (now - phase) % interval : interval;
+        mNextControlSampleAt = MonotonicInstant::fromNanoseconds(
+            now + std::min(remaining, std::numeric_limits<std::uint64_t>::max() - now));
+        mLastControlQueuedAt = queuedAt;
+        mLastControlSequence = sequence;
+        if (controls.jump && !mJumpQueuedSequence)
+            mJumpQueuedSequence = sequence;
         return true;
     }
 

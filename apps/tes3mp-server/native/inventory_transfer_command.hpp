@@ -10,8 +10,6 @@
 #include <optional>
 #include <vector>
 
-namespace TES3MP::Native { struct FileFaults; }
-
 namespace TES3MP::Native
 {
     // Owned app-local values, not a wire protocol or a durable request identity.

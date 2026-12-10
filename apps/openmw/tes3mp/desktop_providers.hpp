@@ -15,96 +15,15 @@
 
 namespace TES3MP::OpenMWAdapter
 {
-    struct DesktopCellSpaceMapping
-    {
-        CellSpaceId id;
-        CellSpaceKind kind;
-        std::string record;
-    };
-
-    struct DesktopActorPrototypeMapping
-    {
-        ActorPrototypeId id;
-        std::string record;
-    };
-
-    struct DesktopInteractiveObjectMapping
-    {
-        InteractiveObjectId id;
-        std::uint32_t refNumIndex = 0;
-        std::int32_t refNumContentFile = -1;
-    };
-
-    struct DesktopItemPrototypeMapping
-    {
-        ItemPrototypeId id;
-        std::string record;
-    };
-
-    struct DesktopContainerMapping
-    {
-        ContainerId id;
-        std::uint32_t refNumIndex = 0;
-        std::int32_t refNumContentFile = -1;
-    };
-
-    struct DesktopQuestMapping
-    {
-        QuestId id;
-        std::string record;
-    };
-
-    struct DesktopDialogueChoiceMapping
-    {
-        DialogueChoiceId id;
-        int localChoice = 0;
-    };
-
-    struct DesktopWeatherRegionMapping
-    {
-        WeatherRegionId id;
-        std::string record;
-    };
-
-    struct DesktopWeatherMapping
-    {
-        WeatherId id;
-        std::string record;
-    };
-
-    struct DesktopSpellMapping
-    {
-        SpellRecordId id;
-        std::string record;
-    };
-
     struct DesktopContentMapping
     {
-        static std::optional<DesktopContentMapping> create(ContentManifest manifest,
-            std::span<const DesktopCellSpaceMapping> cellSpaces, AppearanceId appearanceId, std::string avatarNpc,
-            std::span<const DesktopActorPrototypeMapping> actorPrototypes = {},
-            std::span<const DesktopInteractiveObjectMapping> interactiveObjects = {},
-            std::span<const DesktopItemPrototypeMapping> itemPrototypes = {},
-            std::span<const DesktopContainerMapping> containers = {}, std::span<const DesktopQuestMapping> quests = {},
-            std::span<const DesktopDialogueChoiceMapping> dialogueChoices = {},
-            std::span<const DesktopWeatherRegionMapping> weatherRegions = {},
-            std::span<const DesktopWeatherMapping> weather = {}, std::span<const DesktopSpellMapping> spells = {});
+        static std::optional<DesktopContentMapping> create(
+            ContentManifest manifest, AppearanceId appearanceId, std::string avatarNpc);
 
         ContentManifest manifest;
-        std::vector<DesktopCellSpaceMapping> cellSpaces;
         AppearanceId appearanceId;
         std::string avatarNpc;
-        std::vector<DesktopActorPrototypeMapping> actorPrototypes;
-        std::vector<DesktopInteractiveObjectMapping> interactiveObjects;
-        std::vector<DesktopItemPrototypeMapping> itemPrototypes;
-        std::vector<DesktopContainerMapping> containers;
-        std::vector<DesktopQuestMapping> quests;
-        std::vector<DesktopDialogueChoiceMapping> dialogueChoices;
-        std::vector<DesktopWeatherRegionMapping> weatherRegions;
-        std::vector<DesktopWeatherMapping> weather;
-        std::vector<DesktopSpellMapping> spells;
     };
-
 }
 
 namespace MWWorld
@@ -125,15 +44,12 @@ namespace TES3MP::OpenMWAdapter
         DesktopSemanticInput();
         ~DesktopSemanticInput() override;
         void configure(DesktopContentMapping mapping, const PresentationProvider* presentation = nullptr);
-        CellTransitionCapture captureCellTransition() noexcept override;
-        std::optional<LocomotionIntent> sampleCurrentIntent() noexcept override;
         std::optional<LocomotionIntent> samplePlayerControls() noexcept override;
         std::optional<ObjectInteractionCapture> captureObjectInteraction() noexcept override;
         std::optional<InventoryTransactionCapture> captureInventoryTransaction() noexcept override;
         std::optional<MeleeAttackCapture> captureMeleeAttack() noexcept override;
         std::optional<MagicUseCapture> captureMagicUse() noexcept override;
         std::optional<std::pair<uint64_t, uint64_t>> dialogueSpeaker(const MWWorld::Ptr&) const noexcept override;
-        std::optional<DialogueChoiceId> mapDialogueChoice(int localChoice) const noexcept override;
 
         bool handleActivation(const MWWorld::Ptr& toActivate, const MWWorld::Ptr& player) noexcept;
         bool queueObjectActivation(const MWWorld::Ptr& object) noexcept;
@@ -157,10 +73,6 @@ namespace TES3MP::OpenMWAdapter
             std::span<const ObservedPlayer> observedPlayers, bool allowLocalCellCorrection, MonotonicInstant receivedAt,
             const std::optional<LocalLocomotionReconciliation>& localReconciliation = std::nullopt) noexcept override;
         ProviderResult advance(MonotonicInstant now) noexcept override;
-        ProviderResult applyActors(const LatestWinsActorSnapshot& snapshot,
-            std::span<const ActorInterestMember> observedActors, MonotonicInstant receivedAt) noexcept override;
-        ProviderResult applyInteractiveObjects(
-            const ReliableInteractiveObjectInterestBaseline& baseline, MonotonicInstant receivedAt) noexcept override;
         std::optional<ObjectRevision> observedObjectRevision(InteractiveObjectId id) const noexcept override;
         std::optional<bool> nativeDoorObstruction(const NativeDoorSnapshot& door) const noexcept override;
         ProviderResult applyNativeDoors(const ReliableGroundItemBaseline& groundItems,
@@ -173,8 +85,6 @@ namespace TES3MP::OpenMWAdapter
             MonotonicInstant receivedAt) noexcept override;
         ProviderResult applyCombat(const LatestWinsCombatSnapshot& snapshot,
             std::span<const ReliableCombatEventBatch> events, MonotonicInstant receivedAt) noexcept override;
-        ProviderResult applyQuestJournal(const QuestJournalCatalog& catalog,
-            const CanonicalPlayerQuestJournalState& state, MonotonicInstant receivedAt) noexcept override;
         ProviderResult applyWeather(std::span<const WeatherRegionSnapshot> regions, ServerTick serverTick,
             MonotonicInstant receivedAt) noexcept override;
         ProviderResult applyWorldTime(

@@ -1,7 +1,4 @@
 #include "server_application.hpp"
-#include "actor_interest_projection.hpp"
-#include "combat_interest_projection.hpp"
-#include "interactive_object_interest_projection.hpp"
 #include "interest_projection.hpp"
 #include "inventory_interest_projection.hpp"
 #include "tes3mp/canonical_resync.hpp"
@@ -22,8 +19,6 @@ namespace TES3MP::ServerApp
     namespace
     {
         constexpr std::uint64_t RejectionDrainNanoseconds = 250'000'000;
-        constexpr std::size_t MaximumRetainedDialogueChoiceResults
-            = MaximumCanonicalActiveSessions * MaximumFinalizedCommandHistory;
 
         bool supportsPose(const ServerSessionStateMachine& session) noexcept
         {
@@ -31,14 +26,6 @@ namespace TES3MP::ServerApp
             return hello
                 && std::binary_search(
                     hello->negotiatedCapabilities().begin(), hello->negotiatedCapabilities().end(), vrPoseCapability());
-        }
-
-        CombatSimulationPolicy combatSimulationPolicy(std::uint64_t tickMilliseconds, std::int16_t difficulty) noexcept
-        {
-            const auto ticksFor = [tickMilliseconds](std::uint64_t milliseconds) {
-                return std::max<std::uint64_t>(1, (milliseconds + tickMilliseconds - 1) / tickMilliseconds);
-            };
-            return { ticksFor(1000), ticksFor(30000), static_cast<float>(tickMilliseconds) / 1000.f, difficulty };
         }
 
         bool playerInventorySameContent(
@@ -167,130 +154,19 @@ namespace TES3MP::ServerApp
         stop();
     }
 
-    bool ServerApplication::supportsActors(TransportConnectionId connection) const noexcept
-    {
-        if (!mWiring)
-            return false;
-        const auto* session = mWiring->sessions.session(connection);
-        if (!session || session->state() != ServerSessionState::Established || !session->sessionId())
-            return false;
-        const auto& hello = session->negotiatedHello();
-        return hello && std::ranges::binary_search(hello->negotiatedCapabilities(), actorReplicationCapability());
-    }
-
-    bool ServerApplication::supportsInteractiveObjects(TransportConnectionId connection) const noexcept
-    {
-        if (!mWiring)
-            return false;
-        const auto* session = mWiring->sessions.session(connection);
-        if (!session || session->state() != ServerSessionState::Established || !session->sessionId())
-            return false;
-        const auto& hello = session->negotiatedHello();
-        return hello
-            && std::ranges::binary_search(hello->negotiatedCapabilities(), interactiveObjectReplicationCapability());
-    }
-
-    bool ServerApplication::supportsInventory(TransportConnectionId connection) const noexcept
-    {
-        if (!mWiring)
-            return false;
-        const auto* session = mWiring->sessions.session(connection);
-        if (!session || session->state() != ServerSessionState::Established || !session->sessionId())
-            return false;
-        const auto& hello = session->negotiatedHello();
-        return hello && std::ranges::binary_search(hello->negotiatedCapabilities(), inventoryReplicationCapability());
-    }
-
-    bool ServerApplication::supportsCombat(TransportConnectionId connection) const noexcept
-    {
-        if (!mWiring)
-            return false;
-        const auto* session = mWiring->sessions.session(connection);
-        if (!session || session->state() != ServerSessionState::Established || !session->sessionId())
-            return false;
-        const auto& hello = session->negotiatedHello();
-        return hello && std::ranges::binary_search(hello->negotiatedCapabilities(), combatReplicationCapability());
-    }
-
-    bool ServerApplication::supportsCharacterCreation(TransportConnectionId connection) const noexcept
-    {
-        if (!mWiring)
-            return false;
-        const auto* state = mWiring->sessions.session(connection);
-        if (!state)
-            return false;
-        const auto& hello = state->negotiatedHello();
-        return hello && std::ranges::binary_search(hello->negotiatedCapabilities(), characterCreationCapability());
-    }
-
-    bool ServerApplication::supportsDialogueChoices(TransportConnectionId connection) const noexcept
-    {
-        if (!mWiring)
-            return false;
-        const auto* session = mWiring->sessions.session(connection);
-        if (!session || session->state() != ServerSessionState::Established || !session->sessionId())
-            return false;
-        const auto& hello = session->negotiatedHello();
-        return hello && std::ranges::binary_search(hello->negotiatedCapabilities(), dialogueChoiceCapability());
-    }
-
-    bool ServerApplication::supportsWeather(TransportConnectionId connection) const noexcept
-    {
-        if (!mWiring)
-            return false;
-        const auto* session = mWiring->sessions.session(connection);
-        if (!session || session->state() != ServerSessionState::Established || !session->sessionId())
-            return false;
-        const auto& hello = session->negotiatedHello();
-        return hello && std::ranges::binary_search(hello->negotiatedCapabilities(), weatherReplicationCapability());
-    }
-
-    bool ServerApplication::supportsWorldTime(TransportConnectionId connection) const noexcept
-    {
-        if (!mWiring)
-            return false;
-        const auto* session = mWiring->sessions.session(connection);
-        if (!session || session->state() != ServerSessionState::Established || !session->sessionId())
-            return false;
-        const auto& hello = session->negotiatedHello();
-        return hello && std::ranges::binary_search(hello->negotiatedCapabilities(), worldTimeReplicationCapability());
-    }
-
-    bool ServerApplication::supportsWaitRest(TransportConnectionId connection) const noexcept
-    {
-        if (!supportsWorldTime(connection) || !supportsCombat(connection))
-            return false;
-        const auto* session = mWiring->sessions.session(connection);
-        const auto& hello = session->negotiatedHello();
-        return hello && hello->selectedVersion().major == 1 && hello->selectedVersion().minor >= 8
-            && std::ranges::binary_search(hello->negotiatedCapabilities(), authoritativeWaitRestCapability());
-    }
-
-    bool ServerApplication::supportsScalableWire(TransportConnectionId connection) const noexcept
-    {
-        if (!mWiring)
-            return false;
-        const auto* session = mWiring->sessions.session(connection);
-        if (!session || session->state() != ServerSessionState::Established || !session->sessionId())
-            return false;
-        const auto& hello = session->negotiatedHello();
-        return hello && std::ranges::binary_search(hello->negotiatedCapabilities(), scalableWireCapability());
-    }
-
     void ServerApplication::markScalablePeersEquipmentDirty(SessionId changedSession) noexcept
     {
-        if (!mWiring)
+        if (!mWiring || !mWiring->nativeInventory)
             return;
         const auto& state = mWiring->reducer.state();
-        const bool neighborhoods = mWiring->nativeInventory && mWiring->nativeInventory->streamsPlayerAreas();
         for (const auto& target : state.activeSessions())
         {
             if (target.sessionId() == changedSession)
                 continue;
             const auto conn = mWiring->sessions.connectionForSession(target.sessionId());
-            if (!conn || !supportsScalableWire(*conn) || !supportsInventory(*conn))
+            if (!conn)
                 continue;
-            if (sharesInterest(state, target.sessionId(), changedSession, neighborhoods, mWiring->nativeInventory))
+            if (sharesInterest(state, target.sessionId(), changedSession, true, mWiring->nativeInventory))
                 mScalableObservers[target.sessionId()].equipmentSyncNeeded = true;
         }
     }
@@ -382,8 +258,10 @@ namespace TES3MP::ServerApp
         const auto cancel = [this, id = lifecycle->id]() noexcept { (void)mWiring->lifecycle.cancel(id); };
         const auto* candidate = mWiring->lifecycle.candidateState(lifecycle->id);
         const auto revision = mWiring->lifecycle.candidateRevision(lifecycle->id);
-        auto projected
-            = candidate && revision ? projectInterestChanges(before, *candidate, tick, *revision, mWiring->nativeInventory && mWiring->nativeInventory->streamsPlayerAreas()) : std::nullopt;
+        auto projected = candidate && revision
+            ? projectInterestChanges(
+                  before, *candidate, tick, *revision, mWiring->nativeInventory != nullptr, mWiring->nativeInventory)
+            : std::nullopt;
         if (!projected)
         {
             cancel();
@@ -417,12 +295,16 @@ namespace TES3MP::ServerApp
         }
         if (!mWiring->lifecycle.commit(lifecycle->id))
             return false;
-        for (const auto& [targetConn, delivery] : routed)
-            if (supportsScalableWire(targetConn) && supportsInventory(targetConn))
+        if (mWiring->nativeInventory)
+        {
+            for (const auto& [targetConn, delivery] : routed)
+            {
+                (void)targetConn;
                 mScalableObservers[delivery.targetSession].equipmentSyncNeeded = true;
-        if (mWiring->nativeInventory && mWiring->nativeInventory->hasActorMotion())
+            }
             std::fprintf(stderr, "native actor disconnect committed: tick=%llu active_sessions=%zu\n",
                 static_cast<unsigned long long>(tick.value()), mWiring->reducer.state().activeSessions().size());
+        }
         for (const auto connection : knownConnections)
             if (mWiring->sessions.close(connection) != ConnectionSessionResult::Accepted)
                 return false;
@@ -438,103 +320,71 @@ namespace TES3MP::ServerApp
     bool ServerApplication::receivePlayerControls(TransportConnectionId connection, const TransportMessage& message) noexcept
     try
     {
-        if (!mWiring || !mWiring->nativeInventory || !mWiring->nativeInventory->ownsPlayerPhysics()
-            || message.channel != TransportChannel::PlayerControlLatest) return false;
+        if (!mWiring || !mWiring->nativeInventory || message.channel != TransportChannel::PlayerControlLatest)
+            return false;
         const auto* session = mWiring->sessions.session(connection);
-        if (!session || session->state() != ServerSessionState::Established || !session->sessionId()
-            || !session->negotiatedHello() || !std::ranges::binary_search(
-                session->negotiatedHello()->negotiatedCapabilities(), playerPhysicsCapability())) return false;
+        if (!session || session->state() != ServerSessionState::Established || !session->sessionId())
+            return false;
         const auto decoded = decodeProtocolFrame(message.bytes);
         const auto* frame = std::get_if<DecodedFrame>(&decoded);
-        if (!frame) return false;
+        if (!frame || frame->messageKind() != MessageKind::CompactPlayerControls)
+            return false;
+        const auto compact = decodeCompactPlayerControls(frame->payload());
+        if (!compact || compact->samples.empty())
+            return false;
         const auto& canonical = mWiring->reducer.state();
-        if (frame->messageKind() == MessageKind::CompactPlayerControls)
-        {
-            if (!supportsScalableWire(connection)) return false;
-            const auto compact = decodeCompactPlayerControls(frame->payload());
-            if (!compact || compact->samples.empty()) return false;
-            const auto* progress = canonical.findActiveSession(*session->sessionId());
-            const auto* player = progress ? canonical.findPlayer(progress->playerId()) : nullptr;
-            if (!player || progress->sessionGeneration() != session->generation()) return false;
-            // Controls already in flight across a teleport/respawn are harmless.
-            if (player->authorityEpoch().value() != compact->expectedAuthorityEpoch) return true;
-            const auto* profile = mWiring->joins.characterProfile(player->playerId());
-            if (!profile || profile->lifecycle() != CharacterLifecycle::EstablishedCharacter) return false;
-            const auto obsRev = CanonicalRevision::fromValue(compact->observedCanonicalRevision);
-            if (!obsRev) return false;
-
-            const auto previous = mLatestControls.find(*session->sessionId());
-            const std::uint64_t priorSeq
-                = previous != mLatestControls.end()
-                ? previous->second.sample.header().commandHeader().commandSequence().value()
-                : 0u;
-            const std::uint64_t priorTick
-                = previous != mLatestControls.end()
-                ? std::get<PlayerLocomotionInput>(previous->second.sample.body()).inputTick().value()
-                : 0u;
-
-            // Samples are ordered oldest -> newest (1..3 redundant unacked inputs).
-            // Pick the newest valid sample with sequence > priorSeq.
-            const CompactControlInput* chosen = nullptr;
-            for (const auto& s : compact->samples)
-            {
-                if (s.inputSequence > priorSeq)
-                    chosen = &s;
-            }
-            if (!chosen)
-                return true; // Duplicate or out-of-order stale sample.
-            if (previous != mLatestControls.end() && chosen->inputTick <= priorTick)
-                return false;
-            if (previous == mLatestControls.end() && mLatestControls.size() >= canonical.players().size())
-                return false;
-
-            const auto seq = CommandSequence::fromValue(chosen->inputSequence);
-            const auto cmd = CommandId::fromValue(chosen->inputSequence);
-            const auto inTick = LocomotionInputTick::fromValue(chosen->inputTick);
-            const auto inSeq = LocomotionInputSequence::fromValue(chosen->inputSequence);
-            if (!seq || !cmd || !inTick || !inSeq) return false;
-            const ClientCommandHeader header(*session->sessionId(), session->generation(), *seq, *cmd, *obsRev);
-            const EntityPrecondition precond(player->entityId(), player->entityRevision(), player->authorityEpoch());
-            const PlayerLocomotionInput input(*inTick, *inSeq,
-                LocomotionIntent(chosen->mode, chosen->rootFacing, LinearVelocity3(0, 0, 0), std::nullopt,
-                    std::nullopt, chosen->controls));
-            auto created = ReliableOperation::create(ReliableOperationHeader(header, precond), input);
-            auto* op = std::get_if<ReliableOperation>(&created);
-            if (!op) return false;
-            mLatestControls.insert_or_assign(*session->sessionId(), RetainedControls{ std::move(*op), true });
-            return true;
-        }
-        if (frame->messageKind() != MessageKind::ClientPlayerControls) return false;
-        auto payload = decodeReliableOperation(frame->payload());
-        auto* sample = std::get_if<ReliableOperation>(&payload);
-        if (!sample || !sample->header().entityPrecondition()) return false;
-        const auto& header = sample->header().commandHeader();
-        const auto* input = std::get_if<PlayerLocomotionInput>(&sample->body());
-        if (!input || !input->intent().controls() || header.sessionId() != *session->sessionId()
-            || header.sessionGeneration() != session->generation()
-            || header.commandSequence().value() != input->inputSequence().value()) return false;
-        const auto* progress = canonical.findActiveSession(header.sessionId());
+        const auto* progress = canonical.findActiveSession(*session->sessionId());
         const auto* player = progress ? canonical.findPlayer(progress->playerId()) : nullptr;
-        if (!player || progress->sessionGeneration() != header.sessionGeneration()
-            || player->entityId() != sample->header().entityPrecondition()->entityId()) return false;
+        if (!player || progress->sessionGeneration() != session->generation())
+            return false;
         // Controls already in flight across a teleport/respawn are harmless.
-        if (player->authorityEpoch() != sample->header().entityPrecondition()->expectedAuthorityEpoch()) return true;
-        const auto* profile = mWiring->joins.characterProfile(player->playerId());
-        if (!profile || profile->lifecycle() != CharacterLifecycle::EstablishedCharacter) return false;
-        const auto previous = mLatestControls.find(header.sessionId());
-        if (previous != mLatestControls.end())
+        if (player->authorityEpoch().value() != compact->expectedAuthorityEpoch)
+            return true;
+        if (mWiring->sessions.characterContentCatalog())
         {
-            const auto& prior = previous->second.sample;
-            if (header.commandSequence() < prior.header().commandHeader().commandSequence()) return true;
-            if (header.commandSequence() == prior.header().commandHeader().commandSequence()) return *sample == prior;
-            const auto& previousInput = std::get<PlayerLocomotionInput>(prior.body());
-            if (input->inputTick() <= previousInput.inputTick()) return false;
+            const auto* profile = mWiring->joins.characterProfile(player->playerId());
+            if (!profile || profile->lifecycle() != CharacterLifecycle::EstablishedCharacter)
+                return false;
         }
-        else if (mLatestControls.size() >= canonical.players().size()) return false;
-        mLatestControls.insert_or_assign(header.sessionId(), RetainedControls{std::move(*sample), true});
+        const auto obsRev = CanonicalRevision::fromValue(compact->observedCanonicalRevision);
+        if (!obsRev)
+            return false;
+
+        const auto previous = mLatestControls.find(*session->sessionId());
+        const std::uint64_t priorSeq = previous != mLatestControls.end() ? previous->second.sequence.value() : 0u;
+        const std::uint64_t priorTick = previous != mLatestControls.end() ? previous->second.inputTick.value() : 0u;
+
+        // Samples are ordered oldest -> newest (1..3 redundant unacked inputs).
+        // Pick the newest valid sample with sequence > priorSeq.
+        const CompactControlInput* chosen = nullptr;
+        for (const auto& s : compact->samples)
+        {
+            if (s.inputSequence > priorSeq)
+                chosen = &s;
+        }
+        if (!chosen)
+            return true;
+        if (previous != mLatestControls.end() && chosen->inputTick <= priorTick)
+            return false;
+        if (previous == mLatestControls.end() && mLatestControls.size() >= canonical.players().size())
+            return false;
+
+        const auto seq = CommandSequence::fromValue(chosen->inputSequence);
+        const auto cmd = CommandId::fromValue(chosen->inputSequence);
+        const auto inTick = LocomotionInputTick::fromValue(chosen->inputTick);
+        const auto inSeq = LocomotionInputSequence::fromValue(chosen->inputSequence);
+        if (!seq || !cmd || !inTick || !inSeq || !chosen->controls.valid())
+            return false;
+        mLatestControls.insert_or_assign(*session->sessionId(),
+            RetainedControls{ session->generation(), *seq, *cmd, *obsRev,
+                EntityPrecondition(player->entityId(), player->entityRevision(), player->authorityEpoch()), *inTick,
+                *inSeq, LocomotionIntent(chosen->mode, chosen->rootFacing, chosen->controls), true });
         return true;
     }
-    catch (...) { return false; }
+    catch (...)
+    {
+        return false;
+    }
 
     bool ServerApplication::relayPose(TransportConnectionId connection, const TransportMessage& message) noexcept
     try
@@ -587,7 +437,8 @@ namespace TES3MP::ServerApp
             if (!targetState || targetState->state() != ServerSessionState::Established || !targetState->sessionId()
                 || !supportsPose(*targetState))
                 continue;
-            if (!sharesInterest(canonical, *targetState->sessionId(), *sourceState->sessionId(), mWiring->nativeInventory && mWiring->nativeInventory->streamsPlayerAreas(), mWiring->nativeInventory))
+            if (!sharesInterest(canonical, *targetState->sessionId(), *sourceState->sessionId(),
+                    mWiring->nativeInventory != nullptr, mWiring->nativeInventory))
                 continue;
             ServerVrPoseSnapshot snapshot(*targetState->sessionId(), targetState->generation(),
                 sourcePlayer->playerId(), pose->sourceSessionId(), pose->sourceSessionGeneration(),
@@ -636,11 +487,14 @@ namespace TES3MP::ServerApp
         const auto* candidate = mWiring->lifecycle.candidateState(lifecycle->id);
         const auto revision = mWiring->lifecycle.candidateRevision(lifecycle->id);
         const auto stateVersion = mWiring->lifecycle.candidateStateVersion(lifecycle->id);
+        const bool neighborhoods = mWiring->nativeInventory != nullptr;
         auto baseline = candidate && revision && stateVersion
-            ? projectInterestBaseline(*candidate, *session->sessionId(), tick, *revision, *stateVersion, mWiring->nativeInventory && mWiring->nativeInventory->streamsPlayerAreas(), mWiring->nativeInventory)
+            ? projectInterestBaseline(
+                  *candidate, *session->sessionId(), tick, *revision, *stateVersion, neighborhoods, mWiring->nativeInventory)
             : std::nullopt;
-        auto observations
-            = candidate && revision ? projectInterestChanges(before, *candidate, tick, *revision, mWiring->nativeInventory && mWiring->nativeInventory->streamsPlayerAreas()) : std::nullopt;
+        auto observations = candidate && revision
+            ? projectInterestChanges(before, *candidate, tick, *revision, neighborhoods, mWiring->nativeInventory)
+            : std::nullopt;
         auto accepted = session->takeAuthenticationAccepted();
         const auto* resumedSession = candidate ? candidate->findActiveSession(*session->sessionId()) : nullptr;
         const auto* resumedProfile
@@ -657,37 +511,21 @@ namespace TES3MP::ServerApp
             }
             accepted = std::move(*withCharacterState);
         }
-        auto actorBaseline = candidate && mWiring->actors && supportsActors(connection)
-            ? projectActorInterestBaseline(*candidate, *mWiring->actors, *session->sessionId(), tick, *revision)
-            : std::optional<ActorInterestBaselineDelivery>{};
-        auto objectBaseline = candidate && mWiring->interactiveObjects && supportsInteractiveObjects(connection)
-            ? projectInteractiveObjectInterestBaseline(
-                  *candidate, *mWiring->interactiveObjects, *session->sessionId(), tick, *revision)
-            : std::optional<InteractiveObjectInterestBaselineDelivery>{};
-        auto inventoryBaseline = candidate && (mWiring->inventory || mWiring->nativeInventory) && supportsInventory(connection)
-            ? (mWiring->nativeInventory
-                ? mWiring->nativeInventory->projectInventory(*candidate, *session->sessionId(), tick, *revision)
-                : projectInventoryInterestBaseline(*candidate, *mWiring->inventory, *session->sessionId(), tick, *revision))
+        auto inventoryBaseline = candidate && mWiring->nativeInventory
+            ? mWiring->nativeInventory->projectInventory(*candidate, *session->sessionId(), tick, *revision)
             : std::optional<InventoryInterestDelivery>{};
-        auto combatSnapshot = candidate && revision && supportsCombat(connection)
-            ? (mWiring->nativeInventory && mWiring->nativeInventory->hasNativeCombat()
-                ? mWiring->nativeInventory->projectCombat(*candidate, *session->sessionId(), tick, *revision)
-                : mWiring->combat && mWiring->actors
-                    ? projectCombatSnapshot(*candidate, *mWiring->actors, *mWiring->combat,
-                        *session->sessionId(), tick, *revision)
-                    : std::optional<LatestWinsCombatSnapshot>{})
+        auto combatSnapshot = candidate && revision && mWiring->nativeInventory
+            ? mWiring->nativeInventory->projectCombat(*candidate, *session->sessionId(), tick, *revision)
             : std::optional<LatestWinsCombatSnapshot>{};
-        auto weatherBaseline = candidate && revision && mWiring->world && supportsWeather(connection)
+        auto weatherBaseline = candidate && revision && mWiring->world
             ? projectWeatherBaseline(*candidate, *mWiring->world, *session->sessionId(), tick, *revision)
             : std::optional<WeatherStateDelivery>{};
-        auto worldTimeBaseline = candidate && revision && mWiring->world && supportsWorldTime(connection)
+        auto worldTimeBaseline = candidate && revision && mWiring->world
             ? projectWorldTimeBaseline(*candidate, *mWiring->world, *session->sessionId(), tick, *revision)
             : std::optional<ReliableWorldTimeState>{};
-        if (!candidate || !baseline || !observations || !accepted || (supportsActors(connection) && !actorBaseline)
-            || (supportsInteractiveObjects(connection) && !objectBaseline)
-            || (supportsInventory(connection) && !inventoryBaseline) || (supportsCombat(connection) && !combatSnapshot)
-            || (supportsWeather(connection) && !weatherBaseline)
-            || (supportsWorldTime(connection) && !worldTimeBaseline))
+        if (!candidate || !baseline || !observations || !accepted
+            || (mWiring->nativeInventory && (!inventoryBaseline || !combatSnapshot))
+            || (mWiring->world && (!weatherBaseline || !worldTimeBaseline)))
         {
             cancel();
             return false;
@@ -700,7 +538,7 @@ namespace TES3MP::ServerApp
             const auto inventoryFrames = inventoryBaseline ? inventoryBaseline->playerInventory.size()
                     + inventoryBaseline->containers.size() + inventoryBaseline->groundItems.size() + 1
                                                            : 0;
-            const auto frameCapacity = 9 + observations->size() * 2 + weatherFrames + inventoryFrames;
+            const auto frameCapacity = 7 + observations->size() * 2 + weatherFrames + inventoryFrames;
             frames.reserve(frameCapacity);
             auto addFrame = [&](MessageClass messageClass, MessageKind kind, std::vector<std::byte> payload) {
                 auto encoded = encodeProtocolFrame(messageClass, kind, payload);
@@ -719,28 +557,12 @@ namespace TES3MP::ServerApp
                 cancel();
                 return false;
             }
-            const bool characterCapable = supportsCharacterCreation(connection);
-            if (characterCapable
+            const bool sendCharacterProfile = mWiring->sessions.characterContentCatalog() && resumedSession && resumedProfile;
+            if (sendCharacterProfile
                 && !addFrame(MessageClass::ReliableOperation, MessageKind::ReliableCharacterProfile,
                     encodeReliableCharacterProfile({ *session->sessionId(), session->generation(),
                         resumedSession->playerId(), CharacterConfirmationResult::Confirmed, *resumedProfile,
                         baseline->view.header().canonicalRevision() })))
-            {
-                cancel();
-                return false;
-            }
-            if (actorBaseline
-                && (!addFrame(MessageClass::ReliableOperation, MessageKind::ReliableActorInterestBaseline,
-                        encodeReliableActorInterestBaseline(actorBaseline->baseline))
-                    || !addFrame(MessageClass::LatestWinsSnapshot, MessageKind::LatestWinsActorSnapshot,
-                        encodeLatestWinsActorSnapshot(actorBaseline->view))))
-            {
-                cancel();
-                return false;
-            }
-            if (objectBaseline
-                && !addFrame(MessageClass::ReliableOperation, MessageKind::ReliableInteractiveObjectInterestBaseline,
-                    encodeReliableInteractiveObjectInterestBaseline(objectBaseline->baseline)))
             {
                 cancel();
                 return false;
@@ -759,17 +581,8 @@ namespace TES3MP::ServerApp
             messages.push_back({ connection, TransportChannel::ReliableOrdered, frames[nextFrameIdx++] });
             messages.push_back({ connection, TransportChannel::ReliableOrdered, frames[nextFrameIdx++] });
             messages.push_back({ connection, TransportChannel::LatestWins, frames[nextFrameIdx++] });
-            if (characterCapable)
+            if (sendCharacterProfile)
                 messages.push_back({ connection, TransportChannel::ReliableOrdered, frames[nextFrameIdx++] });
-            if (actorBaseline)
-            {
-                messages.push_back({ connection, TransportChannel::ReliableOrdered, frames[nextFrameIdx++] });
-                messages.push_back({ connection, TransportChannel::LatestWins, frames[nextFrameIdx++] });
-            }
-            if (objectBaseline)
-            {
-                messages.push_back({ connection, TransportChannel::ReliableOrdered, frames[nextFrameIdx++] });
-            }
             if (combatSnapshot)
                 messages.push_back({ connection, TransportChannel::LatestWins, frames[nextFrameIdx++] });
             if (weatherBaseline && !appendWeatherMessages(frames, messages, connection, *weatherBaseline))
@@ -839,74 +652,47 @@ namespace TES3MP::ServerApp
             return false;
         auto delivery = projectInterestBaseline(resolved.publication()->state(), request->sessionId(),
             resolved.publication()->checkpointTick(), mWiring->reducer.canonicalRevision(),
-            resolved.publication()->stateVersion(), mWiring->nativeInventory && mWiring->nativeInventory->streamsPlayerAreas(), mWiring->nativeInventory);
+            resolved.publication()->stateVersion(), mWiring->nativeInventory != nullptr, mWiring->nativeInventory);
         if (!delivery)
             return false;
-        const bool wantActors = supportsActors(connection);
-        const bool wantObjects = supportsInteractiveObjects(connection);
-        const bool wantInventory = supportsInventory(connection);
-        const bool wantCombat = supportsCombat(connection);
-        const bool wantWeather = supportsWeather(connection);
-        const bool wantWorldTime = supportsWorldTime(connection);
-        if (!wantActors && !wantObjects && !wantInventory && !wantCombat && !wantWeather && !wantWorldTime)
-            return admitInterestBaseline(mWiring->queues, connection, *delivery);
-        if (wantActors && !mWiring->actors)
-            return false;
-        if (wantObjects && !mWiring->interactiveObjects)
-            return false;
-        if (wantInventory && !mWiring->inventory && !mWiring->nativeInventory)
-            return false;
-        if (wantCombat && (!mWiring->combat || !mWiring->actors)
-            && !(mWiring->nativeInventory && mWiring->nativeInventory->hasNativeCombat()))
-            return false;
-        if (wantWeather && !mWiring->world)
-            return false;
-        if (wantWorldTime && !mWiring->world)
-            return false;
-        auto actorDelivery = wantActors
-            ? projectActorInterestBaseline(resolved.publication()->state(), *mWiring->actors, request->sessionId(),
-                  tick, mWiring->reducer.canonicalRevision())
-            : std::nullopt;
-        if (wantActors && !actorDelivery)
-            return false;
-        auto objectDelivery = wantObjects
-            ? projectInteractiveObjectInterestBaseline(resolved.publication()->state(), *mWiring->interactiveObjects,
-                  request->sessionId(), tick, mWiring->reducer.canonicalRevision())
-            : std::nullopt;
-        if (wantObjects && !objectDelivery)
-            return false;
+        const bool wantInventory = mWiring->nativeInventory != nullptr;
+        const bool wantCombat = mWiring->nativeInventory != nullptr;
+        const bool wantWorld = mWiring->world != nullptr;
+        if (!wantInventory && !wantWorld)
+        {
+            if (!admitInterestBaseline(mWiring->queues, connection, *delivery))
+                return false;
+            mScalableObservers.erase(request->sessionId());
+            return true;
+        }
         auto inventoryDelivery = wantInventory
-            ? (mWiring->nativeInventory
-                ? mWiring->nativeInventory->projectInventory(resolved.publication()->state(), request->sessionId(), tick, mWiring->reducer.canonicalRevision())
-                : projectInventoryInterestBaseline(resolved.publication()->state(), *mWiring->inventory,
-                  request->sessionId(), tick, mWiring->reducer.canonicalRevision()))
+            ? mWiring->nativeInventory->projectInventory(
+                  resolved.publication()->state(), request->sessionId(), tick, mWiring->reducer.canonicalRevision())
             : std::nullopt;
         if (wantInventory && !inventoryDelivery)
             return false;
         auto combatDelivery = wantCombat
-            ? (mWiring->nativeInventory && mWiring->nativeInventory->hasNativeCombat()
-                ? mWiring->nativeInventory->projectCombat(resolved.publication()->state(), request->sessionId(),
-                    tick, mWiring->reducer.canonicalRevision())
-                : projectCombatSnapshot(resolved.publication()->state(), *mWiring->actors, *mWiring->combat,
-                    request->sessionId(), tick, mWiring->reducer.canonicalRevision()))
+            ? mWiring->nativeInventory->projectCombat(
+                  resolved.publication()->state(), request->sessionId(), tick, mWiring->reducer.canonicalRevision())
             : std::nullopt;
         if (wantCombat && !combatDelivery)
             return false;
-        auto weatherDelivery = wantWeather ? projectWeatherBaseline(resolved.publication()->state(), *mWiring->world,
-                                                 request->sessionId(), tick, mWiring->reducer.canonicalRevision())
-                                           : std::nullopt;
-        if (wantWeather && !weatherDelivery)
+        auto weatherDelivery = wantWorld
+            ? projectWeatherBaseline(resolved.publication()->state(), *mWiring->world, request->sessionId(), tick,
+                  mWiring->reducer.canonicalRevision())
+            : std::nullopt;
+        if (wantWorld && !weatherDelivery)
             return false;
-        auto worldTimeDelivery = wantWorldTime
+        auto worldTimeDelivery = wantWorld
             ? projectWorldTimeBaseline(resolved.publication()->state(), *mWiring->world, request->sessionId(), tick,
                   mWiring->reducer.canonicalRevision())
             : std::nullopt;
-        if (wantWorldTime && !worldTimeDelivery)
+        if (wantWorld && !worldTimeDelivery)
             return false;
         try
         {
             std::vector<std::vector<std::byte>> frames;
-            std::size_t frameCount = 8 + (weatherDelivery ? weatherDelivery->chunks.size() : 0);
+            std::size_t frameCount = 5 + (weatherDelivery ? weatherDelivery->chunks.size() : 0);
             if (inventoryDelivery)
                 frameCount += inventoryDelivery->playerInventory.size() + inventoryDelivery->containers.size()
                     + inventoryDelivery->groundItems.size() + 1;
@@ -923,16 +709,6 @@ namespace TES3MP::ServerApp
                 || !add(MessageClass::LatestWinsSnapshot, MessageKind::LatestWinsSnapshot,
                     encodeLatestWinsSnapshot(delivery->view)))
                 return false;
-            if (wantActors
-                && (!add(MessageClass::ReliableOperation, MessageKind::ReliableActorInterestBaseline,
-                        encodeReliableActorInterestBaseline(actorDelivery->baseline))
-                    || !add(MessageClass::LatestWinsSnapshot, MessageKind::LatestWinsActorSnapshot,
-                        encodeLatestWinsActorSnapshot(actorDelivery->view))))
-                return false;
-            if (wantObjects
-                && !add(MessageClass::ReliableOperation, MessageKind::ReliableInteractiveObjectInterestBaseline,
-                    encodeReliableInteractiveObjectInterestBaseline(objectDelivery->baseline)))
-                return false;
             if (wantCombat
                 && !add(MessageClass::LatestWinsSnapshot, MessageKind::LatestWinsCombatSnapshot,
                     encodeLatestWinsCombatSnapshot(*combatDelivery)))
@@ -942,22 +718,13 @@ namespace TES3MP::ServerApp
             std::size_t nextIdx = 0;
             messages.push_back({ connection, TransportChannel::ReliableOrdered, frames[nextIdx++] });
             messages.push_back({ connection, TransportChannel::LatestWins, frames[nextIdx++] });
-            if (wantActors)
-            {
-                messages.push_back({ connection, TransportChannel::ReliableOrdered, frames[nextIdx++] });
-                messages.push_back({ connection, TransportChannel::LatestWins, frames[nextIdx++] });
-            }
-            if (wantObjects)
-            {
-                messages.push_back({ connection, TransportChannel::ReliableOrdered, frames[nextIdx++] });
-            }
             if (wantCombat)
                 messages.push_back({ connection, TransportChannel::LatestWins, frames[nextIdx++] });
             if (wantInventory && !appendInventoryInterestMessages(frames, messages, connection, *inventoryDelivery))
                 return false;
-            if (wantWeather && !appendWeatherMessages(frames, messages, connection, *weatherDelivery))
+            if (wantWorld && !appendWeatherMessages(frames, messages, connection, *weatherDelivery))
                 return false;
-            if (wantWorldTime && !appendWorldTimeMessage(frames, messages, connection, *worldTimeDelivery))
+            if (wantWorld && !appendWorldTimeMessage(frames, messages, connection, *worldTimeDelivery))
                 return false;
             if (mWiring->queues.enqueueMessagesAtomically(messages) != TransportResult::Accepted)
                 return false;
@@ -988,8 +755,10 @@ namespace TES3MP::ServerApp
             const auto cancel = [this, id = lifecycle->id]() noexcept { (void)mWiring->lifecycle.cancel(id); };
             const auto* candidate = mWiring->lifecycle.candidateState(lifecycle->id);
             const auto revision = mWiring->lifecycle.candidateRevision(lifecycle->id);
-            auto projected
-                = candidate && revision ? projectInterestChanges(before, *candidate, tick, *revision, mWiring->nativeInventory && mWiring->nativeInventory->streamsPlayerAreas()) : std::nullopt;
+            auto projected = candidate && revision
+                ? projectInterestChanges(
+                      before, *candidate, tick, *revision, mWiring->nativeInventory != nullptr, mWiring->nativeInventory)
+                : std::nullopt;
             if (!projected)
             {
                 cancel();
@@ -1023,11 +792,14 @@ namespace TES3MP::ServerApp
             const auto expiredSession = lifecycle->session;
             if (!mWiring->lifecycle.commit(lifecycle->id) || !mWiring->joins.releasePrincipal(lifecycle->principal))
                 return false;
-            for (const auto& [targetConn, delivery] : routed)
-                if (supportsScalableWire(targetConn) && supportsInventory(targetConn))
+            if (mWiring->nativeInventory)
+            {
+                for (const auto& [targetConn, delivery] : routed)
+                {
+                    (void)targetConn;
                     mScalableObservers[delivery.targetSession].equipmentSyncNeeded = true;
-            std::erase_if(mDialogueChoiceResults,
-                [expiredSession](const auto& entry) { return entry.first.first == expiredSession; });
+                }
+            }
             mScalableObservers.erase(expiredSession);
         }
     }
@@ -1037,11 +809,6 @@ namespace TES3MP::ServerApp
         mHasOverdueTicks = false;
         if (!mRunning)
             return false;
-        if (mWiring && mWiring->scripts && !mWiring->scripts->healthy())
-        {
-            mFailure = "server script delivery failed";
-            return false;
-        }
         std::array<TransportEvent, 128> events{};
         const auto result = mTransport.poll(events);
         if (result.result != TransportResult::Accepted)
@@ -1264,66 +1031,14 @@ namespace TES3MP::ServerApp
                 }
             }
         }
-        if ((mWiring->actorCatalog || mWiring->actors || mWiring->actorCollision)
-            && (!mWiring->actorCatalog || !mWiring->actors || !mWiring->actorCollision))
-        {
-            mFailure = "actor composition incomplete";
-            return false;
-        }
-        if ((mWiring->interactiveObjectCatalog || mWiring->interactiveObjects)
-            && (!mWiring->interactiveObjectCatalog || !mWiring->interactiveObjects))
-        {
-            mFailure = "interactive object composition incomplete";
-            return false;
-        }
-        if ((mWiring->nativeInventory && (mWiring->inventory || mWiring->itemCatalog))
-            || mWiring->nativeInventory != mWiring->sessions.nativeInventoryService()
-            || mWiring->nativeInventory != mWiring->reducer.nativeInventoryAuthority()
-            || ((mWiring->itemCatalog || mWiring->inventory) && (!mWiring->itemCatalog || !mWiring->inventory)))
+        if (mWiring->nativeInventory != mWiring->sessions.nativeInventoryService()
+            || mWiring->nativeInventory != mWiring->reducer.nativeInventoryAuthority())
         {
             mFailure = "inventory composition incomplete";
             return false;
         }
-        if ((mWiring->globalCatalog || mWiring->world) && (!mWiring->globalCatalog || !mWiring->world))
-        {
-            mFailure = "world content wiring is incomplete";
-            return false;
-        }
-        if ((mWiring->scriptStateCatalog || mWiring->scriptState)
-            && (!mWiring->scriptStateCatalog || !mWiring->scriptState))
-        {
-            mFailure = "script state wiring is incomplete";
-            return false;
-        }
-        const bool anyCombat = mWiring->combat || mWiring->meleeWeapons || mWiring->playerCombatTemplate
-            || mWiring->meleeSettings || mWiring->meleePolicy || mWiring->meleeContact || mWiring->directMagic
-            || mWiring->securitySettings;
-        if (anyCombat
-            && (!mWiring->combat || !mWiring->actors || !mWiring->meleeSettings || !mWiring->inventory
-                || !mWiring->itemCatalog || !mWiring->meleeWeapons || !mWiring->playerCombatTemplate
-                || !mWiring->meleePolicy || !mWiring->meleeContact || !mWiring->directMagic
-                || !mWiring->securitySettings))
-        {
-            mFailure = "combat composition incomplete";
-            return false;
-        }
-        if (mWiring->meleePolicy && mWiring->meleePolicy->difficulty != mConfig.combatDifficulty)
-        {
-            mFailure = "combat difficulty composition mismatch";
-            return false;
-        }
-        if (mWiring->meleeContactHistory && (mWiring->meleeContact != mWiring->meleeContactHistory || !mWiring->actors))
-        {
-            mFailure = "melee contact history composition incomplete";
-            return false;
-        }
-        if (mWiring->scripts && !mWiring->scripts->healthy())
-        {
-            mFailure = "server script delivery failed";
-            return false;
-        }
-        const auto pumpedCommands = mWiring->intake.pump(mWiring->nativeInventory
-            ? TickPumpMode::SingleTick : TickPumpMode::CatchUpBatch);
+        const auto pumpedCommands = mWiring->intake.pump(
+            mWiring->nativeInventory ? TickPumpMode::SingleTick : TickPumpMode::CatchUpBatch);
         if (!pumpedCommands)
         {
             mFailure = "command intake failed";
@@ -1333,39 +1048,14 @@ namespace TES3MP::ServerApp
         std::vector<TransportConnectionId> admissionEvictions;
         for (const auto& batch : pumpedCommands.batches())
         {
-            ServerScriptPumpResult pumpedScripts;
-            if (mWiring->scripts)
-            {
-                pumpedScripts = mWiring->scripts->pump(batch.scheduledTick().value());
-                if (!pumpedScripts)
-                {
-                    mFailure = "server script command pump failed";
-                    return false;
-                }
-            }
             const bool hadDirectMutation = mDirectMutationBase.has_value();
             const auto before = mDirectMutationBase ? *mDirectMutationBase : mWiring->reducer.state();
             const auto revisionBefore = mDirectMutationBaseRevision.value_or(mWiring->reducer.canonicalRevision());
-            if (mWiring->nativeInventory) mWiring->nativeInventory->synchronizeCells(mWiring->reducer.state());
+            if (mWiring->nativeInventory)
+                mWiring->nativeInventory->synchronizeCells(mWiring->reducer.state());
             mDirectMutationBase.reset();
             mDirectMutationBaseRevision.reset();
-            CanonicalCommandWorlds commandWorlds{ .interactiveObjects = mWiring->interactiveObjects,
-                .interactiveObjectCatalog = mWiring->interactiveObjectCatalog,
-                .inventory = mWiring->inventory,
-                .itemCatalog = mWiring->itemCatalog,
-                .combat = mWiring->combat,
-                .actors = mWiring->actors,
-                .meleeWeapons = mWiring->meleeWeapons,
-                .meleeSettings = mWiring->meleeSettings,
-                .meleePolicy = mWiring->meleePolicy,
-                .meleeContact = mWiring->meleeContact,
-                .directMagic = mWiring->directMagic,
-                .securitySettings = mWiring->securitySettings };
-            commandWorlds.world = mWiring->world;
-            commandWorlds.globalCatalog = mWiring->globalCatalog;
-            commandWorlds.scriptState = mWiring->scriptState;
-            commandWorlds.scriptStateCatalog = mWiring->scriptStateCatalog;
-            auto prepared = mWiring->reducer.prepareTick(batch, commandWorlds, pumpedScripts.commands());
+            auto prepared = mWiring->reducer.prepare(batch, mWiring->world);
             if (!prepared.result())
             {
                 mFailure = "command reduction failed: tick=" + std::to_string(batch.scheduledTick().value().value())
@@ -1374,12 +1064,9 @@ namespace TES3MP::ServerApp
             }
             std::vector<std::pair<TransportConnectionId, InterestDelivery>> routed;
             std::vector<std::pair<TransportConnectionId, LatestWinsSnapshot>> routedViews;
-            std::vector<std::pair<TransportConnectionId, ActorInterestBaselineDelivery>> actorBaselines;
-            std::vector<std::pair<TransportConnectionId, InteractiveObjectInterestBaselineDelivery>> objectBaselines;
             std::vector<std::pair<TransportConnectionId, InventoryInterestDelivery>> inventoryBaselines;
             std::vector<std::pair<TransportConnectionId, WeatherStateDelivery>> weatherUpdates;
             std::vector<std::pair<TransportConnectionId, ReliableWorldTimeState>> worldTimeUpdates;
-            std::vector<CellId> changedObjectCells;
             const auto dispositions = prepared.result().dispositions();
             const auto commands = batch.commands();
             auto waitRestConsentsCandidate = mWaitRestConsents;
@@ -1387,7 +1074,7 @@ namespace TES3MP::ServerApp
                 const auto* active = prepared.candidateState().findActiveSession(entry.first);
                 const auto connection = active ? mWiring->sessions.connectionForSession(entry.first) : std::nullopt;
                 return !active || active->sessionGeneration() != entry.second.generation || !connection
-                    || !supportsWaitRest(*connection);
+                    || !mWiring->world || !mWiring->nativeInventory;
             });
             for (std::size_t index = 0; index < dispositions.size(); ++index)
             {
@@ -1414,17 +1101,15 @@ namespace TES3MP::ServerApp
                     waitRestCommit = first;
             }
             std::vector<ServerCommandProposal> playerControls;
-            for (const auto& [session, retained] : mLatestControls) if (retained.pending)
-            {
-                const auto& sample = retained.sample;
-                const auto& header = sample.header().commandHeader();
-                const auto& input = std::get<PlayerLocomotionInput>(sample.body());
-                playerControls.emplace_back(header.sessionId(), header.sessionGeneration(), header.commandSequence(),
-                    header.commandId(), header.observedCanonicalRevision(), *sample.header().entityPrecondition(),
-                    PlayerLocomotionCommandProposal(input.inputTick(), input.inputSequence(), input.intent()));
-            }
-            if (!mWiring->reducer.stageNativeDoorStep(prepared, batch.scheduledTick().value(),
-                    1.f / ServerTicksPerSecond, waitRestCommit, playerControls))
+            for (const auto& [session, retained] : mLatestControls)
+                if (retained.pending)
+                {
+                    playerControls.emplace_back(session, retained.generation, retained.sequence, retained.commandId,
+                        retained.observedRevision, retained.precondition,
+                        PlayerLocomotionCommandProposal(retained.inputTick, retained.inputSequence, retained.intent));
+                }
+            if (!mWiring->reducer.stageNativeTick(
+                    prepared, batch.scheduledTick().value(), 1.f / ServerTicksPerSecond, waitRestCommit, playerControls))
             {
                 mFailure = "native tick scheduling failed";
                 return false;
@@ -1460,19 +1145,10 @@ namespace TES3MP::ServerApp
                     addHintCell(dest.cell());
                 }
             }
-            auto dialogueChoiceResultsCandidate = mDialogueChoiceResults;
-            std::erase_if(dialogueChoiceResultsCandidate, [&prepared](const auto& entry) {
-                const auto* active = prepared.candidateState().findActiveSession(entry.first.first);
-                return active && !active->containsFinalizedCommandId(entry.first.second);
-            });
-            std::vector<std::pair<TransportConnectionId, ReliableDialogueChoiceResult>> dialogueChoiceResults;
             for (std::size_t index = 0; index < dispositions.size(); ++index)
             {
                 const auto* interaction
                     = std::get_if<InteractiveObjectCommandProposal>(&commands[index].proposal().payload());
-                if (interaction && dispositions[index].disposition() == CommandDisposition::Applied
-                    && std::ranges::find(changedObjectCells, interaction->cell()) == changedObjectCells.end())
-                    changedObjectCells.push_back(interaction->cell());
                 if (interaction && dispositions[index].disposition() == CommandDisposition::Applied
                     && (interaction->kind() == ObjectInteractionKind::PickLock
                         || interaction->kind() == ObjectInteractionKind::DisarmTrap))
@@ -1511,68 +1187,12 @@ namespace TES3MP::ServerApp
                     refreshInventoryBaselines = true;
                     fullInventoryScopeUnknown = true;
                 }
-                const auto* dialogue
-                    = std::get_if<DialogueChoiceCommandProposal>(&commands[index].proposal().payload());
-                if (!dialogue)
-                    continue;
-                const auto& proposal = commands[index].proposal();
-                const auto key = std::pair{ proposal.sessionId(), proposal.commandId() };
-                const bool duplicate = dispositions[index].disposition() == CommandDisposition::DuplicateCommandId
-                    || dispositions[index].disposition() == CommandDisposition::AlreadyFinalized;
-                DialogueChoiceDisposition dialogueDisposition = DialogueChoiceDisposition::Rejected;
-                if (duplicate)
-                {
-                    const auto retained = dialogueChoiceResultsCandidate.find(key);
-                    if (retained != dialogueChoiceResultsCandidate.end()
-                        && retained->second.choice == dialogue->choice())
-                        dialogueDisposition = retained->second.disposition;
-                }
-                else
-                {
-                    switch (dispositions[index].disposition())
-                    {
-                        case CommandDisposition::Applied:
-                            dialogueDisposition = DialogueChoiceDisposition::Committed;
-                            break;
-                        case CommandDisposition::UnknownDialogueChoice:
-                            dialogueDisposition = DialogueChoiceDisposition::UnknownChoice;
-                            break;
-                        case CommandDisposition::DialogueChoiceIneligible:
-                            dialogueDisposition = DialogueChoiceDisposition::Ineligible;
-                            break;
-                        default:
-                            dialogueDisposition = DialogueChoiceDisposition::Rejected;
-                            break;
-                    }
-                    if (dispositions[index].acknowledgementAdvanced())
-                    {
-                        if (!dialogueChoiceResultsCandidate.contains(key)
-                            && dialogueChoiceResultsCandidate.size() >= MaximumRetainedDialogueChoiceResults)
-                        {
-                            mFailure = "dialogue choice result capacity exceeded";
-                            return false;
-                        }
-                        dialogueChoiceResultsCandidate.insert_or_assign(
-                            key, RetainedDialogueChoiceResult{ dialogue->choice(), dialogueDisposition });
-                    }
-                }
-                const auto connection = mWiring->sessions.connectionForSession(proposal.sessionId());
-                if (!connection || !supportsDialogueChoices(*connection))
-                {
-                    mFailure = "dialogue choice result target missing";
-                    return false;
-                }
-                dialogueChoiceResults.emplace_back(*connection,
-                    ReliableDialogueChoiceResult{ proposal.sessionId(), proposal.sessionGeneration(),
-                        proposal.commandSequence(), proposal.commandId(), dialogue->choice(), dialogueDisposition,
-                        duplicate, prepared.candidateRevision() });
             }
             if (prepared.candidateRevision() != revisionBefore)
             {
-                auto projected = projectInterestChanges(
-                    before, prepared.candidateState(), batch.scheduledTick().value(), prepared.candidateRevision(),
-                    mWiring->nativeInventory && mWiring->nativeInventory->streamsPlayerAreas(),
-                    mWiring->nativeInventory, prepared.candidateNativeInventory());
+                auto projected = projectInterestChanges(before, prepared.candidateState(), batch.scheduledTick().value(),
+                    prepared.candidateRevision(), mWiring->nativeInventory != nullptr, mWiring->nativeInventory,
+                    prepared.candidateNativeInventory());
                 if (!projected)
                 {
                     mFailure = "observation projection failed";
@@ -1589,10 +1209,9 @@ namespace TES3MP::ServerApp
                     }
                     routed.emplace_back(*connection, std::move(delivery));
                 }
-                auto views = projectInterestViews(
-                    prepared.candidateState(), batch.scheduledTick().value(), prepared.candidateRevision(),
-                    mWiring->nativeInventory && mWiring->nativeInventory->streamsPlayerAreas(),
-                    mWiring->nativeInventory, prepared.candidateNativeInventory());
+                auto views = projectInterestViews(prepared.candidateState(), batch.scheduledTick().value(),
+                    prepared.candidateRevision(), mWiring->nativeInventory != nullptr, mWiring->nativeInventory,
+                    prepared.candidateNativeInventory());
                 if (!views)
                 {
                     mFailure = "movement view projection failed";
@@ -1609,54 +1228,6 @@ namespace TES3MP::ServerApp
                     }
                     routedViews.emplace_back(*connection, std::move(delivery.second));
                 }
-                if (mWiring->actors && !(mWiring->nativeInventory && mWiring->actors->actors().empty()))
-                    for (const auto& target : prepared.candidateState().activeSessions())
-                    {
-                        const auto connection = mWiring->sessions.connectionForSession(target.sessionId());
-                        const auto* oldSession = before.findActiveSession(target.sessionId());
-                        const auto* oldPlayer = oldSession ? before.findPlayer(oldSession->playerId()) : nullptr;
-                        const auto* newPlayer = prepared.candidateState().findPlayer(target.playerId());
-                        if (!connection || !oldPlayer || !newPlayer
-                            || oldPlayer->transform().cell() == newPlayer->transform().cell()
-                            || !supportsActors(*connection))
-                            continue;
-                        auto baseline = projectActorInterestBaseline(prepared.candidateState(), *mWiring->actors,
-                            target.sessionId(), batch.scheduledTick().value(), prepared.candidateRevision());
-                        if (!baseline)
-                        {
-                            mFailure = "actor baseline projection failed";
-                            return false;
-                        }
-                        actorBaselines.emplace_back(*connection, std::move(*baseline));
-                    }
-                if (mWiring->interactiveObjects)
-                    for (const auto& target : prepared.candidateState().activeSessions())
-                    {
-                        const auto connection = mWiring->sessions.connectionForSession(target.sessionId());
-                        const auto* oldSession = before.findActiveSession(target.sessionId());
-                        const auto* oldPlayer = oldSession ? before.findPlayer(oldSession->playerId()) : nullptr;
-                        const auto* newPlayer = prepared.candidateState().findPlayer(target.playerId());
-                        const bool changedCell
-                            = oldPlayer && newPlayer && oldPlayer->transform().cell() != newPlayer->transform().cell();
-                        const bool objectChangedInCell = newPlayer
-                            && std::ranges::find(changedObjectCells, newPlayer->transform().cell())
-                                != changedObjectCells.end();
-                        if (!connection || !newPlayer || (!changedCell && !objectChangedInCell)
-                            || !supportsInteractiveObjects(*connection))
-                            continue;
-                        const auto& projectedObjects = prepared.candidateInteractiveObjects()
-                            ? *prepared.candidateInteractiveObjects()
-                            : *mWiring->interactiveObjects;
-                        auto baseline
-                            = projectInteractiveObjectInterestBaseline(prepared.candidateState(), projectedObjects,
-                                target.sessionId(), batch.scheduledTick().value(), prepared.candidateRevision());
-                        if (!baseline)
-                        {
-                            mFailure = "interactive object baseline projection failed";
-                            return false;
-                        }
-                        objectBaselines.emplace_back(*connection, std::move(*baseline));
-                    }
                 const auto changedDoors = prepared.candidateNativeInventory()
                     ? prepared.candidateNativeInventory()->changedDoorCells()
                     : std::span<const CellId>{};
@@ -1667,16 +1238,13 @@ namespace TES3MP::ServerApp
                     if (changedDoors.empty())
                         return false;
                     for (const auto& doorCell : changedDoors)
-                    {
                         if (sharesCellNeighborhood(viewerCell, doorCell))
                             return true;
-                    }
                     return false;
                 };
                 if (refreshInventoryBaselines && hintedDirtyPlayers.empty() && hintedDirtyCells.empty())
                     fullInventoryScopeUnknown = true;
-                std::set<TransportConnectionId> changedCellConnections;
-                if (mWiring->inventory || mWiring->nativeInventory)
+                if (mWiring->nativeInventory)
                     for (const auto& target : prepared.candidateState().activeSessions())
                     {
                         const auto connection = mWiring->sessions.connectionForSession(target.sessionId());
@@ -1685,25 +1253,17 @@ namespace TES3MP::ServerApp
                         const auto* newPlayer = prepared.candidateState().findPlayer(target.playerId());
                         const bool changedCell
                             = oldPlayer && newPlayer && oldPlayer->transform().cell() != newPlayer->transform().cell();
-                        if (changedCell && connection)
-                            changedCellConnections.insert(*connection);
                         const bool doorRefreshForSession
                             = doorsOnly && newPlayer && seesChangedDoor(newPlayer->transform().cell());
-                        if (!connection || !newPlayer || !supportsInventory(*connection))
+                        if (!connection || !newPlayer)
                             continue;
-                        const bool scalable = supportsScalableWire(*connection);
-                        const auto obsIt = scalable ? mScalableObservers.find(target.sessionId()) : mScalableObservers.end();
+                        const auto obsIt = mScalableObservers.find(target.sessionId());
                         const bool invSeeded = (obsIt != mScalableObservers.end() && obsIt->second.inventorySeeded);
 
-                        // For scalable peers:
-                        // 1) Pure swinging doors with dirtyDoorEntries NEVER need projectInventory;
-                        //    they receive a shared ~40 B ReliableDoorStateUpdate!
-                        // 2) Pure scoped inventory commands skip projectInventory completely for
-                        //    observers outside the affected player/neighborhood!
                         bool needsFullInventoryProject = changedCell;
                         if (refreshInventoryBaselines && !changedCell)
                         {
-                            if (!scalable || fullInventoryScopeUnknown || !invSeeded)
+                            if (fullInventoryScopeUnknown || !invSeeded)
                             {
                                 needsFullInventoryProject = true;
                             }
@@ -1720,50 +1280,39 @@ namespace TES3MP::ServerApp
                                 needsFullInventoryProject = playerAffected || areaAffected;
                             }
                         }
-                        if (doorRefreshForSession && (!scalable || dirtyDoorEntries.empty()))
+                        if (doorRefreshForSession && dirtyDoorEntries.empty())
                             needsFullInventoryProject = true;
 
-                        const bool needsEquipmentSync = scalable && obsIt != mScalableObservers.end()
-                            && obsIt->second.equipmentSyncNeeded;
-                        const bool needsEquipmentMotion = (mWiring->nativeInventory
-                            && mWiring->nativeInventory->hasActorMotion()) || needsEquipmentSync;
-                        if (!needsFullInventoryProject && !needsEquipmentMotion)
-                            continue;
-
                         const bool equipmentOnly = !needsFullInventoryProject;
-                        const bool groundDoorsOnly = !changedCell && !refreshInventoryBaselines && doorRefreshForSession
-                            && !scalable;
-                        auto baseline = mWiring->nativeInventory
-                            ? (equipmentOnly
-                                ? mWiring->nativeInventory->projectEquipmentMotion(prepared.candidateState(), target.sessionId(),
-                                    batch.scheduledTick().value(), prepared.candidateRevision(), prepared.candidateNativeInventory())
-                                : mWiring->nativeInventory->projectInventory(prepared.candidateState(), target.sessionId(),
-                                    batch.scheduledTick().value(), prepared.candidateRevision(), prepared.candidateNativeInventory()))
-                            : projectInventoryInterestBaseline(prepared.candidateState(),
-                                prepared.candidateInventory() ? *prepared.candidateInventory() : *mWiring->inventory,
-                                target.sessionId(), batch.scheduledTick().value(), prepared.candidateRevision());
+                        auto baseline = equipmentOnly
+                            ? mWiring->nativeInventory->projectEquipmentMotion(prepared.candidateState(),
+                                  target.sessionId(), batch.scheduledTick().value(), prepared.candidateRevision(),
+                                  prepared.candidateNativeInventory())
+                            : mWiring->nativeInventory->projectInventory(prepared.candidateState(), target.sessionId(),
+                                  batch.scheduledTick().value(), prepared.candidateRevision(),
+                                  prepared.candidateNativeInventory());
                         if (!baseline)
                         {
                             mFailure = "inventory baseline projection failed";
                             return false;
                         }
                         if (equipmentOnly)
-                        { baseline->playerInventory.clear(); baseline->containers.clear(); baseline->groundItems.clear(); }
-                        else if (groundDoorsOnly)
-                        { baseline->containers.clear(); }
-                        if (scalable && obsIt != mScalableObservers.end())
+                        {
+                            baseline->playerInventory.clear();
+                            baseline->containers.clear();
+                            baseline->groundItems.clear();
+                        }
+                        if (obsIt != mScalableObservers.end())
                             obsIt->second.equipmentSyncNeeded = false;
                         inventoryBaselines.emplace_back(*connection, std::move(*baseline));
                     }
             }
-            // Coalesced equipment sync for scalable observers whose peer set changed
-            // (e.g. a join/disconnect/resume on a non-native server or idle tick).
-            if (mWiring->inventory || mWiring->nativeInventory)
+            if (mWiring->nativeInventory)
             {
                 for (const auto& target : prepared.candidateState().activeSessions())
                 {
                     const auto connection = mWiring->sessions.connectionForSession(target.sessionId());
-                    if (!connection || !supportsScalableWire(*connection) || !supportsInventory(*connection))
+                    if (!connection)
                         continue;
                     const auto obsIt = mScalableObservers.find(target.sessionId());
                     if (obsIt == mScalableObservers.end() || !obsIt->second.equipmentSyncNeeded)
@@ -1773,13 +1322,9 @@ namespace TES3MP::ServerApp
                         inventoryBaselines, [&](const auto& entry) { return entry.first == *connection; });
                     if (alreadyProjected)
                         continue;
-                    auto baseline = mWiring->nativeInventory
-                        ? mWiring->nativeInventory->projectEquipmentMotion(prepared.candidateState(),
-                            target.sessionId(), batch.scheduledTick().value(), prepared.candidateRevision(),
-                            prepared.candidateNativeInventory())
-                        : projectInventoryInterestBaseline(prepared.candidateState(),
-                            prepared.candidateInventory() ? *prepared.candidateInventory() : *mWiring->inventory,
-                            target.sessionId(), batch.scheduledTick().value(), prepared.candidateRevision());
+                    auto baseline = mWiring->nativeInventory->projectEquipmentMotion(prepared.candidateState(),
+                        target.sessionId(), batch.scheduledTick().value(), prepared.candidateRevision(),
+                        prepared.candidateNativeInventory());
                     if (!baseline)
                     {
                         mFailure = "scalable join equipment projection failed";
@@ -1791,97 +1336,16 @@ namespace TES3MP::ServerApp
                     inventoryBaselines.emplace_back(*connection, std::move(*baseline));
                 }
             }
-            std::optional<CanonicalCombatWorld> combatCandidate;
-            std::optional<CanonicalInventoryWorld> combatInventoryCandidate;
-            std::vector<AuthoritativeActorMeleeEvent> authoritativeActorEvents;
-            std::vector<AuthoritativeMagicEffectEvent> authoritativeMagicEffectEvents(
-                prepared.magicEffectEvents().begin(), prepared.magicEffectEvents().end());
-            if (mWiring->combat)
-            {
-                const auto& baseCombat = prepared.candidateCombat() ? *prepared.candidateCombat() : *mWiring->combat;
-                const auto& baseInventory
-                    = prepared.candidateInventory() ? *prepared.candidateInventory() : *mWiring->inventory;
-                auto advancedCombat = advanceAuthoritativeCombat(baseCombat, baseInventory, *mWiring->itemCatalog,
-                    *mWiring->meleeWeapons, prepared.candidateState(), *mWiring->actors, *mWiring->meleeSettings,
-                    combatSimulationPolicy(mConfig.tickIntervalMilliseconds, mWiring->meleePolicy->difficulty),
-                    batch.scheduledTick().value(), mWiring->directMagic);
-                auto* step = std::get_if<CombatSimulationStep>(&advancedCombat);
-                if (!step)
-                {
-                    mFailure = "combat simulation failed";
-                    return false;
-                }
-                combatCandidate.emplace(std::move(step->combat));
-                if (step->inventory)
-                    combatInventoryCandidate.emplace(std::move(*step->inventory));
-                authoritativeActorEvents = std::move(step->events);
-                authoritativeMagicEffectEvents.insert(authoritativeMagicEffectEvents.end(),
-                    std::make_move_iterator(step->magicEffectEvents.begin()),
-                    std::make_move_iterator(step->magicEffectEvents.end()));
-            }
-            std::optional<CanonicalActorWorld> actorCandidate;
-            std::vector<std::pair<TransportConnectionId, LatestWinsActorSnapshot>> actorViews;
-            if (mWiring->actors && !(mWiring->nativeInventory && mWiring->actors->actors().empty()))
-            {
-                auto advanced = combatCandidate
-                    ? advanceActorSimulation(*mWiring->actors, *mWiring->actorCatalog, prepared.candidateState(),
-                          *combatCandidate, batch.scheduledTick().value(), mConfig.contentManifest.movementProfile(),
-                          *mWiring->actorCollision)
-                    : advanceActorSimulation(*mWiring->actors, *mWiring->actorCatalog, prepared.candidateState(),
-                          batch.scheduledTick().value(), mConfig.contentManifest.movementProfile(),
-                          *mWiring->actorCollision);
-                auto* candidate = std::get_if<CanonicalActorWorld>(&advanced);
-                if (!candidate)
-                {
-                    mFailure = "actor simulation failed";
-                    return false;
-                }
-                actorCandidate.emplace(std::move(*candidate));
-                for (const auto& target : prepared.candidateState().activeSessions())
-                {
-                    const auto connection = mWiring->sessions.connectionForSession(target.sessionId());
-                    if (!connection || !supportsActors(*connection))
-                        continue;
-                    auto view = projectActorInterestView(prepared.candidateState(), *actorCandidate, target.sessionId(),
-                        batch.scheduledTick().value(), prepared.candidateRevision());
-                    if (!view)
-                    {
-                        mFailure = "actor view projection failed";
-                        return false;
-                    }
-                    actorViews.emplace_back(*connection, std::move(*view));
-                }
-            }
             bool waitRestApplied = false;
             if (waitRestCommit)
             {
-                if (mWiring->nativeInventory && mWiring->nativeInventory->hasNativeCombat())
+                if (!mWiring->nativeInventory || !mWiring->world)
                 {
-                    if (!mWiring->world)
-                    {
-                        mFailure = "native wait/rest requires world time";
-                        return false;
-                    }
-                    waitRestApplied = prepared.candidateNativeInventory()
-                        && prepared.candidateNativeInventory()->waitRestApplied();
+                    mFailure = "native wait/rest requires world time";
+                    return false;
                 }
-                else
-                {
-                    if (!mWiring->combat || !mWiring->actors || !mWiring->meleeSettings)
-                    {
-                        mFailure = "wait/rest composition incomplete";
-                        return false;
-                    }
-                    const auto& baseCombat = combatCandidate ? *combatCandidate : *mWiring->combat;
-                    const auto& baseActors = actorCandidate ? *actorCandidate : *mWiring->actors;
-                    auto recovered = applyAuthoritativeWaitRestRecovery(baseCombat, prepared.candidateState(), baseActors,
-                        *mWiring->meleeSettings, waitRestCommit->hours(), waitRestCommit->mode());
-                    if (auto* value = std::get_if<CanonicalCombatWorld>(&recovered))
-                    {
-                        combatCandidate = std::move(*value);
-                        waitRestApplied = true;
-                    }
-                }
+                waitRestApplied = prepared.candidateNativeInventory()
+                    && prepared.candidateNativeInventory()->waitRestApplied();
                 if (!waitRestApplied)
                 {
                     waitRestCommit.reset();
@@ -1941,93 +1405,44 @@ namespace TES3MP::ServerApp
             }
             std::vector<std::pair<TransportConnectionId, LatestWinsCombatSnapshot>> combatViews;
             std::vector<std::pair<TransportConnectionId, ReliableCombatEventBatch>> combatEvents;
-            if (mWiring->nativeInventory && mWiring->nativeInventory->hasNativeCombat())
+            if (mWiring->nativeInventory)
             {
                 for (const auto& target : prepared.candidateState().activeSessions())
                 {
                     const auto connection = mWiring->sessions.connectionForSession(target.sessionId());
-                    if (!connection || !supportsCombat(*connection)) continue;
-                    auto view = mWiring->nativeInventory->projectCombat(prepared.candidateState(),
-                        target.sessionId(), batch.scheduledTick().value(), prepared.candidateRevision(),
-                        prepared.candidateNativeInventory());
-                    if (!view) { mFailure = "native combat projection failed"; return false; }
+                    if (!connection)
+                        continue;
+                    auto view = mWiring->nativeInventory->projectCombat(prepared.candidateState(), target.sessionId(),
+                        batch.scheduledTick().value(), prepared.candidateRevision(), prepared.candidateNativeInventory());
+                    if (!view)
+                    {
+                        mFailure = "native combat projection failed";
+                        return false;
+                    }
                     combatViews.emplace_back(*connection, std::move(*view));
                     auto events = mWiring->nativeInventory->projectCombatEvents(prepared.candidateState(),
                         target.sessionId(), batch.scheduledTick().value(), prepared.candidateRevision(),
                         prepared.candidateNativeInventory());
                     if (events)
                     {
-                        const auto* session = mWiring->sessions.session(*connection);
-                        const auto& hello = session->negotiatedHello();
-                        const bool applications = hello && std::ranges::binary_search(
-                            hello->negotiatedCapabilities(), spellApplicationPresentationCapability());
-                        const bool extended = hello && std::ranges::binary_search(
-                            hello->negotiatedCapabilities(), extendedSpellSourcesCapability());
-                        auto cues = std::vector<MagicImpactCue>(events->magicImpactCues().begin(), events->magicImpactCues().end());
-                        std::erase_if(cues, [applications, extended](const auto& cue) {
-                            if (!extended && cue.ordinal >= 8) return true;
-                            return applications ? (cue.presentation == 0 && cue.range == 3) : cue.presentation != 0;
-                        });
+                        auto cues = std::vector<MagicImpactCue>(
+                            events->magicImpactCues().begin(), events->magicImpactCues().end());
+                        std::erase_if(cues, [](const auto& cue) { return cue.presentation == 0 && cue.range == 3; });
                         auto filtered = ReliableCombatEventBatch::create(events->targetSessionId(),
                             events->targetSessionGeneration(), events->serverTick(), events->canonicalRevision(),
-                            events->events(), events->actorEvents(), events->magicEvents(), events->magicEffectEvents(), cues);
+                            events->events(), events->actorEvents(), events->magicEvents(), events->magicEffectEvents(),
+                            cues);
                         auto* value = std::get_if<ReliableCombatEventBatch>(&filtered);
-                        if (!value) { mFailure = "native spell presentation projection failed"; return false; }
+                        if (!value)
+                        {
+                            mFailure = "native spell presentation projection failed";
+                            return false;
+                        }
                         combatEvents.emplace_back(*connection, std::move(*value));
                     }
                 }
             }
-            else if (mWiring->combat)
-            {
-                const auto& projectedCombat = combatCandidate ? *combatCandidate : *mWiring->combat;
-                const auto& projectedActors = actorCandidate ? *actorCandidate : *mWiring->actors;
-                for (const auto& target : prepared.candidateState().activeSessions())
-                {
-                    const auto connection = mWiring->sessions.connectionForSession(target.sessionId());
-                    if (!connection || !supportsCombat(*connection))
-                        continue;
-                    auto view = projectCombatSnapshot(prepared.candidateState(), projectedActors, projectedCombat,
-                        target.sessionId(), batch.scheduledTick().value(), prepared.candidateRevision());
-                    auto eventBatch = projectCombatEvents(prepared.candidateState(), projectedActors,
-                        target.sessionId(), batch.scheduledTick().value(), prepared.candidateRevision(),
-                        prepared.combatEvents(), authoritativeActorEvents, prepared.magicEvents(),
-                        authoritativeMagicEffectEvents);
-                    if (!view || !eventBatch)
-                    {
-                        mFailure = "combat projection failed";
-                        return false;
-                    }
-                    combatViews.emplace_back(*connection, std::move(*view));
-                    combatEvents.emplace_back(*connection, std::move(*eventBatch));
-                }
-            }
-            if (combatInventoryCandidate)
-            {
-                fullInventoryScopeUnknown = true;
-                for (const auto& target : prepared.candidateState().activeSessions())
-                {
-                    const auto connection = mWiring->sessions.connectionForSession(target.sessionId());
-                    if (!connection || !supportsInventory(*connection))
-                        continue;
-                    auto baseline
-                        = projectInventoryInterestBaseline(prepared.candidateState(), *combatInventoryCandidate,
-                            target.sessionId(), batch.scheduledTick().value(), prepared.candidateRevision());
-                    if (!baseline)
-                    {
-                        mFailure = "combat inventory projection failed";
-                        return false;
-                    }
-                    const auto existing = std::ranges::find(inventoryBaselines, *connection,
-                        &std::pair<TransportConnectionId, InventoryInterestDelivery>::first);
-                    if (existing == inventoryBaselines.end())
-                        inventoryBaselines.emplace_back(*connection, std::move(*baseline));
-                    else
-                        existing->second = std::move(*baseline);
-                }
-            }
-            if (!mWiring->reducer.stageSimulationCandidates(prepared, mWiring->inventory,
-                    std::move(combatInventoryCandidate), mWiring->combat, std::move(combatCandidate), mWiring->actors,
-                    std::move(actorCandidate), mWiring->world, std::move(worldCandidate)))
+            if (worldCandidate && !mWiring->reducer.stageWorldCandidate(prepared, *mWiring->world, std::move(*worldCandidate)))
             {
                 mFailure = "simulation candidate staging failed";
                 return false;
@@ -2037,11 +1452,10 @@ namespace TES3MP::ServerApp
                 for (const auto& target : prepared.candidateState().activeSessions())
                 {
                     const auto connection = mWiring->sessions.connectionForSession(target.sessionId());
-                    if (!connection || !supportsWeather(*connection))
+                    if (!connection)
                         continue;
-                    auto delivery
-                        = projectWeatherUpdate(*mWiring->world, *prepared.candidateWorld(), target.sessionId(),
-                            target.sessionGeneration(), batch.scheduledTick().value(), prepared.candidateRevision());
+                    auto delivery = projectWeatherUpdate(*mWiring->world, *prepared.candidateWorld(), target.sessionId(),
+                        target.sessionGeneration(), batch.scheduledTick().value(), prepared.candidateRevision());
                     if (!delivery)
                     {
                         mFailure = "weather projection failed";
@@ -2057,7 +1471,7 @@ namespace TES3MP::ServerApp
                     for (const auto& target : prepared.candidateState().activeSessions())
                     {
                         const auto connection = mWiring->sessions.connectionForSession(target.sessionId());
-                        if (!connection || !supportsWorldTime(*connection))
+                        if (!connection)
                             continue;
                         auto state = projectWorldTimeUpdate(*prepared.candidateWorld(), target.sessionId(),
                             target.sessionGeneration(), batch.scheduledTick().value(), prepared.candidateRevision());
@@ -2075,12 +1489,12 @@ namespace TES3MP::ServerApp
                 for (const auto& target : prepared.candidateState().activeSessions())
                 {
                     const auto connection = mWiring->sessions.connectionForSession(target.sessionId());
-                    const auto* session = connection ? mWiring->sessions.session(*connection) : nullptr;
-                    if (!session || !session->negotiatedHello() || !std::ranges::binary_search(
-                            session->negotiatedHello()->negotiatedCapabilities(), ambientPresentationCapability())) continue;
+                    if (!connection)
+                        continue;
                     auto output = mWiring->nativeInventory->projectAmbient(prepared.candidateState(), target.sessionId(),
                         batch.scheduledTick().value(), prepared.candidateRevision(), prepared.candidateNativeInventory());
-                    if (output) ambient.emplace_back(*connection, std::move(*output));
+                    if (output)
+                        ambient.emplace_back(*connection, std::move(*output));
                 }
             auto personalViewsCandidate = mPersonalDialogueViews;
             std::erase_if(personalViewsCandidate, [&](const auto& entry) {
@@ -2089,7 +1503,7 @@ namespace TES3MP::ServerApp
                 return !session || session->sessionGeneration() != entry.second.targetSessionGeneration;
             });
             std::vector<SessionId> dialogueFeedback;
-            for (size_t i = 0; i < dispositions.size(); ++i)
+            for (std::size_t i = 0; i < dispositions.size(); ++i)
                 if (dispositions[i].acknowledgementAdvanced())
                 {
                     if (const auto* dialogue = std::get_if<DialogueIntentCommandProposal>(&commands[i].proposal().payload()))
@@ -2106,10 +1520,7 @@ namespace TES3MP::ServerApp
                 for (const auto& target : prepared.candidateState().activeSessions())
                 {
                     const auto connection = mWiring->sessions.connectionForSession(target.sessionId());
-                    const auto* session = connection ? mWiring->sessions.session(*connection) : nullptr;
-                    if (!session || !session->negotiatedHello()
-                        || !std::ranges::binary_search(
-                            session->negotiatedHello()->negotiatedCapabilities(), personalDialogueCapability()))
+                    if (!connection)
                         continue;
                     for (auto& view : mWiring->nativeInventory->projectPersonalDialogue(prepared.candidateState(),
                              target.sessionId(), batch.scheduledTick().value(), prepared.candidateRevision(),
@@ -2139,28 +1550,6 @@ namespace TES3MP::ServerApp
                         }
                     }
                 }
-            bool anyScalablePeer = false;
-            for (const auto& target : prepared.candidateState().activeSessions())
-            {
-                const auto conn = mWiring->sessions.connectionForSession(target.sessionId());
-                if (conn && supportsScalableWire(*conn))
-                {
-                    anyScalablePeer = true;
-                    break;
-                }
-            }
-            if (!anyScalablePeer && !mWiring->nativeInventory)
-            {
-                if (!admitCombinedInterestTickAtomically(mWiring->queues, routed, routedViews, actorBaselines,
-                        actorViews, objectBaselines, inventoryBaselines, combatViews, combatEvents,
-                        dialogueChoiceResults, weatherUpdates, worldTimeUpdates, ambient, personal))
-                {
-                    mFailure = changedObjectCells.empty() ? "tick output admission failed"
-                                                          : "interactive object output admission failed";
-                    return false;
-                }
-            }
-            else
             {
                 const ServerTick tickNow = batch.scheduledTick().value();
                 const CanonicalRevision revNow = prepared.candidateRevision();
@@ -2168,12 +1557,11 @@ namespace TES3MP::ServerApp
                     ? prepared.candidateNativeInventory()->changedDoors()
                     : std::span<const DirtyDoorChange>{};
 
-                // Track per-connection cell change (needed for cell-boundary full ground/equipment sync).
                 std::set<TransportConnectionId> scalableChangedCells;
                 for (const auto& target : prepared.candidateState().activeSessions())
                 {
                     const auto conn = mWiring->sessions.connectionForSession(target.sessionId());
-                    if (!conn || !supportsScalableWire(*conn))
+                    if (!conn)
                         continue;
                     const auto* oldSession = before.findActiveSession(target.sessionId());
                     const auto* oldPlayer = oldSession ? before.findPlayer(oldSession->playerId()) : nullptr;
@@ -2302,12 +1690,6 @@ namespace TES3MP::ServerApp
                     (void)conn;
                     helperCapacity += delivery.chunks.size();
                 }
-                for (const auto& [conn, inv] : inventoryBaselines)
-                {
-                    if (!supportsScalableWire(conn))
-                        helperCapacity
-                            += inv.playerInventory.size() + inv.containers.size() + inv.groundItems.size() + 1;
-                }
                 helperFrames.reserve(helperCapacity);
                 std::vector<OutboundQueueSet::AtomicMessage> allMessages;
                 std::vector<std::pair<TransportConnectionId, std::vector<std::vector<std::byte>>>> compactLatest;
@@ -2323,29 +1705,11 @@ namespace TES3MP::ServerApp
                     return true;
                 };
 
-                // 1. Common reliable lanes (identical for legacy and scalable sessions).
+                // 1. Common reliable lanes.
                 for (const auto& [conn, delivery] : routed)
                     if (!addFramed(conn, TransportChannel::ReliableOrdered, MessageClass::ReliableOperation,
                             MessageKind::ReliableObservationBatch,
                             encodeReliableObservationBatch(delivery.observations)))
-                        return false;
-                for (const auto& [conn, delivery] : actorBaselines)
-                {
-                    if (!addFramed(conn, TransportChannel::ReliableOrdered, MessageClass::ReliableOperation,
-                            MessageKind::ReliableActorInterestBaseline,
-                            encodeReliableActorInterestBaseline(delivery.baseline))
-                        || !addFramed(conn, TransportChannel::LatestWins, MessageClass::LatestWinsSnapshot,
-                            MessageKind::LatestWinsActorSnapshot, encodeLatestWinsActorSnapshot(delivery.view)))
-                        return false;
-                }
-                for (const auto& [conn, view] : actorViews)
-                    if (!addFramed(conn, TransportChannel::LatestWins, MessageClass::LatestWinsSnapshot,
-                            MessageKind::LatestWinsActorSnapshot, encodeLatestWinsActorSnapshot(view)))
-                        return false;
-                for (const auto& [conn, delivery] : objectBaselines)
-                    if (!addFramed(conn, TransportChannel::ReliableOrdered, MessageClass::ReliableOperation,
-                            MessageKind::ReliableInteractiveObjectInterestBaseline,
-                            encodeReliableInteractiveObjectInterestBaseline(delivery.baseline)))
                         return false;
                 for (const auto& [conn, events] : combatEvents)
                 {
@@ -2382,10 +1746,6 @@ namespace TES3MP::ServerApp
                                 false))
                             return false;
                 }
-                for (const auto& [conn, dlgResult] : dialogueChoiceResults)
-                    if (!addFramed(conn, TransportChannel::ReliableOrdered, MessageClass::ReliableOperation,
-                            MessageKind::ReliableDialogueChoiceResult, encodeReliableDialogueChoiceResult(dlgResult)))
-                        return false;
                 for (const auto& [conn, delivery] : weatherUpdates)
                     if (!appendWeatherMessages(helperFrames, allMessages, conn, delivery))
                         return false;
@@ -2403,28 +1763,12 @@ namespace TES3MP::ServerApp
                             MessageKind::ReliablePersonalDialogue, encodeReliablePersonalDialogue(view)))
                         return false;
 
-                // 2. Legacy sessions: preserve exact existing LatestWinsSnapshot / Inventory / Combat wire frames.
-                for (const auto& [conn, view] : routedViews)
-                    if (!supportsScalableWire(conn))
-                        if (!addFramed(conn, TransportChannel::LatestWins, MessageClass::LatestWinsSnapshot,
-                                MessageKind::LatestWinsSnapshot, encodeLatestWinsSnapshot(view)))
-                            return false;
-                for (const auto& [conn, inv] : inventoryBaselines)
-                    if (!supportsScalableWire(conn))
-                        if (!appendInventoryInterestMessages(helperFrames, allMessages, conn, inv))
-                            return false;
-                for (const auto& [conn, combat] : combatViews)
-                    if (!supportsScalableWire(conn))
-                        if (!addFramed(conn, TransportChannel::LatestWins, MessageClass::LatestWinsSnapshot,
-                                MessageKind::LatestWinsCombatSnapshot, encodeLatestWinsCombatSnapshot(combat)))
-                            return false;
-
-                // 3. Scalable sessions: shared doors, scoped inventory/container/ground patches,
+                // 2. Per-observer scalable deltas: shared doors, scoped inventory/container/ground patches,
                 //    event-driven ReliableEquipmentUpdate, and shared distance-tiered MTU chunks.
                 for (const auto& target : prepared.candidateState().activeSessions())
                 {
                     const auto connOpt = mWiring->sessions.connectionForSession(target.sessionId());
-                    if (!connOpt || !supportsScalableWire(*connOpt))
+                    if (!connOpt)
                         continue;
                     const TransportConnectionId conn = *connOpt;
                     const auto* selfPlayer = prepared.candidateState().findPlayer(target.playerId());
@@ -2439,9 +1783,9 @@ namespace TES3MP::ServerApp
                     const auto combatIt = combatByConn.find(conn);
                     const LatestWinsCombatSnapshot* combat = combatIt != combatByConn.end() ? combatIt->second : nullptr;
 
-                    // 3a. Shared ~40 B ReliableDoorStateUpdate (when doors changed and no full cell ground sent).
+                    // 2a. Shared ~40 B ReliableDoorStateUpdate (when doors changed and no full cell ground sent).
                     const bool hasFullGroundInInv = inv && !inv->groundItems.empty();
-                    if (!sharedDoorFrames.empty() && !changedCell && !hasFullGroundInInv && supportsInventory(conn))
+                    if (!sharedDoorFrames.empty() && !changedCell && !hasFullGroundInInv && mWiring->nativeInventory)
                     {
                         for (const auto& [doorCell, doorFrame] : sharedDoorFrames)
                         {
@@ -2765,7 +2109,7 @@ namespace TES3MP::ServerApp
                             }
                         }
 
-                        if (anyEqChange && supportsInventory(conn))
+                        if (anyEqChange && mWiring->nativeInventory)
                         {
                             auto encoded = encodeReliableEquipmentUpdate(eqDelta);
                             if (encoded.empty())
@@ -3250,26 +2594,12 @@ namespace TES3MP::ServerApp
                     }
                 }
 
-                // 4. Per-connection admission: isolate stalled slow peers instead of crashing the server!
+                // 3. Per-connection admission: isolate stalled slow peers instead of crashing the server.
                 const auto admitted = mWiring->queues.enqueueMessagesPerConnection(allMessages);
-                if (!admitted.failedConnections.empty())
+                for (const auto failedConn : admitted.failedConnections)
                 {
-                    bool allLegacyNonNative = !mWiring->nativeInventory;
-                    for (const auto failedConn : admitted.failedConnections)
-                    {
-                        if (supportsScalableWire(failedConn))
-                            allLegacyNonNative = false;
-                    }
-                    if (allLegacyNonNative && !changedObjectCells.empty())
-                    {
-                        mFailure = "interactive object output admission failed";
-                        return false;
-                    }
-                    for (const auto failedConn : admitted.failedConnections)
-                    {
-                        if (std::ranges::find(admissionEvictions, failedConn) == admissionEvictions.end())
-                            admissionEvictions.push_back(failedConn);
-                    }
+                    if (std::ranges::find(admissionEvictions, failedConn) == admissionEvictions.end())
+                        admissionEvictions.push_back(failedConn);
                 }
                 for (auto& [conn, framedChunks] : compactLatest)
                 {
@@ -3278,31 +2608,21 @@ namespace TES3MP::ServerApp
                     (void)mWiring->queues.replaceCompactLatest(conn, std::move(framedChunks));
                 }
             }
-            const bool committed = mWiring->reducer.commit(std::move(prepared), commandWorlds);
+            const bool committed = mWiring->reducer.commit(std::move(prepared), mWiring->world);
             if (!committed)
             {
                 mFailure = "canonical commit failed";
                 mRunning = false;
                 return false;
             }
-            mDialogueChoiceResults = std::move(dialogueChoiceResultsCandidate);
             mPersonalDialogueViews = std::move(personalViewsCandidate);
-            for (auto& [session, retained] : mLatestControls) retained.pending = false;
-            if (mWiring->nativeInventory) mWiring->nativeInventory->synchronizeCells(mWiring->reducer.state());
+            for (auto& [session, retained] : mLatestControls)
+                retained.pending = false;
+            if (mWiring->nativeInventory)
+                mWiring->nativeInventory->synchronizeCells(mWiring->reducer.state());
             if (waitRestApplied)
                 waitRestConsentsCandidate.clear();
             mWaitRestConsents = std::move(waitRestConsentsCandidate);
-            if (mWiring->scripts && !mWiring->scripts->healthy())
-            {
-                mFailure = "server script delivery failed";
-                return false;
-            }
-        }
-        if (mWiring->meleeContactHistory
-            && !mWiring->meleeContactHistory->capture(tick, mWiring->reducer.state(), *mWiring->actors))
-        {
-            mFailure = "melee contact history capture failed";
-            return false;
         }
         std::vector<TransportConnectionId> sendFailures = std::move(admissionEvictions);
         for (const auto connection : mWiring->sessions.connections())

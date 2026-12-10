@@ -2,8 +2,6 @@
 #define TES3MP_AUTHENTICATED_JOIN_HPP
 
 #include "canonical_state.hpp"
-#include "combat_world.hpp"
-#include "inventory_world.hpp"
 #include "player_identity.hpp"
 #include "protocol_exchange.hpp"
 #include "server_command_reducer.hpp"
@@ -51,10 +49,10 @@ namespace TES3MP
         {
             return mSafePoint ? mSafePoint->candidateRevision() : mBaseRevision;
         }
-        const std::optional<CanonicalInventoryWorld>& candidateInventory() const noexcept { return mInventory; }
-        const std::optional<CanonicalCombatWorld>& candidateCombat() const noexcept { return mCombat; }
         const PreparedNativeInventory* candidateNativeInventory() const noexcept
-        { return mSafePoint ? mSafePoint->candidateNativeInventory() : nullptr; }
+        {
+            return mSafePoint ? mSafePoint->candidateNativeInventory() : nullptr;
+        }
 
     private:
         friend class AuthenticatedJoinCoordinator;
@@ -64,10 +62,6 @@ namespace TES3MP
         const CanonicalServerState* mBaseState = nullptr;
         CanonicalRevision mBaseRevision = CanonicalRevision::initial();
         std::optional<CanonicalCommandReducer::PreparedLifecycle> mSafePoint;
-        CanonicalInventoryWorld* mInventoryTarget = nullptr;
-        CanonicalCombatWorld* mCombatTarget = nullptr;
-        std::optional<CanonicalInventoryWorld> mInventory;
-        std::optional<CanonicalCombatWorld> mCombat;
     };
 
     using CharacterCreationPrepareOutcome = std::variant<PreparedCharacterCreation, CharacterProfileError>;
@@ -110,8 +104,7 @@ namespace TES3MP
             std::string username = {});
         AuthenticatedJoinPrepareOutcome prepareReattach(PrincipalId principal,
             AuthenticatedAdmission::PlayerClaim claim, SessionGeneration generation, ServerTick serverTick);
-        AuthenticatedJoinOutcome commit(std::uint64_t preparationId, const CanonicalInventoryWorld* inventory = nullptr,
-            const CanonicalCombatWorld* combat = nullptr);
+        AuthenticatedJoinOutcome commit(std::uint64_t preparationId);
         bool cancel(std::uint64_t preparationId) noexcept;
         const CanonicalServerState* candidateState(std::uint64_t preparationId) const noexcept;
         std::optional<CanonicalRevision> candidateRevision(std::uint64_t preparationId) const noexcept;
@@ -123,10 +116,7 @@ namespace TES3MP
         bool persistPlayers(std::span<const PlayerId> players) noexcept;
         const CharacterProfile* characterProfile(PlayerId player) const noexcept;
         CharacterCreationPrepareOutcome prepareCharacterCreation(PlayerId player,
-            const CharacterContentCatalog& catalog, const CharacterCreationCommand& command, ServerTick tick,
-            CanonicalInventoryWorld* inventory = nullptr, CanonicalCombatWorld* combat = nullptr,
-            const CanonicalPlayerCombatTemplate* playerCombatTemplate = nullptr,
-            const ItemPrototypeCatalog* itemCatalog = nullptr) noexcept;
+            const CharacterContentCatalog& catalog, const CharacterCreationCommand& command, ServerTick tick) noexcept;
         bool commitCharacterCreation(PreparedCharacterCreation&& prepared) noexcept;
         bool cancelCharacterCreation(PreparedCharacterCreation&& prepared) noexcept;
         CharacterProfileApplyResult applyCharacterCreation(PlayerId player, const CharacterContentCatalog& catalog,

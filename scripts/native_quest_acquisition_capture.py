@@ -3,7 +3,7 @@
 Semantic GUI input, not physical mouse acceptance. No grants, script invocations,
 inventory commands or save edits are injected by this driver.
 """
-from native_combat_families_capture import record_id
+from desktop_capture_support import record_id
 
 
 def verify_acquisition(result, previous, evidence, command, wait, view, screenshot, latest, town=None):

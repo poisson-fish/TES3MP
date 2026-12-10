@@ -1,5 +1,6 @@
 #include <tes3mp/protocol_frame.hpp>
 #include <tes3mp/protocol_handshake.hpp>
+#include <tes3mp/test_support/test_runner.hpp>
 
 #include <algorithm>
 #include <array>
@@ -174,19 +175,26 @@ namespace
             && hasError(CapabilityOffer::create(versions, tooMany, {}), HandshakeErrorCode::TooManyCapabilities);
     }
 
-    bool actor_cast_layout_requires_capability()
+    bool current_protocol_version_is_v2_with_optional_vr_pose()
     {
-        for (const auto required : {TES3MP::actorCastLifecycleCapability().value(),
-                TES3MP::playerSwingPresentationCapability().value(), TES3MP::knockoutPresentationCapability().value(),
-                TES3MP::expandedCombatEffectsCapability().value(), TES3MP::playerLifeReplicationCapability().value()})
-        {
-            const auto server = offer(versionRange(1, 10, 10), {}, {required});
-            const auto old = ClientHello::fromOffer(offer(versionRange(1, 10, 10), {5, 19, required - 1}, {}));
-            const auto current = ClientHello::fromOffer(offer(versionRange(1, 10, 10), {5, 19, required - 1, required}, {}));
-            if (!std::holds_alternative<SessionRejected>(TES3MP::negotiateClientHello(old, server))
-                || !std::holds_alternative<ServerHello>(TES3MP::negotiateClientHello(current, server))) return false;
-        }
-        return true;
+        const auto versions = TES3MP::currentProtocolVersionRange();
+        const std::array vr{ TES3MP::vrPoseCapability() };
+        const auto server = std::get<CapabilityOffer>(CapabilityOffer::create(versions, vr, {}));
+        const auto desktop = ClientHello::fromOffer(
+            std::get<CapabilityOffer>(CapabilityOffer::create(versions, {}, {})));
+        const auto vrClient = ClientHello::fromOffer(
+            std::get<CapabilityOffer>(CapabilityOffer::create(versions, vr, {})));
+        const auto legacy = ClientHello::fromOffer(offer(versionRange(1, 0, 1), {}, {}));
+        const auto desktopRes = TES3MP::negotiateClientHello(desktop, server);
+        const auto vrRes = TES3MP::negotiateClientHello(vrClient, server);
+        const auto legacyRes = TES3MP::negotiateClientHello(legacy, server);
+        return versions.major() == 2 && versions.minimumMinor() == 0 && versions.maximumMinor() == 0
+            && std::holds_alternative<ServerHello>(desktopRes)
+            && std::get<ServerHello>(desktopRes).negotiatedCapabilities().empty()
+            && std::holds_alternative<ServerHello>(vrRes)
+            && capabilitiesEqual(std::get<ServerHello>(vrRes).negotiatedCapabilities(), { TES3MP::VrPoseCapabilityValue })
+            && std::holds_alternative<SessionRejected>(legacyRes)
+            && std::get<SessionRejected>(legacyRes).reason() == TES3MP::SessionRejectionReason::ProtocolMajorMismatch;
     }
 
     bool current_and_previous_minor_select_highest_overlap()
@@ -448,16 +456,6 @@ namespace
         return true;
     }
 
-    bool preamble_classification_never_replies_to_legacy_or_unknown_bytes()
-    {
-        const std::array shortInput{ std::byte{ 'T' }, std::byte{ '3' }, std::byte{ 'M' } };
-        const std::array vnext{ std::byte{ 'T' }, std::byte{ '3' }, std::byte{ 'M' }, std::byte{ 'P' } };
-        const std::array legacy{ std::byte{ 'T' }, std::byte{ 'E' }, std::byte{ 'S' }, std::byte{ '3' } };
-        return TES3MP::classifyInitialPeerProtocol(shortInput) == TES3MP::InitialPeerProtocol::NeedMoreBytes
-            && TES3MP::classifyInitialPeerProtocol(vnext) == TES3MP::InitialPeerProtocol::Vnext
-            && TES3MP::classifyInitialPeerProtocol(legacy) == TES3MP::InitialPeerProtocol::LegacyOrUnknown;
-    }
-
     bool golden_payloads_are_exact()
     {
         const Fixture fixture;
@@ -528,35 +526,24 @@ namespace
             && *rejected == TES3MP::encodeSessionRejected(fixture.rejected)
             && std::holds_alternative<SessionRejected>(TES3MP::decodeSessionRejected(*rejected));
     }
+    int writeCorpusHandler(const std::filesystem::path& directory) { return writeCorpus(directory) ? 0 : 1; }
+    int verifyCorpusHandler(const std::filesystem::path& directory) { return verifyCorpus(directory) ? 0 : 1; }
 }
 
-int main(int argc, char** argv)
-{
-    if (argc == 2 && std::string_view(argv[1]) == "actor-capabilities")
-        return actor_cast_layout_requires_capability() ? 0 : 1;
-    if (argc == 2 && std::string_view(argv[1]) == "--print-golden")
-    {
-        const Fixture fixture;
-        printBytes(TES3MP::encodeClientHello(fixture.client));
-        printBytes(TES3MP::encodeServerHello(fixture.accepted));
-        printBytes(TES3MP::encodeSessionRejected(fixture.rejected));
-        return 0;
-    }
-    if (argc == 3 && std::string_view(argv[1]) == "--write-corpus")
-        return writeCorpus(argv[2]) ? 0 : 1;
-    if (argc == 3 && std::string_view(argv[1]) == "--verify-corpus")
-        return verifyCorpus(argv[2]) ? 0 : 1;
+TES3MP_REGISTER_CORPUS("protocol_handshake", writeCorpusHandler, verifyCorpusHandler);
 
-    return value_factories_reject_invalid_ranges_and_capability_sets()
-            && actor_cast_layout_requires_capability() && current_and_previous_minor_select_highest_overlap()
-            && optional_capabilities_intersect_without_enabling_unknown_ids()
-            && version_and_required_capability_failures_are_stable()
-            && content_manifest_mismatch_rejects_before_admission() && all_payloads_round_trip_as_owned_values()
-            && deterministic_offer_properties_round_trip()
-            && every_truncation_wrong_identifier_and_trailing_byte_fail_without_partial_value()
-            && hostile_capability_vectors_reject_before_negotiation()
-            && every_single_bit_mutation_is_rejected_or_normalizes_to_an_owned_value()
-            && preamble_classification_never_replies_to_legacy_or_unknown_bytes() && golden_payloads_are_exact()
-        ? 0
-        : 1;
+TES3MP_TEST_CASE("protocol.handshake")
+{
+    TES3MP_REQUIRE(value_factories_reject_invalid_ranges_and_capability_sets());
+    TES3MP_REQUIRE(current_protocol_version_is_v2_with_optional_vr_pose());
+    TES3MP_REQUIRE(current_and_previous_minor_select_highest_overlap());
+    TES3MP_REQUIRE(optional_capabilities_intersect_without_enabling_unknown_ids());
+    TES3MP_REQUIRE(version_and_required_capability_failures_are_stable());
+    TES3MP_REQUIRE(content_manifest_mismatch_rejects_before_admission());
+    TES3MP_REQUIRE(all_payloads_round_trip_as_owned_values());
+    TES3MP_REQUIRE(deterministic_offer_properties_round_trip());
+    TES3MP_REQUIRE(every_truncation_wrong_identifier_and_trailing_byte_fail_without_partial_value());
+    TES3MP_REQUIRE(hostile_capability_vectors_reject_before_negotiation());
+    TES3MP_REQUIRE(every_single_bit_mutation_is_rejected_or_normalizes_to_an_owned_value());
+    TES3MP_REQUIRE(golden_payloads_are_exact());
 }

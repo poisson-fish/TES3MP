@@ -41,10 +41,7 @@ namespace TES3MP::Native
         float weaponRating = 0.f;
         bool enemyWerewolf = false;
         bool outsideEnemyReach = false;
-        bool expandedEffects = false;
-        bool specialConditions = false;
-        bool equipmentEffects = false;
-        bool summonEffects = false;
+        bool summonEffects = true;
         std::array<int, 2> selfCures{}; // Poison/paralysis effects lasting more than three seconds.
         std::array<int, 2> selfDispel{}, enemyDispel{}; // Beneficial/harmful temporary spell effects.
     };

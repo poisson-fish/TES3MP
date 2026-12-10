@@ -1,7 +1,6 @@
 #ifndef TES3MP_CLIENT_SESSION_HPP
 #define TES3MP_CLIENT_SESSION_HPP
 
-#include "actor_replication.hpp"
 #include "compact_wire.hpp"
 #include "interactive_object_replication.hpp"
 #include "inventory_replication.hpp"
@@ -160,39 +159,12 @@ namespace TES3MP
         ContradictorySameRevision,
     };
 
-    enum class ActorReplicationReceiveResult : std::uint8_t
-    {
-        Applied,
-        IdenticalDuplicate,
-        NotEstablished,
-        CapabilityNotNegotiated,
-        SessionNotBound,
-        SessionMismatch,
-        GenerationMismatch,
-        StaleTick,
-        ContradictorySameTick,
-    };
-
-    enum class InteractiveObjectReplicationReceiveResult : std::uint8_t
-    {
-        Applied,
-        IdenticalDuplicate,
-        NotEstablished,
-        CapabilityNotNegotiated,
-        SessionNotBound,
-        SessionMismatch,
-        GenerationMismatch,
-        StaleTick,
-        ContradictorySameTick,
-    };
-
     enum class InventoryReplicationReceiveResult : std::uint8_t
     {
         Applied,
         ChunkAccepted,
         IdenticalDuplicate,
         NotEstablished,
-        CapabilityNotNegotiated,
         SessionNotBound,
         SessionMismatch,
         GenerationMismatch,
@@ -207,7 +179,6 @@ namespace TES3MP
         ChunkAccepted,
         IdenticalDuplicate,
         NotEstablished,
-        CapabilityNotNegotiated,
         SessionNotBound,
         SessionMismatch,
         GenerationMismatch,
@@ -223,7 +194,6 @@ namespace TES3MP
         Applied,
         IdenticalDuplicate,
         NotEstablished,
-        CapabilityNotNegotiated,
         SessionNotBound,
         SessionMismatch,
         GenerationMismatch,
@@ -251,10 +221,6 @@ namespace TES3MP
         LatestWinsSnapshotReceiveResult receiveLatestWinsSnapshot(LatestWinsSnapshot snapshot);
         ReliableObservationReceiveResult receiveReliableObservationBatch(ReliableObservationBatch batch);
         ReliableInterestBaselineReceiveResult receiveReliableInterestBaseline(ReliableInterestBaseline baseline);
-        ActorReplicationReceiveResult receiveLatestWinsActorSnapshot(LatestWinsActorSnapshot snapshot);
-        ActorReplicationReceiveResult receiveReliableActorInterestBaseline(ReliableActorInterestBaseline baseline);
-        InteractiveObjectReplicationReceiveResult receiveReliableInteractiveObjectInterestBaseline(
-            ReliableInteractiveObjectInterestBaseline baseline);
         InventoryReplicationReceiveResult receiveReliablePlayerInventoryBaseline(
             ReliablePlayerInventoryBaseline baseline);
         InventoryReplicationReceiveResult receiveReliableContainerInventoryBaseline(
@@ -294,26 +260,6 @@ namespace TES3MP
             return mConfirmedInterestBaseline;
         }
         bool interestBaselineComplete() const noexcept;
-        std::span<const ActorInterestMember> observedActors() const noexcept { return mObservedActors; }
-        const std::optional<LatestWinsActorSnapshot>& confirmedActorSnapshot() const noexcept
-        {
-            return mConfirmedActorSnapshot;
-        }
-        const std::optional<ReliableActorInterestBaseline>& confirmedActorInterestBaseline() const noexcept
-        {
-            return mConfirmedActorInterestBaseline;
-        }
-        bool actorInterestBaselineComplete() const noexcept;
-        std::span<const InteractiveObjectInterestMember> observedInteractiveObjects() const noexcept
-        {
-            return mObservedInteractiveObjects;
-        }
-        const std::optional<ReliableInteractiveObjectInterestBaseline>&
-        confirmedInteractiveObjectInterestBaseline() const noexcept
-        {
-            return mConfirmedInteractiveObjectInterestBaseline;
-        }
-        bool interactiveObjectInterestBaselineComplete() const noexcept;
         const std::optional<ReliablePlayerInventoryBaseline>& confirmedPlayerInventoryBaseline() const noexcept
         {
             return mConfirmedPlayerInventoryBaseline;
@@ -331,7 +277,6 @@ namespace TES3MP
             return mConfirmedEquipmentSnapshot;
         }
         bool inventoryReplicationComplete() const noexcept;
-        bool scalableWireNegotiated() const noexcept;
         std::span<const WeatherRegionSnapshot> confirmedWeather() const noexcept { return mConfirmedWeather; }
         std::optional<ServerTick> confirmedWeatherServerTick() const noexcept { return mWeatherServerTick; }
         bool weatherBaselineComplete() const noexcept { return mWeatherBaselineComplete; }
@@ -361,11 +306,6 @@ namespace TES3MP
         std::optional<ReliableObservationBatch> mConfirmedObservationBatch;
         std::optional<ReliableInterestBaseline> mConfirmedInterestBaseline;
         std::vector<ObservedPlayer> mObservedPlayers;
-        std::optional<LatestWinsActorSnapshot> mConfirmedActorSnapshot;
-        std::optional<ReliableActorInterestBaseline> mConfirmedActorInterestBaseline;
-        std::vector<ActorInterestMember> mObservedActors;
-        std::optional<ReliableInteractiveObjectInterestBaseline> mConfirmedInteractiveObjectInterestBaseline;
-        std::vector<InteractiveObjectInterestMember> mObservedInteractiveObjects;
         struct PlayerInventoryChunks
         {
             InventoryBaselineHeader header;

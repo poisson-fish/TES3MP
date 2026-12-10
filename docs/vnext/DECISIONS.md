@@ -41,7 +41,7 @@ paralysis and levitation rules. Intervention, Mark/Recall, Lock/Open and soul ca
 share durability. Authored AI routines use shared stock wander/travel/pathfinding with
 durable origins/queues/clocks/RNG; combat and Command interrupt without resetting routines.
 
-**V79 player physics.** Capability 38 admits independently sequenced latest-wins
+**Player physics.** Protocol v2.0 admits independently sequenced latest-wins
 controls/acknowledgements while inventory/combat remain reliable. Two stock 60 Hz steps
 run per 30 Hz commit; bursts buy no simulation and inputs expire after 12 ticks. Clients
 sync pending async physics worker results before restoring frames, replay bounded input
@@ -195,10 +195,29 @@ from the full ESM store so `SharedWorldScript` identities remain invariant when 
 interiors preload on restart; open-world local server Lua objects bind to the deterministic
 spawn neighborhood. `TS3WLD01` binds saves to a visit-independent `contentPolicyHash` and
 persists only visited/mutated cells keyed by `CellId` + `placedRefId`; legacy static
-`T3AREAS1` is retired (`T3AREAS2` remains only for legacy static-area fixtures). Unpinned
+`T3AREAS1`/`T3AREAS2` codecs are retired and rejected on load. Unpinned
 cold cells evict live into `mDormantSavedCells` + `mDormantSavedStories` under LRU soft
 watermarks or capacity pressure (and stay dormant across restarts) until lazy hydration on
 revisit.
+
+**Breaking Protocol v2.0, persistence v7, and legacy retirement.** Because vNext had no
+prior production users, legacy migration baggage was retired in one breaking release:
+- Protocol v2.0 (`ProtocolVersion(2, 0)`) replaces the 38-capability ladder with one
+  optional capability (`vrPoseCapability()`), requiring compact scalable wire
+  (`CompactPlayerControls`, MTU-chunked `CompactWorldSnapshotChunk`, scoped door/cell/equipment
+  updates) and native-authoritative runtime only.
+- Persistence format v7 drops retired non-native gameplay worlds (legacy globals, quests,
+  factions, inventory, combat, interactive-object, actor, and script worlds) and retains
+  canonical players, time/weather, and `TS3WLD01` native world state. Static `areas N`
+  modes, legacy CLI mapping flags, `apps/tes3mp-headless-client`, baked `files/data/tes3mp/vanilla-*`
+  packs, and obsolete Phase 1–13 / V46–V79 capture/probe scaffolding are removed.
+- **CMake & CTest consolidation:** Per-layer test binaries (`tes3mp_protocol_tests`,
+  `tes3mp_transport_tests`, `tes3mp_transport_gns_tests`, `tes3mp_server_core_tests`,
+  `tes3mp_client_session_tests`, `tes3mp_server_app_tests`, `openmw_tes3mp_adapter_tests`,
+  `tes3mp_native_unit_tests`, `tes3mp_native_integration_tests`) share the zero-dependency
+  C++20 runner (`test_runner.hpp`, `--list`/`--filter`/`--verify-corpus`), gate behind
+  `TES3MP_BUILD_TESTS`, register with CTest labels and `testPresets`, and inherit OpenMW's
+  platform `CMAKE_RUNTIME_OUTPUT_DIRECTORY` (macOS `OpenMW.app/Contents/MacOS` bundle layout).
 
 **Runtime integrity invariants:**
 - Borrowed references retain destruction witnesses; validate lifetime and ownership before installation.

@@ -3,7 +3,6 @@
 #include "equipment_runtime.hpp"
 #include "stock_actor_script.hpp"
 #include "actor_inventory.hpp"
-#include "runtime_phases.hpp"
 #include <apps/openmw/mwworld/esmstore.hpp>
 #include <components/esm3/loadclot.hpp>
 #include <apps/openmw/mwclass/armor.hpp>
@@ -109,16 +108,6 @@ namespace TES3MP::Native
         pending.mNotifications.swap(staged.mEffects.mNotifications);
     }
 
-    PersistenceResult EquipmentRuntime::persistSession(EquipmentSessionValues values, EquipmentFileSink& file,
-        EquipmentBytes& bytes, FileFaults& faults) const
-    {
-        EquipmentBytes staged;
-        encodeSession(std::move(values), staged);
-        const auto result = file.writeSessionImage(staged, faults);
-        if (result == PersistenceResult::Accepted) bytes.swap(staged);
-        return result;
-    }
-
     void EquipmentRuntime::encodeSession(EquipmentSessionValues values, EquipmentBytes& bytes,
         std::span<const EquipmentContainerBinding> membership) const
     {
@@ -138,7 +127,6 @@ namespace TES3MP::Native
             throw std::invalid_argument("Session container count changed");
         if (!values.mWorldItems) values.mWorldItems = mWorldItems;
         if (!values.mWorldCells) values.mWorldCells = mWorldCells;
-        if (!values.mDoor) values.mDoor = mDoorState;
         auto counter = values.mActors[0].mLastGenerated;
         for (size_t i = 1; i < players; ++i)
         {
@@ -192,7 +180,7 @@ namespace TES3MP::Native
                 : mStore.find(membership[i].mBase) != ESM::Container::sRecordId});
         auto worldBinding = bindings[0]; worldBinding.mMaximumItems = mWorldCapacity;
         encodeEquipmentSession(values, bindings, bytes, containerBindings, mWorldItems ? &worldBinding : nullptr,
-            mDoorBinding ? &*mDoorBinding : nullptr, mWorldCells.has_value(), mCellCount);
+            mWorldCells.has_value(), mCellCount);
     }
 
     InventoryTransferCommand EquipmentRuntime::transferCommand(size_t source, InventoryInstanceId item, int quantity,
@@ -219,28 +207,10 @@ namespace TES3MP::Native
             quantity, mWorld.getPtrRegistryRevision() };
     }
 
-    PersistenceResult EquipmentRuntime::execute(InventoryTransferCaller caller, InventoryTransferCommand command,
-        EquipmentFileSink& file, std::unique_ptr<const InventoryTransferSuccess>& output,
-        EquipmentBytes& bytes, FileFaults& faults)
-    {
-        using namespace Allocations;
-        InPhase phase(Phase::Validation);
-        if (mFailedClosed || file.failedClosed())
-        {
-            mFailedClosed = true;
-            return PersistenceResult::Uncertain;
-        }
-        if (!file.session()) throw std::invalid_argument("Transfer requires a session sink");
-        auto prepared = prepare(caller, command);
-        EquipmentFileCommitter durability(file, faults);
-        return commit(prepared, durability, output, bytes);
-    }
-
     struct EquipmentRuntime::PreparedTransfer::State
     {
         const EquipmentRuntime* mOwner;
         std::weak_ptr<const void> mLifetime;
-        std::shared_ptr<const ESM::DoorState> mDoor;
         size_t mInitiator;
         std::array<size_t, 2> mOwners;
         std::array<std::unique_ptr<Installation>, 2> mStaged;
@@ -267,7 +237,7 @@ namespace TES3MP::Native
     {
         (void)prepared.candidate();
         const auto& state = *prepared.mState;
-        if (state.mOwner != this || state.mLifetime.lock() != mLifetime || state.mDoor != mDoorState
+        if (state.mOwner != this || state.mLifetime.lock() != mLifetime
             || state.mSuccess->mCommand.mExpectedRevision != mWorld.getPtrRegistryRevision())
             throw std::invalid_argument("Native projection candidate is stale or foreign");
         for (size_t i = 0; i < 2; ++i)
@@ -288,8 +258,6 @@ namespace TES3MP::Native
     EquipmentRuntime::PreparedTransfer EquipmentRuntime::prepare(InventoryTransferCaller caller,
         InventoryTransferCommand command, std::optional<size_t> newlyDeadOwner)
     {
-        using namespace Allocations;
-        InPhase phase(Phase::Validation);
         const auto id = [](InventoryInstanceId value) { return ESM::RefNum{ value.mIndex, value.mContentFile }; };
         if (mFailedClosed || !mConnected || mRestartActor
             || command.mExpectedRevision >= std::numeric_limits<size_t>::max() - 1
@@ -323,7 +291,6 @@ namespace TES3MP::Native
             throw std::invalid_argument("Transfer item is not owned by the source");
         const std::array owners{ source, destination };
         const std::array contexts{ preparationContext(source, initiator), preparationContext(destination, initiator) };
-        phase.set(Phase::Preparation);
         auto prepared = PreparedPlainEquipment::prepareTransfer(
             { ContainerStoreResolution(storage(source), ownerPtr(source)),
                 ContainerStoreResolution(storage(destination), ownerPtr(destination)) },
@@ -352,7 +319,6 @@ namespace TES3MP::Native
             for (const auto& object : values.mObjects) if (object.mRef.mRefNum == identity) return object.mRef.mCount;
             throw std::logic_error("Transfer result identity missing");
         };
-        phase.set(Phase::Result);
         auto success = std::make_unique<InventoryTransferSuccess>(inventoryTransferSuccess(command,
             ownedId(to.mTransferred), count(staged[0]->mSaved, from.mTransferred),
             count(staged[1]->mSaved, to.mTransferred), revision,
@@ -369,14 +335,12 @@ namespace TES3MP::Native
             for (const auto& notification : item.mNotifications)
                 if (notification) success->mBulkNotifications.push_back(*notification);
         }
-        phase.set(Phase::Revalidation);
         for (size_t i = 0; i < 2; ++i) staged[i]->mPrepared.validate(contexts[i]);
         EquipmentBytes encoded;
         encodeSession(std::move(values), encoded);
         auto state = std::make_unique<PreparedTransfer::State>();
         state->mOwner = this;
         state->mLifetime = mLifetime;
-        state->mDoor = mDoorState;
         state->mInitiator = initiator;
         state->mOwners = owners;
         state->mStaged = std::move(staged);
@@ -389,11 +353,9 @@ namespace TES3MP::Native
     PersistenceResult EquipmentRuntime::commit(PreparedTransfer& prepared, EquipmentSessionCommitter& durability,
         std::unique_ptr<const InventoryTransferSuccess>& output, EquipmentBytes& bytes)
     {
-        using namespace Allocations;
-        InPhase phase(Phase::Validation);
         if (mFailedClosed) return PersistenceResult::Uncertain;
         if (!prepared.mState || prepared.mState->mOwner != this
-            || prepared.mState->mLifetime.lock() != mLifetime || prepared.mState->mDoor != mDoorState || !prepared.mState->mSuccess || mRestartActor)
+            || prepared.mState->mLifetime.lock() != mLifetime || !prepared.mState->mSuccess || mRestartActor)
             throw std::invalid_argument("Transfer preparation does not belong to this live runtime");
         auto& state = *prepared.mState;
         const auto& command = state.mSuccess->mCommand;
@@ -402,7 +364,6 @@ namespace TES3MP::Native
         for (size_t i = 0; i < ownerCount(); ++i)
             validateCaller(i, mWorld.getPtr(ownerPtr(i).getCellRef().getRefNum()));
         std::array<ContainerStore*, 2> candidates;
-        phase.set(Phase::Revalidation);
         for (size_t i = 0; i < 2; ++i)
         {
             const auto owner = state.mOwners[i];
@@ -412,7 +373,6 @@ namespace TES3MP::Native
         }
         const auto revision = state.mSuccess->mRevision;
         const auto counter = state.mStaged[1]->mPrepared.result().mLastGenerated;
-        phase.set(Phase::Persistence);
         const auto result = durability.commit(state.mImage);
         if (result != PersistenceResult::Accepted)
         {
@@ -420,17 +380,14 @@ namespace TES3MP::Native
             return result;
         }
         const auto install = [&]() noexcept {
-            phase.set(Phase::Installation);
             for (size_t i = 0; i < 2; ++i) installPrepared(state.mOwners[i], *state.mStaged[i], *candidates[i]);
             mWorld.mPtrRegistry.mIndex.swap(state.mRegistry);
             mWorld.mPtrRegistry.mRevision = revision;
             mWorld.mPtrRegistry.mLastGenerated = counter;
-            phase.set(Phase::Publication);
             output.swap(state.mSuccess);
             bytes.swap(state.mImage);
         };
         install();
-        phase.set(Phase::Retirement);
         prepared.mState.reset();
         return result;
     }
@@ -439,7 +396,6 @@ namespace TES3MP::Native
     {
         const EquipmentRuntime* mOwner;
         std::weak_ptr<const void> mLifetime;
-        std::shared_ptr<const ESM::DoorState> mDoor;
         size_t mActor;
         std::unique_ptr<Installation> mStaged;
         std::unique_ptr<const EquipmentSuccess> mSuccess;
@@ -463,7 +419,7 @@ namespace TES3MP::Native
     {
         (void)prepared.candidate();
         const auto& state = *prepared.mState;
-        if (state.mOwner != this || state.mLifetime.lock() != mLifetime || state.mDoor != mDoorState
+        if (state.mOwner != this || state.mLifetime.lock() != mLifetime
             || state.mSuccess->mCommand.mExpectedRevision != mWorld.getPtrRegistryRevision())
             throw std::invalid_argument("Equipment projection candidate is stale or foreign");
         return owner == state.mActor ? state.mStaged->mSaved : installedValues(owner);
@@ -493,15 +449,12 @@ namespace TES3MP::Native
 
     EquipmentRuntime::PreparedEquipment EquipmentRuntime::prepareEquipment(size_t actor, EquipmentCommand command)
     {
-        using namespace Allocations;
-        InPhase phase(Phase::Validation);
         if (mFailedClosed || !mConnected || mRestartActor
             || command.mExpectedRevision >= std::numeric_limits<size_t>::max() - 1)
             throw std::invalid_argument("Equipment persistence, recovery or revision mode invalid");
         for (size_t i = 0; i < ownerCount(); ++i) validateCaller(i, ownerPtr(i));
         const size_t players = playerCount();
         const ESM::RefNum item{command.mItem.mIndex, command.mItem.mContentFile};
-        phase.set(Phase::Preparation);
         auto input = PreparedPlainEquipment::prepare(ContainerStoreResolution(storage(actor), ownerPtr(actor)),
             mWorld.getPtr(item), item, command.mExpectedRevision,
             command.mState == EquipmentRequestedState::Equipped, preparationContext(actor), command.mSlot);
@@ -521,7 +474,6 @@ namespace TES3MP::Native
         auto state = std::make_unique<PreparedEquipment::State>();
         state->mOwner = this;
         state->mLifetime = mLifetime;
-        state->mDoor = mDoorState;
         state->mActor = actor;
         state->mStaged = std::move(staged);
         state->mSuccess = std::move(success);
@@ -531,10 +483,8 @@ namespace TES3MP::Native
     PersistenceResult EquipmentRuntime::commit(PreparedEquipment& prepared, EquipmentSessionCommitter& durability,
         std::unique_ptr<const EquipmentSuccess>& output, EquipmentBytes& bytes)
     {
-        using namespace Allocations;
-        InPhase phase(Phase::Validation);
         if (mFailedClosed) return PersistenceResult::Uncertain;
-        if (!prepared.mState || prepared.mState->mOwner != this || prepared.mState->mLifetime.lock() != mLifetime || prepared.mState->mDoor != mDoorState
+        if (!prepared.mState || prepared.mState->mOwner != this || prepared.mState->mLifetime.lock() != mLifetime
             || !prepared.mState->mSuccess || mRestartActor)
             throw std::invalid_argument("Equipment preparation does not belong to this live runtime");
         auto& state = *prepared.mState;
@@ -544,10 +494,8 @@ namespace TES3MP::Native
                 || command.mExpectedRevision != mWorld.getPtrRegistryRevision())
             throw std::invalid_argument("Equipment preparation actor changed");
         for (size_t i = 0; i < ownerCount(); ++i) validateCaller(i, ownerPtr(i));
-        phase.set(Phase::Revalidation);
         auto& staged = *state.mStaged;
         auto& candidate = staged.mPrepared.installationCandidate(preparationContext(state.mActor), storage(state.mActor));
-        phase.set(Phase::Persistence);
         const auto outcome = durability.commit(state.mImage);
         if (outcome != PersistenceResult::Accepted)
         {
@@ -555,143 +503,16 @@ namespace TES3MP::Native
             return outcome;
         }
         const auto install = [&]() noexcept {
-            phase.set(Phase::Installation);
             installPrepared(state.mActor, staged, candidate);
             mWorld.mPtrRegistry.mIndex.swap(staged.mRegistry);
             mWorld.mPtrRegistry.mRevision = staged.mRevision;
             mWorld.mPtrRegistry.mLastGenerated = staged.mSaved.mLastGenerated;
-            phase.set(Phase::Publication);
             output.swap(state.mSuccess);
             bytes.swap(state.mImage);
         };
         install();
-        phase.set(Phase::Retirement);
         prepared.mState.reset();
         return outcome;
-    }
-
-    FileReadResult EquipmentRuntime::restartSession(const std::filesystem::path& path,
-        std::span<const ESM::RefId> referenceIds, std::unique_ptr<const EquipmentSessionValues>& output,
-        EquipmentBytes& bytes, FileFaults& faults)
-    {
-        EquipmentBytes accepted;
-        const auto result = readBoundedFile(path, MaxEquipmentSessionBytes, accepted, faults);
-        if (result != FileReadResult::Read) return result;
-        restoreSession(std::move(accepted), referenceIds, output, bytes);
-        return result;
-    }
-
-    void EquipmentRuntime::restoreSession(EquipmentBytes accepted, std::span<const ESM::RefId> referenceIds,
-        std::unique_ptr<const EquipmentSessionValues>& output, EquipmentBytes& bytes,
-        const std::function<void(const EquipmentSessionValues&)>& validate)
-    {
-        using namespace Allocations;
-        InPhase phase(Phase::Validation);
-        const size_t players = playerCount();
-        if (!mConnected || !mRestartActor || *mRestartActor != players || mFailedClosed)
-            throw std::invalid_argument("Session recovery requires a fresh connected runtime");
-        std::vector<EquipmentEnvelope> envelopes;
-        envelopes.reserve(players);
-        for (size_t i = 0; i < players; ++i)
-            envelopes.push_back(expectedEnvelope(mActors[i]->getPtr().getCellRef().getRefNum()));
-        std::vector<EquipmentBindings> bindings;
-        bindings.reserve(players);
-        for (size_t i = 0; i < players; ++i)
-            bindings.push_back({ envelopes[i], mStore, referenceIds, mScriptLocals });
-        auto fresh = restartBindings(mWorld.getLastGeneratedRefNum());
-        for (size_t i = 0; i < players; ++i) validateRestart(i, mActors[i]->getPtr(), bindings[i], fresh);
-        if (fresh.mRegistry.size() != ownerCount())
-            throw std::invalid_argument("Session recovery requires exactly its registered owners");
-        phase.set(Phase::Preparation);
-        EquipmentSessionValues values;
-        std::vector<EquipmentEnvelope> containerEnvelopes;
-        for (size_t i = players; i < ownerCount(); ++i)
-            containerEnvelopes.push_back(expectedEnvelope(ownerPtr(i).getCellRef().getRefNum()));
-        std::vector<EquipmentBindings> containerBindings;
-        for (size_t i = 0; i < containerEnvelopes.size(); ++i)
-            containerBindings.push_back({containerEnvelopes[i], mStore, referenceIds, mScriptLocals, inventoryStorage(i + players) != nullptr});
-        auto worldBinding = bindings[0]; worldBinding.mMaximumItems = mWorldCapacity;
-        decodeEquipmentSession(accepted, bindings, values, containerBindings, mWorldItems ? &worldBinding : nullptr,
-            mDoorBinding ? &*mDoorBinding : nullptr, mWorldCells.has_value(), mCellCount);
-        validateWorldItems(values);
-        EquipmentBytes canonical;
-        encodeEquipmentSession(values, bindings, canonical, containerBindings, mWorldItems ? &worldBinding : nullptr,
-            mDoorBinding ? &*mDoorBinding : nullptr, mWorldCells.has_value(), mCellCount);
-        if (canonical != accepted) throw std::invalid_argument("Noncanonical equipment session image");
-        if (validate) validate(values); // Cross-subsystem invariants precede all installation.
-        fresh.mSavedCounter = values.mActors[0].mLastGenerated;
-        std::vector<std::unique_ptr<RestartInstallation>> staged(players);
-        std::vector<InventoryStore*> candidates(players);
-        auto registry = fresh.mRegistry;
-        for (size_t i = 0; i < players; ++i)
-        {
-            std::unique_ptr<const RestoredPlainEquipment> restored = std::make_unique<RestoredPlainEquipment>(
-                RestoredPlainEquipment::restore(values.mActors[i], mStore, envelopes[i].mActor, mScriptLocals));
-            staged[i] = stageRestart(i, mActors[i]->getPtr(), bindings[i], fresh, restored);
-            candidates[i] = &staged[i]->mRestored->installationCandidate(mStore, envelopes[i].mActor, fresh.mSavedCounter);
-            for (const auto& object : values.mActors[i].mObjects)
-                if (!registry.emplace(object.mRef.mRefNum, staged[i]->mRegistry.at(object.mRef.mRefNum)).second)
-                    throw std::invalid_argument("Session recovery registry identity collision");
-        }
-        std::vector<std::unique_ptr<RestoredPlainEquipment>> containers;
-        std::vector<ContainerStore*> sharedCandidates;
-        std::vector<std::vector<ContainerStoreIterator>> sharedSlots;
-        std::vector<ContainerStoreIterator> sharedSelected;
-        for (size_t i = 0; i < values.mContainers.size(); ++i)
-        {
-            containers.push_back(std::make_unique<RestoredPlainEquipment>(RestoredPlainEquipment::restore(
-                values.mContainers[i], mStore, ownerPtr(i + players).getCellRef().getRefNum(), mScriptLocals,
-                inventoryStorage(i + players) == nullptr)));
-            auto& candidate = containers.back()->installationStorage(
-                mStore, ownerPtr(i + players).getCellRef().getRefNum(), fresh.mSavedCounter);
-            sharedCandidates.push_back(&candidate);
-            auto& live = storage(i + players);
-            sharedSlots.emplace_back(InventoryStore::Slots, live.end());
-            sharedSelected.push_back(live.end());
-            candidate.forEachStored([&](auto& node, auto it) {
-                it.mContainer = &live;
-                Ptr ptr(&node, nullptr);
-                ptr.mContainerStore = &live;
-                for (int slot = 0; slot < InventoryStore::Slots; ++slot)
-                    if (node.mRef.getRefNum() == values.mContainers[i].mSlots[slot]) sharedSlots[i][slot] = it;
-                if (node.mRef.getRefNum() == values.mContainers[i].mSelected) sharedSelected[i] = it;
-                if (!registry.emplace(node.mRef.getRefNum(), ptr).second)
-                    throw std::invalid_argument("Container recovery identity collision");
-            });
-        }
-        phase.set(Phase::Result);
-        auto restoredWorld = values.mWorldItems;
-        auto restoredCells = values.mWorldCells;
-        auto restoredDoor = values.mDoor;
-        auto saved = std::make_unique<const EquipmentSessionValues>(std::move(values));
-        phase.set(Phase::Revalidation);
-        for (size_t i = 0; i < players; ++i) validateRestart(i, mActors[i]->getPtr(), bindings[i], fresh);
-        const auto install = [&]() noexcept {
-            phase.set(Phase::Installation);
-            for (size_t i = 0; i < players; ++i)
-                installInventory(i, *candidates[i], staged[i]->mSlots, staged[i]->mSelected, staged[i]->mItem, staged[i]->mNpcStats, true);
-            mWorld.mPtrRegistry.mIndex.swap(registry);
-            for (size_t i = 0; i < sharedCandidates.size(); ++i)
-            {
-                installStorage(storage(i + players), *sharedCandidates[i], true);
-                if (auto* inventory = inventoryStorage(i + players))
-                {
-                    std::copy(sharedSlots[i].begin(), sharedSlots[i].end(), inventory->mSlots.begin());
-                    inventory->mSelectedEnchantItem = sharedSelected[i];
-                }
-            }
-            mWorld.mPtrRegistry.mRevision = saved->mRevision;
-            mWorld.mPtrRegistry.mLastGenerated = fresh.mSavedCounter;
-            mWorldItems.swap(restoredWorld);
-            mWorldCells.swap(restoredCells);
-            mDoorState.swap(restoredDoor);
-            mRestartActor.reset();
-            phase.set(Phase::Publication);
-            output.swap(saved);
-            bytes.swap(accepted);
-        };
-        install();
-        phase.set(Phase::Retirement);
     }
 
     struct EquipmentRuntime::PreparedRespawn::State

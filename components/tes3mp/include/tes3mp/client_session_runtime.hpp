@@ -1,14 +1,12 @@
 #ifndef TES3MP_CLIENT_SESSION_RUNTIME_HPP
 #define TES3MP_CLIENT_SESSION_RUNTIME_HPP
 
-#include "actor_replication.hpp"
 #include "ambient_replication.hpp"
 #include "authentication.hpp"
 #include "character_creation_protocol.hpp"
 #include "client_locomotion.hpp"
 #include "combat_replication.hpp"
 #include "compact_wire.hpp"
-#include "dialogue_choice_protocol.hpp"
 #include "headless_client_session.hpp"
 #include "interactive_object_replication.hpp"
 #include "inventory_replication.hpp"
@@ -28,12 +26,11 @@ namespace TES3MP
 {
     using ClientRuntimeMessage = std::variant<ServerHello, SessionRejected, AuthenticationAcceptedMessage,
         AuthenticationRejectedMessage, LatestWinsSnapshot, ReliableObservationBatch, ReliableInterestBaseline,
-        LatestWinsActorSnapshot, ReliableActorInterestBaseline, ReliableInteractiveObjectInterestBaseline,
         ReliablePlayerInventoryBaseline, ReliableContainerInventoryBaseline, ReliableGroundItemBaseline,
         ReliableDoorStateUpdate, ReliableEquipmentUpdate, ReliableGroundCellPatch, CompactWorldSnapshotChunk,
         LatestWinsEquipmentSnapshot, LatestWinsCombatSnapshot, ReliableCombatEventBatch, ReliableCharacterProfile,
-        ReliableDialogueChoiceResult, ReliableWeatherState, ReliableWorldTimeState, ServerVrPoseSnapshot,
-        ReliableAmbientBatch, ReliablePersonalDialogue>;
+        ReliableWeatherState, ReliableWorldTimeState, ServerVrPoseSnapshot, ReliableAmbientBatch,
+        ReliablePersonalDialogue>;
     // Combat is capability-gated and intentionally kept outside the spatial readiness lanes.
 
     enum class ClientRuntimeResult : std::uint8_t
@@ -63,11 +60,6 @@ namespace TES3MP
         bool observationApplied = false;
         bool baselineApplied = false;
         bool baselineCompleted = false;
-        bool actorSnapshotApplied = false;
-        bool actorBaselineApplied = false;
-        bool actorBaselineCompleted = false;
-        bool interactiveObjectBaselineApplied = false;
-        bool interactiveObjectBaselineCompleted = false;
         bool playerInventoryApplied = false;
         bool containerInventoryApplied = false;
         bool groundItemsApplied = false;
@@ -86,7 +78,6 @@ namespace TES3MP
         std::vector<ReliableCombatEventBatch> combatEvents;
         std::vector<ReliableAmbientBatch> ambient;
         std::vector<ReliablePersonalDialogue> personalDialogue;
-        std::vector<ReliableDialogueChoiceResult> dialogueChoiceResults;
     };
 
     struct ClientRuntimeQueueResult
@@ -110,9 +101,7 @@ namespace TES3MP
         HeadlessClientResult start(
             const ConnectionEndpoint& endpoint, ClientHello hello, AuthenticationRequest authentication) noexcept;
         ClientRuntimeAdvanceResult advance();
-        ClientRuntimeQueueResult queueMotionIntent(PlayerMotionIntent intent);
         ClientRuntimeQueueResult queueLocomotionIntent(LocomotionIntent intent);
-        ClientRuntimeQueueResult queueCellTransition(CellTransition transition);
         ClientRuntimeQueueResult queueInteractObject(InteractiveObjectId objectId, CellId targetCell,
             Position3 interactionOrigin, ObjectRevision expectedRevision,
             ObjectInteractionKind kind = ObjectInteractionKind::Activate,
@@ -137,8 +126,6 @@ namespace TES3MP
             InventoryRevision expectedInventoryRevision);
         ClientRuntimeQueueResult queueCharacterCreation(
             CharacterCreationChoice choice, CharacterProfileRevision expectedRevision);
-        ClientRuntimeQueueResult queueDialogueChoice(
-            DialogueChoiceId choice, std::optional<CommandId> retainedCommandId = std::nullopt);
         ClientRuntimeQueueResult queueDialogueIntent(DialogueIntent, std::optional<CommandId> = std::nullopt);
         ClientRuntimeQueueResult queuePartyCommand(PartyIntent, std::optional<CommandId> = std::nullopt);
         ClientRuntimeQueueResult queueWaitRest(std::uint8_t hours, WaitRestMode mode);
@@ -221,9 +208,11 @@ namespace TES3MP
         // No session/presentation state is installed before authentication.
         std::vector<ClientRuntimeMessage> mPendingAuthenticationSnapshots;
         bool mResyncPending = false;
+        bool mResyncRequiresInventory = false;
+        bool mResyncRequiresCombat = false;
+        bool mResyncRequiresWeather = false;
+        bool mResyncRequiresWorldTime = false;
         bool mResyncPlayerBaselineObserved = false;
-        bool mResyncActorBaselineObserved = false;
-        bool mResyncObjectBaselineObserved = false;
         bool mResyncInventoryObserved = false;
         bool mResyncPlayerInventoryObserved = false;
         bool mResyncGroundItemsObserved = false;
@@ -237,7 +226,6 @@ namespace TES3MP
         std::optional<LocomotionInputTick> mLastLocomotionInputTick;
         std::optional<LocomotionInputSequence> mLastLocomotionInputSequence;
         std::optional<SessionGeneration> mLastRetainedControlGeneration;
-        MessageKind mLastRetainedControlKind = MessageKind::ClientPlayerControls;
         std::vector<std::byte> mLastRetainedControlPayload;
         std::vector<CompactControlInput> mRecentCompactControls;
         std::optional<PendingCompactTick> mPendingCompactTick;

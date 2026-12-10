@@ -3,8 +3,11 @@
 
 #include "native_door.hpp"
 
-#include "inventory_world.hpp"
 #include "character_profile.hpp"
+#include "command_primitives.hpp"
+#include "session_types.hpp"
+#include "spatial_types.hpp"
+#include "value_types.hpp"
 
 #include <array>
 #include <cstddef>
@@ -16,10 +19,103 @@
 
 namespace TES3MP
 {
+    inline constexpr std::size_t MaximumPlayerInventoryStacks = 1024;
+    inline constexpr std::size_t MaximumContainerStacks = 512;
+    inline constexpr std::size_t MaximumInventoryPlayers = 256;
+    inline constexpr std::size_t MaximumInventoryContainers = 65536;
+    inline constexpr std::size_t MaximumWorldItemStacks = 65536;
+    inline constexpr std::uint32_t MaximumTransferCount = 1000000;
     inline constexpr std::size_t MaximumInventoryBaselineChunkStacks = 256;
     inline constexpr std::size_t MaximumGroundItemBaselineChunkItems = 192;
     inline constexpr std::size_t MaximumEquipmentSnapshotPlayers = 256;
     inline constexpr std::size_t MaximumEquipmentSnapshotActors = 128;
+
+    enum class EquipmentSlot : std::uint8_t
+    {
+        Helmet = 0,
+        Cuirass = 1,
+        Greaves = 2,
+        LeftPauldron = 3,
+        RightPauldron = 4,
+        LeftGauntlet = 5,
+        RightGauntlet = 6,
+        Boots = 7,
+        Shirt = 8,
+        Pants = 9,
+        Skirt = 10,
+        Robe = 11,
+        LeftRing = 12,
+        RightRing = 13,
+        Amulet = 14,
+        Belt = 15,
+        CarriedRight = 16,
+        CarriedLeft = 17,
+        Ammunition = 18,
+        Count = 19,
+    };
+
+    inline constexpr std::uint32_t slotToMask(EquipmentSlot slot) noexcept
+    {
+        const auto val = static_cast<std::uint8_t>(slot);
+        if (val >= static_cast<std::uint8_t>(EquipmentSlot::Count))
+            return 0;
+        return 1u << val;
+    }
+
+    struct CanonicalItemStack
+    {
+        ItemStackId stackId;
+        ItemPrototypeId prototypeId;
+        std::uint32_t count = 1;
+        std::uint32_t condition = 0;
+        std::uint32_t enchantmentCharge = 0;
+        std::optional<ActorPrototypeId> soulPrototype = std::nullopt;
+
+        friend bool operator==(const CanonicalItemStack&, const CanonicalItemStack&) noexcept = default;
+    };
+
+    enum class InventoryTransactionKind : std::uint8_t
+    {
+        TakeFromContainer,
+        PutIntoContainer,
+        EquipItem,
+        UnequipItem,
+        DropItem,
+        PickupItem,
+        // stack/prototype witness one source item; count is 1. The native
+        // authority takes every stack at the supplied container revision.
+        TakeAllFromContainer,
+    };
+
+    // Fixed-size presentation input for the stock camera query, never a final item transform.
+    struct DropPlacementView
+    {
+        std::array<double, 16> view{};
+        std::array<double, 16> projection{};
+        float cursorX = 0.5f;
+        float cursorY = 0.5f;
+        friend bool operator==(const DropPlacementView&, const DropPlacementView&) noexcept = default;
+    };
+    bool validDropPlacementView(const DropPlacementView& view) noexcept;
+
+    struct InventoryTransactionCommand
+    {
+        PlayerId player;
+        InventoryTransactionKind kind = InventoryTransactionKind::TakeFromContainer;
+        std::optional<ContainerId> containerId = std::nullopt;
+        ItemPrototypeId prototypeId;
+        std::optional<ItemStackId> stackId = std::nullopt;
+        std::uint32_t count = 1;
+        std::optional<EquipmentSlot> slot = std::nullopt;
+        InventoryRevision expectedInventoryRevision = InventoryRevision::initial();
+        std::optional<ContainerRevision> expectedContainerRevision = std::nullopt;
+        std::optional<WorldItemRevision> expectedWorldItemRevision = std::nullopt;
+        Position3 interactionOrigin;
+        std::optional<DropPlacementView> placement;
+
+        friend bool operator==(const InventoryTransactionCommand&, const InventoryTransactionCommand&) noexcept
+            = default;
+    };
 
     enum class InventoryReplicationDecodeErrorCode : std::uint8_t
     {
@@ -137,7 +233,6 @@ namespace TES3MP
         std::vector<uint64_t> nativePlacements;
         std::vector<GroundItemPresentation> presentation;
         bool nativeWorld = false;
-        std::optional<NativeDoorSnapshot> door;
         // Immutable teleport activators in this cell; destinations stay server-side.
         std::vector<uint64_t> teleportDoors;
         std::vector<NativeDoorSnapshot> doors;
@@ -148,9 +243,10 @@ namespace TES3MP
         static std::variant<ReliableGroundItemBaseline, InventoryReplicationDecodeError> create(
             InventoryBaselineHeader header, CellId cell, std::span<const GroundItemInterestMember> items,
             std::span<const uint64_t> nativePlacements = {}, std::span<const GroundItemPresentation> presentation = {},
-            bool nativeWorld = false, std::optional<NativeDoorSnapshot> door = {},
-            std::span<const uint64_t> teleportDoors = {}, std::span<const NativeDoorSnapshot> doors = {},
-            std::span<const ReliableGroundItemBaseline> neighbors = {}, std::span<const NativeActorSpawn> actorSpawns = {});
+            bool nativeWorld = false, std::span<const uint64_t> teleportDoors = {},
+            std::span<const NativeDoorSnapshot> doors = {},
+            std::span<const ReliableGroundItemBaseline> neighbors = {},
+            std::span<const NativeActorSpawn> actorSpawns = {});
         friend bool operator==(const ReliableGroundItemBaseline&, const ReliableGroundItemBaseline&) noexcept = default;
     };
 

@@ -27,9 +27,7 @@ namespace TES3MP::Native
 
     void InventoryService::initializeAreaDoors()
     {
-        if (!mBinding.mStreamExteriors && !mBinding.mDoors.empty())
-            throw std::invalid_argument("Automatic doors require a streaming domain");
-        if (mBinding.mStreamExteriors && !mBinding.mActorSelections)
+        if (!mBinding.mActorSelections)
             throw std::invalid_argument("Streaming area domain requires canonical actor spawn selections");
         if (mBinding.mDoors.size() > 4096) throw std::invalid_argument("Native door campaign budget exceeded");
         std::set<uint64_t> ids;
@@ -56,7 +54,6 @@ namespace TES3MP::Native
         std::span<const std::shared_ptr<const ESM::DoorState>> doors,
         std::span<const ContainerLock> locks) const
     {
-        if (!mBinding.mStreamExteriors) return {core.begin(), core.end()};
         if (core.empty() || core.size() > MaximumNativeInventoryImageBytes - 24
             || (!doors.empty() && doors.size() != mAreaDoors.size())
             || (!locks.empty() && locks.size() != mContainerLocks.size()))
@@ -99,7 +96,6 @@ namespace TES3MP::Native
     EquipmentBytes InventoryService::replaceAreaCore(std::span<const char> area,
         std::span<const char> core) const
     {
-        if (!mBinding.mStreamExteriors) return {core.begin(), core.end()};
         size_t offset = 0;
         if (!mBinding.mActorSelections || get(area, offset) != SpawnAreaMagic)
             throw std::invalid_argument("Native melee area image version invalid");
@@ -115,68 +111,6 @@ namespace TES3MP::Native
         result.insert(result.end(), core.begin(), core.end());
         result.insert(result.end(), area.begin() + offset + size_t(oldSize), area.end());
         return result;
-    }
-
-    void InventoryService::recoverAreas(std::span<const std::byte> image, std::span<const ESM::RefId> references,
-        std::span<const char> actor, const std::function<void(const EquipmentSessionValues&)>& validate)
-    {
-        const std::span bytes(reinterpret_cast<const char*>(image.data()), image.size());
-        size_t offset = 0;
-        if (!mBinding.mActorSelections || get(bytes, offset) != SpawnAreaMagic)
-            throw std::invalid_argument("Native area image version incompatible");
-        if (readActorSpawns(bytes, offset) != *mBinding.mActorSelections)
-            throw std::invalid_argument("Native actor selections differ from bound campaign");
-        const auto coreSize = get(bytes, offset), count = get(bytes, offset);
-        if (!coreSize || coreSize > bytes.size() - offset || count != mAreaDoors.size())
-            throw std::invalid_argument("Native area image lengths or bindings invalid");
-        const auto core = bytes.subspan(offset, size_t(coreSize)); offset += size_t(coreSize);
-        std::vector<std::span<const char>> images;
-        for (size_t i = 0; i < count; ++i)
-        {
-            const auto id = get(bytes, offset), size = get(bytes, offset);
-            if (id != mBinding.mDoors[i].mId || !size || size > MaxDoorBytes || size > bytes.size() - offset)
-                throw std::invalid_argument("Native door image identity or length invalid");
-            const auto door = bytes.subspan(offset, size_t(size)); offset += size_t(size);
-            mAreaDoors[i].binding.preflight(door);
-            images.push_back(door);
-        }
-        if (get(bytes, offset) != mContainerLocks.size())
-            throw std::invalid_argument("Native container lock count differs from bound campaign");
-        std::vector<ContainerLock> locks;
-        for (size_t i = 0; i < mContainerLocks.size(); ++i)
-        {
-            const auto id = get(bytes, offset), level = get(bytes, offset), revision = get(bytes, offset);
-            if (id != mBinding.mContainers[i].mId.value() || level > 1000 || !revision || revision == UINT64_MAX)
-                throw std::invalid_argument("Native container lock identity or state invalid");
-            locks.push_back({uint16_t(level), revision});
-        }
-        if (offset != bytes.size()) throw std::invalid_argument("Trailing native area image bytes");
-        std::vector<std::shared_ptr<const ESM::DoorState>> states;
-        for (size_t i = 0; i < count; ++i) states.push_back(decodeDoor(images[i], mAreaDoors[i].binding));
-        auto sealed = sealInventory(core, states, locks);
-        if (!std::ranges::equal(sealed, bytes)) throw std::invalid_argument("Noncanonical native area image");
-        std::unique_ptr<InteriorActorScene::Prepared> step;
-        std::shared_ptr<InteriorActorScene> collision;
-        std::vector<ActorSceneDoor> doors;
-        if (mBinding.mNavigatingActor)
-        {
-            for (size_t i = 0; i < states.size(); ++i)
-                doors.push_back({mBinding.mDoors[i].mId, states[i]->mPosition.rot[2], states[i]->mDoorState != 0});
-            if (!mBinding.mCreateActorSet) step = mBinding.mNavigatingActor->prepareRestore(actor, doors);
-        }
-        EquipmentBytes accepted(core.begin(), core.end()), restored;
-        std::unique_ptr<const EquipmentSessionValues> values;
-        mRuntime.restoreSession(std::move(accepted), references, values, restored, [&](const auto& candidate) {
-            if (validate) validate(candidate);
-            if (mBinding.mCreateActorSet && candidate.mWorldItems)
-                collision = prepareCollisionWorld(collisionWorld(*candidate.mWorldItems, candidate.mWorldCells), actor, doors);
-        });
-        for (size_t i = 0; i < count; ++i) mAreaDoors[i].state.swap(states[i]);
-        mContainerLocks.swap(locks);
-        mCoreImage.swap(restored);
-        mImage.swap(sealed);
-        if (step) mBinding.mNavigatingActor->install(*step);
-        if (collision) mBinding.mNavigatingActor->installActorSet(*collision);
     }
 
     class InventoryService::AreaDoorTransaction final : public PreparedNativeInventory

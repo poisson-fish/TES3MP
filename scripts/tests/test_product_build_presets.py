@@ -46,22 +46,23 @@ class ProductBuildPresetTests(unittest.TestCase):
             self.assertEqual(preset["targets"], expected)
 
     def test_non_shipping_targets_are_explicit_opt_ins_across_platforms(self) -> None:
+        test_presets = {preset["name"]: preset for preset in self.presets.get("testPresets", [])}
         for platform in ("windows", "linux", "macos"):
             self.assertEqual(self.build[f"vnext-product-client-{platform}"]["targets"], ["openmw"])
             self.assertEqual(self.build[f"vnext-product-server-{platform}"]["targets"], ["tes3mp_server"])
-            self.assertEqual(
-                self.build[f"vnext-product-headless-{platform}"]["targets"],
-                ["tes3mp_headless_client"],
-            )
+            self.assertNotIn(f"vnext-product-headless-{platform}", self.build)
             self.assertEqual(
                 self.build[f"vnext-product-checks-{platform}"]["targets"],
                 [
                     "openmw",
                     "tes3mp_server",
-                    "openmw_tes3mp_adapter_tests_run",
-                    "tes3mp_server_app_tests_run",
+                    "openmw_tes3mp_adapter_tests",
+                    "tes3mp_server_app_tests",
                 ],
             )
+            self.assertIn(f"vnext-product-tests-{platform}", self.build)
+            self.assertIn(f"vnext-product-{platform}", test_presets)
+            self.assertIn(f"vnext-product-checks-{platform}", test_presets)
 
     def test_desktop_evidence_has_an_instrumented_persistent_tree(self) -> None:
         for platform in ("windows", "linux", "macos"):
@@ -77,9 +78,9 @@ class ProductBuildPresetTests(unittest.TestCase):
     def test_focused_presets_do_not_name_the_openmw_product(self) -> None:
         for platform in ("windows", "linux", "macos"):
             expected = {
-                f"vnext-protocol-contracts-{platform}": ["tes3mp_protocol_contracts_run"],
-                f"vnext-server-logic-{platform}": ["tes3mp_server_logic_tests_run", "tes3mp_server_app_tests_run"],
-                f"vnext-adapter-tests-{platform}": ["openmw_tes3mp_adapter_tests_run"],
+                f"vnext-protocol-contracts-{platform}": ["tes3mp_protocol_tests"],
+                f"vnext-server-logic-{platform}": ["tes3mp_server_core_tests", "tes3mp_server_app_tests"],
+                f"vnext-adapter-tests-{platform}": ["openmw_tes3mp_adapter_tests"],
             }
             for name, targets in expected.items():
                 self.assertEqual(self.build[name]["targets"], targets)
@@ -107,12 +108,15 @@ class ProductBuildPresetTests(unittest.TestCase):
     def test_standalone_presets_expose_focused_contract_surfaces(self) -> None:
         presets = json.loads((ROOT / "components/tes3mp/CMakePresets.json").read_text(encoding="utf-8"))
         build = {preset["name"]: preset for preset in presets["buildPresets"]}
-        self.assertEqual(build["tes3mp-protocol-contracts"]["targets"], ["tes3mp_protocol_contracts_run"])
-        self.assertEqual(build["tes3mp-adapter-tests"]["targets"], ["openmw_tes3mp_adapter_tests_run"])
+        tests = {preset["name"]: preset for preset in presets.get("testPresets", [])}
+        self.assertEqual(build["tes3mp-protocol-contracts"]["targets"], ["tes3mp_protocol_tests"])
+        self.assertEqual(build["tes3mp-adapter-tests"]["targets"], ["openmw_tes3mp_adapter_tests"])
         self.assertEqual(
             build["tes3mp-server-logic"]["targets"],
-            ["tes3mp_server_logic_tests_run", "tes3mp_server_app_tests_run"],
+            ["tes3mp_server_core_tests", "tes3mp_server_app_tests"],
         )
+        for name in ("tes3mp-standalone", "tes3mp-protocol-contracts", "tes3mp-server-logic", "tes3mp-adapter-tests"):
+            self.assertIn(name, tests)
 
     def test_windows_and_posix_wrappers_are_quiet_by_default_and_keep_full_logs(self) -> None:
         ps1 = (ROOT / "build_windows.ps1").read_text(encoding="utf-8")
@@ -126,15 +130,10 @@ class ProductBuildPresetTests(unittest.TestCase):
         self.assertTrue('LOG_DIR="${REPO_ROOT}/build/logs"' in sh, "missing build/logs directory")
         self.assertTrue('tail -n "${TAIL_LINES}"' in sh, "missing log tail")
 
-    def test_desktop_capture_runners_share_the_common_harness(self) -> None:
-        harness = (ROOT / "scripts/desktop_evidence_harness.py").read_text(encoding="utf-8")
-        for symbol in ("build_client_command", "run_phase", "bake_pack", "write_summary"):
-            self.assertIn(f"def {symbol}", harness)
-        for name in ("run_weather_reconnect_capture.py", "run_wait_rest_capture.py"):
-            runner = (ROOT / "scripts" / name).read_text(encoding="utf-8")
-            self.assertIn("import desktop_evidence_harness as harness", runner)
-            self.assertNotIn("def _runtime_config", runner)
-            self.assertNotIn("subprocess.Popen", runner)
+    def test_desktop_capture_support_provides_shared_helpers(self) -> None:
+        support = (ROOT / "scripts/desktop_capture_support.py").read_text(encoding="utf-8")
+        for symbol in ("def record_id", "def sub", "def records", "class Evidence", "class UdpImpairmentRelay"):
+            self.assertIn(symbol, support)
 
 
 if __name__ == "__main__":

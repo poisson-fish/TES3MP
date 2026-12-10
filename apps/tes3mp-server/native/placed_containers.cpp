@@ -286,22 +286,4 @@ namespace TES3MP::Native
                     + " (" + ref.mRef.mRefID.toDebugString() + ") requires script, lock or trap services");
         return references;
     }
-
-    void Loadout::writeContainers(std::ostream& output, std::string_view cell)
-    {
-        const auto references = placedContainers(cell);
-        for (const auto& ref : references)
-        {
-            output << "container " << std::quoted(ref.mPlugin) << ' ' << ref.mRef.mRefNum.mIndex << ' '
-                << std::quoted(ref.mRef.mRefID.getRefIdString()) << " identity=" << ref.mIdentity
-                << " position=" << ref.mRef.mPos.pos[0] << ',' << ref.mRef.mPos.pos[1] << ',' << ref.mRef.mPos.pos[2]
-                << " empty=" << ref.mEmptyBase << " script=" << ref.mScripted << " lock=" << ref.mRef.mLockLevel
-                << " trap=" << !ref.mRef.mTrap.empty() << '\n';
-            const auto& items = mStore.get<ESM::Container>().find(ref.mRef.mRefID)->mInventory.mList;
-            if (items.size() > 128) throw std::invalid_argument("Container diagnostic item budget exceeded");
-            for (const auto& item : items)
-                output << "  item " << item.mItem << " count=" << item.mCount << '\n';
-        }
-        if (!output) throw std::runtime_error("Native placed container report failed");
-    }
 }

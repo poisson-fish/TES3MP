@@ -85,7 +85,7 @@ scoping reserved for genuinely destructive/conflicting outcomes). Sequence bound
 5. **Lua seam and rollback:** carry explicit context through `MWLua` bindings,
    storage, events and timers with atomic rollback/recovery at the engine seam
    before live-host admission.
-6. **Consolidation and runtime admission (next):** retire superseded V3–V96
+6. **Consolidation and runtime admission:** retire superseded V3–V96
    descriptor/feature-flag scaffolding in `apps/tes3mp-server/native`, lift prototype
    2-player, static 256-cell/37-actor and 16-instance ceilings into one canonical
    runtime, replace manual `native.txt` quest tables with content-driven runtime
@@ -132,9 +132,8 @@ resets or migrations; never maintain two worlds or silently drop progress.
 
 ## M7 - Establish the supported modded release
 
-**Active:** repeatable TR exploration/quests/combat with graphical mods and
+**Active:** breaking cleanup complete (Protocol v2.0, persistence v7, retired non-native worlds/static-area codecs/headless client/legacy scripts, CMake & CTest consolidation). Next: repeatable TR exploration/quests/combat with graphical mods and
 restart; gameplay/visual resource classification. Test transitions, separate
 regions, late joins, loadout mismatch and save continuation. Measure content size,
 active-cell work, memory, queues and long-session stability across affected
-platforms; agree performance/player limits. Publish evidenced compatibility;
-retire unused code/switches/content/schemas/tests after checking callers.
+platforms; agree performance/player limits. Publish evidenced compatibility.

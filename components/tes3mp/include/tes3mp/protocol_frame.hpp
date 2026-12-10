@@ -46,8 +46,6 @@ namespace TES3MP
         ReliableObservationBatch = 0x0101,
         SessionResyncRequest = 0x0102,
         ReliableInterestBaseline = 0x0103,
-        ReliableActorInterestBaseline = 0x0104,
-        ReliableInteractiveObjectInterestBaseline = 0x0105,
         ClientInteractObjectCommand = 0x0106,
         ReliablePlayerInventoryBaseline = 0x0107,
         ReliableContainerInventoryBaseline = 0x0108,
@@ -57,8 +55,6 @@ namespace TES3MP
         ReliableCombatEventBatch = 0x010c,
         ClientCharacterCreationCommand = 0x010d,
         ReliableCharacterProfile = 0x010e,
-        ClientDialogueChoiceCommand = 0x010f,
-        ReliableDialogueChoiceResult = 0x0110,
         ReliableWeatherState = 0x0111,
         ReliableWorldTimeState = 0x0112,
         ClientMagicUseCommand = 0x0113,
@@ -71,13 +67,11 @@ namespace TES3MP
         ReliableEquipmentUpdate = 0x011a,
         ReliableGroundCellPatch = 0x011b,
         LatestWinsSnapshot = 0x0200,
-        LatestWinsActorSnapshot = 0x0201,
         LatestWinsEquipmentSnapshot = 0x0202,
         LatestWinsCombatSnapshot = 0x0203,
         CompactWorldSnapshotChunk = 0x0204,
         ClientVrPoseSample = 0x0300,
         ServerVrPoseSnapshot = 0x0301,
-        ClientPlayerControls = 0x0302,
         CompactPlayerControls = 0x0303,
     };
 
@@ -105,8 +99,6 @@ namespace TES3MP
             case MessageKind::ReliableOperation:
             case MessageKind::ReliableObservationBatch:
             case MessageKind::ReliableInterestBaseline:
-            case MessageKind::ReliableActorInterestBaseline:
-            case MessageKind::ReliableInteractiveObjectInterestBaseline:
             case MessageKind::ClientInteractObjectCommand:
             case MessageKind::ReliablePlayerInventoryBaseline:
             case MessageKind::ReliableContainerInventoryBaseline:
@@ -115,8 +107,6 @@ namespace TES3MP
             case MessageKind::ReliableCombatEventBatch:
             case MessageKind::ClientCharacterCreationCommand:
             case MessageKind::ReliableCharacterProfile:
-            case MessageKind::ClientDialogueChoiceCommand:
-            case MessageKind::ReliableDialogueChoiceResult:
             case MessageKind::ReliableWeatherState:
             case MessageKind::ReliableWorldTimeState:
             case MessageKind::ClientMagicUseCommand:
@@ -138,7 +128,6 @@ namespace TES3MP
             case MessageKind::ReliableGroundCellPatch:
                 return MessageDescriptor{ kind, MessageClass::ReliableOperation, 65536 };
             case MessageKind::LatestWinsSnapshot:
-            case MessageKind::LatestWinsActorSnapshot:
             case MessageKind::LatestWinsEquipmentSnapshot:
             case MessageKind::LatestWinsCombatSnapshot:
                 return MessageDescriptor{ kind, MessageClass::LatestWinsSnapshot,
@@ -150,8 +139,6 @@ namespace TES3MP
             case MessageKind::ServerVrPoseSnapshot:
                 return MessageDescriptor{ kind, MessageClass::PresentationSample,
                     PresentationSampleMaximumPayloadBytes };
-            case MessageKind::ClientPlayerControls:
-                return MessageDescriptor{ kind, MessageClass::PlayerControlSample, PresentationSampleMaximumPayloadBytes };
             case MessageKind::CompactPlayerControls:
                 return MessageDescriptor{ kind, MessageClass::PlayerControlSample, 256 };
         }

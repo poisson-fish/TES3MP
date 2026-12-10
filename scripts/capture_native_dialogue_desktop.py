@@ -15,9 +15,7 @@ import shutil
 import subprocess
 import time
 
-from native_combat_families_capture import Evidence
-from run_native_navigation_capture import NavigationImpairment
-from run_phase12_movement_capture import UdpImpairmentRelay, free_port
+from desktop_capture_support import Evidence, NavigationImpairment, UdpImpairmentRelay, free_port
 
 
 def read_json(path, limit):

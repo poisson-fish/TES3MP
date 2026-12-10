@@ -119,30 +119,6 @@ namespace
             SnapshotSchema::CellKind::Exterior };
     }
 
-    ReliableSchema::Cell encodeReliableCell(const TES3MP::CellId& cell)
-    {
-        if (const auto* interior = cell.asInterior())
-            return { interior->cellSpace().value(), 0, 0, ReliableSchema::CellKind::Interior };
-        const auto& exterior = *cell.asExterior();
-        return { exterior.worldspace().value(), exterior.gridX(), exterior.gridY(), ReliableSchema::CellKind::Exterior };
-    }
-
-    std::variant<TES3MP::CellId, ExchangeDecodeError> decodeReliableCell(const ReliableSchema::Cell& cell)
-    {
-        auto space = strongValue<TES3MP::CellSpaceId>(cell.cell_space_id());
-        if (const auto* failure = std::get_if<ExchangeDecodeError>(&space)) return *failure;
-        if (cell.kind() == ReliableSchema::CellKind::Interior)
-        {
-            if (cell.grid_x() != 0 || cell.grid_y() != 0)
-                return error(ExchangeDecodeErrorStage::SemanticValidation, ExchangeDecodeErrorCode::InvalidInteriorGrid);
-            return TES3MP::CellId::interior(*decodedValue(space));
-        }
-        if (cell.kind() == ReliableSchema::CellKind::Exterior)
-            return TES3MP::CellId::exterior(*decodedValue(space), cell.grid_x(), cell.grid_y());
-        return error(ExchangeDecodeErrorStage::SemanticValidation, ExchangeDecodeErrorCode::InvalidCellKind,
-            static_cast<std::size_t>(cell.kind()));
-    }
-
     SnapshotSchema::SpatialEntitySnapshot encodeEntry(const TES3MP::SpatialEntitySnapshot& entry)
     {
         const auto& transform = entry.transform();
@@ -292,38 +268,6 @@ namespace TES3MP
             std::vector<ObservationChange>(changes.begin(), changes.end()));
     }
 
-    std::variant<ReliableOperation, ExchangeDecodeError> ReliableOperation::create(
-        ReliableOperationHeader header, PlayerMotionIntent intent) noexcept
-    {
-        if (!header.entityPrecondition())
-        {
-            return error(
-                ExchangeDecodeErrorStage::SemanticValidation, ExchangeDecodeErrorCode::MissingEntityPrecondition);
-        }
-        return ReliableOperation(header, intent);
-    }
-
-    std::variant<ReliableOperation, ExchangeDecodeError> ReliableOperation::create(
-        ReliableOperationHeader header, CellTransition transition) noexcept
-    {
-        if (!header.entityPrecondition())
-            return error(ExchangeDecodeErrorStage::SemanticValidation, ExchangeDecodeErrorCode::MissingEntityPrecondition);
-        return ReliableOperation(header, transition);
-    }
-
-    std::variant<ReliableOperation, ExchangeDecodeError> ReliableOperation::create(
-        ReliableOperationHeader header, PlayerLocomotionInput input) noexcept
-    {
-        if (!header.entityPrecondition())
-            return error(ExchangeDecodeErrorStage::SemanticValidation, ExchangeDecodeErrorCode::MissingEntityPrecondition);
-        if (input.intent().controls() && (!input.intent().controls()->valid()
-                || input.intent().mode() == LocomotionMode::Jump
-                || input.intent().position() || input.intent().orientation()
-                || input.intent().desiredVelocity() != LinearVelocity3(0, 0, 0)))
-            return error(ExchangeDecodeErrorStage::SemanticValidation, ExchangeDecodeErrorCode::InvalidLocomotionMode);
-        return ReliableOperation(header, input);
-    }
-
     std::variant<WaitRestRequest, ExchangeDecodeError> WaitRestRequest::create(
         std::uint8_t hours, WaitRestMode mode) noexcept
     {
@@ -398,64 +342,17 @@ namespace TES3MP
                 precondition.expectedRevision().value(), precondition.expectedAuthorityEpoch().value());
         flatbuffers::Offset<void> body;
         ReliableSchema::ReliableOperationBody bodyType;
-        if (const auto* intent = std::get_if<PlayerMotionIntent>(&value.body()))
-        {
-            const auto velocity = intent->desiredVelocity();
-            const ReliableSchema::LinearVelocity3 encodedVelocity(velocity.x(), velocity.y(), velocity.z());
-            body = ReliableSchema::CreatePlayerMotionIntent(builder, &encodedVelocity).Union();
-            bodyType = ReliableSchema::ReliableOperationBody::PlayerMotionIntent;
-        }
-        else if (const auto* input = std::get_if<PlayerLocomotionInput>(&value.body()))
-        {
-            const auto velocity = input->intent().desiredVelocity();
-            const ReliableSchema::LinearVelocity3 encodedVelocity(velocity.x(), velocity.y(), velocity.z());
-            const auto mode = static_cast<ReliableSchema::LocomotionMode>(
-                static_cast<std::uint8_t>(input->intent().mode()) + 1);
-            std::optional<ReliableSchema::Position3> encodedPosition;
-            if (input->intent().position())
-            {
-                const auto& pos = *input->intent().position();
-                encodedPosition.emplace(pos.x(), pos.y(), pos.z());
-            }
-            std::optional<ReliableSchema::Orientation3> encodedOrientation;
-            if (input->intent().orientation())
-            {
-                const auto& ori = *input->intent().orientation();
-                encodedOrientation.emplace(ori.x().value(), ori.y().value(), ori.z().value());
-            }
-            std::optional<ReliableSchema::PlayerMovementControls> encodedControls;
-            std::uint8_t encodedDrawState = 0;
-            std::uint8_t encodedAttackIntent = 0;
-            if (const auto& controls = input->intent().controls())
-            {
-                encodedControls.emplace(controls->right, controls->forward, controls->vertical,
-                    controls->pitch.value(), controls->jump);
-                encodedDrawState = controls->drawState;
-                encodedAttackIntent = controls->attackIntent;
-            }
-            body = ReliableSchema::CreatePlayerLocomotionInput(builder, input->inputTick().value(),
-                input->inputSequence().value(), mode, input->intent().rootFacing().value(), &encodedVelocity,
-                encodedPosition ? &*encodedPosition : nullptr,
-                encodedOrientation ? &*encodedOrientation : nullptr,
-                encodedControls ? &*encodedControls : nullptr, encodedDrawState, encodedAttackIntent).Union();
-            bodyType = ReliableSchema::ReliableOperationBody::PlayerLocomotionInput;
-        }
-        else if (const auto* respawn = std::get_if<PlayerRespawnRequest>(&value.body()))
+        if (const auto* respawn = std::get_if<PlayerRespawnRequest>(&value.body()))
         {
             body = ReliableSchema::CreatePlayerRespawnRequest(builder, respawn->life).Union();
             bodyType = ReliableSchema::ReliableOperationBody::PlayerRespawnRequest;
         }
-        else if (const auto* request = std::get_if<WaitRestRequest>(&value.body()))
-        {
-            body = ReliableSchema::CreateWaitRestRequest(builder, request->hours(),
-                static_cast<ReliableSchema::WaitRestMode>(request->mode())).Union();
-            bodyType = ReliableSchema::ReliableOperationBody::WaitRestRequest;
-        }
         else
         {
-            const auto cell = encodeReliableCell(std::get<CellTransition>(value.body()).requestedCell());
-            body = ReliableSchema::CreateCellTransition(builder, &cell).Union();
-            bodyType = ReliableSchema::ReliableOperationBody::CellTransition;
+            const auto& request = std::get<WaitRestRequest>(value.body());
+            body = ReliableSchema::CreateWaitRestRequest(builder, request.hours(),
+                static_cast<ReliableSchema::WaitRestMode>(request.mode())).Union();
+            bodyType = ReliableSchema::ReliableOperationBody::WaitRestRequest;
         }
         const auto root = ReliableSchema::CreateReliableOperation(builder, commandHeader, entityPrecondition, bodyType, body);
         ReliableSchema::FinishSizePrefixedReliableOperationBuffer(builder, root);
@@ -566,10 +463,7 @@ namespace TES3MP
         }
         if (root->body_type() == ReliableSchema::ReliableOperationBody::NONE || root->body() == nullptr)
             return error(ExchangeDecodeErrorStage::SemanticValidation, ExchangeDecodeErrorCode::MissingBody);
-        if (root->body_type() != ReliableSchema::ReliableOperationBody::PlayerMotionIntent
-            && root->body_type() != ReliableSchema::ReliableOperationBody::CellTransition
-            && root->body_type() != ReliableSchema::ReliableOperationBody::PlayerLocomotionInput
-            && root->body_type() != ReliableSchema::ReliableOperationBody::WaitRestRequest
+        if (root->body_type() != ReliableSchema::ReliableOperationBody::WaitRestRequest
             && root->body_type() != ReliableSchema::ReliableOperationBody::PlayerRespawnRequest)
         {
             return error(ExchangeDecodeErrorStage::SemanticValidation, ExchangeDecodeErrorCode::UnknownBody,
@@ -599,88 +493,26 @@ namespace TES3MP
             ClientCommandHeader(*decodedValue(session), *decodedValue(generation), *decodedValue(sequence),
                 *decodedValue(commandId), *decodedValue(observedRevision)),
             EntityPrecondition(*decodedValue(entity), *decodedValue(revision), *decodedValue(epoch)));
-        if (root->body_type() == ReliableSchema::ReliableOperationBody::PlayerMotionIntent)
-        {
-            const auto* intent = root->body_as_PlayerMotionIntent();
-            if (intent == nullptr || intent->desired_velocity() == nullptr)
-                return error(ExchangeDecodeErrorStage::SemanticValidation, ExchangeDecodeErrorCode::MissingDesiredVelocity);
-            const auto* velocity = intent->desired_velocity();
-            return ReliableOperation::create(header,
-                PlayerMotionIntent(LinearVelocity3(velocity->x(), velocity->y(), velocity->z())));
-        }
-        if (root->body_type() == ReliableSchema::ReliableOperationBody::PlayerLocomotionInput)
-        {
-            const auto* input = root->body_as_PlayerLocomotionInput();
-            if (input == nullptr || input->desired_velocity() == nullptr)
-                return error(ExchangeDecodeErrorStage::SemanticValidation, ExchangeDecodeErrorCode::MissingDesiredVelocity);
-            const auto inputTick = LocomotionInputTick::fromValue(input->input_tick());
-            if (!inputTick)
-                return error(ExchangeDecodeErrorStage::SemanticValidation,
-                    ExchangeDecodeErrorCode::InvalidLocomotionInputTick, input->input_tick(),
-                    MaximumLocomotionInputOrdinal);
-            const auto inputSequence = LocomotionInputSequence::fromValue(input->input_sequence());
-            if (!inputSequence)
-                return error(ExchangeDecodeErrorStage::SemanticValidation,
-                    ExchangeDecodeErrorCode::InvalidLocomotionInputSequence, input->input_sequence(),
-                    MaximumLocomotionInputOrdinal);
-            if (input->locomotion_mode() < ReliableSchema::LocomotionMode::Sneak
-                || input->locomotion_mode() > ReliableSchema::LocomotionMode::Jump)
-                return error(ExchangeDecodeErrorStage::SemanticValidation,
-                    ExchangeDecodeErrorCode::InvalidLocomotionMode,
-                    static_cast<std::size_t>(input->locomotion_mode()));
-            const auto mode = static_cast<LocomotionMode>(
-                static_cast<std::uint8_t>(input->locomotion_mode()) - 1);
-            const auto* velocity = input->desired_velocity();
-            std::optional<Position3> position;
-            if (input->position() != nullptr)
-                position.emplace(input->position()->x(), input->position()->y(), input->position()->z());
-            std::optional<Orientation3> orientation;
-            if (input->orientation() != nullptr)
-                orientation.emplace(Turn32::fromValue(input->orientation()->x()),
-                    Turn32::fromValue(input->orientation()->y()), Turn32::fromValue(input->orientation()->z()));
-
-            std::optional<PlayerMovementControls> controls;
-            if (const auto* value = input->controls())
-                controls = PlayerMovementControls{value->right(), value->forward(), value->vertical(),
-                    Turn32::fromValue(value->pitch()), value->jump(), input->draw_state(), input->attack_intent()};
-            else if (input->draw_state() != 0 || input->attack_intent() != 0)
-                return error(ExchangeDecodeErrorStage::SemanticValidation,
-                    ExchangeDecodeErrorCode::InvalidLocomotionMode,
-                    input->draw_state() != 0 ? input->draw_state() : input->attack_intent(), 0);
-            return ReliableOperation::create(header, PlayerLocomotionInput(*inputTick, *inputSequence,
-                LocomotionIntent(mode, Turn32::fromValue(input->root_facing()),
-                    LinearVelocity3(velocity->x(), velocity->y(), velocity->z()),
-                    position, orientation, controls)));
-        }
         if (root->body_type() == ReliableSchema::ReliableOperationBody::PlayerRespawnRequest)
         {
             const auto* request = root->body_as_PlayerRespawnRequest();
             if (!request) return error(ExchangeDecodeErrorStage::SemanticValidation, ExchangeDecodeErrorCode::MissingBody);
-            return ReliableOperation::create(header, PlayerRespawnRequest{request->life()});
+            return ReliableOperation::create(header, PlayerRespawnRequest{ request->life() });
         }
-        if (root->body_type() == ReliableSchema::ReliableOperationBody::WaitRestRequest)
-        {
-            const auto* input = root->body_as_WaitRestRequest();
-            if (input == nullptr || input->hours() == 0 || input->hours() > MaximumWaitRestHours)
-                return error(ExchangeDecodeErrorStage::SemanticValidation,
-                    ExchangeDecodeErrorCode::InvalidWaitRestHours, input ? input->hours() : 0,
-                    MaximumWaitRestHours);
-            if (input->mode() != ReliableSchema::WaitRestMode::Wait
-                && input->mode() != ReliableSchema::WaitRestMode::Rest)
-                return error(ExchangeDecodeErrorStage::SemanticValidation,
-                    ExchangeDecodeErrorCode::InvalidWaitRestMode, static_cast<std::size_t>(input->mode()));
-            auto request = WaitRestRequest::create(
-                input->hours(), static_cast<WaitRestMode>(input->mode()));
-            if (const auto* failure = std::get_if<ExchangeDecodeError>(&request))
-                return *failure;
-            return ReliableOperation::create(header, std::get<WaitRestRequest>(request));
-        }
-        const auto* transition = root->body_as_CellTransition();
-        if (transition == nullptr || transition->requested_cell() == nullptr)
-            return error(ExchangeDecodeErrorStage::SemanticValidation, ExchangeDecodeErrorCode::MissingRequestedCell);
-        auto cell = decodeReliableCell(*transition->requested_cell());
-        if (const auto* failure = std::get_if<ExchangeDecodeError>(&cell)) return *failure;
-        return ReliableOperation::create(header, CellTransition(std::get<CellId>(cell)));
+        const auto* input = root->body_as_WaitRestRequest();
+        if (input == nullptr || input->hours() == 0 || input->hours() > MaximumWaitRestHours)
+            return error(ExchangeDecodeErrorStage::SemanticValidation,
+                ExchangeDecodeErrorCode::InvalidWaitRestHours, input ? input->hours() : 0,
+                MaximumWaitRestHours);
+        if (input->mode() != ReliableSchema::WaitRestMode::Wait
+            && input->mode() != ReliableSchema::WaitRestMode::Rest)
+            return error(ExchangeDecodeErrorStage::SemanticValidation,
+                ExchangeDecodeErrorCode::InvalidWaitRestMode, static_cast<std::size_t>(input->mode()));
+        auto request = WaitRestRequest::create(
+            input->hours(), static_cast<WaitRestMode>(input->mode()));
+        if (const auto* failure = std::get_if<ExchangeDecodeError>(&request))
+            return *failure;
+        return ReliableOperation::create(header, std::get<WaitRestRequest>(request));
     }
 
     LatestWinsSnapshotDecodeResult decodeLatestWinsSnapshot(std::span<const std::byte> payload)

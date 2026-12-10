@@ -1,5 +1,4 @@
 #include "spellcasting.hpp"
-#include "spellpresentationtrace.hpp"
 
 #include <components/esm3/loadench.hpp>
 #include <components/esm3/loadmgef.hpp>
@@ -463,10 +462,7 @@ namespace MWMechanics
         const auto model = Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(hands->mModel));
         for (const auto bone : {"Bip01 L Hand", "Bip01 R Hand"})
             if (animation->getNode(bone))
-            {
                 animation->addEffect(model.value(), "", false, bone, effect->mParticle);
-                traceSpellPresentation("cast-hands-vfx", mCaster, model.value(), true);
-            }
     }
 
     void CastSpell::playSpellCastingEffects(const std::vector<ESM::IndexedENAMstruct>& effects) const
@@ -531,12 +527,9 @@ namespace MWMechanics
             if (animation && !mCaster.getClass().isActor())
                 animation->addSpellCastGlow(effect->getColor());
 
-            traceSpellPresentation("cast-vfx", mCaster, castStaticModel.value(), animation != nullptr);
             addedEffects.push_back(std::move(castStaticModel));
 
             MWBase::SoundManager* sndMgr = MWBase::Environment::get().getSoundManager();
-            traceSpellPresentation("cast-sound", mCaster, (effect->mCastSound.empty()
-                ? store.get<ESM::Skill>().find(effect->mData.mSchool)->mSchool->mCastSound : effect->mCastSound).serializeText(), true);
             if (!effect->mCastSound.empty())
                 sndMgr->playSound3D(mCaster, effect->mCastSound, 1.0f, 1.0f);
             else
@@ -549,21 +542,18 @@ namespace MWMechanics
     {
         auto* animation = MWBase::Environment::get().getWorld()->getAnimation(target);
         if (animation) animation->addSpellCastGlow(effect.getColor());
-        traceSpellPresentation("object-glow", target, effect.mId.serializeText(), animation != nullptr);
     }
 
     void playSpellObjectSound(const MWWorld::Ptr& target, bool success)
     {
         MWBase::Environment::get().getSoundManager()->playSound3D(target,
             ESM::RefId::stringRefId(success ? "Open Lock" : "Open Lock Fail"), 1.f, 1.f);
-        traceSpellPresentation("object-sound", target, success ? "Open Lock" : "Open Lock Fail", true);
     }
 
     void playSpellFailure(const MWWorld::Ptr& caster, ESM::RefId school)
     {
         const auto* skill = MWBase::Environment::get().getESMStore()->get<ESM::Skill>().find(school);
         MWBase::Environment::get().getSoundManager()->playSound3D(caster, skill->mSchool->mFailureSound, 1.f, 1.f);
-        traceSpellPresentation("failure-sound", caster, skill->mSchool->mFailureSound.serializeText(), true);
     }
 
     void playSpellProtection(const MWWorld::Ptr& target, bool reflected)
@@ -571,7 +561,6 @@ namespace MWMechanics
         const auto* model = MWBase::Environment::get().getESMStore()->get<ESM::Static>().find(
             ESM::RefId::stringRefId(reflected ? "VFX_Reflect" : "VFX_Absorb"));
         auto* animation = MWBase::Environment::get().getWorld()->getAnimation(target);
-        traceSpellPresentation(reflected ? "reflect-vfx" : "absorb-vfx", target, model->mModel, animation != nullptr);
         if (animation && !model->mModel.empty())
             animation->addEffect(Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(model->mModel)).value(),
                 (reflected ? ESM::MagicEffect::Reflect : ESM::MagicEffect::SpellAbsorption).getValue(), false);
@@ -590,10 +579,6 @@ namespace MWMechanics
         MWBase::Environment::get().getWorld()->spawnEffect(
             Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(area->mModel)), effect->mParticle,
             position, data.mArea > 0 ? float(data.mArea) * 2.f : 1.f);
-        traceSpellPresentation("area-vfx", {}, area->mModel);
-        if (data.mArea > 0)
-            traceSpellPresentation("area-sound", {}, (effect->mAreaSound.empty()
-                ? store.get<ESM::Skill>().find(effect->mData.mSchool)->mSchool->mAreaSound : effect->mAreaSound).serializeText());
         if (data.mArea > 0)
             MWBase::Environment::get().getSoundManager()->playSound3D(position, effect->mAreaSound.empty()
                 ? store.get<ESM::Skill>().find(effect->mData.mSchool)->mSchool->mAreaSound : effect->mAreaSound, 1.f, 1.f);
@@ -605,8 +590,6 @@ namespace MWMechanics
         const auto& store = MWBase::Environment::get().getESMStore();
         if (playNonLooping)
         {
-            traceSpellPresentation("hit-sound", target, (magicEffect.mHitSound.empty()
-                ? store->get<ESM::Skill>().find(magicEffect.mData.mSchool)->mSchool->mHitSound : magicEffect.mHitSound).serializeText(), true);
             MWBase::SoundManager* sndMgr = MWBase::Environment::get().getSoundManager();
             if (!magicEffect.mHitSound.empty())
                 sndMgr->playSound3D(target, magicEffect.mHitSound, 1.0f, 1.0f);
@@ -634,7 +617,6 @@ namespace MWMechanics
                 anim->addEffect(
                     castStaticModel.value(), visualId.empty() ? magicEffect.mId.getRefIdString() : visualId,
                     loop, {}, magicEffect.mParticle);
-                traceSpellPresentation(loop ? "loop-vfx" : "hit-vfx", target, castStaticModel.value(), true);
             }
         }
     }

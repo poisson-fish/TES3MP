@@ -11,7 +11,7 @@ No independent gameplay formulas, catalogs or quest language.
 Authenticated intent enters server OpenMW; coherent commits persist world/player
 state and replicate to client prediction/UI/graphics/audio.
 
-Engine-independent networking; one migration writer. [CURRENT](CURRENT.md) owns evidence.
+Engine-independent Protocol v2.0 networking; legacy non-native worlds retired; one writer per subsystem. [CURRENT](CURRENT.md) owns evidence.
 M4 closed, 2026-10-06; M5 closed, 2026-12-08; M6 closed, 2026-12-09; [M7](PLAN.md#m7---establish-the-supported-modded-release) is active.
 
 ## Product boundaries

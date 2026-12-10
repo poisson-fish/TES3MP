@@ -2,6 +2,7 @@
 #include <tes3mp/server_command_reducer.hpp>
 #include <tes3mp/test_support/manual_clock.hpp>
 #include <tes3mp/test_support/recording_observability.hpp>
+#include <tes3mp/test_support/test_runner.hpp>
 
 #include <algorithm>
 #include <array>
@@ -69,14 +70,16 @@ namespace
     }
 
     ServerCommandProposal proposal(std::uint64_t sessionValue, std::uint64_t sequence, std::uint64_t command,
-        std::uint64_t revision, LinearVelocity3 velocity = LinearVelocity3(1, 0, 0), std::uint64_t epoch = 1,
-        std::uint64_t generation = 1, std::uint64_t entityValue = 101)
+        std::uint64_t revision, PlayerMovementControls controls = { 0, 1024, 0, Turn32::fromValue(0), false },
+        std::uint64_t epoch = 1, std::uint64_t generation = 1, std::uint64_t entityValue = 101)
     {
         return ServerCommandProposal(sessionId(sessionValue), SessionGeneration::fromValue(generation).value(),
             CommandSequence::fromValue(sequence).value(), CommandId::fromValue(command).value(), CanonicalRevision::initial(),
             EntityPrecondition(entityId(entityValue), EntityRevision::fromValue(revision).value(),
                 AuthorityEpoch::fromValue(epoch).value()),
-            PlayerMotionCommandProposal(velocity));
+            PlayerLocomotionCommandProposal(*LocomotionInputTick::fromValue(sequence),
+                *LocomotionInputSequence::fromValue(sequence),
+                LocomotionIntent(LocomotionMode::Run, Turn32::fromValue(0), controls)));
     }
 
     class IntakeFixture
@@ -127,17 +130,17 @@ namespace
         NullStructuredEventSink events;
         Observability observability(metrics, events);
         CanonicalCommandReducer reducer(state(players, sessions), observability);
-        const std::array first{ proposal(10, 1, 500, 1, LinearVelocity3(3, 0, 0)) };
-        const std::array duplicate{ proposal(10, 2, 500, 2, LinearVelocity3(9, 0, 0)) };
+        const std::array first{ proposal(10, 1, 500, 1) };
+        const std::array duplicate{ proposal(10, 2, 500, 1) };
         const auto accepted = reduce(reducer, first);
         const auto rejected = reduce(reducer, duplicate);
         const auto& current = reducer.state();
         return accepted && rejected
+            && accepted.dispositions().front().disposition() == CommandDisposition::Applied
             && rejected.dispositions().front().disposition() == CommandDisposition::DuplicateCommandId
             && rejected.dispositions().front().acknowledgementAdvanced()
             && !rejected.dispositions().front().playerStateChanged()
-            && current.players().front().linearVelocity() == LinearVelocity3(3, 0, 0)
-            && current.players().front().entityRevision().value() == 2
+            && current.players().front() == players.front()
             && current.activeSessions().front().highestContiguousFinalizedCommand()->value() == 2;
     }
 
@@ -150,7 +153,7 @@ namespace
         Observability observability(metrics, events);
         CanonicalCommandReducer reducer(state(players, sessions), observability);
         const std::array commands{ proposal(10, 1, 700, 1),
-            proposal(20, 1, 700, 1, LinearVelocity3(2, 0, 0), 1, 2, 202) };
+            proposal(20, 1, 700, 1, { 0, 1024, 0, Turn32::fromValue(0), false }, 1, 2, 202) };
         const auto result = reduce(reducer, commands);
         return result && result.dispositions()[0].disposition() == CommandDisposition::Applied
             && result.dispositions()[1].disposition() == CommandDisposition::Applied
@@ -166,7 +169,8 @@ namespace
         NullStructuredEventSink events;
         Observability observability(metrics, events);
         CanonicalCommandReducer reducer(state(players, sessions), observability);
-        const std::array commands{ proposal(10, 1, 1, 1), proposal(10, 2, 2, 2, LinearVelocity3(1, 0, 0), 1, 1, 999) };
+        const std::array commands{ proposal(10, 1, 1, 1),
+            proposal(10, 2, 2, 1, { 0, 1024, 0, Turn32::fromValue(0), false }, 1, 1, 999) };
         const auto result = reduce(reducer, commands);
         const auto history = reducer.state().activeSessions().front().finalizedCommandHistory();
         return result && history.size() == 2 && history[0].commandSequence().value() == 1
@@ -219,7 +223,7 @@ namespace
         CanonicalCommandReducer reducer(state(players, sessions), observability);
         if (!fillHistory(reducer, 1025))
             return false;
-        const std::array reused{ proposal(10, 1026, 1, 1026, LinearVelocity3(8, 0, 0)) };
+        const std::array reused{ proposal(10, 1026, 1, 1) };
         const auto result = reduce(reducer, reused);
         return result && result.dispositions().front().disposition() == CommandDisposition::Applied
             && reducer.state().activeSessions().front().finalizedCommandHistory().front().commandSequence().value() == 3
@@ -251,8 +255,8 @@ namespace
         NullStructuredEventSink events;
         Observability observability(metrics, events);
         CanonicalCommandReducer reducer(state(players, sessions), observability);
-        const std::array commands{ proposal(10, 1, 1, 1, LinearVelocity3(1, 0, 0), 4),
-            proposal(10, 2, 2, 1, LinearVelocity3(1, 0, 0), 6) };
+        const std::array commands{ proposal(10, 1, 1, 1, { 0, 1024, 0, Turn32::fromValue(0), false }, 4),
+            proposal(10, 2, 2, 1, { 0, 1024, 0, Turn32::fromValue(0), false }, 6) };
         const auto result = reduce(reducer, commands);
         return result && result.dispositions()[0].disposition() == CommandDisposition::AuthorityEpochMismatch
             && result.dispositions()[1].disposition() == CommandDisposition::AuthorityEpochMismatch
@@ -492,54 +496,22 @@ namespace
     }
 }
 
-int main(int argc, char** argv)
+TES3MP_TEST_CASE("server_core.safety")
 {
-    if (argc == 2 && std::string_view(argv[1]) == "crc64-bulk")
-    {
-        if (!crc64_bulk_compatibility()) { std::cerr << "FAIL crc64-bulk\n"; return 1; }
-        std::cout << "PASS crc64-bulk: golden vector, all byte values, unaligned boundaries and persistence-sized payloads\n";
-        return 0;
-    }
-    const std::array tests{
-        std::pair{ "cross_batch_reused_command_id_is_finalized_once_without_player_change",
-            &cross_batch_reused_command_id_is_finalized_once_without_player_change },
-        std::pair{ "idempotency_windows_are_isolated_by_active_session_generation",
-            &idempotency_windows_are_isolated_by_active_session_generation },
-        std::pair{ "finalized_acceptance_and_rejection_both_enter_ordered_history",
-            &finalized_acceptance_and_rejection_both_enter_ordered_history },
-        std::pair{ "window_1025_evicts_only_oldest_and_retains_exactly_1024",
-            &window_1025_evicts_only_oldest_and_retains_exactly_1024 },
-        std::pair{ "evicted_id_reuse_documents_the_bounded_retry_horizon",
-            &evicted_id_reuse_documents_the_bounded_retry_horizon },
-        std::pair{ "same_batch_and_cross_batch_duplicates_use_one_membership_rule",
-            &same_batch_and_cross_batch_duplicates_use_one_membership_rule },
-        std::pair{ "stale_and_future_authority_epochs_finalize_without_player_mutation",
-            &stale_and_future_authority_epochs_finalize_without_player_mutation },
-        std::pair{ "canonical_v3_bytes_are_explicit_stable_and_cover_locomotion_state",
-            &canonical_v3_bytes_are_explicit_stable_and_cover_locomotion_state },
-        std::pair{ "crc64_ecma_check_vector_and_canonical_checksum_are_stable",
-            &crc64_ecma_check_vector_and_canonical_checksum_are_stable },
-        std::pair{ "crc64_bulk_compatibility", &crc64_bulk_compatibility },
-        std::pair{ "identity_revision_epoch_ack_history_version_or_tick_change_changes_bytes",
-            &identity_revision_epoch_ack_history_version_or_tick_change_changes_bytes },
-        std::pair{ "observability_allocation_and_publication_handle_do_not_change_checksum",
-            &observability_allocation_and_publication_handle_do_not_change_checksum },
-        std::pair{ "current_session_resync_returns_latest_immutable_publication_without_mutation",
-            &current_session_resync_returns_latest_immutable_publication_without_mutation },
-        std::pair{ "unknown_or_old_generation_resync_returns_no_publication",
-            &unknown_or_old_generation_resync_returns_no_publication },
-        std::pair{ "resync_request_cannot_upload_client_state_or_depend_on_wire_interest_or_transport",
-            &resync_request_cannot_upload_client_state_or_depend_on_wire_interest_or_transport },
-        std::pair{ "slice55_closes_only_the_core_idempotency_blocker_without_runtime_composition",
-            &slice55_closes_only_the_core_idempotency_blocker_without_runtime_composition },
-    };
-    for (const auto& [name, test] : tests)
-    {
-        if (!test())
-        {
-            std::cerr << "failed: " << name << '\n';
-            return 1;
-        }
-    }
-    return 0;
+    TES3MP_REQUIRE(cross_batch_reused_command_id_is_finalized_once_without_player_change());
+    TES3MP_REQUIRE(idempotency_windows_are_isolated_by_active_session_generation());
+    TES3MP_REQUIRE(finalized_acceptance_and_rejection_both_enter_ordered_history());
+    TES3MP_REQUIRE(window_1025_evicts_only_oldest_and_retains_exactly_1024());
+    TES3MP_REQUIRE(evicted_id_reuse_documents_the_bounded_retry_horizon());
+    TES3MP_REQUIRE(same_batch_and_cross_batch_duplicates_use_one_membership_rule());
+    TES3MP_REQUIRE(stale_and_future_authority_epochs_finalize_without_player_mutation());
+    TES3MP_REQUIRE(canonical_v3_bytes_are_explicit_stable_and_cover_locomotion_state());
+    TES3MP_REQUIRE(crc64_ecma_check_vector_and_canonical_checksum_are_stable());
+    TES3MP_REQUIRE(crc64_bulk_compatibility());
+    TES3MP_REQUIRE(identity_revision_epoch_ack_history_version_or_tick_change_changes_bytes());
+    TES3MP_REQUIRE(observability_allocation_and_publication_handle_do_not_change_checksum());
+    TES3MP_REQUIRE(current_session_resync_returns_latest_immutable_publication_without_mutation());
+    TES3MP_REQUIRE(unknown_or_old_generation_resync_returns_no_publication());
+    TES3MP_REQUIRE(resync_request_cannot_upload_client_state_or_depend_on_wire_interest_or_transport());
+    TES3MP_REQUIRE(slice55_closes_only_the_core_idempotency_blocker_without_runtime_composition());
 }

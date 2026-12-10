@@ -1,5 +1,6 @@
 #include <tes3mp/compact_wire.hpp>
 #include <tes3mp/protocol_frame.hpp>
+#include <tes3mp/test_support/test_runner.hpp>
 
 #include <cmath>
 #include <iostream>
@@ -277,10 +278,10 @@ namespace
     }
 }
 
-int main()
+TES3MP_TEST_CASE("protocol.compact_wire")
 {
-    return controlsRoundTripAndBudget() && doorUpdateAndGroundPatchRoundTrip()
-            && equipmentUpdateSparseRoundTrip() && crowded64PlayerMtuPackingAndBudget()
-        ? 0
-        : 1;
+    TES3MP_REQUIRE(controlsRoundTripAndBudget());
+    TES3MP_REQUIRE(doorUpdateAndGroundPatchRoundTrip());
+    TES3MP_REQUIRE(equipmentUpdateSparseRoundTrip());
+    TES3MP_REQUIRE(crowded64PlayerMtuPackingAndBudget());
 }

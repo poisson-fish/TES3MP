@@ -1,6 +1,7 @@
 #ifndef TES3MP_NATIVE_INVENTORY_SERVICE_HPP
 #define TES3MP_NATIVE_INVENTORY_SERVICE_HPP
 
+#include "door_codec.hpp"
 #include "equipment_runtime.hpp"
 #include <tes3mp/character_profile.hpp>
 #include <apps/openmw/mwscript/compilercontext.hpp>
@@ -120,8 +121,6 @@ namespace TES3MP::Native
         std::vector<WorldItems> mAreas;
         std::optional<std::vector<TeleportDoor>> mTeleportDoors;
         std::vector<OrdinaryDoorPlacement> mDoors;
-        bool mStreamExteriors = false;
-        bool mDynamicCells = false;
         std::array<unsigned char, 32> mPolicyContentHash{};
         std::function<std::optional<DiscoveredCell>(CellId)> mDiscoverCell;
         std::function<SceneCellAddition(
@@ -392,9 +391,6 @@ namespace TES3MP::Native
             uint64_t placement, ESM::RefId effect, int magnitude, uint8_t* sound = nullptr);
         bool stageContainerSpell(std::unique_ptr<PreparedNativeInventory>& candidate,
             uint64_t placement, ESM::RefId effect, int magnitude, uint8_t* sound = nullptr);
-        void recoverAreas(std::span<const std::byte> image, std::span<const ESM::RefId> references,
-            std::span<const char> actor = {},
-            const std::function<void(const EquipmentSessionValues&)>& validate = {});
         float mDoorStepSeconds = 1.f / 30.f;
         std::vector<bool> mActiveAreas;
         std::vector<bool> mActiveGeometry;
@@ -532,8 +528,6 @@ namespace TES3MP::Native
         PersistenceResult commit(const CanonicalServerState& players, PreparedCommand& command,
             EquipmentSessionCommitter& durability, std::unique_ptr<const InventoryTransferSuccess>& success,
             EquipmentBytes& bytes);
-        FileReadResult recover(const std::filesystem::path& path, std::span<const ESM::RefId> references,
-            EquipmentBytes& bytes, FileFaults& faults);
         void recover(std::span<const std::byte> image, std::span<const ESM::RefId> references);
         std::unique_ptr<PreparedNativeInventory> preparePlayerRespawn(
             const CanonicalServerState&, const ServerCommandProposal&) override;
@@ -564,7 +558,6 @@ namespace TES3MP::Native
             mEvictionTargetCellLimit = targetCells;
             mEvictionCooldownTicks = cooldownTicks;
         }
-        bool hasNativeDoor() const noexcept override { return mBinding.mStreamExteriors; }
         bool ownsNativeDoor(InteractiveObjectId id) const noexcept override
         {
             for (const auto& door : mBinding.mDoors) if (door.mId == id.value()) return true;
@@ -573,11 +566,6 @@ namespace TES3MP::Native
                     if (door.mId == id.value()) return true;
             return false;
         }
-        bool requiresDoorTraversal() const noexcept override { return mBinding.mTeleportDoors.has_value(); }
-        bool streamsPlayerAreas() const noexcept override { return mBinding.mStreamExteriors; }
-        bool hasLeveledActors() const noexcept override { return mBinding.mActorSelections.has_value(); }
-        bool hasActorMotion() const noexcept override { return bool(mBinding.mNavigatingActor); }
-        bool ownsPlayerPhysics() const noexcept override { return bool(mBinding.mNavigatingActor); }
         uint64_t physicalScope(PlayerId, const PreparedNativeInventory* = nullptr) const override;
         uint64_t sourceOpportunityOwner() const;
         bool sourceOpportunityAllows(uint64_t player) const;
@@ -589,12 +577,9 @@ namespace TES3MP::Native
         bool applyPartyResume(uint64_t story, PlayerId player, bool asHelper, const NativeInventoryCommit& persist);
         bool applyPartyController(uint64_t story, PlayerId newController, const NativeInventoryCommit& persist);
         bool hasLockedQuestProvenance(PlayerId player, const ESM::RefId& item) const;
-        bool hasStoryEncounters() const override { return mBinding.mPersonalScripts && mBinding.mPersonalScripts->encounters(); }
-        bool hasStoryRelocations() const override { return mBinding.mPersonalScripts && mBinding.mPersonalScripts->encounters(); }
+        bool hasStoryEncounters() const { return mBinding.mPersonalScripts && mBinding.mPersonalScripts->encounters(); }
         std::optional<PlayerPhysicsBaseline> projectPlayerPhysics(const CanonicalServerState&, PlayerId,
             const PreparedNativeInventory* = nullptr) const override;
-        bool hasNativeCombat() const noexcept override { return bool(mBinding.mNavigatingActor); }
-        bool hasNativeMagicUse() const noexcept override { return bool(mBinding.mNavigatingActor); }
         std::optional<ServerApp::NativeTravelDiagnostics> travelDiagnostics() const override;
         size_t activeActorCollisionBodies() const
         { return mBinding.mNavigatingActor ? mBinding.mNavigatingActor->bodyCount() : 0; }
@@ -635,14 +620,9 @@ namespace TES3MP::Native
         }
         std::unique_ptr<PreparedNativeInventory> prepareNativeTick(const CanonicalServerState& players,
             ServerTick tick, float seconds, std::unique_ptr<PreparedNativeInventory> command,
-            const CanonicalWorldState* world = nullptr) override;
-        std::unique_ptr<PreparedNativeInventory> prepareNativeScheduledTick(const CanonicalServerState& players,
-            ServerTick tick, float seconds, std::unique_ptr<PreparedNativeInventory> command,
-            const CanonicalWorldState* world, std::optional<WaitRestRequest> waitRest) override;
-        std::unique_ptr<PreparedNativeInventory> prepareNativePlayerTick(const CanonicalServerState& players,
-            ServerTick tick, float seconds, std::unique_ptr<PreparedNativeInventory> command,
-            const CanonicalWorldState* world, std::optional<WaitRestRequest> waitRest,
-            std::span<const ServerCommandProposal> controls) override;
+            const CanonicalWorldState* world = nullptr,
+            std::optional<WaitRestRequest> waitRest = {},
+            std::span<const ServerCommandProposal> playerControls = {}) override;
         std::unique_ptr<PreparedNativeInventory> prepareNativeTick(const CanonicalServerState& players,
             ServerTick tick, float seconds, std::unique_ptr<PreparedNativeInventory> command,
             std::optional<ActorMagicCast> actorCast, const CanonicalWorldState* world = nullptr,
@@ -656,12 +636,11 @@ namespace TES3MP::Native
         void bindSunDamageScale(std::function<float(const CanonicalWorldState&, ESM::RefId)> callback)
         { mSunDamageScale = std::move(callback); }
         bool allowsPlayerMovement(PlayerId player) const override;
-        std::optional<CellId> movementCell(CellId current, Position3 position) const override;
-        bool allowsCellTransition(CellId current, CellId requested, Position3 position) const override;
+        std::optional<CellId> movementCell(CellId current, Position3 position) const;
         std::unique_ptr<PreparedNativeInventory> prepareDoorActivation(
             const CanonicalServerState& players, const ServerCommandProposal& command) override;
         std::unique_ptr<PreparedNativeInventory> prepareDoorStep(
-            const CanonicalServerState& players, ServerTick tick, float seconds) override;
+            const CanonicalServerState& players, ServerTick tick, float seconds);
         void reportDoorObstruction(const CanonicalServerState& players,
             const ClientDoorObstruction& report, ServerTick tick) override;
         std::optional<ServerApp::InventoryInterestDelivery> projectInventory(const CanonicalServerState& players,
@@ -684,7 +663,7 @@ namespace TES3MP::Native
             const PreparedCommand* candidate = nullptr,
             const EquipmentRuntime::PreparedEquipment* equipment = nullptr,
             const EquipmentRuntime::PreparedWorldTransfer* world = nullptr,
-            const EquipmentRuntime::PreparedDoor* door = nullptr, std::optional<CellId> area = {},
+            std::optional<CellId> area = {},
             const ActorSceneSnapshot* moving = nullptr, std::span<const WeaponWear> wear = {},
             std::span<const ItemCharge> charges = {},
             const ActorCampaignCombat* stagedCombat = nullptr,

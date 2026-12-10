@@ -1,5 +1,6 @@
 #include <tes3mp/combat_replication.hpp>
 #include <tes3mp/protocol_frame.hpp>
+#include <tes3mp/test_support/test_runner.hpp>
 #include "../protocol/generated/reliable_combat_event_batch_generated.h"
 
 #include <array>
@@ -669,24 +670,20 @@ namespace
     }
 }
 
-int main(int argc, char** argv)
+TES3MP_TEST_CASE("protocol.combat_replication")
 {
-    if (argc == 2 && std::string_view(argv[1]) == "spell-applications")
-        return spell_applications_round_trip_and_reject_invalid_results() ? 0 : 1;
-    if (argc == 2 && std::string_view(argv[1]) == "actor-casts")
-        return actor_casts_reject_malformed_wire_identity() ? 0 : 1;
-    if (argc == 2 && std::string_view(argv[1]) == "object-reach")
-        return object_reach_round_trip_and_bounds() ? 0 : 1;
-    if (argc == 2 && std::string_view(argv[1]) == "player-casts")
-        return player_cast_timeline_rejects_invalid_values() ? 0 : 1;
-    if (argc == 2 && std::string_view(argv[1]) == "projectiles")
-        return physical_projectiles_round_trip_and_reject_invalid_values()
-            && magic_visuals_round_trip_and_reject_invalid_values() ? 0 : 1;
-    return command_round_trips_and_is_bounded() && magic_command_round_trips_and_is_bounded()
-            && object_reach_round_trip_and_bounds() && snapshots_and_events_round_trip() && semantic_validation_rejects_nonfinite_and_unsorted()
-            && actor_casts_reject_malformed_wire_identity() && cast_stages_round_trip_and_reject_invalid_timing()
-            && swing_states_round_trip_and_reject_invalid_values()
-            && player_cast_timeline_rejects_invalid_values() && knockout_states_round_trip_and_reject_invalid_values() && frame_classes_are_pinned()
-        ? 0
-        : 1;
+    TES3MP_REQUIRE(command_round_trips_and_is_bounded());
+    TES3MP_REQUIRE(magic_command_round_trips_and_is_bounded());
+    TES3MP_REQUIRE(object_reach_round_trip_and_bounds());
+    TES3MP_REQUIRE(snapshots_and_events_round_trip());
+    TES3MP_REQUIRE(semantic_validation_rejects_nonfinite_and_unsorted());
+    TES3MP_REQUIRE(actor_casts_reject_malformed_wire_identity());
+    TES3MP_REQUIRE(cast_stages_round_trip_and_reject_invalid_timing());
+    TES3MP_REQUIRE(swing_states_round_trip_and_reject_invalid_values());
+    TES3MP_REQUIRE(player_cast_timeline_rejects_invalid_values());
+    TES3MP_REQUIRE(knockout_states_round_trip_and_reject_invalid_values());
+    TES3MP_REQUIRE(spell_applications_round_trip_and_reject_invalid_results());
+    TES3MP_REQUIRE(physical_projectiles_round_trip_and_reject_invalid_values());
+    TES3MP_REQUIRE(magic_visuals_round_trip_and_reject_invalid_values());
+    TES3MP_REQUIRE(frame_classes_are_pinned());
 }

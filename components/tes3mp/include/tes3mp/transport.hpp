@@ -399,17 +399,16 @@ namespace TES3MP
         std::size_t reliableBytes() const noexcept { return mReliableBytes; }
         bool hasLatest() const noexcept
         {
-            return mLatest.has_value() || mActorLatest.has_value() || mEquipmentLatest.has_value()
+            return mLatest.has_value() || mEquipmentLatest.has_value()
                 || mCombatLatest.has_value() || !mCompactLatest.empty()
                 || mPresentationLatest.has_value() || !mKeyedPresentationLatest.empty()
                 || mPlayerControlLatest.has_value();
         }
         bool hasWorldLatest() const noexcept
         {
-            return mLatest.has_value() || mActorLatest.has_value() || mEquipmentLatest.has_value()
+            return mLatest.has_value() || mEquipmentLatest.has_value()
                 || mCombatLatest.has_value() || !mCompactLatest.empty();
         }
-        bool hasActorLatest() const noexcept { return mActorLatest.has_value(); }
         bool hasEquipmentLatest() const noexcept { return mEquipmentLatest.has_value(); }
         bool hasCombatLatest() const noexcept { return mCombatLatest.has_value(); }
         bool hasPresentationLatest() const noexcept
@@ -436,7 +435,6 @@ namespace TES3MP
         OutboundQueuePolicy mPolicy;
         std::deque<std::vector<std::byte>> mReliable;
         std::optional<std::vector<std::byte>> mLatest;
-        std::optional<std::vector<std::byte>> mActorLatest;
         std::optional<std::vector<std::byte>> mEquipmentLatest;
         std::optional<std::vector<std::byte>> mCombatLatest;
         std::deque<std::vector<std::byte>> mCompactLatest;

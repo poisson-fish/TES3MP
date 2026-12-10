@@ -416,13 +416,4 @@ namespace TES3MP
         return ServerHello(ProtocolVersion{ server.versions().major(), highestMinor }, std::move(negotiated),
             server.contentManifest());
     }
-
-    InitialPeerProtocol classifyInitialPeerProtocol(std::span<const std::byte> bytes) noexcept
-    {
-        if (bytes.size() < ProtocolFrameMagic.size())
-            return InitialPeerProtocol::NeedMoreBytes;
-        return std::equal(ProtocolFrameMagic.begin(), ProtocolFrameMagic.end(), bytes.begin())
-            ? InitialPeerProtocol::Vnext
-            : InitialPeerProtocol::LegacyOrUnknown;
-    }
 }

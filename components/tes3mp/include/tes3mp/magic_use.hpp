@@ -14,6 +14,22 @@
 namespace TES3MP
 {
     inline constexpr std::size_t MaximumMagicSourceEffects = 32;
+
+    enum class DirectMagicEffectKind : std::uint8_t
+    {
+        FireDamage = 0,
+        ShockDamage = 1,
+        FrostDamage = 2,
+        PoisonDamage = 3,
+        DamageHealth = 4,
+        DamageFatigue = 5,
+        DamageMagicka = 6,
+        RestoreHealth = 7,
+        RestoreFatigue = 8,
+        RestoreMagicka = 9,
+        Dispel = 10,
+    };
+
     enum class MagicUseSourceKind : std::uint8_t
     {
         Spell = 0,

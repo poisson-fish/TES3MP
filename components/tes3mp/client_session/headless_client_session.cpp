@@ -115,24 +115,6 @@ namespace TES3MP
         return mState->receiveReliableInterestBaseline(std::move(baseline));
     }
 
-    ActorReplicationReceiveResult HeadlessClientSession::receiveLatestWinsActorSnapshot(
-        LatestWinsActorSnapshot snapshot)
-    {
-        return mState->receiveLatestWinsActorSnapshot(std::move(snapshot));
-    }
-
-    ActorReplicationReceiveResult HeadlessClientSession::receiveReliableActorInterestBaseline(
-        ReliableActorInterestBaseline baseline)
-    {
-        return mState->receiveReliableActorInterestBaseline(std::move(baseline));
-    }
-
-    InteractiveObjectReplicationReceiveResult HeadlessClientSession::receiveReliableInteractiveObjectInterestBaseline(
-        ReliableInteractiveObjectInterestBaseline baseline)
-    {
-        return mState->receiveReliableInteractiveObjectInterestBaseline(std::move(baseline));
-    }
-
     InventoryReplicationReceiveResult HeadlessClientSession::receiveReliablePlayerInventoryBaseline(
         ReliablePlayerInventoryBaseline baseline)
     {

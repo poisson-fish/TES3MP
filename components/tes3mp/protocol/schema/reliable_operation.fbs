@@ -14,74 +14,6 @@ table EntityPrecondition {
   expected_authority_epoch:ulong (id: 2);
 }
 
-struct Position3 {
-  x:long;
-  y:long;
-  z:long;
-}
-
-struct Orientation3 {
-  x:uint;
-  y:uint;
-  z:uint;
-}
-
-struct LinearVelocity3 {
-  x:long;
-  y:long;
-  z:long;
-}
-
-table PlayerMotionIntent {
-  desired_velocity:LinearVelocity3 (id: 0);
-}
-
-enum LocomotionMode : ubyte {
-  Unknown = 0,
-  Sneak = 1,
-  Walk = 2,
-  Run = 3,
-  Jump = 4
-}
-
-struct PlayerMovementControls {
-  right:short;
-  forward:short;
-  vertical:short;
-  pitch:uint;
-  jump:bool;
-}
-
-table PlayerLocomotionInput {
-  input_tick:ulong (id: 0);
-  input_sequence:ulong (id: 1);
-  locomotion_mode:LocomotionMode (id: 2);
-  root_facing:uint (id: 3);
-  desired_velocity:LinearVelocity3 (id: 4);
-  position:Position3 (id: 5);
-  orientation:Orientation3 (id: 6);
-  controls:PlayerMovementControls (id: 7);
-  draw_state:ubyte (id: 8);
-  attack_intent:ubyte (id: 9);
-}
-
-enum CellKind : ubyte {
-  Unknown = 0,
-  Interior = 1,
-  Exterior = 2
-}
-
-struct Cell {
-  cell_space_id:ulong;
-  grid_x:int;
-  grid_y:int;
-  kind:CellKind;
-}
-
-table CellTransition {
-  requested_cell:Cell (id: 0);
-}
-
 enum WaitRestMode : ubyte {
   Unknown = 0,
   Wait = 1,
@@ -98,11 +30,8 @@ table PlayerRespawnRequest {
 }
 
 union ReliableOperationBody {
-  PlayerMotionIntent = 1,
-  CellTransition = 2,
-  PlayerLocomotionInput = 3,
-  WaitRestRequest = 4,
-  PlayerRespawnRequest = 5
+  WaitRestRequest = 1,
+  PlayerRespawnRequest = 2
 }
 
 table ReliableOperation {

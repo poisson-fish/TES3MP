@@ -28,6 +28,50 @@ namespace TES3MP::Native::Testing
         void require(bool condition, const char* message)
         { if (!condition) throw std::runtime_error(message); }
 
+        void ensureDefaultSettingsLoaded(const std::filesystem::path& settings)
+        {
+            static bool loaded = false;
+            if (!loaded)
+            {
+                Settings::SettingsFileParser().loadSettingsFile(settings, Settings::Manager::mDefaultSettings);
+                Settings::StaticValues::initDefaults();
+                Settings::StaticValues::init();
+                loaded = true;
+            }
+            Settings::game().mSmoothAnimTransitions.set(false);
+        }
+
+        struct DiscoveredInteriorNpc
+        {
+            std::string cellName;
+            Loadout::PlacedInventory placed;
+            const ESM::NPC* npc = nullptr;
+        };
+
+        DiscoveredInteriorNpc findInteriorNpc(Loadout& loadout, bool preferCustomModel)
+        {
+            DiscoveredInteriorNpc fallback;
+            const auto& cells = loadout.store().get<ESM::Cell>();
+            for (auto it = cells.intBegin(); it != cells.intEnd(); ++it)
+            {
+                if (it->mName.empty())
+                    continue;
+                const auto actors = loadout.placedActors(it->mId);
+                for (const auto& placed : actors)
+                {
+                    const auto* npc = loadout.store().get<ESM::NPC>().search(placed.mRef.mRefID);
+                    if (!npc || !loadout.store().get<ESM::Race>().search(npc->mRace))
+                        continue;
+                    if (fallback.npc == nullptr)
+                        fallback = { it->mName, placed, npc };
+                    if (!preferCustomModel || !npc->mModel.empty())
+                        return { it->mName, placed, npc };
+                }
+            }
+            require(fallback.npc != nullptr, "No interior NPC available in configured content");
+            return fallback;
+        }
+
         // Real KF sections, with no scene or gameplay services. Any accidental
         // gameplay/Lua callback therefore also fails this isolated presentation test.
         class Pose : public MWRender::Animation
@@ -101,17 +145,15 @@ namespace TES3MP::Native::Testing
         const auto directory = config.string();
         const char* arguments[]{"cast-presentation", "--config", directory.c_str()};
         Loadout loadout(readLoadoutOptions(3, arguments));
-        const auto& npc = *loadout.store().get<ESM::NPC>().find(ESM::RefId::stringRefId("npc_door_actor"));
-        const auto placed = loadout.placedActors(ESM::RefId::stringRefId("NPC Door Contact Test")).at(0);
-        InteriorActorScene scene(loadout, "NPC Door Contact Test", placed.mIdentity,
+        const auto target = findInteriorNpc(loadout, false);
+        const auto& npc = *target.npc;
+        InteriorActorScene scene(loadout, target.cellName, target.placed.mIdentity,
             "meshes/base_anim.nif", "meshes/base_animkna.nif");
         scene.enableNavigation(settings.string());
         const auto casts = scene.bindCastAnimations();
         require(casts.resourceIdentity == scene.bindHitAnimations(npc.mId, true).resourceIdentity,
             "Cast/body resource identities differ");
-        Settings::SettingsFileParser().loadSettingsFile(settings, Settings::Manager::mDefaultSettings);
-        Settings::StaticValues::initDefaults(); Settings::StaticValues::init();
-        Settings::game().mSmoothAnimTransitions.set(false);
+        ensureDefaultSettingsLoaded(settings);
         VFS::Manager vfs;
         VFS::registerArchives(&vfs, Files::Collections(loadout.options().mDataPaths),
             loadout.options().mArchives, true, &loadout.encoder());
@@ -163,25 +205,26 @@ namespace TES3MP::Native::Testing
         const auto directory = config.string();
         const char* arguments[]{"custom-body-resources", "--config", directory.c_str()};
         Loadout loadout(readLoadoutOptions(3, arguments));
-        const auto& npc = *loadout.store().get<ESM::NPC>().find(ESM::RefId::stringRefId("npc_door_actor"));
-        const auto placed = loadout.placedActors(ESM::RefId::stringRefId("NPC Door Contact Test")).at(0);
-        InteriorActorScene scene(loadout, "NPC Door Contact Test", placed.mIdentity,
+        const auto target = findInteriorNpc(loadout, true);
+        const auto& npc = *target.npc;
+        InteriorActorScene scene(loadout, target.cellName, target.placed.mIdentity,
             "meshes/base_anim.nif", "meshes/base_animkna.nif");
         scene.enableNavigation(settings.string());
         const auto hits = scene.bindHitAnimations(npc.mId, true);
         require(hits.resourceIdentity.find("absent") == std::string::npos,
             "Custom fixture contains a missing animation source");
         std::cout << hits.resourceIdentity;
-        Settings::SettingsFileParser().loadSettingsFile(settings, Settings::Manager::mDefaultSettings);
-        Settings::StaticValues::initDefaults();
-        Settings::StaticValues::init();
-        Settings::game().mSmoothAnimTransitions.set(false);
+        ensureDefaultSettingsLoaded(settings);
         VFS::Manager vfs;
         VFS::registerArchives(&vfs, Files::Collections(loadout.options().mDataPaths),
             loadout.options().mArchives, true, &loadout.encoder());
         Resource::ResourceSystem resources(&vfs, 0, &loadout.encoder());
         const bool beast = loadout.store().get<ESM::Race>().find(npc.mRace)->mData.mFlags & ESM::Race::Beast;
-        Pose pose(resources); pose.npcSources(npc, beast);
+        Pose pose(resources);
+        if (!npc.mModel.empty())
+            pose.npcSources(npc, beast);
+        else
+            pose.reloadSources(beast ? (npc.mRace.contains("argonian") ? 3 : 2) : npc.isMale() ? 0 : 1);
         Listener listener; pose.setTextKeyListener(&listener);
         for (const auto group : {"handtohand", "weapononehand", "weapontwohand", "weapontwowide"})
             for (const auto direction : {"chop", "slash", "thrust"})
@@ -241,16 +284,16 @@ namespace TES3MP::Native::Testing
         std::cout << "custom layers=matching melee=4x3 strengths=0+.5+1 body=hit+knockout+knockdown callbacks=none\n";
     }
 
-    void checkMeleePresentation(const std::filesystem::path& data, const std::filesystem::path& settings,
+    void checkMeleePresentation(const std::filesystem::path& config, const std::filesystem::path& settings,
         bool knockout, bool actions)
     {
-        Settings::SettingsFileParser().loadSettingsFile(settings, Settings::Manager::mDefaultSettings);
-        Settings::StaticValues::initDefaults();
-        Settings::StaticValues::init();
-        Settings::game().mSmoothAnimTransitions.set(false);
+        const auto directory = config.string();
+        const char* arguments[]{"melee-presentation", "--config", directory.c_str()};
+        const auto options = readLoadoutOptions(3, arguments);
+        ensureDefaultSettingsLoaded(settings);
         VFS::Manager vfs;
-        ToUTF8::Utf8Encoder encoder(ToUTF8::WINDOWS_1252);
-        VFS::registerArchives(&vfs, Files::Collections({data}), {"Morrowind.bsa"}, true,
+        ToUTF8::Utf8Encoder encoder(ToUTF8::calculateEncoding(options.mEncoding));
+        VFS::registerArchives(&vfs, Files::Collections(options.mDataPaths), options.mArchives, true,
             &encoder.getStatelessEncoder());
         Resource::ResourceSystem resources(&vfs, 0, &encoder.getStatelessEncoder());
         if (actions)

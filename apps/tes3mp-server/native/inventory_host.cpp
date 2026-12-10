@@ -71,7 +71,6 @@ namespace TES3MP::Native
             std::vector<ESM::RefId> sharedGlobals;
             std::vector<PersonalRecord> personalScripts;
             bool autoStories = false;
-            bool dynamicCells = false;
         };
 
         Startup startup(const std::filesystem::path& path, const ContentManifest& manifest,
@@ -223,52 +222,16 @@ namespace TES3MP::Native
             key("cell");
             std::string firstCellText;
             in >> firstCellText;
-            const auto firstParsed = parseContentCells(firstCellText);
-            if (!in || !firstParsed || firstParsed->size() != 1 || !manifest.contains(firstParsed->front())
-                || !matches(firstEngineCell, firstParsed->front()))
+            const auto firstParsed = parseCellId(firstCellText);
+            if (!in || !firstParsed || !manifest.contains(*firstParsed)
+                || !matches(firstEngineCell, *firstParsed))
                 throw std::invalid_argument("First native cell mapping invalid");
 
             key("areas");
-            bool dynamicCells = false;
-            size_t areaCount = 1;
-            {
-                std::string areasToken;
-                if (!(in >> areasToken))
-                    throw std::invalid_argument("Native areas declaration missing");
-                if (areasToken == "auto")
-                {
-                    if (!manifest.openWorld())
-                        throw std::invalid_argument("Native dynamic areas require an open-world content manifest");
-                    dynamicCells = true;
-                    areaCount = 1;
-                }
-                else
-                {
-                    const auto [end, ec] = std::from_chars(areasToken.data(), areasToken.data() + areasToken.size(), areaCount);
-                    if (ec != std::errc{} || end != areasToken.data() + areasToken.size()
-                        || areaCount < 1 || areaCount > MaxEquipmentCells)
-                        throw std::invalid_argument("Native area count outside bounds");
-                }
-            }
+            key("auto");
 
             std::vector<std::pair<ESM::RefId, CellId>> cells;
-            cells.reserve(areaCount);
-            cells.emplace_back(firstEngineCell, firstParsed->front());
-            std::ostringstream cellSemantic;
-            cellSemantic << firstEngineCell.serializeText() << ':' << firstCellText << '\n';
-            for (size_t i = 1; i < areaCount; ++i)
-            {
-                const auto name = readCell();
-                key("cell");
-                std::string areaText;
-                in >> areaText;
-                const auto parsed = parseContentCells(areaText);
-                if (!in || !parsed || parsed->size() != 1 || !manifest.contains(parsed->front())
-                    || !matches(name, parsed->front()))
-                    throw std::invalid_argument("Native area mapping invalid");
-                cells.emplace_back(name, parsed->front());
-                cellSemantic << name.serializeText() << ':' << areaText << '\n';
-            }
+            cells.emplace_back(firstEngineCell, *firstParsed);
 
             key("actors");
             key("auto");
@@ -467,8 +430,6 @@ namespace TES3MP::Native
             binding.mCharacterResources.resize(playerCount);
             binding.mLootLevel = lootLevel;
             binding.mLootSeed = uint32_t(lootSeed);
-            binding.mStreamExteriors = true;
-            binding.mDynamicCells = dynamicCells;
             binding.mLevitationEnabled = levitationEnabled;
             binding.mAuthoredAi = authoredAi;
             binding.mNpcRespawnDelayTicks = respawnDelayTicks;
@@ -506,8 +467,7 @@ namespace TES3MP::Native
             semantic << "native-runtime-1\n" << identity << registration << '\n';
             for (const auto& base : actorBases) semantic << base << '\n';
             semantic << lootLevel << ':' << lootSeed << '\n'
-                << "areas:" << (dynamicCells ? std::string("auto") : std::to_string(areaCount)) << '\n'
-                << (dynamicCells ? std::string{} : cellSemantic.str())
+                << "areas:auto\n"
                 << "respawn:" << respawnDelayTicks << "\nlevitation:" << levitationEnabled
                 << "\nauthored-ai:" << authoredAi << "\nauto-stories:" << autoStories << '\n';
             for (const auto& item : startingItems)
@@ -531,7 +491,7 @@ namespace TES3MP::Native
 
             return {semantic.str(), policyStream.str(), std::move(options), std::move(binding), std::move(cells), navSettings,
                 std::move(startingItems), sharedScript, std::move(sharedGlobals),
-                std::move(personalScripts), autoStories, dynamicCells};
+                std::move(personalScripts), autoStories};
         }
     }
 
@@ -583,8 +543,7 @@ namespace TES3MP::Native
                     start.binding.mPolicyContentHash[i] = std::to_integer<unsigned char>(policyDigest.bytes[i]);
             }
 
-            if (start.dynamicCells)
-                dyn->interiorSpaces = MWWorld::interiorCellSpaces(loadout.store());
+            dyn->interiorSpaces = MWWorld::interiorCellSpaces(loadout.store());
 
             const auto wireCellFromEngine = [dyn](ESM::RefId engine) -> std::optional<CellId> {
                 if (const auto* ext = engine.getIf<ESM::ESM3ExteriorCellRefId>())
@@ -617,30 +576,15 @@ namespace TES3MP::Native
                 return std::nullopt;
             };
 
-            std::optional<ActorCampaign> restoredCampaign;
             std::optional<SparseWorldSave> restoredSparse;
-            std::optional<std::vector<ActorSpawnSelection>> savedSpawns;
             if (!restored.empty())
             {
                 if (restored.size() > MaximumNativeInventoryImageBytes)
                     throw std::invalid_argument("Native restored image exceeds bound");
                 const std::span bytes(reinterpret_cast<const char*>(restored.data()), restored.size());
-                if (isSparseWorldSave(bytes))
-                {
-                    if (!start.dynamicCells)
-                        throw std::invalid_argument("Sparse world save requires open-world dynamic cell campaign");
-                    restoredSparse = decodeSparseWorldSave(bytes, start.binding.mPolicyContentHash);
-                }
-                else
-                {
-                    if (start.dynamicCells)
-                        throw std::invalid_argument("Open-world campaign requires TS3WLD01 sparse world save");
-                    restoredCampaign = readActorCampaign(bytes);
-                    size_t offset = 0;
-                    if (getAreaWord(restoredCampaign->inventory, offset) != SpawnAreaMagic)
-                        throw std::invalid_argument("Native recovery requires canonical area spawn header");
-                    savedSpawns = readActorSpawns(restoredCampaign->inventory, offset);
-                }
+                if (!isSparseWorldSave(bytes))
+                    throw std::invalid_argument("Open-world campaign requires TS3WLD01 sparse world save");
+                restoredSparse = decodeSparseWorldSave(bytes, start.binding.mPolicyContentHash);
             }
 
             if (!start.sharedScript.empty())
@@ -720,7 +664,6 @@ namespace TES3MP::Native
                 wireCells.push_back(wire);
             }
             std::set<CellId> spawnWireCells;
-            if (start.dynamicCells)
             {
                 addInitialNeighborhood(start.cells.front().second);
                 spawnWireCells = uniqueWire;
@@ -753,7 +696,7 @@ namespace TES3MP::Native
 
             {
                 auto model = std::make_shared<MWWorld::WorldModel>(loadout.store(), loadout.readers(), 1);
-                start.binding.mIntervention = [model, dyn, dynamicCells = start.dynamicCells, wireCellFromEngine](
+                start.binding.mIntervention = [model, dyn, wireCellFromEngine](
                     const Transform& player, ESM::RefId effect) -> std::optional<Transform> {
                     const auto origin = std::ranges::find(dyn->wireCells, player.cell());
                     if (origin == dyn->wireCells.end()) throw std::invalid_argument("Intervention player outside bound cells");
@@ -767,7 +710,7 @@ namespace TES3MP::Native
                     std::optional<CellId> destWire;
                     if (const auto destination = std::ranges::find(dyn->names, destEngine); destination != dyn->names.end())
                         destWire = dyn->wireCells[size_t(destination - dyn->names.begin())];
-                    else if (dynamicCells)
+                    else
                         destWire = wireCellFromEngine(destEngine);
                     if (!destWire) throw std::invalid_argument("Intervention destination outside bound cells");
                     const auto& position = marker.getRefData().getPosition();
@@ -791,7 +734,7 @@ namespace TES3MP::Native
             std::vector<std::vector<ESM::CellRef>> domains(names.size());
             dyn->fingerprints.resize(names.size());
             dyn->placementAvailable.assign(names.size(), true);
-            dyn->activeAreaFlags.assign(names.size(), !start.binding.mStreamExteriors);
+            dyn->activeAreaFlags.assign(names.size(), false);
             std::vector<size_t> actorCounts(names.size());
             auto& allBoundContainers = dyn->allBoundContainers;
             auto& allContainerBindings = dyn->allContainerBindings;
@@ -941,23 +884,6 @@ namespace TES3MP::Native
                 start.binding.mEngineCells.emplace(wireCell, cell);
 
                 for (const auto& [id, ref] : world.mPlacements) domains[cellIndex].push_back(ref);
-                if (!start.binding.mStreamExteriors)
-                {
-                    try
-                    {
-                        dyn->scenes[cellIndex] = std::make_unique<PlacementScene>(loadout, cell, domains[cellIndex]);
-                        dyn->fingerprints[cellIndex] = dyn->scenes[cellIndex]->fingerprint();
-                    }
-                    catch (const PlacementSceneUnavailable& error)
-                    {
-                        if (!start.binding.mAuthoredAi) throw;
-                        dyn->placementAvailable[cellIndex] = false;
-                        dyn->fingerprints[cellIndex] = std::string("placement-unavailable-1:") + error.what() + '\n';
-                        Log(Debug::Warning) << "Native item placement unavailable: " << error.what();
-                    }
-                    placement << *dyn->fingerprints[cellIndex];
-                    dyn->scenes[cellIndex].reset();
-                }
                 world.mPlacement = [&loadout, dyn, wireCell, cell, domain = domains[cellIndex],
                     authoredAi = start.binding.mAuthoredAi](
                     const auto& actor, const auto& item, const auto& view, auto worldState) {
@@ -1005,20 +931,14 @@ namespace TES3MP::Native
                     turns -= std::floor(turns);
                     return Turn32::fromValue(uint32_t(uint64_t(std::llround(turns * 4294967296.0))));
                 };
-                const auto discoveredTeleports = start.dynamicCells
-                    ? loadout.teleportDoors(cell, std::span<const ESM::RefId>{}, allowAdmittedLua)
-                    : loadout.teleportDoors(cell, names, allowAdmittedLua);
+                const auto discoveredTeleports = loadout.teleportDoors(cell, std::span<const ESM::RefId>{}, allowAdmittedLua);
                 for (const auto& door : discoveredTeleports)
                 {
                     auto& doors = *start.binding.mTeleportDoors;
-                    const size_t limit = std::min<size_t>(65536, (start.dynamicCells ? 128u : 32u) * names.size());
+                    const size_t limit = std::min<size_t>(65536, 128u * names.size());
                     if (doors.size() == limit)
                         throw std::invalid_argument("Native teleport campaign budget exceeded");
-                    std::optional<CellId> destWire;
-                    if (start.dynamicCells)
-                        destWire = wireCellFromEngine(door.mDestination);
-                    else if (const auto it = std::ranges::find(names, door.mDestination); it != names.end())
-                        destWire = wireCells.at(size_t(it - names.begin()));
+                    const auto destWire = wireCellFromEngine(door.mDestination);
                     if (!destWire || *destWire == wireCell) continue;
                     const auto& dest = door.mRef.mDoorDest;
                     const Position3 position(std::llround(double(door.mRef.mPos.pos[0]) * 1024),
@@ -1069,8 +989,6 @@ namespace TES3MP::Native
                 auto& selections = *start.binding.mActorSelections;
                 std::ranges::sort(selections, {}, &ActorSpawnSelection::mPlacement);
                 validateActorSpawns(selections);
-                if (savedSpawns && *savedSpawns != selections)
-                    throw std::invalid_argument("Saved actor spawn domain differs from content placements");
                 for (const auto& spawn : selections)
                     placement << "\nspawn:" << spawn.mPlacement << ':' << spawn.mRecord;
             }
@@ -1144,7 +1062,6 @@ namespace TES3MP::Native
 
                 ActorGeometryDemand startupDemand;
                 std::shared_ptr<std::vector<std::vector<char>>> sparseWitnessStorage;
-                if (start.binding.mStreamExteriors)
                 {
                     std::vector<ESM::RefId> initialActive;
                     if (!start.binding.mAuthoredAi)
@@ -1154,10 +1071,7 @@ namespace TES3MP::Native
                             if (sharesCellNeighborhood(ownerWire, wireCells[i]))
                                 initialActive.push_back(names[i]);
                     }
-                    if (restoredCampaign && !restoredCampaign->actor.empty())
-                        startupDemand = InteriorActorScene::savedWitnessDemand(
-                            restoredCampaign->actor, initialActive, names, actorCells);
-                    else if (restoredSparse)
+                    if (restoredSparse)
                     {
                         sparseWitnessStorage = std::make_shared<std::vector<std::vector<char>>>();
                         for (const auto& [cid, blob] : restoredSparse->cellBlobs)
@@ -1188,16 +1102,7 @@ namespace TES3MP::Native
                 }
                 auto scene = createScene({}, startupDemand);
                 auto liveDemand = std::make_shared<ActorGeometryDemand>(startupDemand);
-                if (start.binding.mStreamExteriors && restoredCampaign && !restoredCampaign->actor.empty())
-                {
-                    std::vector<ESM::RefId> baseActive = startupDemand.activeCells;
-                    updateStartupDemand = [liveDemand, baseActive = std::move(baseActive), dyn,
-                        savedActor = restoredCampaign->actor](std::span<const std::span<const char>> extraImages) {
-                        *liveDemand = InteriorActorScene::savedWitnessDemand(
-                            savedActor, baseActive, dyn->names, dyn->actorCells, extraImages);
-                    };
-                }
-                else if (start.binding.mStreamExteriors && restoredSparse && sparseWitnessStorage)
+                if (restoredSparse && sparseWitnessStorage)
                 {
                     std::vector<ESM::RefId> baseActive = startupDemand.activeCells;
                     updateStartupDemand = [liveDemand, baseActive = std::move(baseActive), dyn,
@@ -1211,9 +1116,8 @@ namespace TES3MP::Native
                 }
                 auto hasStreamedOnce = std::make_shared<bool>(false);
                 start.binding.mCreateActorSet = [createScene, sceneWeak = std::weak_ptr<InteriorActorScene>(scene),
-                    dyn, liveDemand, hasStreamedOnce, streamExteriors = start.binding.mStreamExteriors](
+                    dyn, liveDemand, hasStreamedOnce](
                     std::span<const DynamicActorBody> dynamic) {
-                    if (!streamExteriors) return createScene(dynamic);
                     if (*hasStreamedOnce)
                         if (auto live = sceneWeak.lock(); live && live->loaded())
                             return createScene(dynamic, live->currentDemand(dyn->actorCells));
@@ -1412,7 +1316,6 @@ namespace TES3MP::Native
                     retained = active;
                 };
 
-                if (start.dynamicCells)
                 {
                     const bool allowAdmittedLua = !loadout.store().getLuaScriptsCfg().mScripts.empty();
                     start.binding.mDiscoverCell = [&loadout, dyn, engineCellFromWire, wireCellFromEngine,
@@ -1932,7 +1835,7 @@ namespace TES3MP::Native
                         catch (const std::exception&) { return false; }
                     },
                     AdmittedContentStories::AutoStoryIdBase, explicitReservedStories, allBoundActivators,
-                    start.dynamicCells);
+                    true);
 
                 const auto bindScriptedActivation = [&](uint64_t placementId) {
                     const bool alreadyBound = std::ranges::any_of(start.binding.mScriptedActivations,
@@ -1991,10 +1894,9 @@ namespace TES3MP::Native
                 for (const auto& container : start.binding.mContainers)
                 {
                     if (!container.mPlacement) continue;
-                    // In open-world mode, bind local Lua objects strictly to the deterministic
-                    // spawn neighborhood so NativeLuaRuntime identity stays invariant across
-                    // exploration and restarts on TS3WLD01.
-                    if (start.dynamicCells && !spawnWireCells.contains(container.mCell)) continue;
+                    // Bind local Lua objects strictly to the deterministic spawn neighborhood
+                    // so NativeLuaRuntime identity stays invariant across exploration and restarts on TS3WLD01.
+                    if (!spawnWireCells.contains(container.mCell)) continue;
                     const uint32_t recType = loadout.store().get<ESM::NPC>().search(container.mBase) ? ESM::REC_NPC_
                         : loadout.store().get<ESM::Container>().search(container.mBase) ? ESM::REC_CONT : 0;
                     if (!recType) continue;
@@ -2015,7 +1917,7 @@ namespace TES3MP::Native
                 {
                     if (start.binding.mLuaRuntime->localObjectCount() > 0)
                         for (const auto& container : start.binding.mContainers)
-                            if (!start.dynamicCells || spawnWireCells.contains(container.mCell))
+                            if (spawnWireCells.contains(container.mCell))
                                 start.binding.mPinnedLuaCells.insert(container.mCell);
                     placement << "\nserver-lua:";
                     static constexpr char hex[] = "0123456789abcdef";
@@ -2027,17 +1929,7 @@ namespace TES3MP::Native
                 }
             }
 
-            if (start.dynamicCells)
-                start.binding.mContent = start.binding.mPolicyContentHash;
-            else
-            {
-                auto material = start.text + placement.str() + '\n' + loadout.contentFingerprint();
-                CredentialDigest digest;
-                if (!crypto.sha256(std::as_bytes(std::span(material)), digest))
-                    throw std::runtime_error("Native content binding digest unavailable");
-                for (size_t i = 0; i < digest.bytes.size(); ++i)
-                    start.binding.mContent[i] = std::to_integer<unsigned char>(digest.bytes[i]);
-            }
+            start.binding.mContent = start.binding.mPolicyContentHash;
 
             std::vector<PersonalScripts::Definition> definitions;
             if (!discoveredStories.stories.empty())
@@ -2310,7 +2202,7 @@ namespace TES3MP::Native
                     dyn->personalCampaignId, std::move(definitions), crypto);
             }
 
-            if (start.dynamicCells && (start.autoStories || start.binding.mAuthoredAi))
+            if (start.autoStories || start.binding.mAuthoredAi)
             {
                 std::shared_ptr<CredentialCrypto> runtimeCrypto = makeProductionCredentialCrypto();
                 if (!runtimeCrypto) throw std::runtime_error("Dynamic story crypto unavailable");
@@ -2530,53 +2422,7 @@ namespace TES3MP::Native
 
             start.binding.mStaticContainers = start.binding.mContainers.size();
             start.binding.mStaticNeighbors = start.binding.mNeighborMeleeSet.size();
-            if (restoredCampaign)
-            {
-                if (restoredCampaign->dynamicActors.empty())
-                    throw std::invalid_argument("Restored campaign missing dynamic actors image");
-                auto actors = DynamicActorSet::restore(restoredCampaign->dynamicActors);
-                if (start.binding.mPersonalScripts && start.binding.mPersonalScripts->encounters() && !actors.bodies.empty())
-                    throw std::invalid_argument("Terminal encounter recovery cannot expand actor dependencies");
-                std::vector<DynamicActorBody> bodies;
-                for (const auto& body : actors.bodies) bodies.push_back(body.collision);
-                if (updateStartupDemand && start.binding.mPersonalScripts && !restoredCampaign->personalScripts.empty())
-                {
-                    const auto restoredStories = start.binding.mPersonalScripts->restore(restoredCampaign->personalScripts);
-                    std::vector<std::span<const char>> extraImages;
-                    for (const auto& story : restoredStories)
-                    {
-                        if (story.activity && !story.activity->actorImage.empty())
-                            extraImages.push_back(story.activity->actorImage);
-                        for (const auto& foreign : story.foreignStates)
-                            if (!foreign.isContainer && foreign.activity && !foreign.activity->actorImage.empty())
-                                extraImages.push_back(foreign.activity->actorImage);
-                    }
-                    if (!extraImages.empty()) updateStartupDemand(extraImages);
-                }
-                auto fresh = start.binding.mCreateActorSet(bodies);
-                if (!actors.bodies.empty() && DynamicActorSet::resources(*fresh) != actors.collisionResources)
-                    throw std::invalid_argument("Summon collision resources changed on recovery");
-                start.binding.mNavigatingActor->installActorSet(*fresh);
-                bindDynamicActorSet(start.binding, actors);
-
-                const size_t playerCount = start.binding.mPlayers.size();
-                if (restoredCampaign->characterPlayers.size() != playerCount)
-                    throw std::invalid_argument("Character campaign player count changed");
-                for (size_t i = 0; i < playerCount; ++i)
-                {
-                    if (restoredCampaign->characterPlayers[i] != start.binding.mPlayers[i].value())
-                        throw std::invalid_argument("Character campaign player binding changed");
-                    if (restoredCampaign->characterProfiles[i].empty()) continue;
-                    auto profile = decodeNativeCharacterProfile(start.binding.mPlayers[i], restoredCampaign->characterProfiles[i]);
-                    auto character = constructNativeCharacter(profile,
-                        *loadout.store().get<ESM::NPC>().find(start.binding.mActors[i].mBase), loadout.store());
-                    start.binding.mCharacters[i] = std::move(profile);
-                    bindCharacterResources(start.binding, i, std::make_shared<const ESM::NPC>(std::move(character.body)));
-                    if (!std::ranges::equal(start.binding.mCharacterResources[i], restoredCampaign->characterResources[i]))
-                        throw std::invalid_argument("Character resources changed on recovery");
-                }
-            }
-            else if (restoredSparse)
+            if (restoredSparse)
             {
                 if (restoredSparse->dynamicActorsBytes.empty())
                     throw std::invalid_argument("Restored sparse save missing dynamic actors image");
@@ -2685,17 +2531,13 @@ namespace TES3MP::Native
     {
         const auto& binding = mImpl->inventory.characterBinding();
         const auto bound = [&](CellId cell) {
-            if (binding.mDynamicCells)
-            {
-                if (const auto* ext = cell.asExterior())
-                    return ext->worldspace().value() == MWWorld::DefaultExteriorCellSpaceId
-                        && ext->gridX() >= -32768 && ext->gridX() <= 32767
-                        && ext->gridY() >= -32768 && ext->gridY() <= 32767;
-                if (const auto* intr = cell.asInterior())
-                    return mImpl->dynamicState->interiorSpaces.contains(intr->cellSpace().value());
-                return false;
-            }
-            return std::ranges::any_of(binding.mAreas, [cell](const auto& world) { return world.mCell == cell; });
+            if (const auto* ext = cell.asExterior())
+                return ext->worldspace().value() == MWWorld::DefaultExteriorCellSpaceId
+                    && ext->gridX() >= -32768 && ext->gridX() <= 32767
+                    && ext->gridY() >= -32768 && ext->gridY() <= 32767;
+            if (const auto* intr = cell.asInterior())
+                return mImpl->dynamicState->interiorSpaces.contains(intr->cellSpace().value());
+            return false;
         };
         if (!bound(creation.cell()) || !bound(completion.cell()))
             throw std::invalid_argument("Character safe point outside native domain");

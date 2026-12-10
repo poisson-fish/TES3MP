@@ -166,25 +166,23 @@ namespace TES3MP::Native
             valid(header.empty());
             auto equipment = file.record(ESM::fourCC("EQUP"));
             const auto format = equipment.field(ESM::fourCC("FVER"), 4).number();
-            const auto version = format == SlottedEquipmentFormatVersion
-                ? equipment.field(ESM::fourCC("MODE"), 4).number() : format;
-            valid(version == EquipmentFormatVersion || version == NpcEquipmentFormatVersion || version == ScriptedEquipmentFormatVersion);
+            valid(format == EquipmentFormatVersion);
+            const auto mode = equipment.field(ESM::fourCC("MODE"), 4).number();
+            valid(mode == PlainEquipmentMode || mode == NpcEquipmentMode || mode == ScriptedEquipmentMode);
             valid(text(equipment.sub(ESM::fourCC("RUNT")).mBytes) == bindings.mEnvelope.mRuntime);
             const auto content = equipment.field(ESM::fourCC("CONT"), 32).mBytes;
             valid(std::equal(content.begin(), content.end(), bindings.mEnvelope.mContent.begin(),
                 [](char a, unsigned char b) { return static_cast<unsigned char>(a) == b; }));
             Preflight result;
             result.mActor = equipment.field(ESM::fourCC("ACTR"), 8).identity();
-            if (format == SlottedEquipmentFormatVersion)
             {
                 auto slots = equipment.field(ESM::fourCC("SLOT"), InventoryStore::Slots * 8);
                 for (auto& slot : result.mSlots) slot = slots.identity();
             }
-            else result.mSlots[InventoryStore::Slot_Shirt] = equipment.field(ESM::fourCC("SHRT"), 8).identity();
             result.mSelected = equipment.field(ESM::fourCC("SELE"), 8).identity();
             result.mCounter = equipment.field(ESM::fourCC("LGEN"), 8).identity();
             result.mCount = equipment.field(ESM::fourCC("SIZE"), 4).number();
-            if (version == NpcEquipmentFormatVersion || (version == ScriptedEquipmentFormatVersion && equipment.next(ESM::fourCC("NPID"))))
+            if (mode == NpcEquipmentMode || (mode == ScriptedEquipmentMode && equipment.next(ESM::fourCC("NPID"))))
             {
                 auto& stats = result.mNpcStats.emplace();
                 stats.mBase = reference(equipment.sub(ESM::fourCC("NPID")), bindings);
@@ -231,7 +229,7 @@ namespace TES3MP::Native
                 const auto* base = &record;
                 valid(base->mType == type
                     && (base->mScript.empty() || scriptedRangedItem(record) || passiveScriptedItem(record)
-                        || (version == ScriptedEquipmentFormatVersion && !base->mEnchant.empty())));
+                        || (mode == ScriptedEquipmentMode && !base->mEnchant.empty())));
                 const auto magnitude = result.mNpcStats && id == result.mSlots[InventoryStore::Slot_Shirt]
                     ? (base->mWhenUsed ? 0.f : MWMechanics::constantFortifyLuckMagnitude(bindings.mContent, base->mEnchant)) : 0.f;
                 if (id == result.mSlots[InventoryStore::Slot_Shirt])
@@ -425,27 +423,20 @@ namespace TES3MP::Native
         writer.startRecord("EQUP");
         const bool scripted = std::any_of(input.mObjects.begin(), input.mObjects.end(),
             [](const auto& object) { return object.mHasLocals != 0; });
-        const auto mode = scripted ? ScriptedEquipmentFormatVersion
-            : input.mNpcStats ? NpcEquipmentFormatVersion : EquipmentFormatVersion;
-        bool slotted = false;
-        for (int slot = 0; slot < InventoryStore::Slots; ++slot)
-            slotted = slotted || (slot != InventoryStore::Slot_Shirt && input.mSlots[slot].isSet());
-        writer.writeHNT("FVER", slotted ? SlottedEquipmentFormatVersion : mode);
-        if (slotted) writer.writeHNT("MODE", mode);
+        const auto mode = scripted ? ScriptedEquipmentMode
+            : input.mNpcStats ? NpcEquipmentMode : PlainEquipmentMode;
+        writer.writeHNT("FVER", EquipmentFormatVersion);
+        writer.writeHNT("MODE", mode);
         writer.writeHNString("RUNT", bindings.mEnvelope.mRuntime);
         writer.writeHNT("CONT", bindings.mEnvelope.mContent);
         writer.writeFormId(input.mActor, true, "ACTR");
-        if (slotted)
+        writer.startSubRecord("SLOT");
+        for (auto slot : input.mSlots)
         {
-            writer.startSubRecord("SLOT");
-            for (auto slot : input.mSlots)
-            {
-                writer.writeT(slot.mIndex);
-                writer.writeT(slot.mContentFile);
-            }
-            writer.endRecord("SLOT");
+            writer.writeT(slot.mIndex);
+            writer.writeT(slot.mContentFile);
         }
-        else writer.writeFormId(input.mSlots[InventoryStore::Slot_Shirt], true, "SHRT");
+        writer.endRecord("SLOT");
         writer.writeFormId(input.mSelected, true, "SELE");
         writer.writeFormId(input.mLastGenerated, true, "LGEN");
         writer.writeHNT("SIZE", static_cast<uint32_t>(input.mObjects.size()));

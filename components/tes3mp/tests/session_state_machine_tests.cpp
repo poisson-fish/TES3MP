@@ -3,6 +3,7 @@
 #include <tes3mp/server_session.hpp>
 #include <tes3mp/test_support/manual_clock.hpp>
 #include <tes3mp/test_support/recording_observability.hpp>
+#include <tes3mp/test_support/test_runner.hpp>
 
 #include <algorithm>
 #include <array>
@@ -867,21 +868,19 @@ namespace
     }
 }
 
-int main()
+TES3MP_TEST_CASE("client_session.state_machine")
 {
-    return bounded_secret_and_timeout_factories_fail_closed()
-            && successful_client_server_path_is_ordered_owned_and_observable()
-            && protocol_and_authentication_rejections_are_terminal()
-            && provider_outcomes_and_exact_secret_bound_are_closed()
-            && exact_deadlines_cancel_once_and_overflow_is_atomic()
-            && every_server_and_client_stage_times_out_at_the_exact_deadline()
-            && stale_completion_and_cancellation_cannot_resurrect_session()
-            && destruction_cancels_one_live_operation_once()
-            && illegal_and_terminal_transitions_preserve_state_and_identity()
-            && exhaustive_state_event_matrices_are_atomic()
-            && initial_finalization_is_bind_then_issue_and_fail_closed()
-            && preissued_initial_binding_records_once_without_issuing()
-            && identical_event_order_reproduces_the_same_trace()
-        ? 0
-        : 1;
+    TES3MP_REQUIRE(bounded_secret_and_timeout_factories_fail_closed());
+    TES3MP_REQUIRE(successful_client_server_path_is_ordered_owned_and_observable());
+    TES3MP_REQUIRE(protocol_and_authentication_rejections_are_terminal());
+    TES3MP_REQUIRE(provider_outcomes_and_exact_secret_bound_are_closed());
+    TES3MP_REQUIRE(exact_deadlines_cancel_once_and_overflow_is_atomic());
+    TES3MP_REQUIRE(every_server_and_client_stage_times_out_at_the_exact_deadline());
+    TES3MP_REQUIRE(stale_completion_and_cancellation_cannot_resurrect_session());
+    TES3MP_REQUIRE(destruction_cancels_one_live_operation_once());
+    TES3MP_REQUIRE(illegal_and_terminal_transitions_preserve_state_and_identity());
+    TES3MP_REQUIRE(exhaustive_state_event_matrices_are_atomic());
+    TES3MP_REQUIRE(initial_finalization_is_bind_then_issue_and_fail_closed());
+    TES3MP_REQUIRE(preissued_initial_binding_records_once_without_issuing());
+    TES3MP_REQUIRE(identical_event_order_reproduces_the_same_trace());
 }

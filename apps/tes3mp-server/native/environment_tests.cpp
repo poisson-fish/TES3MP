@@ -29,32 +29,27 @@ namespace TES3MP::Native::Testing
         }
         CanonicalWorldState baseWorld()
         {
-            const auto globals = GlobalVariableCatalog::create({}).value();
-            const auto quests = QuestJournalCatalog::create(testContentManifestId(), {}, {}).value();
-            const auto factions = FactionDialogueCatalog::create(testContentManifestId(), {}, {}).value();
             const std::array ids{id<WeatherId>(1)};
             const std::array regions{WeatherRegionCatalogEntry{id<WeatherRegionId>(1), ids[0], 2, 1, {ids[0]}}};
             const auto weather = WeatherCatalog::create(testContentManifestId(), ids, regions).value();
-            return CanonicalWorldState::initial({}, globals, quests, factions, weather,
+            return CanonicalWorldState::initial({}, weather,
                 Xoshiro256StarStar::fromWorldSeed(99, *RandomStreamKey::fromValues(1, 1)).snapshot()).value();
         }
         CanonicalWorldState withImage(const CanonicalWorldState& source, std::vector<std::byte> image)
         {
             auto weather = *source.weather(); weather.nativeEnvironment = std::move(image);
-            return CanonicalWorldState::create(source.time(), source.globals(), *source.questJournalCatalog(),
-                *source.factionDialogueCatalog(), *source.weatherCatalog(), source.questJournal(), source.factionStates(),
-                std::move(weather)).value();
+            return CanonicalWorldState::create(source.time(), *source.weatherCatalog(), std::move(weather)).value();
         }
         CanonicalPersistenceIdentity identity()
         {
             std::array<std::byte, 32> bytes{}; bytes[0] = std::byte{1};
             return CanonicalPersistenceIdentity::create(testContentManifestId(),
-                ServerConfigurationId::fromBytes(bytes).value(), {}, {}).value();
+                ServerConfigurationId::fromBytes(bytes).value(), {}).value();
         }
         CanonicalWorldState roundTrip(const CanonicalWorldState& world)
         {
             auto tick = CanonicalDurableTick::create(id<CanonicalStateVersion>(1), id<CanonicalRevision>(1),
-                world.time().lastAdvanceTick, {}, {}, CanonicalChecksum(0), nullptr, nullptr, nullptr, nullptr, &world);
+                world.time().lastAdvanceTick, {}, {}, CanonicalChecksum(0), &world);
             require(tick.has_value(), "Native environment durable tick invalid");
             auto prefix = CanonicalDurablePrefix::create(identity(), {*tick}).value();
             auto bytes = encodeCanonicalDurablePrefixV2(prefix);
@@ -171,14 +166,7 @@ namespace TES3MP::Native::Testing
             require(std::get<ReliableWorldTimeState>(decodeReliableWorldTimeState(encodeReliableWorldTimeState(wire))) == wire,
                 "Day 31 or elapsed days lost by wire codec");
             (void)roundTrip(next);
-            (void)roundTrip(baseWorld()); // Untagged legacy world encoding still round-trips.
-            const auto versions = std::get<ProtocolVersionRange>(ProtocolVersionRange::create(1, 2, 3));
-            const std::array oldCapabilities{weatherReplicationCapability(), worldTimeReplicationCapability()};
-            const std::array required{weatherReplicationCapability(), worldTimeReplicationCapability(), nativeEnvironmentCapability()};
-            const auto offer = std::get<CapabilityOffer>(CapabilityOffer::create(versions, {}, required));
-            auto oldOffer = std::get<CapabilityOffer>(CapabilityOffer::create(versions, oldCapabilities, {}));
-            require(std::holds_alternative<SessionRejected>(negotiateClientHello(ClientHello::fromOffer(std::move(oldOffer)), offer)),
-                "Native environment accepted a client without elapsed-day/content mapping support");
+            (void)roundTrip(baseWorld()); // Untagged world encoding still round-trips.
 
             require(std::holds_alternative<CanonicalWorldMutationError>(advanceCanonicalWorldTime(world, id<ServerTick>(1), 33))
                 && std::holds_alternative<CanonicalWorldMutationError>(advanceCanonicalWorldTimeByHours(world, id<ServerTick>(1), 1)),
@@ -252,9 +240,8 @@ namespace TES3MP::Native::Testing
                 "Non-finite weather fallback accepted");
             rejects([&] { service.validate(withImage(world, {})); }, "Missing native image silently reset weather");
             auto oversized = *world.weather(); oversized.nativeEnvironment.resize(MaximumNativeEnvironmentBytes + 1);
-            require(!CanonicalWorldState::create(world.time(), world.globals(), *world.questJournalCatalog(),
-                *world.factionDialogueCatalog(), *world.weatherCatalog(), world.questJournal(), world.factionStates(),
-                std::move(oversized)), "Oversized native image accepted");
+            require(!CanonicalWorldState::create(world.time(), *world.weatherCatalog(), std::move(oversized)),
+                "Oversized native image accepted");
 
             require(std::holds_alternative<CanonicalWorldMutationError>(advanceCanonicalWeather(world, id<ServerTick>(601))),
                 "Legacy weather can mutate native state");
@@ -274,33 +261,27 @@ namespace TES3MP::Native::Testing
                 explicit Port(ServerApp::CanonicalPersistenceFile& value) : file(value) {}
                 CanonicalDurabilityResult commit(const std::shared_ptr<const CanonicalStatePublication>& publication,
                     CanonicalRevision revision, std::span<const DurableCommandOrder> commands,
-                    const CanonicalInventoryWorld* inventory, const CanonicalCombatWorld* combat,
-                    const CanonicalInteractiveObjectWorld* objects, const CanonicalActorWorld* actors,
-                    const CanonicalWorldState* world, const CanonicalScriptState* scripts,
-                    std::span<const std::byte> native) noexcept override
+                    const CanonicalWorldState* world, std::span<const std::byte> native) noexcept override
                 {
                     ++calls;
                     if (reject) return CanonicalDurabilityResult::Rejected;
-                    return file.commit(publication, revision, commands, inventory, combat, objects, actors, world, scripts, native);
+                    return file.commit(publication, revision, commands, world, native);
                 }
             } port(*file);
-            const auto scriptCatalog = ServerScriptStateCatalog::create({}).value();
-            auto scriptState = CanonicalScriptState::initial(scriptCatalog).value();
-            require(reducer.configureDurability(port, nullptr, nullptr, nullptr, nullptr, &world, &scriptState), "Environment durability composition failed");
+            require(reducer.configureDurability(port, &world), "Environment durability composition failed");
             struct Clock final : MonotonicClock { MonotonicInstant now() const noexcept override { return MonotonicInstant::fromNanoseconds(0); } } clock;
             ServerCommandIntakeCoordinator intake(clock, observability, clock.now(), id<ServerTick>(1), IngressOrdinal::initial(), TickEpoch::NextTick);
             auto batches = intake.pump();
             require(batches && batches.batches().size() == 1, "Environment tick scheduling failed");
-            auto pending = reducer.prepareTick(batches.batches().front());
-            CanonicalCommandWorlds domains; domains.world = &world; domains.scriptState = &scriptState;
+            auto pending = reducer.prepare(batches.batches().front(), &world);
             const auto before = world;
             const auto publication = reducer.latestPublication();
             const auto candidate = service.advance(world, id<ServerTick>(1));
-            require(reducer.stageSimulationCandidates(pending, nullptr, {}, nullptr, {}, nullptr, {}, &world, candidate), "Environment candidate staging failed");
-            require(!reducer.commit(std::move(pending), domains) && world == before && reducer.latestPublication() == publication
+            require(reducer.stageWorldCandidate(pending, world, candidate), "Environment candidate staging failed");
+            require(!reducer.commit(std::move(pending), &world) && world == before && reducer.latestPublication() == publication
                 && port.calls == 1 && file->prefix().latest() == nullptr, "Rejected durability leaked native environment state/publication");
             port.reject = false;
-            require(bool(reducer.commit(std::move(pending), domains)) && world == candidate, "Durable environment installation failed");
+            require(bool(reducer.commit(std::move(pending), &world)) && world == candidate, "Durable environment installation failed");
             auto reopened = std::get<std::unique_ptr<ServerApp::CanonicalPersistenceFile>>(
                 ServerApp::CanonicalPersistenceFile::open(scratch / "world.bin", identity()));
             require(reopened->restoredWorld() && *reopened->restoredWorld() == world, "Disk recovery lost native environment");

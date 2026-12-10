@@ -351,135 +351,11 @@ namespace TES3MP
             && mConfirmedSnapshot->header().canonicalRevision() >= mConfirmedInterestBaseline->canonicalRevision();
     }
 
-    ActorReplicationReceiveResult ClientSessionStateMachine::receiveLatestWinsActorSnapshot(
-        LatestWinsActorSnapshot snapshot)
-    {
-        if (mState != ClientSessionState::Established)
-            return ActorReplicationReceiveResult::NotEstablished;
-        if (!mNegotiatedHello
-            || !std::ranges::binary_search(mNegotiatedHello->negotiatedCapabilities(), actorReplicationCapability()))
-            return ActorReplicationReceiveResult::CapabilityNotNegotiated;
-        if (!mSessionId)
-            return ActorReplicationReceiveResult::SessionNotBound;
-        if (snapshot.targetSessionId() != *mSessionId)
-            return ActorReplicationReceiveResult::SessionMismatch;
-        if (snapshot.targetSessionGeneration() != mGeneration)
-            return ActorReplicationReceiveResult::GenerationMismatch;
-        if (mConfirmedActorSnapshot)
-        {
-            if (snapshot.serverTick() < mConfirmedActorSnapshot->serverTick()
-                || snapshot.canonicalRevision() < mConfirmedActorSnapshot->canonicalRevision())
-                return ActorReplicationReceiveResult::StaleTick;
-            // Join/resume baselines and the following simulation commit can
-            // share a tick while advancing the canonical revision.
-            if (snapshot.serverTick() == mConfirmedActorSnapshot->serverTick()
-                && snapshot.canonicalRevision() == mConfirmedActorSnapshot->canonicalRevision())
-                return snapshot == *mConfirmedActorSnapshot ? ActorReplicationReceiveResult::IdenticalDuplicate
-                                                            : ActorReplicationReceiveResult::ContradictorySameTick;
-        }
-        mConfirmedActorSnapshot = std::move(snapshot);
-        return ActorReplicationReceiveResult::Applied;
-    }
-
-    ActorReplicationReceiveResult ClientSessionStateMachine::receiveReliableActorInterestBaseline(
-        ReliableActorInterestBaseline baseline)
-    {
-        if (mState != ClientSessionState::Established)
-            return ActorReplicationReceiveResult::NotEstablished;
-        if (!mNegotiatedHello
-            || !std::ranges::binary_search(mNegotiatedHello->negotiatedCapabilities(), actorReplicationCapability()))
-            return ActorReplicationReceiveResult::CapabilityNotNegotiated;
-        if (!mSessionId)
-            return ActorReplicationReceiveResult::SessionNotBound;
-        if (baseline.targetSessionId() != *mSessionId)
-            return ActorReplicationReceiveResult::SessionMismatch;
-        if (baseline.targetSessionGeneration() != mGeneration)
-            return ActorReplicationReceiveResult::GenerationMismatch;
-        if (mConfirmedActorInterestBaseline)
-        {
-            if (baseline.canonicalRevision() < mConfirmedActorInterestBaseline->canonicalRevision())
-                return ActorReplicationReceiveResult::StaleTick;
-            if (baseline.canonicalRevision() == mConfirmedActorInterestBaseline->canonicalRevision())
-                return baseline.members().size() == mConfirmedActorInterestBaseline->members().size()
-                        && std::ranges::equal(baseline.members(), mConfirmedActorInterestBaseline->members())
-                    ? ActorReplicationReceiveResult::IdenticalDuplicate
-                    : ActorReplicationReceiveResult::ContradictorySameTick;
-            if (baseline.serverTick() < mConfirmedActorInterestBaseline->serverTick())
-                return ActorReplicationReceiveResult::StaleTick;
-        }
-        mObservedActors.assign(baseline.members().begin(), baseline.members().end());
-        mConfirmedActorInterestBaseline = std::move(baseline);
-        return ActorReplicationReceiveResult::Applied;
-    }
-
-    bool ClientSessionStateMachine::actorInterestBaselineComplete() const noexcept
-    {
-        return mConfirmedActorInterestBaseline && mConfirmedActorSnapshot
-            && mConfirmedActorSnapshot->canonicalRevision() >= mConfirmedActorInterestBaseline->canonicalRevision();
-    }
-
-    InteractiveObjectReplicationReceiveResult
-    ClientSessionStateMachine::receiveReliableInteractiveObjectInterestBaseline(
-        ReliableInteractiveObjectInterestBaseline baseline)
-    {
-        if (mState != ClientSessionState::Established)
-            return InteractiveObjectReplicationReceiveResult::NotEstablished;
-        if (!mNegotiatedHello
-            || !std::ranges::binary_search(
-                mNegotiatedHello->negotiatedCapabilities(), interactiveObjectReplicationCapability()))
-            return InteractiveObjectReplicationReceiveResult::CapabilityNotNegotiated;
-        if (!mSessionId)
-            return InteractiveObjectReplicationReceiveResult::SessionNotBound;
-        if (baseline.targetSessionId() != *mSessionId)
-            return InteractiveObjectReplicationReceiveResult::SessionMismatch;
-        if (baseline.targetSessionGeneration() != mGeneration)
-            return InteractiveObjectReplicationReceiveResult::GenerationMismatch;
-        if (mConfirmedInteractiveObjectInterestBaseline)
-        {
-            if (baseline.canonicalRevision() < mConfirmedInteractiveObjectInterestBaseline->canonicalRevision())
-                return InteractiveObjectReplicationReceiveResult::StaleTick;
-            if (baseline.canonicalRevision() == mConfirmedInteractiveObjectInterestBaseline->canonicalRevision())
-                return baseline.members().size() == mConfirmedInteractiveObjectInterestBaseline->members().size()
-                        && std::ranges::equal(
-                            baseline.members(), mConfirmedInteractiveObjectInterestBaseline->members())
-                    ? InteractiveObjectReplicationReceiveResult::IdenticalDuplicate
-                    : InteractiveObjectReplicationReceiveResult::ContradictorySameTick;
-            if (baseline.serverTick() < mConfirmedInteractiveObjectInterestBaseline->serverTick())
-                return InteractiveObjectReplicationReceiveResult::StaleTick;
-            for (const auto& member : baseline.members())
-            {
-                const auto previous = std::ranges::lower_bound(mConfirmedInteractiveObjectInterestBaseline->members(),
-                    member.objectId, {}, &InteractiveObjectInterestMember::objectId);
-                if (previous == mConfirmedInteractiveObjectInterestBaseline->members().end()
-                    || previous->objectId != member.objectId)
-                    continue;
-                if (member.revision < previous->revision)
-                    return InteractiveObjectReplicationReceiveResult::StaleTick;
-                if (member.revision == previous->revision && member != *previous)
-                    return InteractiveObjectReplicationReceiveResult::ContradictorySameTick;
-            }
-        }
-        mObservedInteractiveObjects.assign(baseline.members().begin(), baseline.members().end());
-        mConfirmedInteractiveObjectInterestBaseline = std::move(baseline);
-        return InteractiveObjectReplicationReceiveResult::Applied;
-    }
-
-    bool ClientSessionStateMachine::interactiveObjectInterestBaselineComplete() const noexcept
-    {
-        return mConfirmedInteractiveObjectInterestBaseline && mConfirmedSnapshot
-            && mConfirmedSnapshot->header().canonicalRevision()
-            >= mConfirmedInteractiveObjectInterestBaseline->canonicalRevision();
-    }
-
     InventoryReplicationReceiveResult ClientSessionStateMachine::receiveReliablePlayerInventoryBaseline(
         ReliablePlayerInventoryBaseline baseline)
     {
-        if (mState != ClientSessionState::Established)
+        if (mState != ClientSessionState::Established || !mNegotiatedHello)
             return InventoryReplicationReceiveResult::NotEstablished;
-        if (!mNegotiatedHello
-            || !std::ranges::binary_search(
-                mNegotiatedHello->negotiatedCapabilities(), inventoryReplicationCapability()))
-            return InventoryReplicationReceiveResult::CapabilityNotNegotiated;
         if (!mSessionId)
             return InventoryReplicationReceiveResult::SessionNotBound;
         if (baseline.header.targetSessionId != *mSessionId)
@@ -553,12 +429,8 @@ namespace TES3MP
     InventoryReplicationReceiveResult ClientSessionStateMachine::receiveReliableContainerInventoryBaseline(
         ReliableContainerInventoryBaseline baseline)
     {
-        if (mState != ClientSessionState::Established)
+        if (mState != ClientSessionState::Established || !mNegotiatedHello)
             return InventoryReplicationReceiveResult::NotEstablished;
-        if (!mNegotiatedHello
-            || !std::ranges::binary_search(
-                mNegotiatedHello->negotiatedCapabilities(), inventoryReplicationCapability()))
-            return InventoryReplicationReceiveResult::CapabilityNotNegotiated;
         if (!mSessionId)
             return InventoryReplicationReceiveResult::SessionNotBound;
         if (baseline.header.targetSessionId != *mSessionId)
@@ -648,12 +520,8 @@ namespace TES3MP
     InventoryReplicationReceiveResult ClientSessionStateMachine::receiveReliableGroundItemBaseline(
         ReliableGroundItemBaseline baseline)
     {
-        if (mState != ClientSessionState::Established)
+        if (mState != ClientSessionState::Established || !mNegotiatedHello)
             return InventoryReplicationReceiveResult::NotEstablished;
-        if (!mNegotiatedHello
-            || !std::ranges::binary_search(
-                mNegotiatedHello->negotiatedCapabilities(), inventoryReplicationCapability()))
-            return InventoryReplicationReceiveResult::CapabilityNotNegotiated;
         if (!mSessionId)
             return InventoryReplicationReceiveResult::SessionNotBound;
         if (baseline.header.targetSessionId != *mSessionId)
@@ -699,7 +567,8 @@ namespace TES3MP
             return InventoryReplicationReceiveResult::InvalidChunkSequence;
         const auto& native = *mPendingGroundItems->chunks.front();
         auto created = ReliableGroundItemBaseline::create(header, mPendingGroundItems->cell, items,
-            native.nativePlacements, native.presentation, native.nativeWorld, native.door, native.teleportDoors, native.doors, native.neighbors, native.actorSpawns);
+            native.nativePlacements, native.presentation, native.nativeWorld, native.teleportDoors, native.doors,
+            native.neighbors, native.actorSpawns);
         auto* complete = std::get_if<ReliableGroundItemBaseline>(&created);
         if (!complete)
             return InventoryReplicationReceiveResult::InvalidChunkSequence;
@@ -730,17 +599,10 @@ namespace TES3MP
     InventoryReplicationReceiveResult ClientSessionStateMachine::receiveLatestWinsEquipmentSnapshot(
         LatestWinsEquipmentSnapshot snapshot)
     {
-        if (mState != ClientSessionState::Established)
+        if (mState != ClientSessionState::Established || !mNegotiatedHello)
             return InventoryReplicationReceiveResult::NotEstablished;
-        if (!mNegotiatedHello
-            || !std::ranges::binary_search(
-                mNegotiatedHello->negotiatedCapabilities(), inventoryReplicationCapability()))
-            return InventoryReplicationReceiveResult::CapabilityNotNegotiated;
         if (!mSessionId)
             return InventoryReplicationReceiveResult::SessionNotBound;
-        if (snapshot.characterBodies && !std::ranges::binary_search(
-                mNegotiatedHello->negotiatedCapabilities(), playerAppearanceCapability()))
-            return InventoryReplicationReceiveResult::CapabilityNotNegotiated;
         if (snapshot.targetSessionId != *mSessionId)
             return InventoryReplicationReceiveResult::SessionMismatch;
         if (snapshot.targetSessionGeneration != mGeneration)
@@ -762,21 +624,11 @@ namespace TES3MP
         return InventoryReplicationReceiveResult::Applied;
     }
 
-    bool ClientSessionStateMachine::scalableWireNegotiated() const noexcept
-    {
-        return mNegotiatedHello
-            && std::ranges::binary_search(mNegotiatedHello->negotiatedCapabilities(), scalableWireCapability());
-    }
-
     InventoryReplicationReceiveResult ClientSessionStateMachine::receiveReliableDoorStateUpdate(
         ReliableDoorStateUpdate update)
     {
-        if (mState != ClientSessionState::Established)
+        if (mState != ClientSessionState::Established || !mNegotiatedHello)
             return InventoryReplicationReceiveResult::NotEstablished;
-        if (!scalableWireNegotiated()
-            || !std::ranges::binary_search(
-                mNegotiatedHello->negotiatedCapabilities(), inventoryReplicationCapability()))
-            return InventoryReplicationReceiveResult::CapabilityNotNegotiated;
         if (!mSessionId)
             return InventoryReplicationReceiveResult::SessionNotBound;
         if (!mConfirmedGroundItemBaseline)
@@ -818,9 +670,6 @@ namespace TES3MP
                 targetDoors->insert(it, door);
                 changed = true;
             }
-            if (isPrimaryCell && mConfirmedGroundItemBaseline->door
-                && mConfirmedGroundItemBaseline->door->placement == door.placement)
-                mConfirmedGroundItemBaseline->door = door;
         }
         if (update.serverTick > mConfirmedGroundItemBaseline->header.serverTick)
             mConfirmedGroundItemBaseline->header.serverTick = update.serverTick;
@@ -833,12 +682,8 @@ namespace TES3MP
     InventoryReplicationReceiveResult ClientSessionStateMachine::receiveReliableGroundCellPatch(
         ReliableGroundCellPatch patch)
     {
-        if (mState != ClientSessionState::Established)
+        if (mState != ClientSessionState::Established || !mNegotiatedHello)
             return InventoryReplicationReceiveResult::NotEstablished;
-        if (!scalableWireNegotiated()
-            || !std::ranges::binary_search(
-                mNegotiatedHello->negotiatedCapabilities(), inventoryReplicationCapability()))
-            return InventoryReplicationReceiveResult::CapabilityNotNegotiated;
         if (!mSessionId)
             return InventoryReplicationReceiveResult::SessionNotBound;
         if (!mConfirmedGroundItemBaseline)
@@ -855,10 +700,6 @@ namespace TES3MP
             mConfirmedGroundItemBaseline->teleportDoors = std::move(patch.teleportDoors);
             mConfirmedGroundItemBaseline->doors = std::move(patch.doors);
             mConfirmedGroundItemBaseline->actorSpawns = std::move(patch.actorSpawns);
-            if (!mConfirmedGroundItemBaseline->doors.empty())
-                mConfirmedGroundItemBaseline->door = mConfirmedGroundItemBaseline->doors.front();
-            else
-                mConfirmedGroundItemBaseline->door.reset();
         }
         else
         {
@@ -877,10 +718,8 @@ namespace TES3MP
             {
                 ReliableGroundItemBaseline neighbor{ mConfirmedGroundItemBaseline->header, patch.cell,
                     std::move(patch.items), std::move(patch.nativePlacements), std::move(patch.presentation),
-                    patch.nativeWorld, std::nullopt, std::move(patch.teleportDoors), std::move(patch.doors), {},
+                    patch.nativeWorld, std::move(patch.teleportDoors), std::move(patch.doors), {},
                     std::move(patch.actorSpawns) };
-                if (!neighbor.doors.empty())
-                    neighbor.door = neighbor.doors.front();
                 const auto insertAt = std::ranges::lower_bound(
                     mConfirmedGroundItemBaseline->neighbors, neighbor.cell, {}, &ReliableGroundItemBaseline::cell);
                 mConfirmedGroundItemBaseline->neighbors.insert(insertAt, std::move(neighbor));
@@ -909,17 +748,10 @@ namespace TES3MP
     InventoryReplicationReceiveResult ClientSessionStateMachine::receiveReliableEquipmentUpdate(
         ReliableEquipmentUpdate update)
     {
-        if (mState != ClientSessionState::Established)
+        if (mState != ClientSessionState::Established || !mNegotiatedHello)
             return InventoryReplicationReceiveResult::NotEstablished;
-        if (!scalableWireNegotiated()
-            || !std::ranges::binary_search(
-                mNegotiatedHello->negotiatedCapabilities(), inventoryReplicationCapability()))
-            return InventoryReplicationReceiveResult::CapabilityNotNegotiated;
         if (!mSessionId)
             return InventoryReplicationReceiveResult::SessionNotBound;
-        if (update.characterBodies
-            && !std::ranges::binary_search(mNegotiatedHello->negotiatedCapabilities(), playerAppearanceCapability()))
-            return InventoryReplicationReceiveResult::CapabilityNotNegotiated;
         if (mConfirmedEquipmentSnapshot
             && update.canonicalRevision < mConfirmedEquipmentSnapshot->canonicalRevision)
             return InventoryReplicationReceiveResult::StaleTick;
@@ -1021,10 +853,8 @@ namespace TES3MP
         bool& equipmentMotionsUpdated)
     {
         equipmentMotionsUpdated = false;
-        if (mState != ClientSessionState::Established)
+        if (mState != ClientSessionState::Established || !mNegotiatedHello)
             return LatestWinsSnapshotReceiveResult::NotEstablished;
-        if (!scalableWireNegotiated())
-            return LatestWinsSnapshotReceiveResult::TargetBindingMismatch;
         if (!mSessionId)
             return LatestWinsSnapshotReceiveResult::SessionNotBound;
 
@@ -1214,31 +1044,19 @@ namespace TES3MP
         if (!mConfirmedSnapshot || !mConfirmedPlayerInventoryBaseline || !mConfirmedGroundItemBaseline
             || !mConfirmedEquipmentSnapshot)
             return false;
-        if (scalableWireNegotiated())
-        {
-            const auto baselineMin = mConfirmedInterestBaseline
-                ? mConfirmedInterestBaseline->canonicalRevision()
-                : CanonicalRevision::initial();
-            return mConfirmedGroundItemBaseline->header.canonicalRevision >= baselineMin
-                && mConfirmedEquipmentSnapshot->canonicalRevision >= baselineMin
-                && mConfirmedSnapshot->header().canonicalRevision() >= baselineMin;
-        }
-        const auto revision = mConfirmedPlayerInventoryBaseline->header.canonicalRevision;
-        return mConfirmedGroundItemBaseline->header.canonicalRevision == revision
-            && mConfirmedEquipmentSnapshot->canonicalRevision >= revision
-            && mConfirmedSnapshot->header().canonicalRevision() >= revision;
+        const auto baselineMin = mConfirmedInterestBaseline ? mConfirmedInterestBaseline->canonicalRevision()
+                                                            : CanonicalRevision::initial();
+        return mConfirmedGroundItemBaseline->header.canonicalRevision >= baselineMin
+            && mConfirmedEquipmentSnapshot->canonicalRevision >= baselineMin
+            && mConfirmedSnapshot->header().canonicalRevision() >= baselineMin;
     }
 
     WeatherReplicationReceiveResult ClientSessionStateMachine::receiveReliableWeatherState(
         ReliableWeatherState state)
     try
     {
-        if (mState != ClientSessionState::Established)
+        if (mState != ClientSessionState::Established || !mNegotiatedHello)
             return WeatherReplicationReceiveResult::NotEstablished;
-        if (!mNegotiatedHello
-            || !std::ranges::binary_search(
-                mNegotiatedHello->negotiatedCapabilities(), weatherReplicationCapability()))
-            return WeatherReplicationReceiveResult::CapabilityNotNegotiated;
         if (!mSessionId)
             return WeatherReplicationReceiveResult::SessionNotBound;
         const auto& header = state.header();
@@ -1353,12 +1171,8 @@ namespace TES3MP
     WorldTimeReplicationReceiveResult ClientSessionStateMachine::receiveReliableWorldTimeState(
         ReliableWorldTimeState state)
     {
-        if (mState != ClientSessionState::Established)
+        if (mState != ClientSessionState::Established || !mNegotiatedHello)
             return WorldTimeReplicationReceiveResult::NotEstablished;
-        if (!mNegotiatedHello
-            || !std::ranges::binary_search(
-                mNegotiatedHello->negotiatedCapabilities(), worldTimeReplicationCapability()))
-            return WorldTimeReplicationReceiveResult::CapabilityNotNegotiated;
         if (!mSessionId)
             return WorldTimeReplicationReceiveResult::SessionNotBound;
         if (state.targetSessionId != *mSessionId)

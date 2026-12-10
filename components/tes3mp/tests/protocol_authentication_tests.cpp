@@ -1,4 +1,5 @@
 #include <tes3mp/authentication.hpp>
+#include <tes3mp/test_support/test_runner.hpp>
 #include <tes3mp/protocol_frame.hpp>
 
 #include <algorithm>
@@ -259,18 +260,17 @@ namespace
             && rejected
             && std::holds_alternative<AuthenticationRejectedMessage>(decodeAuthenticationRejected(*rejected));
     }
+    int writeCorpusHandler(const std::filesystem::path& directory) { return writeCorpus(directory) ? 0 : 1; }
+    int verifyCorpusHandler(const std::filesystem::path& directory) { return verifyCorpus(directory) ? 0 : 1; }
 }
 
-int main(int argc, char** argv)
-{
-    if (argc == 3 && std::string_view(argv[1]) == "--write-corpus")
-        return writeCorpus(argv[2]) ? 0 : 1;
-    if (argc == 3 && std::string_view(argv[1]) == "--verify-corpus")
-        return verifyCorpus(argv[2]) ? 0 : 1;
+TES3MP_REGISTER_CORPUS("protocol_authentication", writeCorpusHandler, verifyCorpusHandler);
 
-    return values_round_trip_without_exposing_secret_views()
-            && durable_player_credentials_round_trip_only_on_join_paths() && exact_bounds_are_enforced()
-            && malformed_payloads_fail_closed() && every_single_bit_mutation_rejects_or_normalizes()
-        ? 0
-        : 1;
+TES3MP_TEST_CASE("protocol.authentication")
+{
+    TES3MP_REQUIRE(values_round_trip_without_exposing_secret_views());
+    TES3MP_REQUIRE(durable_player_credentials_round_trip_only_on_join_paths());
+    TES3MP_REQUIRE(exact_bounds_are_enforced());
+    TES3MP_REQUIRE(malformed_payloads_fail_closed());
+    TES3MP_REQUIRE(every_single_bit_mutation_rejects_or_normalizes());
 }

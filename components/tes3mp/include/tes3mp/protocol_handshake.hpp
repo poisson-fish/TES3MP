@@ -18,49 +18,9 @@ namespace TES3MP
     inline constexpr std::size_t MaximumRequiredCapabilityCount = 32;
     inline constexpr std::size_t MaximumNegotiatedCapabilityCount
         = MaximumOptionalCapabilityCount + MaximumRequiredCapabilityCount;
+    inline constexpr std::uint16_t CurrentProtocolMajor = 2;
+    inline constexpr std::uint16_t CurrentProtocolMinor = 0;
     inline constexpr std::uint32_t VrPoseCapabilityValue = 1;
-    inline constexpr std::uint32_t ActorReplicationCapabilityValue = 2;
-    inline constexpr std::uint32_t InteractiveObjectReplicationCapabilityValue = 3;
-    inline constexpr std::uint32_t InventoryReplicationCapabilityValue = 4;
-    inline constexpr std::uint32_t CombatReplicationCapabilityValue = 5;
-    inline constexpr std::uint32_t CharacterCreationCapabilityValue = 6;
-    inline constexpr std::uint32_t DialogueChoiceCapabilityValue = 7;
-    inline constexpr std::uint32_t WeatherReplicationCapabilityValue = 8;
-    inline constexpr std::uint32_t WorldTimeReplicationCapabilityValue = 9;
-    inline constexpr std::uint32_t AuthoritativeWaitRestCapabilityValue = 10;
-    inline constexpr std::uint32_t AuthoritativeSecurityCapabilityValue = 11;
-    inline constexpr std::uint32_t AuthoritativeInstantMagicCapabilityValue = 12;
-    inline constexpr std::uint32_t AuthoritativeTimedAreaMagicCapabilityValue = 13;
-    inline constexpr std::uint32_t NativeDoorCapabilityValue = 14;
-    inline constexpr std::uint32_t NativeTeleportCapabilityValue = 15;
-    inline constexpr std::uint32_t NativeEnvironmentCapabilityValue = 16;
-    inline constexpr std::uint32_t NativeStreamingCapabilityValue = 17;
-    inline constexpr std::uint32_t NativeLeveledActorsCapabilityValue = 18;
-    inline constexpr std::uint32_t NativeActorMotionCapabilityValue = 19;
-    // T3C2 cast events identify both player and placement/life casters.
-    inline constexpr std::uint32_t ActorCastReplicationCapabilityValue = 20;
-    inline constexpr std::uint32_t ActorCastLifecycleCapabilityValue = 21;
-    inline constexpr std::uint32_t PlayerSwingPresentationCapabilityValue = 22;
-    inline constexpr std::uint32_t KnockoutPresentationCapabilityValue = 23;
-    inline constexpr std::uint32_t ExpandedCombatEffectsCapabilityValue = 24;
-
-    inline constexpr std::uint32_t ActorPresentationCapabilityValue = 30;
-    inline constexpr std::uint32_t MagicVisualReplicationCapabilityValue = 30;
-    inline constexpr std::uint32_t MagicEffectVisualLoopsCapabilityValue = 31;
-    // Player cast events and actor presentation carry respawned player lives.
-    inline constexpr std::uint32_t PlayerLifeReplicationCapabilityValue = 32;
-    inline constexpr std::uint32_t CommittedDeathPresentationCapabilityValue = 33;
-    inline constexpr std::uint32_t SpellApplicationPresentationCapabilityValue = 34;
-    inline constexpr std::uint32_t ExtendedSpellSourcesCapabilityValue = 35;
-    inline constexpr std::uint32_t PlayerAppearanceCapabilityValue = 36;
-    inline constexpr std::uint32_t PlayerRespawnCapabilityValue = 37;
-    inline constexpr std::uint32_t PlayerPhysicsCapabilityValue = 38;
-    inline constexpr std::uint32_t AmbientPresentationCapabilityValue = 39;
-
-    inline constexpr std::uint32_t PersonalDialogueCapabilityValue = 40;
-    inline constexpr std::uint32_t StoryEncounterCapabilityValue = 41;
-    inline constexpr std::uint32_t StoryRelocationCapabilityValue = 42;
-    inline constexpr std::uint32_t ScalableWireCapabilityValue = 43;
 
     class CapabilityId
     {
@@ -86,146 +46,9 @@ namespace TES3MP
         std::uint32_t mValue;
     };
 
-    inline constexpr CapabilityId actorCastReplicationCapability() noexcept
-    { return *CapabilityId::fromValue(ActorCastReplicationCapabilityValue); }
-    inline constexpr CapabilityId storyEncounterCapability() noexcept
-    { return *CapabilityId::fromValue(StoryEncounterCapabilityValue); }
-    inline constexpr CapabilityId storyRelocationCapability() noexcept
-    { return *CapabilityId::fromValue(StoryRelocationCapabilityValue); }
-    inline constexpr CapabilityId scalableWireCapability() noexcept
-    { return *CapabilityId::fromValue(ScalableWireCapabilityValue); }
-    inline constexpr CapabilityId personalDialogueCapability() noexcept
-    {
-        return *CapabilityId::fromValue(PersonalDialogueCapabilityValue);
-    }
-    inline constexpr CapabilityId ambientPresentationCapability() noexcept
-    { return *CapabilityId::fromValue(AmbientPresentationCapabilityValue); }
-
-    inline constexpr CapabilityId actorCastLifecycleCapability() noexcept
-    { return *CapabilityId::fromValue(ActorCastLifecycleCapabilityValue); }
-    inline constexpr CapabilityId playerSwingPresentationCapability() noexcept
-    { return *CapabilityId::fromValue(PlayerSwingPresentationCapabilityValue); }
-
-    inline constexpr CapabilityId actorPresentationCapability() noexcept
-    { return *CapabilityId::fromValue(ActorPresentationCapabilityValue); }
-
-    inline constexpr CapabilityId playerLifeReplicationCapability() noexcept
-    { return *CapabilityId::fromValue(PlayerLifeReplicationCapabilityValue); }
-    inline constexpr CapabilityId committedDeathPresentationCapability() noexcept
-    { return *CapabilityId::fromValue(CommittedDeathPresentationCapabilityValue); }
-    inline constexpr CapabilityId spellApplicationPresentationCapability() noexcept
-    { return *CapabilityId::fromValue(SpellApplicationPresentationCapabilityValue); }
-
-    inline constexpr CapabilityId extendedSpellSourcesCapability() noexcept
-    { return *CapabilityId::fromValue(ExtendedSpellSourcesCapabilityValue); }
-
-    inline constexpr CapabilityId magicVisualReplicationCapability() noexcept
-    { return *CapabilityId::fromValue(MagicVisualReplicationCapabilityValue); }
-
-    inline constexpr CapabilityId magicEffectVisualLoopsCapability() noexcept
-    { return *CapabilityId::fromValue(MagicEffectVisualLoopsCapabilityValue); }
-
-    inline constexpr CapabilityId expandedCombatEffectsCapability() noexcept
-    { return *CapabilityId::fromValue(ExpandedCombatEffectsCapabilityValue); }
-    inline constexpr CapabilityId knockoutPresentationCapability() noexcept
-    { return *CapabilityId::fromValue(KnockoutPresentationCapabilityValue); }
-
     inline constexpr CapabilityId vrPoseCapability() noexcept
     {
         return *CapabilityId::fromValue(VrPoseCapabilityValue);
-    }
-
-    inline constexpr CapabilityId actorReplicationCapability() noexcept
-    {
-        return *CapabilityId::fromValue(ActorReplicationCapabilityValue);
-    }
-
-    inline constexpr CapabilityId interactiveObjectReplicationCapability() noexcept
-    {
-        return *CapabilityId::fromValue(InteractiveObjectReplicationCapabilityValue);
-    }
-
-    inline constexpr CapabilityId inventoryReplicationCapability() noexcept
-    {
-        return *CapabilityId::fromValue(InventoryReplicationCapabilityValue);
-    }
-    inline constexpr CapabilityId nativeDoorCapability() noexcept
-    {
-        return *CapabilityId::fromValue(NativeDoorCapabilityValue);
-    }
-    inline constexpr CapabilityId nativeTeleportCapability() noexcept
-    {
-        return *CapabilityId::fromValue(NativeTeleportCapabilityValue);
-    }
-
-    inline constexpr CapabilityId nativeActorMotionCapability() noexcept
-    { return *CapabilityId::fromValue(NativeActorMotionCapabilityValue); }
-
-    inline constexpr CapabilityId nativeLeveledActorsCapability() noexcept
-    { return *CapabilityId::fromValue(NativeLeveledActorsCapabilityValue); }
-
-    inline constexpr CapabilityId nativeStreamingCapability() noexcept
-    {
-        return *CapabilityId::fromValue(NativeStreamingCapabilityValue);
-    }
-
-    inline constexpr CapabilityId nativeEnvironmentCapability() noexcept
-    {
-        return *CapabilityId::fromValue(NativeEnvironmentCapabilityValue);
-    }
-
-    inline constexpr CapabilityId combatReplicationCapability() noexcept
-    {
-        return *CapabilityId::fromValue(CombatReplicationCapabilityValue);
-    }
-
-    inline constexpr CapabilityId characterCreationCapability() noexcept
-    {
-        return *CapabilityId::fromValue(CharacterCreationCapabilityValue);
-    }
-
-    inline constexpr CapabilityId playerAppearanceCapability() noexcept
-    {
-        return *CapabilityId::fromValue(PlayerAppearanceCapabilityValue);
-    }
-    inline constexpr CapabilityId playerRespawnCapability() noexcept
-    { return *CapabilityId::fromValue(PlayerRespawnCapabilityValue); }
-    inline constexpr CapabilityId playerPhysicsCapability() noexcept
-    { return *CapabilityId::fromValue(PlayerPhysicsCapabilityValue); }
-
-    inline constexpr CapabilityId dialogueChoiceCapability() noexcept
-    {
-        return *CapabilityId::fromValue(DialogueChoiceCapabilityValue);
-    }
-
-    inline constexpr CapabilityId weatherReplicationCapability() noexcept
-    {
-        return *CapabilityId::fromValue(WeatherReplicationCapabilityValue);
-    }
-
-    inline constexpr CapabilityId worldTimeReplicationCapability() noexcept
-    {
-        return *CapabilityId::fromValue(WorldTimeReplicationCapabilityValue);
-    }
-
-    inline constexpr CapabilityId authoritativeWaitRestCapability() noexcept
-    {
-        return *CapabilityId::fromValue(AuthoritativeWaitRestCapabilityValue);
-    }
-
-    inline constexpr CapabilityId authoritativeSecurityCapability() noexcept
-    {
-        return *CapabilityId::fromValue(AuthoritativeSecurityCapabilityValue);
-    }
-
-    inline constexpr CapabilityId authoritativeInstantMagicCapability() noexcept
-    {
-        return *CapabilityId::fromValue(AuthoritativeInstantMagicCapabilityValue);
-    }
-
-    inline constexpr CapabilityId authoritativeTimedAreaMagicCapability() noexcept
-    {
-        return *CapabilityId::fromValue(AuthoritativeTimedAreaMagicCapabilityValue);
     }
 
     struct ProtocolVersion
@@ -235,6 +58,8 @@ namespace TES3MP
 
         friend constexpr bool operator==(ProtocolVersion, ProtocolVersion) noexcept = default;
     };
+
+    inline constexpr ProtocolVersion CurrentProtocolVersion{ CurrentProtocolMajor, CurrentProtocolMinor };
 
     enum class HandshakeErrorStage : std::uint8_t
     {
@@ -408,17 +233,16 @@ namespace TES3MP
         std::optional<CapabilityId> mUnsupportedCapability;
     };
 
-    enum class InitialPeerProtocol : std::uint8_t
-    {
-        NeedMoreBytes,
-        Vnext,
-        LegacyOrUnknown,
-    };
-
     using ClientHelloDecodeResult = std::variant<ClientHello, HandshakeError>;
     using ServerHelloDecodeResult = std::variant<ServerHello, HandshakeError>;
     using SessionRejectedDecodeResult = std::variant<SessionRejected, HandshakeError>;
     using NegotiationResult = std::variant<ServerHello, SessionRejected>;
+
+    inline ProtocolVersionRange currentProtocolVersionRange() noexcept
+    {
+        return std::get<ProtocolVersionRange>(
+            ProtocolVersionRange::create(CurrentProtocolMajor, CurrentProtocolMinor, CurrentProtocolMinor));
+    }
 
     std::vector<std::byte> encodeClientHello(const ClientHello& value);
     std::vector<std::byte> encodeServerHello(const ServerHello& value);
@@ -429,7 +253,6 @@ namespace TES3MP
     SessionRejectedDecodeResult decodeSessionRejected(std::span<const std::byte> payload);
 
     NegotiationResult negotiateClientHello(const ClientHello& client, const CapabilityOffer& server);
-    InitialPeerProtocol classifyInitialPeerProtocol(std::span<const std::byte> bytes) noexcept;
 }
 
 #endif

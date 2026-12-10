@@ -19,8 +19,8 @@ parser.add_argument("--starting-clothes", action="store_true", help="Grant and e
 parser.add_argument("--starting-gold", type=int, default=0, help="Grant this many stock drakes once at character completion")
 parser.add_argument("--connection-timeout-ms", type=int, default=60000, help="Allow cold connected-cell resource loading (1,000..120,000 ms)")
 parser.add_argument("--spawn", default="-11450:-71000:300", help="Stock town street, outside the tutorial courtyard (X:Y:Z)")
-parser.add_argument("--radius", choices=("auto", "single", "0", "1", "2", "3", "4", "5", "6", "7"), default="auto",
-    help="Default 'auto' enables open-world dynamic cell loading across the full ESM; town mode admits quests automatically.")
+parser.add_argument("--radius", choices=("auto",), default="auto",
+    help="Open-world dynamic cell loading across the full ESM; town mode admits quests automatically.")
 args = parser.parse_args()
 if not 1 <= args.port <= 65535: parser.error("port outside 1..65535")
 if not 1000 <= args.connection_timeout_ms <= 120000: parser.error("connection timeout outside 1,000..120,000 ms")

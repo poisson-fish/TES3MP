@@ -1,3 +1,4 @@
+#include <tes3mp/test_support/test_runner.hpp>
 #include <tes3mp/value_types.hpp>
 
 #include <compare>
@@ -148,21 +149,19 @@ namespace
     }
 }
 
-int main()
+TES3MP_TEST_CASE("protocol.strong_values")
 {
-    return check(semantic_types_are_not_convertible_or_comparable_to_each_other())
-            && check(semantic_types_are_not_implicitly_convertible_to_or_from_u64())
-            && check(nonzero_types_reject_zero_and_have_no_default_constructor())
-            && check(server_tick_accepts_zero_as_its_initial_value())
-            && check(one_based_counters_expose_value_one_as_initial())
-            && check(same_type_equality_and_total_order_use_unsigned_value_order())
-            && check(hash_matches_equal_values_without_defining_canonical_order())
-            && check(debug_text_is_stable_type_qualified_ascii_decimal())
-            && check(counter_next_advances_without_mutating_source())
-            && check(counter_next_at_u64_max_returns_empty_without_wrap())
-            && check(identity_types_expose_no_increment_or_arithmetic_operators())
-            && check(types_compile_without_openmw_flatbuffers_transport_fmt_or_platform_headers())
-            && check(test_support_can_construct_boundary_and_exhaustion_values_explicitly())
-        ? 0
-        : 1;
+    TES3MP_REQUIRE(check(semantic_types_are_not_convertible_or_comparable_to_each_other()));
+    TES3MP_REQUIRE(check(semantic_types_are_not_implicitly_convertible_to_or_from_u64()));
+    TES3MP_REQUIRE(check(nonzero_types_reject_zero_and_have_no_default_constructor()));
+    TES3MP_REQUIRE(check(server_tick_accepts_zero_as_its_initial_value()));
+    TES3MP_REQUIRE(check(one_based_counters_expose_value_one_as_initial()));
+    TES3MP_REQUIRE(check(same_type_equality_and_total_order_use_unsigned_value_order()));
+    TES3MP_REQUIRE(check(hash_matches_equal_values_without_defining_canonical_order()));
+    TES3MP_REQUIRE(check(debug_text_is_stable_type_qualified_ascii_decimal()));
+    TES3MP_REQUIRE(check(counter_next_advances_without_mutating_source()));
+    TES3MP_REQUIRE(check(counter_next_at_u64_max_returns_empty_without_wrap()));
+    TES3MP_REQUIRE(check(identity_types_expose_no_increment_or_arithmetic_operators()));
+    TES3MP_REQUIRE(check(types_compile_without_openmw_flatbuffers_transport_fmt_or_platform_headers()));
+    TES3MP_REQUIRE(check(test_support_can_construct_boundary_and_exhaustion_values_explicitly()));
 }

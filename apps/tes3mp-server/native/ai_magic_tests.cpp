@@ -1,4 +1,5 @@
 #include "ai_magic.hpp"
+#include <tes3mp/test_support/test_runner.hpp>
 #include <apps/openmw/mwmechanics/spells.hpp>
 #include "loadout.hpp"
 #include <apps/openmw/mwmechanics/combat.hpp>
@@ -113,9 +114,9 @@ namespace
             store.insertStatic(magic);
             auto source = spell("cure", cure, ESM::RT_Self, 0);
             source.mEffects.mList.front().mData.mDuration = 0;
-            require(!prepareInstantSpell(source, store, true) && bool(prepareInstantSpell(source, store, true, true)),
-                "Cure admission crossed campaign boundary or rejected stock zero magnitude/duration");
-            AiMagicContext context{caster, &victim}; context.expandedEffects = true;
+            require(bool(prepareInstantSpell(source, store)),
+                "Cure admission rejected stock zero magnitude/duration");
+            AiMagicContext context{caster, &victim};
             const std::array sources{AiMagicSpell{&source}};
             require(!prepareAiMagicCast(context, sources, {}, store), "AI selected unnecessary cure");
             context.selfCures[poison ? 0 : 1] = 2;
@@ -148,7 +149,7 @@ namespace
             }
             effects.add(MWMechanics::EffectKey(resistance), MWMechanics::EffectParam(300.f));
             near(*MWMechanics::getDiseaseContactMultiplier(disease, effects), -.5f, "Stock disease over-resistance was clamped");
-            require(!prepareInstantSpell(disease, store, true, true), "Unowned disease lifecycle admitted as a cast");
+            require(!prepareInstantSpell(disease, store), "Unowned disease lifecycle admitted as a cast");
         }
         for (const auto [type, cure] : {std::pair{ESM::Spell::ST_Disease, ESM::MagicEffect::CureCommonDisease},
                 {ESM::Spell::ST_Blight, ESM::MagicEffect::CureBlightDisease}, {ESM::Spell::ST_Curse, ESM::MagicEffect::RemoveCurse}})
@@ -160,15 +161,14 @@ namespace
             const auto plan = preparePersistentEffects(condition, store);
             require(plan && plan->hasRange(ESM::RT_Target), "Persistent source lost range/ordinal filtering");
             condition.mEffects.mList.front().mData.mEffectID = ESM::MagicEffect::Corprus;
-            require(!preparePersistentEffects(condition, store), "Corprus admitted without special lifecycle");
+            require(!preparePersistentEffects(condition, store), "Non-self Corprus admitted");
             condition.mEffects.mList.front().mData.mRange = ESM::RT_Self;
             require(bool(preparePersistentEffects(condition, store, true)), "Special Corprus source rejected");
             if (type == ESM::Spell::ST_Blight)
                 require(!MWMechanics::Spells::isRemovedByCure(condition, cure), "Blight cure removed Corprus membership");
             condition.mEffects.mList.front().mData.mEffectID = ESM::MagicEffect::Vampirism;
-            require(!preparePersistentEffects(condition, store), "Vampirism admitted without special lifecycle");
             require(bool(preparePersistentEffects(condition, store, true)), "Special Vampirism source rejected");
-            condition.mEffects.mList.resize(9);
+            condition.mEffects.mList.resize(MaximumNativeMagicSourceEffects + 1);
             require(!preparePersistentEffects(condition, store), "Oversized persistent source admitted");
         }
         {
@@ -186,16 +186,12 @@ namespace
         auto cure = ordinary; cure.mEffects.mList.front().mData.mEffectID = ESM::MagicEffect::CureCorprusDisease;
         cure.mEffects.mList.front().mData.mMagnMin = cure.mEffects.mList.front().mData.mMagnMax = 0;
         cure.mEffects.mList.front().mData.mDuration = 0;
-        require(!prepareInstantSpell(cure, store, true, true)
-            && bool(prepareInstantSpell(cure, store, true, true, true)),
-            "Corprus cure crossed the V55 admission boundary");
+        require(bool(prepareInstantSpell(cure, store)), "Corprus cure rejected");
         for (const auto effect : {ESM::MagicEffect::ResistCorprusDisease,
                 ESM::MagicEffect::WeaknessToCorprusDisease, ESM::MagicEffect::SunDamage})
         {
             auto cast = spell("special", effect, ESM::RT_Self);
-            require(!prepareInstantSpell(cast, store, true, true)
-                && bool(prepareInstantSpell(cast, store, true, true, true)),
-                "Special condition effect crossed the V55 admission boundary");
+            require(bool(prepareInstantSpell(cast, store)), "Special condition effect rejected");
         }
     }
 
@@ -224,9 +220,8 @@ namespace
             if (id == ESM::MagicEffect::Dispel) entry.mDuration = 0;
             if (id == ESM::MagicEffect::AbsorbAttribute) entry.mAttribute = ESM::Attribute::Strength;
             if (id == ESM::MagicEffect::AbsorbSkill) entry.mSkill = ESM::Skill::ShortBlade;
-            require(!prepareInstantSpell(record, store, true), "Expanded effect leaked into older campaign");
-            require(bool(prepareInstantSpell(record, store, true, true)), "Expanded spell not prepared");
-            AiMagicContext context{caster, &victim}; context.expandedEffects = true;
+            require(bool(prepareInstantSpell(record, store)), "Expanded spell not prepared");
+            AiMagicContext context{caster, &victim};
             context.selfDispel = {0, 3};
             const std::array spells{AiMagicSpell{&record}};
             require(bool(prepareAiMagicCast(context, spells, {}, store)) == (!defense || id == ESM::MagicEffect::Dispel),
@@ -274,8 +269,7 @@ namespace
             auto& entry = source.mEffects.mList.front().mData;
             if (attribute) entry.mAttribute = ESM::Attribute::Strength;
             else entry.mSkill = ESM::Skill::ShortBlade;
-            require(bool(prepareInstantSpell(source, store, true)), "Timed drain rejected");
-            require(!prepareInstantSpell(source, store, false), "Drain entered legacy instant resolver");
+            require(bool(prepareInstantSpell(source, store)), "Timed drain rejected");
             const std::array spells{AiMagicSpell{&source}};
             require(bool(prepareAiMagicCast({caster, &victim}, spells, {}, store)), "NPC failed to select drain");
             ESM::Enchantment enchantment; enchantment.blank(); enchantment.mId = effect;
@@ -289,8 +283,8 @@ namespace
             enchantment.mData.mType = ESM::Enchantment::WhenUsed; store.insertStatic(enchantment);
             const std::array items{AiMagicItem{{1, -1}, enchantment.mId, -1.f, true}};
             require(bool(prepareAiMagicCast({caster, &victim}, {}, items, store)), "NPC failed to select drain item");
-            entry.mDuration = 0;
-            require(!prepareInstantSpell(source, store, true), "Zero-duration drain admitted without lifecycle");
+            entry.mDuration = -1;
+            require(!prepareInstantSpell(source, store, true), "Negative-duration drain admitted");
             entry.mDuration = 1;
             entry.mAttribute = {}; entry.mSkill = {};
             require(!prepareInstantSpell(source, store, true), "Drain with missing argument accepted");
@@ -345,10 +339,10 @@ namespace
             constant.mData.mType = ESM::Enchantment::ConstantEffect;
             constant.mEffects = source.mEffects; constant.mEffects.mList.front().mData.mDuration = 0;
             store.insertStatic(constant);
-            require(bool(prepareConstantEffects(effect, store)) == (effect != ESM::MagicEffect::Blind),
-                "Passive combat modifier eligibility changed");
-            source.mEffects.mList.front().mData.mDuration = 0;
-            require(!prepareInstantSpell(source, store, true), "Instant modifier silently lost its duration");
+            require(bool(prepareConstantEffects(effect, store)),
+                "Passive combat modifier rejected");
+            source.mEffects.mList.front().mData.mDuration = -1;
+            require(!prepareInstantSpell(source, store, true), "Negative-duration modifier accepted");
         }
         caster.getMagicEffects().add(MWMechanics::EffectKey(ESM::MagicEffect::FortifyAttack), MWMechanics::EffectParam(17));
         near(MWMechanics::getHitChance(store, caster, victim, 40, false, false), ordinary + 17, "Fortify Attack lost hit modifier");
@@ -382,9 +376,7 @@ namespace
             source.mData.mType = ESM::Enchantment::ConstantEffect;
             source.mEffects.populate({{effect, {}, {}, ESM::RT_Self, 0, 0, 10, 10}});
             store.insertStatic(source);
-            require(!prepareConstantEffects(source.mId, store, true, false, true)
-                && prepareConstantEffects(source.mId, store, true, false, true, true),
-                "AI constant source crossed its V57 gate");
+            require(bool(prepareConstantEffects(source.mId, store)), "AI constant source rejected");
         };
         const std::array humanoid{ESM::MagicEffect::CalmHumanoid, ESM::MagicEffect::FrenzyHumanoid,
             ESM::MagicEffect::DemoralizeHumanoid, ESM::MagicEffect::RallyHumanoid};
@@ -399,9 +391,7 @@ namespace
                 store.insertStatic(record);
                 constant(effect);
                 auto source = spell("ai effect", effect, ESM::RT_Target);
-                require(!prepareInstantSpell(source, store, true, true, false, false)
-                    && bool(prepareInstantSpell(source, store, true, true, false, true)),
-                    "AI family crossed its committed-source gate");
+                require(bool(prepareInstantSpell(source, store)), "AI family source rejected");
                 const bool npc = effect == humanoid[slot];
                 require(MWMechanics::validAiEffectTarget(effect, npc, false, false, true)
                     && !MWMechanics::validAiEffectTarget(effect, !npc, false, false, true)
@@ -420,8 +410,8 @@ namespace
             record.mData.mSchool = ESM::Skill::Illusion; record.mData.mBaseCost = 1.f;
             store.insertStatic(record);
             constant(effect);
-            require(bool(prepareInstantSpell(spell("ai special", effect, ESM::RT_Target), store,
-                true, true, false, true)), "AI special source rejected");
+            require(bool(prepareInstantSpell(spell("ai special", effect, ESM::RT_Target), store)),
+                "AI special source rejected");
         }
         require(MWMechanics::validAiEffectTarget(ESM::MagicEffect::Charm, true, false, false, true)
             && !MWMechanics::validAiEffectTarget(ESM::MagicEffect::Charm, false, false, false, true)
@@ -446,8 +436,7 @@ namespace
             store.insertStatic(record);
             auto source = spell("concealment", effect, ESM::RT_Self,
                 effect == ESM::MagicEffect::Invisibility ? 0 : 75);
-            require(prepareInstantSpell(source, store, true, true).has_value()
-                && !prepareInstantSpell(source, store, true, false), "Concealment admission changed");
+            require(prepareInstantSpell(source, store).has_value(), "Concealment admission changed");
             ESM::Enchantment constant; constant.blank(); constant.mId = effect;
             constant.mData.mType = ESM::Enchantment::ConstantEffect;
             constant.mEffects = source.mEffects;
@@ -700,8 +689,7 @@ namespace
         {
             ESM::MagicEffect record; record.blank(); record.mId = shields[i]; store.insertStatic(record);
             auto cast = spell("shield", shields[i], ESM::RT_Self, 20);
-            require(prepareInstantSpell(cast, store, true, true).has_value()
-                && !prepareInstantSpell(cast, store, true, false), "Shield admission bypassed expanded domain");
+            require(prepareInstantSpell(cast, store).has_value(), "Shield admission rejected");
             ESM::Enchantment constant; constant.blank(); constant.mId = id("shield_constant");
             constant.mData.mType = ESM::Enchantment::ConstantEffect; constant.mEffects = cast.mEffects;
             constant.mEffects.mList.front().mData.mDuration = 0;
@@ -754,8 +742,7 @@ namespace
             store.insertStatic(record);
             auto interference = spell("interference", effect, ESM::RT_Touch,
                 effect == ESM::MagicEffect::Silence ? 0 : 1000);
-            require(!prepareInstantSpell(interference, store, true)
-                && prepareInstantSpell(interference, store, true, true), "Interference admission lost version/NoMagnitude rules");
+            require(prepareInstantSpell(interference, store).has_value(), "Interference admission lost NoMagnitude rules");
             caster.getMagicEffects() = {};
             near(MWMechanics::getSpellSuccessChance(ordinary, caster, store), 100.f, "Control spell is not certain");
             caster.getMagicEffects().add(MWMechanics::EffectKey(effect),
@@ -763,7 +750,7 @@ namespace
             near(MWMechanics::getSpellSuccessChance(ordinary, caster, store), 0.f, "Interference did not prevent ordinary success");
             near(MWMechanics::getSpellSuccessChance(always, caster, store),
                 effect == ESM::MagicEffect::Silence ? 0.f : 100.f, "Always flag ignored stock interference precedence");
-            auto prepared = prepareInstantSpell(ordinary, store, true, true);
+            auto prepared = prepareInstantSpell(ordinary, store);
             Misc::Rng::Generator rng{17}, expected{17};
             Misc::Rng::roll0to99(expected);
             const auto before = caster.getMagicka().getCurrent();
@@ -773,12 +760,12 @@ namespace
             near(caster.getMagicka().getCurrent(), before - prepared->cost, "Failed spell was not charged once");
             ESM::Enchantment item; item.blank(); item.mEffects = ordinary.mEffects;
             item.mData.mType = ESM::Enchantment::WhenUsed; item.mData.mCost = 5; item.mData.mCharge = 50;
-            require(prepareEnchantmentCast(item, caster, -1.f, store, true, true)->affordable,
+            require(prepareEnchantmentCast(item, caster, -1.f, store, true)->affordable,
                 "Interference blocked enchanted item");
             caster.getMagicEffects() = {};
             MWMechanics::NpcStats enemy(store); initialize(enemy);
             const std::array spells{AiMagicSpell{&interference}};
-            AiMagicContext context{caster, &enemy}; context.expandedEffects = true;
+            AiMagicContext context{caster, &enemy};
             require(!prepareAiMagicCast(context, spells, {}, store), "AI targeted a non-caster with interference");
             enemy.setDrawState(MWMechanics::DrawState::Spell);
             require(bool(prepareAiMagicCast(context, spells, {}, store)), "AI skipped interference against a caster");
@@ -831,8 +818,8 @@ namespace
         near(caster.getMagicka().getCurrent(), 0.f, "Failed cast did not retain shared prescribed cost");
         source.mData.mType = ESM::Spell::ST_Power; source.mData.mCost = 5;
         magicka.setCurrent(100.f); caster.setMagicka(magicka);
-        const auto power = prepareInstantSpell(source, store, true, false, false, false, false, false, false, false, true);
-        require(power && !prepareInstantSpell(source, store, true), "Power bypassed its campaign gate");
+        const auto power = prepareInstantSpell(source, store, true, true);
+        require(power && !prepareInstantSpell(source, store, true, false), "Power bypassed allowPowers gate");
         require(launchInstantSpell(*power, caster, store, rng, false, false).succeeded,
             "Power used ordinary skill failure instead of stock success");
         near(caster.getMagicka().getCurrent(), 95.f, "Power ignored its authored stock cost");
@@ -946,8 +933,8 @@ namespace
         }
         ESM::Enchantment constant; constant.blank(); constant.mId = id("mixed_constant");
         constant.mData.mType = ESM::Enchantment::ConstantEffect; constant.mEffects = ability.mEffects; store.insertStatic(constant);
-        const auto passive = preparePassiveActorEffects(ability, store, true, true, true, true, true);
-        const auto equipped = prepareConstantEffects(constant.mId, store, true, false, true, true, true, true, true);
+        const auto passive = preparePassiveActorEffects(ability, store);
+        const auto equipped = prepareConstantEffects(constant.mId, store);
         require(passive && equipped && passive->effects.size() == 8 && equipped->effects.size() == 8,
             "Mixed ability and constant plans differ or reject shared families");
         for (const auto& effect : passive->effects)
@@ -956,30 +943,25 @@ namespace
         mixedRanges.mEffects.mList[0].mData.mRange = ESM::RT_Touch;
         auto rangedConstant = constant; rangedConstant.mId = id("mixed_range_constant");
         rangedConstant.mEffects = mixedRanges.mEffects; store.insertStatic(rangedConstant);
-        const auto ranges = preparePassiveActorEffects(mixedRanges, store, true, true, true, true, true);
-        const auto constantRanges = prepareConstantEffects(rangedConstant.mId, store, true, false, true, true, true, true, true);
+        const auto ranges = preparePassiveActorEffects(mixedRanges, store);
+        const auto constantRanges = prepareConstantEffects(rangedConstant.mId, store);
         require(ranges && constantRanges && ranges->effects.size() == 8 && constantRanges->effects.size() == 8
             && ranges->effects[0].mRange == ESM::RT_Touch && ranges->effects[1].mSkill == ESM::Skill::Acrobatics,
             "Passive range no-op rejected the source or changed later ordinals");
-        require(!preparePassiveActorEffects(ability, store, false, true, true, true, true)
-            && !preparePassiveActorEffects(ability, store, true, false, true, true, true)
-            && !preparePassiveActorEffects(ability, store, true, true, true, true, false), "Mixed source crossed disabled family gate");
+        require(!preparePassiveActorEffects(ability, store, false, true), "Mixed summon source crossed disabled summon gate");
         ESM::MagicEffect weakness; weakness.blank(); weakness.mId = ESM::MagicEffect::WeaknessToFrost;
         weakness.mData.mFlags = ESM::MagicEffect::Harmful; store.insertStatic(weakness);
         ability.mEffects.populate({{weakness.mId, {}, {}, ESM::RT_Self, 0, 0, 60, 60}});
         constant.mId = id("stock_weakness_constant"); constant.mEffects = ability.mEffects; store.insertStatic(constant);
-        require(preparePassiveActorEffects(ability, store, true, true, true, true, true)
-            && prepareConstantEffects(constant.mId, store, true, false, true, true, true, true, true)
-            && !prepareConstantEffects(constant.mId, store, false, false, true, true, true, true, true),
-            "Stock Atronach weakness rejected or crossed expanded-effect gate");
+        require(preparePassiveActorEffects(ability, store) && prepareConstantEffects(constant.mId, store),
+            "Stock Atronach weakness rejected");
         ability.mEffects.populate({{ESM::MagicEffect::RestoreHealth, {}, {}, ESM::RT_Self, 0, 0, 6, 6}});
-        require(preparePassiveActorEffects(ability, store, true, true, true, true, true).has_value(),
+        require(preparePassiveActorEffects(ability, store).has_value(),
             "Stock Bear regeneration ability rejected");
         ability.mEffects.mList.back().mData.mRange = ESM::RT_Target;
-        const auto ignored = preparePassiveActorEffects(ability, store, true, true, true, true, true);
-        require(ignored && ignored->effects.front().mRange == ESM::RT_Target
-            && !preparePassiveActorEffects(ability, store, true, true, true, false, true),
-            "Stock ignored Target ability changed legacy range admission");
+        const auto ignored = preparePassiveActorEffects(ability, store);
+        require(ignored && ignored->effects.front().mRange == ESM::RT_Target,
+            "Stock ignored Target ability rejected");
         for (const auto effect : {ESM::MagicEffect::DrainAttribute, ESM::MagicEffect::DrainSkill,
                 ESM::MagicEffect::Blind, ESM::MagicEffect::Paralyze, ESM::MagicEffect::Silence,
                 ESM::MagicEffect::Sound, ESM::MagicEffect::DamageHealth, ESM::MagicEffect::FireDamage})
@@ -995,8 +977,7 @@ namespace
             ability.mEffects.populate({entry});
             constant.mId = id("harmful_constant_" + effect.toDebugString()); constant.mEffects = ability.mEffects;
             store.insertStatic(constant);
-            require(preparePassiveActorEffects(ability, store, true, true, true, true, true)
-                && prepareConstantEffects(constant.mId, store, true, false, true, true, true, true, true),
+            require(preparePassiveActorEffects(ability, store) && prepareConstantEffects(constant.mId, store),
                 "Supported passive consumer rejected harmful or zero-magnitude source");
         }
     }
@@ -1026,19 +1007,18 @@ namespace
             ESM::Enchantment constant; constant.blank(); constant.mId = id("passive_stat_" + effect.toDebugString());
             constant.mData.mType = ESM::Enchantment::ConstantEffect; constant.mEffects = ability.mEffects;
             store.insertStatic(constant);
-            const auto plan = preparePassiveActorEffects(ability, store, true, true, true, true, true);
+            const auto plan = preparePassiveActorEffects(ability, store);
             require(plan && plan->effects.front().mArea == 0 && plan->effects.front().mDuration == 0
-                && prepareConstantEffects(constant.mId, store, true, false, true, true, true, true, true)
-                && !prepareConstantEffects(constant.mId, store, false, false, true, true, true, true, true),
+                && prepareConstantEffects(constant.mId, store),
                 "Passive stat/wear family admission or normalization changed");
-            ability.mEffects.mList.front().mData.mMagnMax = 1001;
-            require(!preparePassiveActorEffects(ability, store, true, true, true, true, true),
+            ability.mEffects.mList.front().mData.mMagnMax = MaximumMagicMagnitude + 1;
+            require(!preparePassiveActorEffects(ability, store),
                 "Passive stat family bypassed magnitude bounds");
             ability.mEffects.mList.front().mData = entry;
             if (!entry.mAttribute.empty()) ability.mEffects.mList.front().mData.mAttribute = {};
             else if (!entry.mSkill.empty()) ability.mEffects.mList.front().mData.mSkill = {};
             else ability.mEffects.mList.front().mData.mAttribute = ESM::Attribute::Luck;
-            require(!preparePassiveActorEffects(ability, store, true, true, true, true, true),
+            require(!preparePassiveActorEffects(ability, store),
                 "Passive stat family bypassed argument validation");
         }
         MWMechanics::NpcStats ability(store), constant(store); initialize(ability); initialize(constant);
@@ -1078,61 +1058,16 @@ namespace
             ability.mEffects.populate({entry});
             ESM::Enchantment constant; constant.blank(); constant.mId = ESM::RefId::stringRefId("passive_all_" + std::to_string(index));
             constant.mData.mType = ESM::Enchantment::ConstantEffect; constant.mEffects = ability.mEffects; store.insertStatic(constant);
-            const auto prepared = preparePassiveActorEffects(ability, store, true, true, true, true, true, true);
-            const auto equipped = prepareConstantEffects(constant.mId, store, true, true, true, true, true, true, true, true);
+            const auto prepared = preparePassiveActorEffects(ability, store, true, true);
+            const auto equipped = prepareConstantEffects(constant.mId, store, true, true);
             require(prepared && equipped && prepared->effects.front().mEffectID == id
                 && prepared->effects.front().mDuration == 0 && prepared->effects.front().mArea == 0,
                 ("Passive built-in has no handler: " + id.toDebugString()).c_str());
-            ability.mEffects.mList.front().mData.mMagnMax = 1001;
-            require(!preparePassiveActorEffects(ability, store, true, true, true, true, true, true), "Passive bounds bypassed");
+            ability.mEffects.mList.front().mData.mMagnMax = MaximumMagicMagnitude + 1;
+            require(!preparePassiveActorEffects(ability, store, true, true), "Passive bounds bypassed");
         }
     }
 
-    void records(const char* directory)
-    {
-        const std::string config = std::string("--config=") + directory;
-        const char* args[]{"native-ai-records", config.c_str()};
-        Loadout loadout(readLoadoutOptions(2, args));
-        const auto& store = loadout.store();
-        MWMechanics::NpcStats caster(store), enemy(store); initialize(caster); initialize(enemy);
-        auto health = caster.getHealth(); health.setCurrent(10.f); caster.setHealth(health);
-        caster.setMagicka(MWMechanics::DynamicStat<float>(100000.f));
-        const AiMagicContext context{caster, &enemy};
-        size_t spells = 0, items = 0, trSpells = 0, trItems = 0, mixed = 0;
-        for (const auto& source : store.get<ESM::Spell>())
-        {
-            const std::array candidates{AiMagicSpell{&source}};
-            const auto selected = prepareAiMagicCast(context, candidates, {}, store);
-            if (!selected) continue;
-            require(!selected->payment && selected->spell.source == &source
-                    && selected->spell.effects.effects.size() == source.mEffects.mList.size(),
-                "Real spell selection lost source or effects");
-            near(float(selected->spell.cost), float(MWMechanics::calcSpellCost(source, store)),
-                "Real spell preparation diverged from engine cost");
-            ++spells;
-            if (source.mId.is<ESM::StringRefId>() && source.mId.getRefIdString().starts_with("T_")) ++trSpells;
-            if (source.mEffects.mList.size() > 1) ++mixed;
-        }
-        for (const auto& source : store.get<ESM::Enchantment>())
-        {
-            if (source.mData.mType != ESM::Enchantment::WhenUsed) continue;
-            const std::array candidates{AiMagicItem{{1, -1}, source.mId, -1.f, true}};
-            const auto selected = prepareAiMagicCast(context, {}, candidates, store);
-            if (!selected) continue;
-            const auto payment = prepareEnchantmentCast(source, caster, -1.f, store, true);
-            require(payment && selected->payment && selected->effectSource == source.mId
-                    && selected->spell.effects.effects.size() == source.mEffects.mList.size(),
-                "Real WhenUsed preparation lost source or effects");
-            near(selected->payment->after, payment->chargeAfter, "Real item preparation diverged from player charge");
-            ++items;
-            if (source.mId.is<ESM::StringRefId>() && source.mId.getRefIdString().starts_with("T_")) ++trItems;
-            if (source.mEffects.mList.size() > 1) ++mixed;
-        }
-        require(spells && items && mixed, "Real loadout lacks varied supported AI selections");
-        std::cout << "Real records; synthetic caster/equipment/activity: spells=" << spells << " WhenUsed=" << items
-            << " TR spells=" << trSpells << " TR WhenUsed=" << trItems << " mixed=" << mixed
-            << "; selection/preparation only, no live network outcomes\n";
-    }
     void sourceLimits()
     {
         MWWorld::ESMStore store; content(store);
@@ -1163,36 +1098,21 @@ namespace
 
 }
 
-int main(int argc, char** argv)
-{
-    try
-    {
-        if (argc == 3 && std::string_view(argv[1]) == "records")
-        { records(argv[2]); std::cout << "PASS records\n"; return 0; }
-        if (argc != 2) throw std::invalid_argument("Select weapons, selection, rejection, launch, items or records <config>");
-        const std::string_view filter = argv[1];
-        if (filter == "source-limits") sourceLimits();
-        else if (filter == "awareness-rules") awarenessRules();
-        else if (filter == "mixed-passive-rules") mixedPassiveRules();
-        else if (filter == "passive-stat-rules") passiveStatRules();
-        else if (filter == "passive-self-rules") passiveSelfRules();
-        else if (filter == "condition-rules") conditionRules();
-        else if (filter == "ai-disposition-rules") aiDispositionRules();
-        else if (filter == "effect-family-rules") effectFamilyRules();
-        else if (filter == "concealment") concealment();
-        else if (filter == "interference") interference();
-        else if (filter == "weapons") weapons();
-        else if (filter == "expanded-effects") expandedEffects();
-        else if (filter == "stat-drains") statDrains();
-        else if (filter == "combat-modifiers") combatModifiers();
-        else if (filter == "selection") selection();
-        else if (filter == "rejection") rejection();
-        else if (filter == "launch") launch();
-        else if (filter == "items") items();
-        else throw std::invalid_argument("Unknown AI magic filter");
-        std::cout << "PASS " << filter << " (synthetic records; shared OpenMW rules; no Environment)\n";
-        return 0;
-    }
-    catch (const std::exception& error)
-    { std::cerr << "FAIL native AI magic: " << error.what() << '\n'; return 1; }
-}
+TES3MP_TEST_CASE("native.unit.ai_magic.source_limits") { sourceLimits(); }
+TES3MP_TEST_CASE("native.unit.ai_magic.awareness_rules") { awarenessRules(); }
+TES3MP_TEST_CASE("native.unit.ai_magic.mixed_passive_rules") { mixedPassiveRules(); }
+TES3MP_TEST_CASE("native.unit.ai_magic.passive_stat_rules") { passiveStatRules(); }
+TES3MP_TEST_CASE("native.unit.ai_magic.passive_self_rules") { passiveSelfRules(); }
+TES3MP_TEST_CASE("native.unit.ai_magic.condition_rules") { conditionRules(); }
+TES3MP_TEST_CASE("native.unit.ai_magic.ai_disposition_rules") { aiDispositionRules(); }
+TES3MP_TEST_CASE("native.unit.ai_magic.effect_family_rules") { effectFamilyRules(); }
+TES3MP_TEST_CASE("native.unit.ai_magic.concealment") { concealment(); }
+TES3MP_TEST_CASE("native.unit.ai_magic.interference") { interference(); }
+TES3MP_TEST_CASE("native.unit.ai_magic.weapons") { weapons(); }
+TES3MP_TEST_CASE("native.unit.ai_magic.expanded_effects") { expandedEffects(); }
+TES3MP_TEST_CASE("native.unit.ai_magic.stat_drains") { statDrains(); }
+TES3MP_TEST_CASE("native.unit.ai_magic.combat_modifiers") { combatModifiers(); }
+TES3MP_TEST_CASE("native.unit.ai_magic.selection") { selection(); }
+TES3MP_TEST_CASE("native.unit.ai_magic.rejection") { rejection(); }
+TES3MP_TEST_CASE("native.unit.ai_magic.launch") { launch(); }
+TES3MP_TEST_CASE("native.unit.ai_magic.items") { items(); }

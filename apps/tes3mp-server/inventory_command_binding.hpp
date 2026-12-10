@@ -1,6 +1,7 @@
 #ifndef TES3MP_SERVER_INVENTORY_COMMAND_BINDING_HPP
 #define TES3MP_SERVER_INVENTORY_COMMAND_BINDING_HPP
 
+#include <tes3mp/canonical_state.hpp>
 #include <tes3mp/inventory_replication.hpp>
 #include <tes3mp/server_command_intake.hpp>
 #include <optional>

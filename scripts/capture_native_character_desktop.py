@@ -14,7 +14,7 @@ from pathlib import Path
 import subprocess
 import time
 
-from native_combat_families_capture import Evidence, record_id
+from desktop_capture_support import Evidence, record_id
 
 
 def capture(args, exercise=None):

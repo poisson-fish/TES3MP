@@ -1,5 +1,6 @@
 #include <tes3mp/authenticated_join.hpp>
 #include <tes3mp/server_lifecycle.hpp>
+#include <tes3mp/test_support/test_runner.hpp>
 
 #include <array>
 #include <cassert>
@@ -16,7 +17,7 @@ namespace
     Transform spawn()
     {
         const auto zero = Turn32::fromValue(0);
-        return Transform(CellId::interior(id<CellSpaceId>(7)), Position3(10, 20, 30),
+        return Transform(CellId::interior(id<CellSpaceId>(DerivedInteriorCellSpaceTag | 7)), Position3(10, 20, 30),
             Orientation3(zero, zero, zero));
     }
 
@@ -160,12 +161,11 @@ namespace
     }
 }
 
-int main()
+TES3MP_TEST_CASE("server_core.lifecycle")
 {
     disconnectIsPreparedAndFailureAtomic();
     resumePreservesIdentityAndRejectsDeadline();
     expirationWinsAtDeadlineAndRemovesPlayer();
     credentialReattachSupersedesHiddenBinding();
     simultaneousDisconnectsCommitAsOneBatch();
-    std::cout << "server lifecycle contracts passed\n";
 }

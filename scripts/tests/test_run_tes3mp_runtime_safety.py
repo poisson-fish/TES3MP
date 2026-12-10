@@ -12,6 +12,7 @@ WORKFLOW_PATH = REPOSITORY_ROOT / ".github" / "workflows" / "ci.yml"
 PRESETS_PATH = REPOSITORY_ROOT / "components" / "tes3mp" / "CMakePresets.json"
 CMAKE_MODULE_PATH = REPOSITORY_ROOT / "cmake" / "TES3MPRuntimeSafety.cmake"
 COMPONENT_CMAKE_PATH = REPOSITORY_ROOT / "components" / "tes3mp" / "CMakeLists.txt"
+TESTS_CMAKE_PATH = REPOSITORY_ROOT / "components" / "tes3mp" / "tests" / "CMakeLists.txt"
 
 SPEC = importlib.util.spec_from_file_location("run_tes3mp_runtime_safety", SCRIPT_PATH)
 assert SPEC and SPEC.loader
@@ -76,6 +77,10 @@ class RuntimeSafetyRunnerTests(unittest.TestCase):
                 "4",
             ],
         )
+        self.assertEqual(
+            safety.test_command("ctest", "asan-ubsan"),
+            ["ctest", "--preset", "tes3mp-safety-asan-ubsan", "--output-on-failure"],
+        )
         command = safety.fuzz_command("asan-ubsan", 30, pathlib.Path("artifacts"))
         self.assertIn("-max_total_time=30", command)
         self.assertIn("-timeout=5", command)
@@ -139,6 +144,11 @@ class RuntimeSafetyRunnerTests(unittest.TestCase):
         self.assertTrue(
             all(record["bytes"] <= safety.MAX_CORPUS_FILE_BYTES for record in handshake_records)
         )
+        auth_records = safety.verify_protocol_authentication_corpus()
+        self.assertGreaterEqual(len(auth_records), 2)
+        self.assertTrue(
+            all(record["bytes"] <= safety.MAX_CORPUS_FILE_BYTES for record in auth_records)
+        )
         exchange_records = safety.verify_protocol_exchange_corpus()
         self.assertGreaterEqual(len(exchange_records), 2)
         self.assertTrue(
@@ -165,6 +175,9 @@ class RuntimeSafetyRunnerTests(unittest.TestCase):
                 "decodeClientHello",
                 "decodeServerHello",
                 "decodeSessionRejected",
+                "decodeAuthenticationRequest",
+                "decodeAuthenticationAccepted",
+                "decodeAuthenticationRejected",
                 "decodeReliableOperation",
                 "decodeLatestWinsSnapshot",
                 "decodeReliableObservationBatch",
@@ -201,40 +214,35 @@ class RuntimeSafetyRunnerTests(unittest.TestCase):
         data = json.loads(PRESETS_PATH.read_text(encoding="utf-8"))
         module = CMAKE_MODULE_PATH.read_text(encoding="utf-8")
         component = COMPONENT_CMAKE_PATH.read_text(encoding="utf-8")
+        tests_cmake = TESTS_CMAKE_PATH.read_text(encoding="utf-8")
         self.assertIn("TES3MP_ENABLE_ASAN_UBSAN AND TES3MP_ENABLE_TSAN", module)
         self.assertIn("TES3MP_BUILD_FUZZERS AND NOT TES3MP_ENABLE_ASAN_UBSAN", module)
         self.assertIn('CMAKE_SYSTEM_NAME STREQUAL "Linux"', module)
         self.assertIn('CMAKE_CXX_COMPILER_VERSION MATCHES "^18\\\\."', module)
         self.assertNotIn("suppress", module.lower())
+        self.assertIn("tes3mp_enable_runtime_safety(${target})", component)
+        self.assertIn("tes3mp_enable_runtime_safety(${target})", tests_cmake)
+        self.assertIn("tes3mp_enable_libfuzzer(${target})", tests_cmake)
         for target in (
             "tes3mp_protocol_tests",
-            "tes3mp_protocol_envelope_tests",
-            "tes3mp_protocol_frame_tests",
-            "tes3mp_protocol_handshake_tests",
-            "tes3mp_protocol_authentication_tests",
-            "tes3mp_character_profile_tests",
-            "tes3mp_character_creation_protocol_tests",
-            "tes3mp_protocol_exchange_tests",
-            "tes3mp_protocol_pose_tests",
-            "tes3mp_session_state_tests",
-            "tes3mp_spatial_primitive_tests",
-            "tes3mp_deterministic_facilities_tests",
-            "tes3mp_deterministic_harness_tests",
-            "tes3mp_fault_injection_tests",
-            "tes3mp_observability_tests",
+            "tes3mp_transport_tests",
+            "tes3mp_server_core_tests",
+            "tes3mp_client_session_tests",
         ):
-            self.assertIn(f"tes3mp_enable_runtime_safety({target})", component)
-        self.assertIn("tes3mp_enable_runtime_safety(${target})", component)
-        self.assertIn("tes3mp_enable_libfuzzer(tes3mp_spatial_round_trip_fuzz)", component)
-        self.assertIn("tes3mp_enable_libfuzzer(tes3mp_protocol_frame_fuzz)", component)
-        self.assertIn("tes3mp_enable_libfuzzer(tes3mp_protocol_handshake_fuzz)", component)
-        self.assertIn("tes3mp_enable_libfuzzer(tes3mp_protocol_authentication_fuzz)", component)
-        self.assertIn("tes3mp_enable_libfuzzer(tes3mp_protocol_exchange_fuzz)", component)
-        self.assertIn("tes3mp_enable_libfuzzer(tes3mp_protocol_pose_fuzz)", component)
-        self.assertIn("tes3mp_enable_libfuzzer(tes3mp_character_creation_protocol_fuzz)", component)
-        self.assertIn("TES3MP_TEST_TSAN_ALLOCATOR_INTERPOSITION=1", component)
-        self.assertEqual(component.count("--verify-corpus"), 6)
-        self.assertIn("add_custom_target(tes3mp_protocol_contracts_run", component)
+            self.assertIn(f"tes3mp_add_test({target}", tests_cmake)
+        for fuzzer in (
+            "tes3mp_spatial_round_trip_fuzz",
+            "tes3mp_protocol_frame_fuzz",
+            "tes3mp_protocol_handshake_fuzz",
+            "tes3mp_protocol_authentication_fuzz",
+            "tes3mp_protocol_exchange_fuzz",
+            "tes3mp_protocol_pose_fuzz",
+            "tes3mp_character_creation_protocol_fuzz",
+        ):
+            self.assertIn(f"tes3mp_add_fuzzer({fuzzer}", tests_cmake)
+        self.assertIn("TES3MP_TEST_TSAN_ALLOCATOR_INTERPOSITION=1", tests_cmake)
+        self.assertIn("--verify-corpus", tests_cmake)
+        self.assertIn("add_test(NAME tes3mp_corpus_${corpus}", tests_cmake)
         asan_preset = next(
             preset
             for preset in data["buildPresets"]
@@ -245,6 +253,9 @@ class RuntimeSafetyRunnerTests(unittest.TestCase):
         self.assertIn("tes3mp_protocol_exchange_fuzz", asan_preset["targets"])
         self.assertIn("tes3mp_protocol_pose_fuzz", asan_preset["targets"])
         self.assertIn("tes3mp_character_creation_protocol_fuzz", asan_preset["targets"])
+        test_presets = {preset["name"] for preset in data.get("testPresets", [])}
+        self.assertIn("tes3mp-safety-asan-ubsan", test_presets)
+        self.assertIn("tes3mp-safety-tsan", test_presets)
         adapter = (REPOSITORY_ROOT / "apps" / "openmw" / "tes3mp" / "CMakeLists.txt").read_text(
             encoding="utf-8"
         )

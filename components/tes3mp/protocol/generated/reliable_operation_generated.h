@@ -24,25 +24,6 @@ struct ClientCommandHeaderBuilder;
 struct EntityPrecondition;
 struct EntityPreconditionBuilder;
 
-struct Position3;
-
-struct Orientation3;
-
-struct LinearVelocity3;
-
-struct PlayerMotionIntent;
-struct PlayerMotionIntentBuilder;
-
-struct PlayerMovementControls;
-
-struct PlayerLocomotionInput;
-struct PlayerLocomotionInputBuilder;
-
-struct Cell;
-
-struct CellTransition;
-struct CellTransitionBuilder;
-
 struct WaitRestRequest;
 struct WaitRestRequestBuilder;
 
@@ -51,78 +32,6 @@ struct PlayerRespawnRequestBuilder;
 
 struct ReliableOperation;
 struct ReliableOperationBuilder;
-
-enum class LocomotionMode : uint8_t {
-  Unknown = 0,
-  Sneak = 1,
-  Walk = 2,
-  Run = 3,
-  Jump = 4,
-  MIN = Unknown,
-  MAX = Jump
-};
-
-inline const LocomotionMode (&EnumValuesLocomotionMode())[5] {
-  static const LocomotionMode values[] = {
-    LocomotionMode::Unknown,
-    LocomotionMode::Sneak,
-    LocomotionMode::Walk,
-    LocomotionMode::Run,
-    LocomotionMode::Jump
-  };
-  return values;
-}
-
-inline const char * const *EnumNamesLocomotionMode() {
-  static const char * const names[6] = {
-    "Unknown",
-    "Sneak",
-    "Walk",
-    "Run",
-    "Jump",
-    nullptr
-  };
-  return names;
-}
-
-inline const char *EnumNameLocomotionMode(LocomotionMode e) {
-  if (::flatbuffers::IsOutRange(e, LocomotionMode::Unknown, LocomotionMode::Jump)) return "";
-  const size_t index = static_cast<size_t>(e);
-  return EnumNamesLocomotionMode()[index];
-}
-
-enum class CellKind : uint8_t {
-  Unknown = 0,
-  Interior = 1,
-  Exterior = 2,
-  MIN = Unknown,
-  MAX = Exterior
-};
-
-inline const CellKind (&EnumValuesCellKind())[3] {
-  static const CellKind values[] = {
-    CellKind::Unknown,
-    CellKind::Interior,
-    CellKind::Exterior
-  };
-  return values;
-}
-
-inline const char * const *EnumNamesCellKind() {
-  static const char * const names[4] = {
-    "Unknown",
-    "Interior",
-    "Exterior",
-    nullptr
-  };
-  return names;
-}
-
-inline const char *EnumNameCellKind(CellKind e) {
-  if (::flatbuffers::IsOutRange(e, CellKind::Unknown, CellKind::Exterior)) return "";
-  const size_t index = static_cast<size_t>(e);
-  return EnumNamesCellKind()[index];
-}
 
 enum class WaitRestMode : uint8_t {
   Unknown = 0,
@@ -159,21 +68,15 @@ inline const char *EnumNameWaitRestMode(WaitRestMode e) {
 
 enum class ReliableOperationBody : uint8_t {
   NONE = 0,
-  PlayerMotionIntent = 1,
-  CellTransition = 2,
-  PlayerLocomotionInput = 3,
-  WaitRestRequest = 4,
-  PlayerRespawnRequest = 5,
+  WaitRestRequest = 1,
+  PlayerRespawnRequest = 2,
   MIN = NONE,
   MAX = PlayerRespawnRequest
 };
 
-inline const ReliableOperationBody (&EnumValuesReliableOperationBody())[6] {
+inline const ReliableOperationBody (&EnumValuesReliableOperationBody())[3] {
   static const ReliableOperationBody values[] = {
     ReliableOperationBody::NONE,
-    ReliableOperationBody::PlayerMotionIntent,
-    ReliableOperationBody::CellTransition,
-    ReliableOperationBody::PlayerLocomotionInput,
     ReliableOperationBody::WaitRestRequest,
     ReliableOperationBody::PlayerRespawnRequest
   };
@@ -181,11 +84,8 @@ inline const ReliableOperationBody (&EnumValuesReliableOperationBody())[6] {
 }
 
 inline const char * const *EnumNamesReliableOperationBody() {
-  static const char * const names[7] = {
+  static const char * const names[4] = {
     "NONE",
-    "PlayerMotionIntent",
-    "CellTransition",
-    "PlayerLocomotionInput",
     "WaitRestRequest",
     "PlayerRespawnRequest",
     nullptr
@@ -203,18 +103,6 @@ template<typename T> struct ReliableOperationBodyTraits {
   static const ReliableOperationBody enum_value = ReliableOperationBody::NONE;
 };
 
-template<> struct ReliableOperationBodyTraits<TES3MP::Protocol::Schema::Reliable::PlayerMotionIntent> {
-  static const ReliableOperationBody enum_value = ReliableOperationBody::PlayerMotionIntent;
-};
-
-template<> struct ReliableOperationBodyTraits<TES3MP::Protocol::Schema::Reliable::CellTransition> {
-  static const ReliableOperationBody enum_value = ReliableOperationBody::CellTransition;
-};
-
-template<> struct ReliableOperationBodyTraits<TES3MP::Protocol::Schema::Reliable::PlayerLocomotionInput> {
-  static const ReliableOperationBody enum_value = ReliableOperationBody::PlayerLocomotionInput;
-};
-
 template<> struct ReliableOperationBodyTraits<TES3MP::Protocol::Schema::Reliable::WaitRestRequest> {
   static const ReliableOperationBody enum_value = ReliableOperationBody::WaitRestRequest;
 };
@@ -227,196 +115,6 @@ template <bool B = false>
 bool VerifyReliableOperationBody(::flatbuffers::VerifierTemplate<B> &verifier, const void *obj, ReliableOperationBody type);
 template <bool B = false>
 bool VerifyReliableOperationBodyVector(::flatbuffers::VerifierTemplate<B> &verifier, const ::flatbuffers::Vector<::flatbuffers::Offset<void>> *values, const ::flatbuffers::Vector<ReliableOperationBody> *types);
-
-FLATBUFFERS_MANUALLY_ALIGNED_STRUCT(8) Position3 FLATBUFFERS_FINAL_CLASS {
- private:
-  int64_t x_;
-  int64_t y_;
-  int64_t z_;
-
- public:
-  Position3()
-      : x_(0),
-        y_(0),
-        z_(0) {
-  }
-  Position3(int64_t _x, int64_t _y, int64_t _z)
-      : x_(::flatbuffers::EndianScalar(_x)),
-        y_(::flatbuffers::EndianScalar(_y)),
-        z_(::flatbuffers::EndianScalar(_z)) {
-  }
-  int64_t x() const {
-    return ::flatbuffers::EndianScalar(x_);
-  }
-  int64_t y() const {
-    return ::flatbuffers::EndianScalar(y_);
-  }
-  int64_t z() const {
-    return ::flatbuffers::EndianScalar(z_);
-  }
-};
-FLATBUFFERS_STRUCT_END(Position3, 24);
-
-FLATBUFFERS_MANUALLY_ALIGNED_STRUCT(4) Orientation3 FLATBUFFERS_FINAL_CLASS {
- private:
-  uint32_t x_;
-  uint32_t y_;
-  uint32_t z_;
-
- public:
-  Orientation3()
-      : x_(0),
-        y_(0),
-        z_(0) {
-  }
-  Orientation3(uint32_t _x, uint32_t _y, uint32_t _z)
-      : x_(::flatbuffers::EndianScalar(_x)),
-        y_(::flatbuffers::EndianScalar(_y)),
-        z_(::flatbuffers::EndianScalar(_z)) {
-  }
-  uint32_t x() const {
-    return ::flatbuffers::EndianScalar(x_);
-  }
-  uint32_t y() const {
-    return ::flatbuffers::EndianScalar(y_);
-  }
-  uint32_t z() const {
-    return ::flatbuffers::EndianScalar(z_);
-  }
-};
-FLATBUFFERS_STRUCT_END(Orientation3, 12);
-
-FLATBUFFERS_MANUALLY_ALIGNED_STRUCT(8) LinearVelocity3 FLATBUFFERS_FINAL_CLASS {
- private:
-  int64_t x_;
-  int64_t y_;
-  int64_t z_;
-
- public:
-  LinearVelocity3()
-      : x_(0),
-        y_(0),
-        z_(0) {
-  }
-  LinearVelocity3(int64_t _x, int64_t _y, int64_t _z)
-      : x_(::flatbuffers::EndianScalar(_x)),
-        y_(::flatbuffers::EndianScalar(_y)),
-        z_(::flatbuffers::EndianScalar(_z)) {
-  }
-  int64_t x() const {
-    return ::flatbuffers::EndianScalar(x_);
-  }
-  int64_t y() const {
-    return ::flatbuffers::EndianScalar(y_);
-  }
-  int64_t z() const {
-    return ::flatbuffers::EndianScalar(z_);
-  }
-};
-FLATBUFFERS_STRUCT_END(LinearVelocity3, 24);
-
-FLATBUFFERS_MANUALLY_ALIGNED_STRUCT(4) PlayerMovementControls FLATBUFFERS_FINAL_CLASS {
- private:
-  int16_t right_;
-  int16_t forward_;
-  int16_t vertical_;
-  int16_t padding0__;
-  uint32_t pitch_;
-  uint8_t jump_;
-  int8_t padding1__;  int16_t padding2__;
-
- public:
-  PlayerMovementControls()
-      : right_(0),
-        forward_(0),
-        vertical_(0),
-        padding0__(0),
-        pitch_(0),
-        jump_(0),
-        padding1__(0),
-        padding2__(0) {
-    (void)padding0__;
-    (void)padding1__;
-    (void)padding2__;
-  }
-  PlayerMovementControls(int16_t _right, int16_t _forward, int16_t _vertical, uint32_t _pitch, bool _jump)
-      : right_(::flatbuffers::EndianScalar(_right)),
-        forward_(::flatbuffers::EndianScalar(_forward)),
-        vertical_(::flatbuffers::EndianScalar(_vertical)),
-        padding0__(0),
-        pitch_(::flatbuffers::EndianScalar(_pitch)),
-        jump_(::flatbuffers::EndianScalar(static_cast<uint8_t>(_jump))),
-        padding1__(0),
-        padding2__(0) {
-    (void)padding0__;
-    (void)padding1__;
-    (void)padding2__;
-  }
-  int16_t right() const {
-    return ::flatbuffers::EndianScalar(right_);
-  }
-  int16_t forward() const {
-    return ::flatbuffers::EndianScalar(forward_);
-  }
-  int16_t vertical() const {
-    return ::flatbuffers::EndianScalar(vertical_);
-  }
-  uint32_t pitch() const {
-    return ::flatbuffers::EndianScalar(pitch_);
-  }
-  bool jump() const {
-    return ::flatbuffers::EndianScalar(jump_) != 0;
-  }
-};
-FLATBUFFERS_STRUCT_END(PlayerMovementControls, 16);
-
-FLATBUFFERS_MANUALLY_ALIGNED_STRUCT(8) Cell FLATBUFFERS_FINAL_CLASS {
- private:
-  uint64_t cell_space_id_;
-  int32_t grid_x_;
-  int32_t grid_y_;
-  uint8_t kind_;
-  int8_t padding0__;  int16_t padding1__;  int32_t padding2__;
-
- public:
-  Cell()
-      : cell_space_id_(0),
-        grid_x_(0),
-        grid_y_(0),
-        kind_(0),
-        padding0__(0),
-        padding1__(0),
-        padding2__(0) {
-    (void)padding0__;
-    (void)padding1__;
-    (void)padding2__;
-  }
-  Cell(uint64_t _cell_space_id, int32_t _grid_x, int32_t _grid_y, TES3MP::Protocol::Schema::Reliable::CellKind _kind)
-      : cell_space_id_(::flatbuffers::EndianScalar(_cell_space_id)),
-        grid_x_(::flatbuffers::EndianScalar(_grid_x)),
-        grid_y_(::flatbuffers::EndianScalar(_grid_y)),
-        kind_(::flatbuffers::EndianScalar(static_cast<uint8_t>(_kind))),
-        padding0__(0),
-        padding1__(0),
-        padding2__(0) {
-    (void)padding0__;
-    (void)padding1__;
-    (void)padding2__;
-  }
-  uint64_t cell_space_id() const {
-    return ::flatbuffers::EndianScalar(cell_space_id_);
-  }
-  int32_t grid_x() const {
-    return ::flatbuffers::EndianScalar(grid_x_);
-  }
-  int32_t grid_y() const {
-    return ::flatbuffers::EndianScalar(grid_y_);
-  }
-  TES3MP::Protocol::Schema::Reliable::CellKind kind() const {
-    return static_cast<TES3MP::Protocol::Schema::Reliable::CellKind>(::flatbuffers::EndianScalar(kind_));
-  }
-};
-FLATBUFFERS_STRUCT_END(Cell, 24);
 
 struct ClientCommandHeader FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   typedef ClientCommandHeaderBuilder Builder;
@@ -562,222 +260,6 @@ inline ::flatbuffers::Offset<EntityPrecondition> CreateEntityPrecondition(
   return builder_.Finish();
 }
 
-struct PlayerMotionIntent FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
-  typedef PlayerMotionIntentBuilder Builder;
-  enum FlatBuffersVTableOffset FLATBUFFERS_VTABLE_UNDERLYING_TYPE {
-    VT_DESIRED_VELOCITY = 4
-  };
-  const TES3MP::Protocol::Schema::Reliable::LinearVelocity3 *desired_velocity() const {
-    return GetStruct<const TES3MP::Protocol::Schema::Reliable::LinearVelocity3 *>(VT_DESIRED_VELOCITY);
-  }
-  template <bool B = false>
-  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
-    return VerifyTableStart(verifier) &&
-           VerifyField<TES3MP::Protocol::Schema::Reliable::LinearVelocity3>(verifier, VT_DESIRED_VELOCITY, 8) &&
-           verifier.EndTable();
-  }
-};
-
-struct PlayerMotionIntentBuilder {
-  typedef PlayerMotionIntent Table;
-  ::flatbuffers::FlatBufferBuilder &fbb_;
-  ::flatbuffers::uoffset_t start_;
-  void add_desired_velocity(const TES3MP::Protocol::Schema::Reliable::LinearVelocity3 *desired_velocity) {
-    fbb_.AddStruct(PlayerMotionIntent::VT_DESIRED_VELOCITY, desired_velocity);
-  }
-  explicit PlayerMotionIntentBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
-        : fbb_(_fbb) {
-    start_ = fbb_.StartTable();
-  }
-  ::flatbuffers::Offset<PlayerMotionIntent> Finish() {
-    const auto end = fbb_.EndTable(start_);
-    auto o = ::flatbuffers::Offset<PlayerMotionIntent>(end);
-    return o;
-  }
-};
-
-inline ::flatbuffers::Offset<PlayerMotionIntent> CreatePlayerMotionIntent(
-    ::flatbuffers::FlatBufferBuilder &_fbb,
-    const TES3MP::Protocol::Schema::Reliable::LinearVelocity3 *desired_velocity = nullptr) {
-  PlayerMotionIntentBuilder builder_(_fbb);
-  builder_.add_desired_velocity(desired_velocity);
-  return builder_.Finish();
-}
-
-struct PlayerLocomotionInput FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
-  typedef PlayerLocomotionInputBuilder Builder;
-  enum FlatBuffersVTableOffset FLATBUFFERS_VTABLE_UNDERLYING_TYPE {
-    VT_INPUT_TICK = 4,
-    VT_INPUT_SEQUENCE = 6,
-    VT_LOCOMOTION_MODE = 8,
-    VT_ROOT_FACING = 10,
-    VT_DESIRED_VELOCITY = 12,
-    VT_POSITION = 14,
-    VT_ORIENTATION = 16,
-    VT_CONTROLS = 18,
-    VT_DRAW_STATE = 20,
-    VT_ATTACK_INTENT = 22
-  };
-  uint64_t input_tick() const {
-    return GetField<uint64_t>(VT_INPUT_TICK, 0);
-  }
-  uint64_t input_sequence() const {
-    return GetField<uint64_t>(VT_INPUT_SEQUENCE, 0);
-  }
-  TES3MP::Protocol::Schema::Reliable::LocomotionMode locomotion_mode() const {
-    return static_cast<TES3MP::Protocol::Schema::Reliable::LocomotionMode>(GetField<uint8_t>(VT_LOCOMOTION_MODE, 0));
-  }
-  uint32_t root_facing() const {
-    return GetField<uint32_t>(VT_ROOT_FACING, 0);
-  }
-  const TES3MP::Protocol::Schema::Reliable::LinearVelocity3 *desired_velocity() const {
-    return GetStruct<const TES3MP::Protocol::Schema::Reliable::LinearVelocity3 *>(VT_DESIRED_VELOCITY);
-  }
-  const TES3MP::Protocol::Schema::Reliable::Position3 *position() const {
-    return GetStruct<const TES3MP::Protocol::Schema::Reliable::Position3 *>(VT_POSITION);
-  }
-  const TES3MP::Protocol::Schema::Reliable::Orientation3 *orientation() const {
-    return GetStruct<const TES3MP::Protocol::Schema::Reliable::Orientation3 *>(VT_ORIENTATION);
-  }
-  const TES3MP::Protocol::Schema::Reliable::PlayerMovementControls *controls() const {
-    return GetStruct<const TES3MP::Protocol::Schema::Reliable::PlayerMovementControls *>(VT_CONTROLS);
-  }
-  uint8_t draw_state() const {
-    return GetField<uint8_t>(VT_DRAW_STATE, 0);
-  }
-  uint8_t attack_intent() const {
-    return GetField<uint8_t>(VT_ATTACK_INTENT, 0);
-  }
-  template <bool B = false>
-  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
-    return VerifyTableStart(verifier) &&
-           VerifyField<uint64_t>(verifier, VT_INPUT_TICK, 8) &&
-           VerifyField<uint64_t>(verifier, VT_INPUT_SEQUENCE, 8) &&
-           VerifyField<uint8_t>(verifier, VT_LOCOMOTION_MODE, 1) &&
-           VerifyField<uint32_t>(verifier, VT_ROOT_FACING, 4) &&
-           VerifyField<TES3MP::Protocol::Schema::Reliable::LinearVelocity3>(verifier, VT_DESIRED_VELOCITY, 8) &&
-           VerifyField<TES3MP::Protocol::Schema::Reliable::Position3>(verifier, VT_POSITION, 8) &&
-           VerifyField<TES3MP::Protocol::Schema::Reliable::Orientation3>(verifier, VT_ORIENTATION, 4) &&
-           VerifyField<TES3MP::Protocol::Schema::Reliable::PlayerMovementControls>(verifier, VT_CONTROLS, 4) &&
-           VerifyField<uint8_t>(verifier, VT_DRAW_STATE, 1) &&
-           VerifyField<uint8_t>(verifier, VT_ATTACK_INTENT, 1) &&
-           verifier.EndTable();
-  }
-};
-
-struct PlayerLocomotionInputBuilder {
-  typedef PlayerLocomotionInput Table;
-  ::flatbuffers::FlatBufferBuilder &fbb_;
-  ::flatbuffers::uoffset_t start_;
-  void add_input_tick(uint64_t input_tick) {
-    fbb_.AddElement<uint64_t>(PlayerLocomotionInput::VT_INPUT_TICK, input_tick, 0);
-  }
-  void add_input_sequence(uint64_t input_sequence) {
-    fbb_.AddElement<uint64_t>(PlayerLocomotionInput::VT_INPUT_SEQUENCE, input_sequence, 0);
-  }
-  void add_locomotion_mode(TES3MP::Protocol::Schema::Reliable::LocomotionMode locomotion_mode) {
-    fbb_.AddElement<uint8_t>(PlayerLocomotionInput::VT_LOCOMOTION_MODE, static_cast<uint8_t>(locomotion_mode), 0);
-  }
-  void add_root_facing(uint32_t root_facing) {
-    fbb_.AddElement<uint32_t>(PlayerLocomotionInput::VT_ROOT_FACING, root_facing, 0);
-  }
-  void add_desired_velocity(const TES3MP::Protocol::Schema::Reliable::LinearVelocity3 *desired_velocity) {
-    fbb_.AddStruct(PlayerLocomotionInput::VT_DESIRED_VELOCITY, desired_velocity);
-  }
-  void add_position(const TES3MP::Protocol::Schema::Reliable::Position3 *position) {
-    fbb_.AddStruct(PlayerLocomotionInput::VT_POSITION, position);
-  }
-  void add_orientation(const TES3MP::Protocol::Schema::Reliable::Orientation3 *orientation) {
-    fbb_.AddStruct(PlayerLocomotionInput::VT_ORIENTATION, orientation);
-  }
-  void add_controls(const TES3MP::Protocol::Schema::Reliable::PlayerMovementControls *controls) {
-    fbb_.AddStruct(PlayerLocomotionInput::VT_CONTROLS, controls);
-  }
-  void add_draw_state(uint8_t draw_state) {
-    fbb_.AddElement<uint8_t>(PlayerLocomotionInput::VT_DRAW_STATE, draw_state, 0);
-  }
-  void add_attack_intent(uint8_t attack_intent) {
-    fbb_.AddElement<uint8_t>(PlayerLocomotionInput::VT_ATTACK_INTENT, attack_intent, 0);
-  }
-  explicit PlayerLocomotionInputBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
-        : fbb_(_fbb) {
-    start_ = fbb_.StartTable();
-  }
-  ::flatbuffers::Offset<PlayerLocomotionInput> Finish() {
-    const auto end = fbb_.EndTable(start_);
-    auto o = ::flatbuffers::Offset<PlayerLocomotionInput>(end);
-    return o;
-  }
-};
-
-inline ::flatbuffers::Offset<PlayerLocomotionInput> CreatePlayerLocomotionInput(
-    ::flatbuffers::FlatBufferBuilder &_fbb,
-    uint64_t input_tick = 0,
-    uint64_t input_sequence = 0,
-    TES3MP::Protocol::Schema::Reliable::LocomotionMode locomotion_mode = TES3MP::Protocol::Schema::Reliable::LocomotionMode::Unknown,
-    uint32_t root_facing = 0,
-    const TES3MP::Protocol::Schema::Reliable::LinearVelocity3 *desired_velocity = nullptr,
-    const TES3MP::Protocol::Schema::Reliable::Position3 *position = nullptr,
-    const TES3MP::Protocol::Schema::Reliable::Orientation3 *orientation = nullptr,
-    const TES3MP::Protocol::Schema::Reliable::PlayerMovementControls *controls = nullptr,
-    uint8_t draw_state = 0,
-    uint8_t attack_intent = 0) {
-  PlayerLocomotionInputBuilder builder_(_fbb);
-  builder_.add_input_sequence(input_sequence);
-  builder_.add_input_tick(input_tick);
-  builder_.add_controls(controls);
-  builder_.add_orientation(orientation);
-  builder_.add_position(position);
-  builder_.add_desired_velocity(desired_velocity);
-  builder_.add_root_facing(root_facing);
-  builder_.add_attack_intent(attack_intent);
-  builder_.add_draw_state(draw_state);
-  builder_.add_locomotion_mode(locomotion_mode);
-  return builder_.Finish();
-}
-
-struct CellTransition FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
-  typedef CellTransitionBuilder Builder;
-  enum FlatBuffersVTableOffset FLATBUFFERS_VTABLE_UNDERLYING_TYPE {
-    VT_REQUESTED_CELL = 4
-  };
-  const TES3MP::Protocol::Schema::Reliable::Cell *requested_cell() const {
-    return GetStruct<const TES3MP::Protocol::Schema::Reliable::Cell *>(VT_REQUESTED_CELL);
-  }
-  template <bool B = false>
-  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
-    return VerifyTableStart(verifier) &&
-           VerifyField<TES3MP::Protocol::Schema::Reliable::Cell>(verifier, VT_REQUESTED_CELL, 8) &&
-           verifier.EndTable();
-  }
-};
-
-struct CellTransitionBuilder {
-  typedef CellTransition Table;
-  ::flatbuffers::FlatBufferBuilder &fbb_;
-  ::flatbuffers::uoffset_t start_;
-  void add_requested_cell(const TES3MP::Protocol::Schema::Reliable::Cell *requested_cell) {
-    fbb_.AddStruct(CellTransition::VT_REQUESTED_CELL, requested_cell);
-  }
-  explicit CellTransitionBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
-        : fbb_(_fbb) {
-    start_ = fbb_.StartTable();
-  }
-  ::flatbuffers::Offset<CellTransition> Finish() {
-    const auto end = fbb_.EndTable(start_);
-    auto o = ::flatbuffers::Offset<CellTransition>(end);
-    return o;
-  }
-};
-
-inline ::flatbuffers::Offset<CellTransition> CreateCellTransition(
-    ::flatbuffers::FlatBufferBuilder &_fbb,
-    const TES3MP::Protocol::Schema::Reliable::Cell *requested_cell = nullptr) {
-  CellTransitionBuilder builder_(_fbb);
-  builder_.add_requested_cell(requested_cell);
-  return builder_.Finish();
-}
-
 struct WaitRestRequest FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   typedef WaitRestRequestBuilder Builder;
   enum FlatBuffersVTableOffset FLATBUFFERS_VTABLE_UNDERLYING_TYPE {
@@ -893,15 +375,6 @@ struct ReliableOperation FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table 
     return GetPointer<const void *>(VT_BODY);
   }
   template<typename T> const T *body_as() const;
-  const TES3MP::Protocol::Schema::Reliable::PlayerMotionIntent *body_as_PlayerMotionIntent() const {
-    return body_type() == TES3MP::Protocol::Schema::Reliable::ReliableOperationBody::PlayerMotionIntent ? static_cast<const TES3MP::Protocol::Schema::Reliable::PlayerMotionIntent *>(body()) : nullptr;
-  }
-  const TES3MP::Protocol::Schema::Reliable::CellTransition *body_as_CellTransition() const {
-    return body_type() == TES3MP::Protocol::Schema::Reliable::ReliableOperationBody::CellTransition ? static_cast<const TES3MP::Protocol::Schema::Reliable::CellTransition *>(body()) : nullptr;
-  }
-  const TES3MP::Protocol::Schema::Reliable::PlayerLocomotionInput *body_as_PlayerLocomotionInput() const {
-    return body_type() == TES3MP::Protocol::Schema::Reliable::ReliableOperationBody::PlayerLocomotionInput ? static_cast<const TES3MP::Protocol::Schema::Reliable::PlayerLocomotionInput *>(body()) : nullptr;
-  }
   const TES3MP::Protocol::Schema::Reliable::WaitRestRequest *body_as_WaitRestRequest() const {
     return body_type() == TES3MP::Protocol::Schema::Reliable::ReliableOperationBody::WaitRestRequest ? static_cast<const TES3MP::Protocol::Schema::Reliable::WaitRestRequest *>(body()) : nullptr;
   }
@@ -921,18 +394,6 @@ struct ReliableOperation FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table 
            verifier.EndTable();
   }
 };
-
-template<> inline const TES3MP::Protocol::Schema::Reliable::PlayerMotionIntent *ReliableOperation::body_as<TES3MP::Protocol::Schema::Reliable::PlayerMotionIntent>() const {
-  return body_as_PlayerMotionIntent();
-}
-
-template<> inline const TES3MP::Protocol::Schema::Reliable::CellTransition *ReliableOperation::body_as<TES3MP::Protocol::Schema::Reliable::CellTransition>() const {
-  return body_as_CellTransition();
-}
-
-template<> inline const TES3MP::Protocol::Schema::Reliable::PlayerLocomotionInput *ReliableOperation::body_as<TES3MP::Protocol::Schema::Reliable::PlayerLocomotionInput>() const {
-  return body_as_PlayerLocomotionInput();
-}
 
 template<> inline const TES3MP::Protocol::Schema::Reliable::WaitRestRequest *ReliableOperation::body_as<TES3MP::Protocol::Schema::Reliable::WaitRestRequest>() const {
   return body_as_WaitRestRequest();
@@ -988,18 +449,6 @@ inline bool VerifyReliableOperationBody(::flatbuffers::VerifierTemplate<B> &veri
   switch (type) {
     case ReliableOperationBody::NONE: {
       return true;
-    }
-    case ReliableOperationBody::PlayerMotionIntent: {
-      auto ptr = reinterpret_cast<const TES3MP::Protocol::Schema::Reliable::PlayerMotionIntent *>(obj);
-      return verifier.VerifyTable(ptr);
-    }
-    case ReliableOperationBody::CellTransition: {
-      auto ptr = reinterpret_cast<const TES3MP::Protocol::Schema::Reliable::CellTransition *>(obj);
-      return verifier.VerifyTable(ptr);
-    }
-    case ReliableOperationBody::PlayerLocomotionInput: {
-      auto ptr = reinterpret_cast<const TES3MP::Protocol::Schema::Reliable::PlayerLocomotionInput *>(obj);
-      return verifier.VerifyTable(ptr);
     }
     case ReliableOperationBody::WaitRestRequest: {
       auto ptr = reinterpret_cast<const TES3MP::Protocol::Schema::Reliable::WaitRestRequest *>(obj);

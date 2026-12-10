@@ -12,11 +12,7 @@
 
 namespace TES3MP
 {
-    // Compatibility envelope for the version 1.2 fixture intent. The extra
-    // radial quantum admits ties-to-even planar component rounding at any yaw;
-    // it is not a production locomotion speed profile.
-    inline constexpr std::int64_t LegacyMotionAxisQuantaPerTick = 4096;
-    inline constexpr std::uint64_t LegacyMotionRadiusQuantaPerTick = 4097;
+    inline constexpr std::uint64_t DefaultMovementSpeedQuantaPerTick = 4097;
     inline constexpr std::uint64_t MaximumMovementProfileQuantaPerTick = 65536;
     inline constexpr std::uint64_t MaximumLocomotionInputOrdinal
         = std::numeric_limits<std::uint32_t>::max();
@@ -110,34 +106,23 @@ namespace TES3MP
     class LocomotionIntent
     {
     public:
-        constexpr LocomotionIntent(LocomotionMode mode, Turn32 rootFacing, LinearVelocity3 desiredVelocity,
-            std::optional<Position3> position = std::nullopt,
-            std::optional<Orientation3> orientation = std::nullopt,
-            std::optional<PlayerMovementControls> controls = std::nullopt) noexcept
+        constexpr LocomotionIntent(
+            LocomotionMode mode, Turn32 rootFacing, PlayerMovementControls controls = {}) noexcept
             : mMode(mode)
             , mRootFacing(rootFacing)
-            , mDesiredVelocity(desiredVelocity)
-            , mPosition(position)
-            , mOrientation(orientation)
             , mControls(controls)
         {
         }
 
         constexpr LocomotionMode mode() const noexcept { return mMode; }
         constexpr Turn32 rootFacing() const noexcept { return mRootFacing; }
-        constexpr LinearVelocity3 desiredVelocity() const noexcept { return mDesiredVelocity; }
-        constexpr const std::optional<Position3>& position() const noexcept { return mPosition; }
-        constexpr const std::optional<Orientation3>& orientation() const noexcept { return mOrientation; }
-        constexpr const std::optional<PlayerMovementControls>& controls() const noexcept { return mControls; }
+        constexpr const PlayerMovementControls& controls() const noexcept { return mControls; }
         friend constexpr bool operator==(const LocomotionIntent&, const LocomotionIntent&) noexcept = default;
 
     private:
         LocomotionMode mMode;
         Turn32 mRootFacing;
-        LinearVelocity3 mDesiredVelocity;
-        std::optional<Position3> mPosition;
-        std::optional<Orientation3> mOrientation;
-        std::optional<PlayerMovementControls> mControls;
+        PlayerMovementControls mControls;
     };
 
     class MovementProfile
@@ -202,25 +187,10 @@ namespace TES3MP
         std::uint64_t mJumpQuantaPerTick;
     };
 
-    constexpr bool isLegacyMotionVelocitySafe(LinearVelocity3 velocity) noexcept
-    {
-        if (velocity.x() < -LegacyMotionAxisQuantaPerTick || velocity.x() > LegacyMotionAxisQuantaPerTick
-            || velocity.y() < -LegacyMotionAxisQuantaPerTick || velocity.y() > LegacyMotionAxisQuantaPerTick
-            || velocity.z() < -LegacyMotionAxisQuantaPerTick || velocity.z() > LegacyMotionAxisQuantaPerTick)
-            return false;
-
-        const auto magnitude
-            = [](std::int64_t value) constexpr { return static_cast<std::uint64_t>(value < 0 ? -value : value); };
-        const std::uint64_t x = magnitude(velocity.x());
-        const std::uint64_t y = magnitude(velocity.y());
-        const std::uint64_t z = magnitude(velocity.z());
-        return x * x + y * y + z * z <= LegacyMotionRadiusQuantaPerTick * LegacyMotionRadiusQuantaPerTick;
-    }
-
     constexpr MovementProfile testMovementProfile() noexcept
     {
-        return *MovementProfile::create(LegacyMotionRadiusQuantaPerTick, LegacyMotionRadiusQuantaPerTick,
-            LegacyMotionRadiusQuantaPerTick, LegacyMotionRadiusQuantaPerTick);
+        return *MovementProfile::create(DefaultMovementSpeedQuantaPerTick, DefaultMovementSpeedQuantaPerTick,
+            DefaultMovementSpeedQuantaPerTick, DefaultMovementSpeedQuantaPerTick);
     }
 }
 

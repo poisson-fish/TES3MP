@@ -2,7 +2,6 @@
 #define OPENMW_TES3MP_REMOTE_MOTION_HPP
 
 #include <tes3mp/command_primitives.hpp>
-#include <tes3mp/actor_replication.hpp>
 #include <tes3mp/inventory_replication.hpp>
 #include <tes3mp/monotonic_clock.hpp>
 #include <tes3mp/observability.hpp>
@@ -157,7 +156,6 @@ namespace TES3MP::OpenMWAdapter
         explicit RemoteMotionBuffer(RemoteMotionMetricSink& metrics) noexcept;
 
         bool observe(const SpatialEntitySnapshot& sample, MonotonicInstant receivedAt) noexcept;
-        bool observe(const ActorSpatialSnapshot& sample, MonotonicInstant receivedAt) noexcept;
         bool observe(const NativeActorMotion& sample, CellId cell, MonotonicInstant receivedAt) noexcept;
         std::optional<RemoteMotionPose> advance(MonotonicInstant now, std::optional<double> presentationTick = {}) noexcept;
         void clear() noexcept;

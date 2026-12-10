@@ -2,35 +2,21 @@
 #include <tes3mp/protocol_frame.hpp>
 
 #include "generated/client_interact_object_command_generated.h"
-#include "generated/reliable_interactive_object_interest_baseline_generated.h"
 
 #include <flatbuffers/flatbuffers.h>
 
-#include <algorithm>
 #include <array>
 #include <cstdint>
-#include <cstring>
 #include <optional>
-#include <type_traits>
 
 namespace
 {
-    namespace BaselineSchema = TES3MP::Protocol::Schema::InteractiveObjectBaseline;
     namespace CommandSchema = TES3MP::Protocol::Schema::InteractObject;
     using Error = TES3MP::InteractiveObjectReplicationDecodeError;
     using Code = TES3MP::InteractiveObjectReplicationDecodeErrorCode;
 
     constexpr std::size_t SizePrefixBytes = sizeof(flatbuffers::uoffset_t);
     constexpr std::size_t MinimumBytes = SizePrefixBytes + sizeof(flatbuffers::uoffset_t) + 4;
-
-    template <class Struct>
-    Struct copyStruct(const flatbuffers::Vector<const Struct*>* values, std::size_t index) noexcept
-    {
-        static_assert(std::is_trivially_copyable_v<Struct>);
-        Struct result{};
-        std::memcpy(&result, values->Data() + index * sizeof(Struct), sizeof(Struct));
-        return result;
-    }
 
     constexpr Error error(Code code, std::size_t observed = 0, std::size_t limit = 0,
         std::size_t index = 0) noexcept
@@ -107,107 +93,7 @@ namespace
 
 namespace TES3MP
 {
-    std::variant<ReliableInteractiveObjectInterestBaseline, InteractiveObjectReplicationDecodeError>
-    ReliableInteractiveObjectInterestBaseline::create(SessionId targetSessionId,
-        SessionGeneration targetSessionGeneration, ServerTick serverTick, CanonicalRevision canonicalRevision,
-        std::span<const InteractiveObjectInterestMember> members)
-    {
-        if (members.size() > MaximumInteractiveObjectInterestMembers)
-            return error(Code::TooManyEntries, members.size(), MaximumInteractiveObjectInterestMembers);
-        for (std::size_t index = 0; index < members.size(); ++index)
-        {
-            if (index > 0 && members[index - 1].objectId >= members[index].objectId)
-                return error(Code::EntriesNotStrictlySorted, members[index].objectId.value(),
-                    members[index - 1].objectId.value(), index);
-            if (static_cast<std::uint8_t>(members[index].doorState) > static_cast<std::uint8_t>(DoorState::Open))
-                return error(Code::InvalidDoorState, static_cast<std::size_t>(members[index].doorState), 0, index);
-            if (static_cast<std::uint8_t>(members[index].lockState) > static_cast<std::uint8_t>(LockState::Locked))
-                return error(Code::InvalidLockState, static_cast<std::size_t>(members[index].lockState), 0, index);
-            if (static_cast<std::uint8_t>(members[index].trapState) > static_cast<std::uint8_t>(TrapState::Armed))
-                return error(Code::InvalidTrapState, static_cast<std::size_t>(members[index].trapState), 0, index);
-        }
-        return ReliableInteractiveObjectInterestBaseline(targetSessionId, targetSessionGeneration, serverTick,
-            canonicalRevision, std::vector<InteractiveObjectInterestMember>(members.begin(), members.end()));
-    }
-
-    std::vector<std::byte> encodeReliableInteractiveObjectInterestBaseline(
-        const ReliableInteractiveObjectInterestBaseline& input)
-    {
-        flatbuffers::FlatBufferBuilder builder;
-        const auto header = BaselineSchema::CreateInteractiveObjectBaselineHeader(builder,
-            input.targetSessionId().value(), input.targetSessionGeneration().value(), input.serverTick().value(),
-            input.canonicalRevision().value());
-        std::vector<BaselineSchema::InteractiveObjectMember> members;
-        members.reserve(input.members().size());
-        for (const auto& member : input.members())
-        {
-            members.emplace_back(member.objectId.value(), member.revision.value(),
-                static_cast<BaselineSchema::DoorState>(member.doorState),
-                static_cast<BaselineSchema::LockState>(member.lockState),
-                static_cast<BaselineSchema::TrapState>(member.trapState),
-                static_cast<std::uint8_t>(0));
-        }
-        const auto encodedMembers = builder.CreateVectorOfStructs(members);
-        const auto root = BaselineSchema::CreateReliableInteractiveObjectInterestBaseline(builder, header, encodedMembers);
-        BaselineSchema::FinishSizePrefixedReliableInteractiveObjectInterestBaselineBuffer(builder, root);
-        return take(builder);
-    }
-
-    ReliableInteractiveObjectInterestBaselineDecodeResult decodeReliableInteractiveObjectInterestBaseline(
-        std::span<const std::byte> payload)
-    {
-        if (const auto failure = validatePrefix(payload, ReliableOperationMaximumPayloadBytes)) return *failure;
-        const auto* bytes = reinterpret_cast<const std::uint8_t*>(payload.data());
-        if (!BaselineSchema::SizePrefixedReliableInteractiveObjectInterestBaselineBufferHasIdentifier(bytes))
-            return error(Code::InvalidIdentifier);
-        auto checked = verifier(payload, ReliableOperationMaximumPayloadBytes);
-        if (!BaselineSchema::VerifySizePrefixedReliableInteractiveObjectInterestBaselineBuffer(checked))
-            return error(Code::VerificationFailed);
-        const auto* root = BaselineSchema::GetSizePrefixedReliableInteractiveObjectInterestBaseline(bytes);
-        if (!root->header()) return error(Code::MissingHeader);
-        auto session = strong<SessionId>(root->header()->target_session_id());
-        auto generation = strong<SessionGeneration>(root->header()->target_session_generation());
-        auto tick = strong<ServerTick>(root->header()->server_tick());
-        auto canonicalRevision = strong<CanonicalRevision>(root->header()->canonical_revision());
-        if (const auto* failure = std::get_if<Error>(&session)) return *failure;
-        if (const auto* failure = std::get_if<Error>(&generation)) return *failure;
-        if (const auto* failure = std::get_if<Error>(&tick)) return *failure;
-        if (const auto* failure = std::get_if<Error>(&canonicalRevision)) return *failure;
-
-        const auto* encoded = root->members();
-        const std::size_t count = encoded ? encoded->size() : 0;
-        if (count > MaximumInteractiveObjectInterestMembers)
-            return error(Code::TooManyEntries, count, MaximumInteractiveObjectInterestMembers);
-
-        std::vector<InteractiveObjectInterestMember> members;
-        members.reserve(count);
-        for (std::size_t index = 0; index < count; ++index)
-        {
-            const auto current = copyStruct(encoded, index);
-            auto objectId = strong<InteractiveObjectId>(current.object_id(), index);
-            auto revision = strong<ObjectRevision>(current.revision(), index);
-            if (const auto* failure = std::get_if<Error>(&objectId)) return *failure;
-            if (const auto* failure = std::get_if<Error>(&revision)) return *failure;
-            if (static_cast<std::uint8_t>(current.door_state()) > static_cast<std::uint8_t>(DoorState::Open))
-                return error(Code::InvalidDoorState, static_cast<std::size_t>(current.door_state()), 0, index);
-            if (static_cast<std::uint8_t>(current.lock_state()) > static_cast<std::uint8_t>(LockState::Locked))
-                return error(Code::InvalidLockState, static_cast<std::size_t>(current.lock_state()), 0, index);
-            if (static_cast<std::uint8_t>(current.trap_state()) > static_cast<std::uint8_t>(TrapState::Armed))
-                return error(Code::InvalidTrapState, static_cast<std::size_t>(current.trap_state()), 0, index);
-            members.push_back({
-                *value(objectId),
-                *value(revision),
-                static_cast<DoorState>(current.door_state()),
-                static_cast<LockState>(current.lock_state()),
-                static_cast<TrapState>(current.trap_state())
-            });
-        }
-        return ReliableInteractiveObjectInterestBaseline::create(
-            *value(session), *value(generation), *value(tick), *value(canonicalRevision), members);
-    }
-
-    std::vector<std::byte> encodeClientInteractObjectCommand(
-        const ClientInteractObjectCommand& input)
+    std::vector<std::byte> encodeClientInteractObjectCommand(const ClientInteractObjectCommand& input)
     {
         flatbuffers::FlatBufferBuilder builder;
         const auto header = CommandSchema::CreateClientCommandHeader(builder,
@@ -229,8 +115,7 @@ namespace TES3MP
         return take(builder);
     }
 
-    ClientInteractObjectCommandDecodeResult decodeClientInteractObjectCommand(
-        std::span<const std::byte> payload)
+    ClientInteractObjectCommandDecodeResult decodeClientInteractObjectCommand(std::span<const std::byte> payload)
     {
         if (const auto failure = validatePrefix(payload, ReliableOperationMaximumPayloadBytes)) return *failure;
         const auto* bytes = reinterpret_cast<const std::uint8_t*>(payload.data());

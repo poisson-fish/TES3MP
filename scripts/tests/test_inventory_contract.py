@@ -17,11 +17,12 @@ class InventoryContractTests(unittest.TestCase):
         self.assertLess(source.index("cancelDrag()", start), source.index("inventory.clearAuthoritative", start),
                         "Cancel a borrowed drag before presentation nodes can change identity")
 
-    def test_cpp_inventory_assertions_remain_active_in_release_builds(self):
-        for name in ("inventory_catalog_tests.cpp", "inventory_world_tests.cpp"):
-            source = (ROOT / "components/tes3mp/tests" / name).read_text(encoding="utf-8")
-            for marker in ("#undef assert", "#define assert(condition) require"):
-                self.assertTrue(marker in source, f"{name}: missing release assertion guard {marker}")
+    def test_cpp_test_runner_assertions_remain_active_in_release_builds(self):
+        runner = (ROOT / "components/tes3mp/include/tes3mp/test_support/test_runner.hpp").read_text(encoding="utf-8")
+        self.assertIn("#define TES3MP_REQUIRE(", runner)
+        self.assertNotIn("assert(", runner)
+        source = (ROOT / "components/tes3mp/tests/inventory_replication_tests.cpp").read_text(encoding="utf-8")
+        self.assertIn("TES3MP_TEST_CASE(", source)
 
     def test_openmw_inventory_ui_intercepts_before_local_mutation(self):
         cases = (

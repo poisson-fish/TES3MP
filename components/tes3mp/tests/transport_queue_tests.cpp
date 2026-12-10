@@ -1,3 +1,4 @@
+#include <tes3mp/test_support/test_runner.hpp>
 #include <tes3mp/transport.hpp>
 
 #include <algorithm>
@@ -214,7 +215,7 @@ namespace
         const auto player = std::get<std::vector<std::byte>>(TES3MP::encodeProtocolFrame(
             TES3MP::MessageClass::LatestWinsSnapshot, TES3MP::MessageKind::LatestWinsSnapshot, bytes(1)));
         const auto actor = std::get<std::vector<std::byte>>(TES3MP::encodeProtocolFrame(
-            TES3MP::MessageClass::LatestWinsSnapshot, TES3MP::MessageKind::LatestWinsActorSnapshot, bytes(2)));
+            TES3MP::MessageClass::LatestWinsSnapshot, TES3MP::MessageKind::LatestWinsEquipmentSnapshot, bytes(2)));
         queue.enqueue(TES3MP::TransportChannel::LatestWins, player);
         queue.enqueue(TES3MP::TransportChannel::LatestWins, actor);
         const auto first = queue.pump(runtime, connection, 0);
@@ -227,7 +228,7 @@ namespace
                    "separate latest records did not drain")
             && check(std::get<TES3MP::DecodedFrame>(firstFrame).messageKind() == TES3MP::MessageKind::LatestWinsSnapshot
                     && std::get<TES3MP::DecodedFrame>(secondFrame).messageKind()
-                        == TES3MP::MessageKind::LatestWinsActorSnapshot,
+                        == TES3MP::MessageKind::LatestWinsEquipmentSnapshot,
                 "latest record drain was not fair")
             && check(!queue.hasWorldLatest(), "latest records retained after fair drain");
     }
@@ -242,7 +243,7 @@ namespace
         if (!queues || queues->attach(connection) != TES3MP::TransportResult::Accepted)
             return false;
         const std::array kinds{ TES3MP::MessageKind::LatestWinsSnapshot,
-            TES3MP::MessageKind::LatestWinsActorSnapshot, TES3MP::MessageKind::LatestWinsEquipmentSnapshot,
+            TES3MP::MessageKind::LatestWinsEquipmentSnapshot,
             TES3MP::MessageKind::LatestWinsCombatSnapshot };
         std::array<std::vector<std::byte>, kinds.size()> frames;
         std::vector<TES3MP::OutboundQueueSet::AtomicMessage> messages;
@@ -478,46 +479,45 @@ namespace
     }
 }
 
-int main(int argc, char** argv)
+TES3MP_TEST_CASE("transport.queue.player_controls")
 {
-    if (argc == 2 && std::string_view(argv[1]) == "player-controls")
-    {
-        using namespace TES3MP;
-        OutboundTransportQueue queue(OutboundQueuePolicy{});
-        const std::array<std::byte, 1> older{std::byte{1}}, newer{std::byte{2}}, reliable{std::byte{3}}, pose{std::byte{4}};
-        if (!check(queue.enqueue(TransportChannel::PlayerControlLatest, older) == TransportResult::Accepted
-                && queue.enqueue(TransportChannel::PlayerControlLatest, newer) == TransportResult::Accepted
-                && queue.enqueuePair(TransportChannel::ReliableOrdered, reliable, TransportChannel::PresentationLatest, pose)
-                    == TransportResult::Accepted, "player control admission failed")) return 1;
-        FakeRuntime runtime; runtime.blockReliable = true; runtime.blockPresentation = true;
-        queue.pump(runtime, TransportConnectionId::fromValue(1).value(), 0);
-        if (!check(runtime.sent.size() == 1 && runtime.sent[0].channel == TransportChannel::PlayerControlLatest
-                && runtime.sent[0].bytes == std::vector<std::byte>(newer.begin(), newer.end())
-                && queue.reliableMessages() == 1 && queue.hasPresentationLatest(), "reliable/pose stall blocked controls")) return 1;
-        if (!check(queue.enqueuePair(TransportChannel::PlayerControlLatest, older,
-                TransportChannel::PlayerControlLatest, newer) == TransportResult::Accepted, "control pair admission failed")) return 1;
-        queue.clear();
-        if (!check(!queue.hasLatest() && queue.reliableMessages() == 0, "control clear retained a sample")) return 1;
-        std::cout << "PASS player-controls: independent bounded slot, newest sample, atomic pair, reliable/pose stalls and cleanup\n";
-        return 0;
-    }
-    if (argc == 2 && std::string_view(argv[1]) == "latest-families")
-        return gameplayLatestFamiliesSurviveAtomicAdmissionAndDrainFairly()
-            && gameplayLatestFamiliesSurviveAtomicAdmissionAndDrainFairly(true) ? 0 : 1;
-    if (argc == 2 && std::string_view(argv[1]) == "inventory-burst")
-    {
-        if (!inventoryBurstUsesBudget()) return 1;
-        std::cout << "PASS inventory-burst: 80 reliable messages in 3 pumps (66 ms at 30 Hz), FIFO, fairness and backpressure\n";
-        return 0;
-    }
-    if (argc == 2 && std::string_view(argv[1]) == "queue-bounds")
-        return policyAndBounds() && limitsRateAndTime() && isolatedSlowPeerEviction() ? 0 : 1;
-    return inventoryBurstUsesBudget() && policyAndBounds() && connectionSetBounds() && orderingCoalescingAndFairness()
-            && actorAndPlayerLatestAreCoalescedSeparatelyAndDrainFairly() && presentationIsCoalescedAndIndependent()
-            && gameplayLatestFamiliesSurviveAtomicAdmissionAndDrainFairly()
-            && pairAdmissionIsAtomic() && limitsRateAndTime() && multiConnectionAdmissionIsAtomic()
-            && isolatedSlowPeerEviction() && scalableQueueAndPerPeerIsolation()
-            && telemetryIsExactBoundedAndIsolated()
-        ? 0
-        : 1;
+    using namespace TES3MP;
+    OutboundTransportQueue queue(OutboundQueuePolicy{});
+    const std::array<std::byte, 1> older{ std::byte{ 1 } }, newer{ std::byte{ 2 } }, reliable{ std::byte{ 3 } },
+        pose{ std::byte{ 4 } };
+    TES3MP_REQUIRE(queue.enqueue(TransportChannel::PlayerControlLatest, older) == TransportResult::Accepted);
+    TES3MP_REQUIRE(queue.enqueue(TransportChannel::PlayerControlLatest, newer) == TransportResult::Accepted);
+    TES3MP_REQUIRE(queue.enqueuePair(TransportChannel::ReliableOrdered, reliable, TransportChannel::PresentationLatest,
+                       pose)
+        == TransportResult::Accepted);
+    FakeRuntime runtime;
+    runtime.blockReliable = true;
+    runtime.blockPresentation = true;
+    queue.pump(runtime, TransportConnectionId::fromValue(1).value(), 0);
+    TES3MP_REQUIRE(runtime.sent.size() == 1 && runtime.sent[0].channel == TransportChannel::PlayerControlLatest
+        && runtime.sent[0].bytes == std::vector<std::byte>(newer.begin(), newer.end())
+        && queue.reliableMessages() == 1 && queue.hasPresentationLatest());
+    TES3MP_REQUIRE(queue.enqueuePair(TransportChannel::PlayerControlLatest, older,
+                       TransportChannel::PlayerControlLatest, newer)
+        == TransportResult::Accepted);
+    queue.clear();
+    TES3MP_REQUIRE(!queue.hasLatest() && queue.reliableMessages() == 0);
+}
+
+TES3MP_TEST_CASE("transport.queue.contracts")
+{
+    TES3MP_REQUIRE(inventoryBurstUsesBudget());
+    TES3MP_REQUIRE(policyAndBounds());
+    TES3MP_REQUIRE(connectionSetBounds());
+    TES3MP_REQUIRE(orderingCoalescingAndFairness());
+    TES3MP_REQUIRE(actorAndPlayerLatestAreCoalescedSeparatelyAndDrainFairly());
+    TES3MP_REQUIRE(presentationIsCoalescedAndIndependent());
+    TES3MP_REQUIRE(gameplayLatestFamiliesSurviveAtomicAdmissionAndDrainFairly());
+    TES3MP_REQUIRE(gameplayLatestFamiliesSurviveAtomicAdmissionAndDrainFairly(true));
+    TES3MP_REQUIRE(pairAdmissionIsAtomic());
+    TES3MP_REQUIRE(limitsRateAndTime());
+    TES3MP_REQUIRE(multiConnectionAdmissionIsAtomic());
+    TES3MP_REQUIRE(isolatedSlowPeerEviction());
+    TES3MP_REQUIRE(scalableQueueAndPerPeerIsolation());
+    TES3MP_REQUIRE(telemetryIsExactBoundedAndIsolated());
 }

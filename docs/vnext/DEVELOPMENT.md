@@ -18,14 +18,13 @@ Separate engine context/presentation; share single-player logic. Null UI/listene
 must preserve gameplay. Plain items cannot prove scripts/constants.
 
 After replacement/failure proof, retire obsolete code/build/schema/hooks; redirect tests.
-Preserve one migration writer.
-
-Update touched proof/JSON; repair provenance for specific checks.
+Preserve one canonical writer per subsystem. Update touched provenance/registries
+(`OPENMW_PATCH_REGISTRY.json`, `BASELINE_PROVENANCE.json`).
 
 ## Building and CMake presets
 
 - **macOS / Linux:** [`./build.sh`](../../build.sh) `<target>` (`product`, `client`,
-  `server`, `headless`, `checks`, `protocol`, `server-logic`, `adapter-tests`,
+  `server`, `tests`, `checks`, `standalone`, `protocol`, `server-logic`, `adapter-tests`,
   `desktop-evidence`, `doctor`, `baseline`; `--clean`, `--verbose`, `--config`).
 - **Windows:** [`build_windows.bat`](../../build_windows.bat) `-Target <target>`
   (delegates to [`build_windows.ps1`](../../build_windows.ps1) with automatic MSVC setup).
@@ -34,71 +33,56 @@ Update touched proof/JSON; repair provenance for specific checks.
   `build/vnext-transport-dependencies/manifest.json`. On macOS/Windows,
   `python3 scripts/run_vnext_baseline.py provision --vcpkg-only` provisions
   `deps/openmw-deps` and cached `deps/{flatbuffers-25.12.19,recastnavigation,yaml-cpp}`.
-- **VSCode / CMake:** [`CMakePresets.json`](../../CMakePresets.json) provides
-  symmetric presets for `windows`, `linux`, and `macos` (`vnext-product-<os>`,
-  `vnext-product-{client,server,headless,checks}-<os>`, `vnext-desktop-evidence-<os>`,
-  `vnext-{protocol-contracts,server-logic,adapter-tests}-<os>`).
+- **CMake Presets / VSCode:** [`CMakePresets.json`](../../CMakePresets.json) provides
+  symmetric configure/build/test presets for `windows`, `linux`, and `macos`
+  (`vnext-product-<os>`, `vnext-product-{client,server,tests,checks}-<os>`,
+  `vnext-desktop-evidence-<os>`, `vnext-{protocol-contracts,server-logic,adapter-tests}-<os>`).
+  [`components/tes3mp/CMakePresets.json`](../../components/tes3mp/CMakePresets.json)
+  exposes standalone presets (`tes3mp-standalone`, `tes3mp-protocol-contracts`,
+  `tes3mp-server-logic`, `tes3mp-adapter-tests`, `tes3mp-safety-{asan-ubsan,tsan}`).
   [`cmake/TES3MPPlatformDefaults.cmake`](../../cmake/TES3MPPlatformDefaults.cmake)
-  resolves `VNEXT_VCPKG_ROOT`, `VNEXT_VCPKG_TRIPLET`, `VNEXT_QT_ROOT`, and local
-  `FetchContent` directories automatically when presets are activated directly in VSCode.
+  resolves local `deps/` paths automatically. Product builds inherit OpenMW's runtime
+  output directory (`OpenMW.app/Contents/MacOS` on macOS, `${CMAKE_BINARY_DIR}` elsewhere).
 
-## Narrow verification
+## Narrow verification and CTest
 
-Broad gates (`baseline`/`checks`/`full`, unfiltered discovery, default standalone
-presets) require authorization. Inspect `build/logs` exits/short tails;
-source-contract failures report mismatches only. Builds do not prove gameplay.
+Broad gates (`baseline`/`full`, unfiltered suites) require authorization. Write outputs
+to `build/logs` and stop on first failure; source-contract failures report mismatches only.
+All C++ test executables use `test_runner.hpp` (`--list`, `--filter <substr>`,
+`--verify-corpus <name> <dir>`) and gate behind `-DTES3MP_BUILD_TESTS=ON` (default `ON`):
 
-Documentation checks, separately; stop on failure:
-
-```sh
-mkdir -p build/logs
-python3 -m unittest scripts.tests.test_vnext_documentation.VnextDocumentationTests.test_active_document_set_stays_small_and_unambiguous > build/logs/docs-budget.log 2>&1
-python3 -m unittest scripts.tests.test_vnext_documentation.VnextDocumentationTests.test_active_local_links_resolve > build/logs/docs-links.log 2>&1
-```
-
-Build owning targets/dependencies in an existing tree; run one filter at a time, never `_tests_run`.
+- **Independent CTest labels (`build/tes3mp-standalone` or `build/vnext-product`):**
+  `protocol` (`tes3mp_protocol_tests`), `corpus` (6 golden fuzz corpora),
+  `transport` (`tes3mp_transport_tests`), `transport-gns` (`tes3mp_transport_gns_tests`),
+  `client-session` (`tes3mp_client_session_tests`), `server-core` (`tes3mp_server_core_tests`),
+  `server-app` (`tes3mp_server_app_tests`), `adapter` (`openmw_tes3mp_adapter_tests`).
+- **Native unit CTest (`native-unit`):** `tes3mp_native_unit_tests` (88 cases:
+  `actor_physics`, `ai_magic`, `character`, `dialogue`, `dynamic_actor`, `melee`,
+  `script_context`, `world_script`; no ESM files required).
+- **Native integration CTest (`native-integration`):** `tes3mp_native_integration_tests
+  --config <openmw-cfg-dir> [--filter <substr>]` (30 cases: `loadout`, `door`, `environment`,
+  `placement`, `presentation`, `actor_regions`, `exploration.{open_world,open_world_east,open_world_m6,combat_swings}`).
+  Registered in CTest automatically when `-DTES3MP_OPENMW_CFG_DIR=<dir>` contains `openmw.cfg`.
+- **Documentation & registry checks (run separately):**
+  `python3 -m unittest scripts/tests/test_vnext_documentation.py`,
+  `python3 scripts/verify_openmw_patch_registry.py`,
+  `python3 scripts/verify_vnext_baseline.py`.
 
 ## Active town playtests and captures
 
-Bootstrap fresh campaigns with:
+Bootstrap fresh open-world (`areas auto`) campaigns with:
 
 ```text
-tes3mp_native_bootstrap CONFIG_DIR NEW_OUTPUT_DIR START PLAYER_ACTOR RADIUS X:Y:Z NAV_SETTINGS [player-physics|town]
+tes3mp_native_bootstrap CONFIG_DIR NEW_OUTPUT_DIR START PLAYER_ACTOR auto X:Y:Z NAV_SETTINGS [player-physics|town]
 ```
 
-- `scripts/setup_fresh_seyda_playtest.py` prepares an open-world Seyda Neen town campaign
-  (`native-runtime-1`, radius `auto` by default; `single` and `0..7` remain explicit; 60s
-  cold-load timeout; `--no-select` avoids changing the current launcher).
-- `--starting-clothes` grants/equips basic shirt/pants once at character completion
-  (otherwise stock nudity greetings may offer no topics); `--starting-gold N` grants drakes once.
-- `town` mode emits `authored_ai 1` and `stories auto`, admitting scripted NPC, activator,
-  corpse and container stories plus quest-item acquisitions directly from ESM without manual
-  quest tables (obsolete `container_activation` / `ActivationSeed` / `--town-lookout`
-  scaffolding is retired).
-- Town captures: `scripts/capture_native_town_desktop.py` (AI/routines, instrumented client +
-  product server), `scripts/capture_native_town_dialogue_desktop.py` (stock greetings/topics +
-  restart), and `scripts/capture_native_dialogue_desktop.py` (`--town-acquisition`,
-  `--town-nuccius`; `--recover-from FIRST/result.json` verifies restart recovery).
-  Desktop captures emit `player_appearance_sample` across join/reentry/reconnect/restart.
-
-## Focused native test filters
-
-- **End-to-end content, open-world, parties & live Lua (`native-runtime-1`):** `tes3mp_native_exploration_tests`
-  (`open-world`, `seyda-auto`, `tr-auto`, `seyda-party`, `tr-party`, `lua`, `scale`, `3p`, `2p`);
-  `tes3mp_native_world_script_tests` (`content-admission`, `foreign-router`).
-- **Town & AI:** `tes3mp_native_actor_region_tests` (`routines`, `scripted-routines`);
-  `tes3mp_native_dialogue_tests` (`town`, `town-story`, `quest-acquisition`).
-- **Script context & Lua seam:** `tes3mp_native_script_context_tests` (`lookup`, `rollback`,
-  `stock`, `cross-script`, `reference-effects`, `lua-context`, `lua-rollback`, `lua-stock`).
-- **M5 mechanics & seams:** `tes3mp_native_dialogue_tests` (`encounter`, `enable`,
-  `relocation-return`, `source-waits`, `life-events`, `opportunities`, `health`,
-  `activities`, `npc-banks`, `parties`); `tes3mp_native_loadout_tests` (`story-` prefix for
-  corresponding host checks, plus `story-wander`, `story-departure`);
-  `tes3mp_native_world_script_tests` (`script-banks`, `quest-audit`, `quest-content`, `tr-quest-content`).
-- **Canonical runtime layout (`native-runtime-1`):** superseded V3–V98 descriptor ladders
-  and legacy feature-flag matrices are retired; see
-  [inventory_host.hpp](../../apps/tes3mp-server/native/inventory_host.hpp). Policy/schema
-  changes require fresh campaigns, never silent upgrades.
+- [`scripts/setup_fresh_seyda_playtest.py`](../../scripts/setup_fresh_seyda_playtest.py)
+  prepares an open-world Seyda Neen town campaign (`native-runtime-1`, `areas auto`,
+  `authored_ai 1`, `stories auto`, `--starting-clothes`, `--starting-gold N`).
+- Town captures (`scripts/capture_native_town_desktop.py`,
+  `scripts/capture_native_town_dialogue_desktop.py`,
+  `scripts/capture_native_dialogue_desktop.py`) share
+  [`scripts/desktop_capture_support.py`](../../scripts/desktop_capture_support.py).
 
 ## Documentation contract
 

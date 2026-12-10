@@ -36,13 +36,13 @@ while [[ $# -gt 0 ]]; do
             TAIL_LINES="$2"
             shift 2
             ;;
-        product|client|server|headless|checks|contracts|protocol|server-logic|adapter-tests|desktop-evidence|baseline|doctor|full|standalone)
+        product|client|server|tests|checks|contracts|protocol|server-logic|adapter-tests|desktop-evidence|baseline|doctor|full|standalone)
             TARGET="$1"
             shift
             ;;
         -h|--help)
             echo "Usage: $0 [target] [--target <name>] [--config <cfg>] [--clean] [--doctor] [--verbose]"
-            echo "Targets: product, client, server, headless, checks, contracts, protocol, server-logic, adapter-tests, desktop-evidence, baseline, doctor, full, standalone"
+            echo "Targets: product, client, server, tests, checks, contracts, protocol, server-logic, adapter-tests, desktop-evidence, baseline, doctor, full, standalone"
             exit 0
             ;;
         *)
@@ -131,7 +131,8 @@ case "${TARGET}" in
             CONFIGURE_ARGS+=(--fresh)
         fi
         invoke_logged_stage "Configure engine-independent TES3MP graph" cmake "${CONFIGURE_ARGS[@]}"
-        invoke_logged_stage "Build and run ${TARGET}" cmake --build --preset "${STANDALONE_PRESET}" --parallel
+        invoke_logged_stage "Build ${TARGET}" cmake --build --preset "${STANDALONE_PRESET}" --parallel
+        invoke_logged_stage "Test ${TARGET}" ctest --preset "${STANDALONE_PRESET}" --output-on-failure
         popd >/dev/null
         complete_logged_build
         exit 0
@@ -155,7 +156,7 @@ case "${TARGET}" in
     product|full)     BUILD_PRESET="vnext-product-${PLATFORM}" ;;
     client)           BUILD_PRESET="vnext-product-client-${PLATFORM}" ;;
     server)           BUILD_PRESET="vnext-product-server-${PLATFORM}" ;;
-    headless)         BUILD_PRESET="vnext-product-headless-${PLATFORM}" ;;
+    tests)            BUILD_PRESET="vnext-product-tests-${PLATFORM}" ;;
     checks)           BUILD_PRESET="vnext-product-checks-${PLATFORM}" ;;
     desktop-evidence) BUILD_PRESET="vnext-desktop-evidence-${PLATFORM}" ;;
     *)
@@ -176,6 +177,11 @@ if [[ "${CLEAN}" -eq 1 ]]; then
 fi
 invoke_logged_stage "Configure ${CONFIGURE_PRESET}" cmake "${CONFIGURE_ARGS[@]}"
 invoke_logged_stage "Build ${BUILD_PRESET}" cmake --build --preset "${BUILD_PRESET}" --parallel
+if [[ "${TARGET}" == "tests" ]]; then
+    invoke_logged_stage "Run CTest (${CONFIGURE_PRESET})" ctest --preset "${CONFIGURE_PRESET}" --output-on-failure
+elif [[ "${TARGET}" == "checks" ]]; then
+    invoke_logged_stage "Run CTest (vnext-product-checks-${PLATFORM})" ctest --preset "vnext-product-checks-${PLATFORM}" --output-on-failure
+fi
 
 complete_logged_build
 

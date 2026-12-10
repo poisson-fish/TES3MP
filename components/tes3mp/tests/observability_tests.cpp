@@ -1,5 +1,6 @@
 #include <tes3mp/observability.hpp>
 #include <tes3mp/test_support/recording_observability.hpp>
+#include <tes3mp/test_support/test_runner.hpp>
 
 #include <algorithm>
 #include <array>
@@ -17,7 +18,7 @@ namespace
 
     static_assert(!std::is_constructible_v<MetricObservation, std::string_view>);
     static_assert(!std::is_constructible_v<StructuredEvent, std::string_view>);
-    static_assert(std::variant_size_v<StructuredEventPayload> == 5);
+    static_assert(std::variant_size_v<StructuredEventPayload> == 4);
 
     MetricObservation metric(MetricKey key, MetricValue value, MetricDimensionValue outcome)
     {
@@ -197,31 +198,13 @@ namespace
     }
 }
 
-int main()
+TES3MP_TEST_CASE("server_core.observability")
 {
-    const std::array tests{
-        std::pair{ "metric_contract_is_closed_typed_and_dimension_bounded",
-            &metric_contract_is_closed_typed_and_dimension_bounded },
-        std::pair{ "structured_events_use_typed_payloads_and_semantic_time_only",
-            &structured_events_use_typed_payloads_and_semantic_time_only },
-        std::pair{
-            "explicit_no_op_sinks_require_no_global_registry", &explicit_no_op_sinks_require_no_global_registry },
-        std::pair{ "metric_recorder_has_exact_capacity_overflow_clear_and_reuse",
-            &metric_recorder_has_exact_capacity_overflow_clear_and_reuse },
-        std::pair{
-            "event_recorder_preserves_fifo_and_rejects_newest", &event_recorder_preserves_fifo_and_rejects_newest },
-        std::pair{ "identical_calls_produce_identical_observation_evidence",
-            &identical_calls_produce_identical_observation_evidence },
-        std::pair{
-            "observation_failure_cannot_change_canonical_result", &observation_failure_cannot_change_canonical_result },
-    };
-    for (const auto& [name, test] : tests)
-    {
-        if (!test())
-        {
-            std::cerr << "failed: " << name << '\n';
-            return 1;
-        }
-    }
-    return 0;
+    TES3MP_REQUIRE(metric_contract_is_closed_typed_and_dimension_bounded());
+    TES3MP_REQUIRE(structured_events_use_typed_payloads_and_semantic_time_only());
+    TES3MP_REQUIRE(explicit_no_op_sinks_require_no_global_registry());
+    TES3MP_REQUIRE(metric_recorder_has_exact_capacity_overflow_clear_and_reuse());
+    TES3MP_REQUIRE(event_recorder_preserves_fifo_and_rejects_newest());
+    TES3MP_REQUIRE(identical_calls_produce_identical_observation_evidence());
+    TES3MP_REQUIRE(observation_failure_cannot_change_canonical_result());
 }

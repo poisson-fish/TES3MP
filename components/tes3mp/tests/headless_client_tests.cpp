@@ -2,6 +2,7 @@
 #include <tes3mp/headless_client_session.hpp>
 #include <tes3mp/test_support/manual_clock.hpp>
 #include <tes3mp/test_support/scripted_fake_client.hpp>
+#include <tes3mp/test_support/test_runner.hpp>
 
 #include <array>
 #include <cstdlib>
@@ -102,9 +103,7 @@ namespace
         auto client = checked<std::unique_ptr<ClientSessionRuntime>>(ClientSessionRuntime::create(
             transport, clock, *SessionTimeoutPolicy::create(1'000'000, 1'000'000, 1'000'000),
             SessionGeneration::initial(), OutboundQueuePolicy{}));
-        const std::array capabilities{playerPhysicsCapability()};
-        const auto offer = checked<CapabilityOffer>(CapabilityOffer::create(
-            checked<ProtocolVersionRange>(ProtocolVersionRange::create(1, 3, 3)), capabilities, {}));
+        const auto offer = checked<CapabilityOffer>(CapabilityOffer::create(currentProtocolVersionRange(), {}, {}));
         const auto hello = ClientHello::fromOffer(offer);
         const auto server = checked<ServerHello>(negotiateClientHello(hello, offer));
         require(client->start(*ConnectionEndpoint::create("127.0.0.1", 25565), hello,
@@ -140,10 +139,8 @@ namespace
         receive(MessageClass::LatestWinsSnapshot, MessageKind::LatestWinsSnapshot,
             encodeLatestWinsSnapshot(snapshot(1,0)), TransportChannel::LatestWins);
         require(client->advance().result == ClientRuntimeResult::Accepted);
-        const LocomotionIntent held(LocomotionMode::Run, zero, LinearVelocity3(0,0,0), {}, {},
-            PlayerMovementControls{0,1024,0,zero,false});
-        const LocomotionIntent jump(LocomotionMode::Walk, zero, LinearVelocity3(0,0,0), {}, {},
-            PlayerMovementControls{0,0,0,zero,true});
+        const LocomotionIntent held(LocomotionMode::Run, zero, PlayerMovementControls{0,1024,0,zero,false});
+        const LocomotionIntent jump(LocomotionMode::Walk, zero, PlayerMovementControls{0,0,0,zero,true});
         for (size_t i = 1; i <= MaximumRetainedLocomotionInputs; ++i)
         {
             const auto queued = client->queueLocomotionIntent(held);
@@ -191,9 +188,7 @@ namespace
         const auto queues = *OutboundQueuePolicy::create(64, 512 * 1024, 8, 4, 8, 1, 4, 1, 8, 250);
         auto client = checked<std::unique_ptr<ClientSessionRuntime>>(
             ClientSessionRuntime::create(transport, clock, timeouts, SessionGeneration::initial(), queues));
-        const auto versions = checked<ProtocolVersionRange>(ProtocolVersionRange::create(1, 0, 0));
-        const std::array capabilities{ inventoryReplicationCapability(), nativeActorMotionCapability() };
-        auto offer = checked<CapabilityOffer>(CapabilityOffer::create(versions, capabilities, {}));
+        auto offer = checked<CapabilityOffer>(CapabilityOffer::create(currentProtocolVersionRange(), {}, {}));
         auto hello = ClientHello::fromOffer(offer);
         auto serverHello = checked<ServerHello>(negotiateClientHello(hello, offer));
         require(client->start(*ConnectionEndpoint::create("127.0.0.1", 25565), std::move(hello),
@@ -227,18 +222,18 @@ namespace
     }
 }
 
-int main(int argc, char** argv)
+TES3MP_TEST_CASE("client_session.player_controls_backpressure")
 {
-    if (argc == 2 && std::string_view(argv[1]) == "player-controls-backpressure")
-    {
-        playerControlsBackpressure(); return 0;
-    }
-    if (argc == 2 && std::string_view(argv[1]) == "early-native-snapshot")
-    {
-        try { earlyNativeSnapshot(); return 0; }
-        catch (const std::exception& error) { std::fprintf(stderr, "early native snapshot: %s\n", error.what()); return 1; }
-    }
-    require(argc == 1);
+    playerControlsBackpressure();
+}
+
+TES3MP_TEST_CASE("client_session.early_native_snapshot")
+{
+    earlyNativeSnapshot();
+}
+
+TES3MP_TEST_CASE("client_session.headless_and_runtime")
+{
     using namespace TES3MP;
     FakeRuntime runtime;
     TestSupport::ManualClock clock(MonotonicInstant::fromNanoseconds(0));
@@ -252,7 +247,7 @@ int main(int argc, char** argv)
     require(session->pump().action == ClientSessionAction::SendClientHello);
     require(session->connection().has_value());
 
-    auto versions = std::get<ProtocolVersionRange>(ProtocolVersionRange::create(1, 0, 0));
+    auto versions = currentProtocolVersionRange();
     auto clientOffer = std::get<CapabilityOffer>(CapabilityOffer::create(versions, {}, {}));
     auto serverOffer = std::get<CapabilityOffer>(CapabilityOffer::create(std::move(versions), {}, {}));
     auto hello = negotiateClientHello(ClientHello::fromOffer(std::move(clientOffer)), serverOffer);
@@ -361,7 +356,7 @@ int main(int argc, char** argv)
     auto runtimeTimeoutCreated = ClientSessionRuntime::create(
         runtimeTimeoutTransport, runtimeTimeoutClock, policy, SessionGeneration::initial(), *timeoutQueuePolicy);
     auto runtimeTimeout = std::get<std::unique_ptr<ClientSessionRuntime>>(std::move(runtimeTimeoutCreated));
-    auto timeoutVersions = std::get<ProtocolVersionRange>(ProtocolVersionRange::create(1, 0, 0));
+    auto timeoutVersions = currentProtocolVersionRange();
     auto timeoutOffer = std::get<CapabilityOffer>(CapabilityOffer::create(std::move(timeoutVersions), {}, {}));
     auto timeoutMaterial = AuthenticationMaterial::create({});
     require(runtimeTimeout->start(endpoint, ClientHello::fromOffer(std::move(timeoutOffer)),
@@ -380,7 +375,7 @@ int main(int argc, char** argv)
     require(std::holds_alternative<std::unique_ptr<ClientSessionRuntime>>(runtimeCreated));
     auto clientRuntime = std::get<std::unique_ptr<ClientSessionRuntime>>(std::move(runtimeCreated));
     require(clientRuntime->flushOutbound() == ClientRuntimeResult::Accepted);
-    auto runtimeVersions = std::get<ProtocolVersionRange>(ProtocolVersionRange::create(1, 0, 0));
+    auto runtimeVersions = currentProtocolVersionRange();
     auto runtimeServerOffer = std::get<CapabilityOffer>(CapabilityOffer::create(runtimeVersions, {}, {}));
     auto runtimeClientOffer = std::get<CapabilityOffer>(CapabilityOffer::create(std::move(runtimeVersions), {}, {}));
     const std::array credentialBytes{ std::byte{ 7 } };
@@ -429,12 +424,9 @@ int main(int argc, char** argv)
     auto orderedCreated = ClientSessionRuntime::create(
         orderedRuntime, clock, policy, SessionGeneration::initial(), *runtimeQueuePolicy);
     auto ordered = std::get<std::unique_ptr<ClientSessionRuntime>>(std::move(orderedCreated));
-    auto orderedVersions = std::get<ProtocolVersionRange>(ProtocolVersionRange::create(1, 2, 3));
-    const std::array characterCapabilities{ characterCreationCapability() };
-    auto orderedClientOffer
-        = std::get<CapabilityOffer>(CapabilityOffer::create(orderedVersions, characterCapabilities, {}));
-    auto orderedServerOffer
-        = std::get<CapabilityOffer>(CapabilityOffer::create(std::move(orderedVersions), characterCapabilities, {}));
+    auto orderedVersions = currentProtocolVersionRange();
+    auto orderedClientOffer = std::get<CapabilityOffer>(CapabilityOffer::create(orderedVersions, {}, {}));
+    auto orderedServerOffer = std::get<CapabilityOffer>(CapabilityOffer::create(std::move(orderedVersions), {}, {}));
     auto orderedMaterial = AuthenticationMaterial::create({});
     require(ordered->start(endpoint, ClientHello::fromOffer(std::move(orderedClientOffer)),
                 AuthenticationRequest::join(std::move(*orderedMaterial)))
@@ -492,7 +484,7 @@ int main(int argc, char** argv)
     std::array<std::byte, ResumeTokenBytes> retryTokenBytes{};
     retryTokenBytes.fill(std::byte{ 9 });
     auto retryToken = ResumeToken::create(retryTokenBytes);
-    runtimeVersions = std::get<ProtocolVersionRange>(ProtocolVersionRange::create(1, 0, 0));
+    runtimeVersions = currentProtocolVersionRange();
     runtimeClientOffer = std::get<CapabilityOffer>(CapabilityOffer::create(std::move(runtimeVersions), {}, {}));
     require(retry->start(endpoint, ClientHello::fromOffer(std::move(runtimeClientOffer)),
                 AuthenticationRequest::resume(std::move(*retryToken)))
@@ -506,11 +498,7 @@ int main(int argc, char** argv)
         auto scCreated = ClientSessionRuntime::create(
             scalableTransport, clock, policy, SessionGeneration::initial(), *runtimeQueuePolicy);
         auto sc = std::get<std::unique_ptr<ClientSessionRuntime>>(std::move(scCreated));
-        auto scVersions = std::get<ProtocolVersionRange>(ProtocolVersionRange::create(1, 10, 10));
-        std::vector scCaps{ inventoryReplicationCapability(), combatReplicationCapability(),
-            playerPhysicsCapability(), scalableWireCapability() };
-        std::ranges::sort(scCaps);
-        auto scOffer = std::get<CapabilityOffer>(CapabilityOffer::create(scVersions, scCaps, {}));
+        auto scOffer = std::get<CapabilityOffer>(CapabilityOffer::create(currentProtocolVersionRange(), {}, {}));
         auto scMat = AuthenticationMaterial::create({});
         require(sc->start(endpoint, ClientHello::fromOffer(scOffer),
                     AuthenticationRequest::join(std::move(*scMat)))
@@ -545,7 +533,7 @@ int main(int argc, char** argv)
         const NativeDoorSnapshot door0{ (std::uint64_t{ 1 } << 63u) | 42u, 1u, 0.f, 0.033f, 0u, false, 0u, 1u };
         const std::array initialDoors{ door0 };
         auto scGround = std::get<ReliableGroundItemBaseline>(ReliableGroundItemBaseline::create(
-            invHdr, cell, {}, {}, {}, true, std::nullopt, {}, initialDoors, {}, {}));
+            invHdr, cell, {}, {}, {}, true, {}, initialDoors, {}, {}));
         ReliableEquipmentUpdate scEq;
         scEq.serverTick = value<ServerTick>(1);
         scEq.canonicalRevision = value<CanonicalRevision>(1);
@@ -699,8 +687,7 @@ int main(int argc, char** argv)
 
         // Upstream PlayerMovementControls must emit CompactPlayerControls with redundant unacked samples!
         const PlayerMovementControls ctrl{ 0, 1024, 0, Turn32::fromValue(0), false, 0, 0 };
-        const LocomotionIntent li(
-            LocomotionMode::Run, Turn32::fromValue(0x1000u), LinearVelocity3(0, 0, 0), std::nullopt, std::nullopt, ctrl);
+        const LocomotionIntent li(LocomotionMode::Run, Turn32::fromValue(0x1000u), ctrl);
         require(sc->queueLocomotionIntent(li).result == ClientRuntimeResult::Accepted);
         require(sc->flushOutbound() == ClientRuntimeResult::Accepted);
         const auto f1 = decodeProtocolFrame(scalableTransport.sent);

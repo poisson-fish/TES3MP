@@ -154,10 +154,9 @@ namespace TES3MP::Native
             if (enchantment->mData.mType != ESM::Enchantment::WhenStrikes)
                 return enchantment->mData.mType >= ESM::Enchantment::CastOnce
                     && enchantment->mData.mType <= ESM::Enchantment::ConstantEffect;
-            if (!true) return false;
             const uint64_t source = spellRecordId(ammunition.mEnchant);
             const auto effects = enchantment && enchantment->mData.mType == ESM::Enchantment::WhenStrikes
-                ? prepareInstantEffects(enchantment->mEffects, store, true, true, false, true, true, true, true, true, (true && !(binding.mPersonalScripts && binding.mPersonalScripts->encounters())))
+                ? prepareInstantEffects(enchantment->mEffects, store, !(binding.mPersonalScripts && binding.mPersonalScripts->encounters()))
                 : std::nullopt;
             return source && enchantmentBySource(store, source) == enchantment && effects;
         }
@@ -746,7 +745,7 @@ namespace TES3MP::Native
                 PreparedInstantEffects plan;
                 if (general)
                 {
-                    auto prepared = prepareConstantEffects(record.mEnchant, content, expanded, specialConditions, movementEffects, aiDecisions, objectEffects, equipmentEffects, summonEffects, passiveSelf);
+                    auto prepared = prepareConstantEffects(record.mEnchant, content, summonEffects, passiveSelf);
                     if (!prepared) throw std::invalid_argument("Native constant effects unsupported: "
                         + record.mEnchant.serializeText());
                     plan = std::move(*prepared);
@@ -851,7 +850,7 @@ namespace TES3MP::Native
             {
                 const auto* spell = content.get<ESM::Spell>().search(id);
                 if (!spell || spell->mData.mType != ESM::Spell::ST_Ability) continue;
-                const auto plan = preparePassiveActorEffects(*spell, content, movementEffects, aiEffects, objectEffects, equipmentEffects, summonEffects, passiveSelf);
+                const auto plan = preparePassiveActorEffects(*spell, content, summonEffects, passiveSelf);
                 const uint64_t source = spellRecordId(id);
                 if (!plan || !source || spellBySource(content, source) != spell)
                     throw std::invalid_argument("Native passive source unsupported or ambiguous: " + id.serializeText());
@@ -1070,7 +1069,7 @@ namespace TES3MP::Native
             if (!sourceKind || sourceKind == 4 || sourceKind == 5)
                 spell = spellBySource(content, source);
             else if (sourceKind != 3) enchantment = enchantmentBySource(content, source);
-            if (!spell && !enchantment && !(true && sourceKind == 3)) throw std::invalid_argument("Native expanded effect source missing");
+            if (!spell && !enchantment && !(sourceKind == 3)) throw std::invalid_argument("Native expanded effect source missing");
             const int cost = spell ? MWMechanics::calcSpellCost(*spell, content)
                 : !enchantment ? 0 : MWMechanics::getEffectiveEnchantmentCastCost(MWMechanics::getEnchantmentCastCost(*enchantment, content),
                     casterIndex < states.size() ? states[casterIndex]->getSkill(ESM::Skill::Enchant).getModified() : 0.f);
@@ -1226,7 +1225,7 @@ namespace TES3MP::Native
                         if (candidate.actor != recipient
                             || candidate.effectIndex != uint64_t(ESM::MagicEffect::refIdToIndex(cured))) return false;
                         undo(candidate);
-                        if (true && (candidate.sourceKind == 3 || candidate.sourceKind == 5))
+                        if ((candidate.sourceKind == 3 || candidate.sourceKind == 5))
                         { candidate.magnitude = 0; return false; }
                         return true;
                     });
@@ -1379,21 +1378,20 @@ namespace TES3MP::Native
             }
             if (binding.mTeleportDoors)
             {
-                const size_t perCellLimit = binding.mDynamicCells ? 128u : 32u;
+                constexpr size_t perCellLimit = 128u;
                 if (binding.mAreas.empty() || binding.mTeleportDoors->size() > perCellLimit * binding.mAreas.size())
                     throw std::invalid_argument("Native teleport domain requires bound cells and doors");
                 std::set<uint64_t> doors;
                 for (const auto& door : *binding.mTeleportDoors)
                     if (!(door.mId >> 63) || !doors.insert(door.mId).second
                         || !cells.contains(door.mCell)
-                        || (!binding.mDynamicCells && !cells.contains(door.mDestination.cell()))
                         || door.mDestination.cell() == door.mCell)
                         throw std::invalid_argument("Native teleport identity or cell mapping invalid");
             }
             if (binding.mPlayers.empty() || binding.mPlayers.size() > MaximumCanonicalPlayerEntities
                 || binding.mActors.size() != binding.mPlayers.size()
                 || (binding.mContainers.empty() && binding.mAreas.empty())
-                || binding.mContainers.size() > (binding.mStreamExteriors ? MaxEquipmentContainers : 32))
+                || binding.mContainers.size() > MaxEquipmentContainers)
                 throw std::invalid_argument("Native inventory requires bounded players, containers and areas");
             std::set<PlayerId> distinctPlayers;
             uint64_t playerHash = 14695981039346656037ull;
@@ -1429,16 +1427,11 @@ namespace TES3MP::Native
             }
             std::ranges::sort(selections, {}, &ActorSpawnSelection::mPlacement);
             validateActorSpawns(selections);
-            if (binding.mStreamExteriors ? (!binding.mActorSelections || *binding.mActorSelections != selections)
-                    : (binding.mActorSelections || !selections.empty()))
+            if (!binding.mActorSelections || *binding.mActorSelections != selections)
                 throw std::invalid_argument("Native actor spawn persistence binding mismatch");
-            if (binding.mDynamicCells && binding.mActors[0].mBaseInventory)
+            if (binding.mActors[0].mBaseInventory)
                 return "native-inventory-open-1/" + std::to_string(binding.mPlayers.size()) + "/"
                     + std::to_string(playerHash);
-            if (binding.mActors[0].mBaseInventory)
-                return "native-inventory-2/" + std::to_string(binding.mPlayers.size()) + "/"
-                    + std::to_string(playerHash) + "/"
-                    + std::to_string(binding.mContainers.empty() ? 0 : binding.mContainers.front().mId.value());
             if (binding.mActors[0].mShirt.empty()
                 || std::ranges::any_of(binding.mActors, [&](const auto& value) { return value.mShirt != binding.mActors[0].mShirt; }))
                 throw std::invalid_argument("Seeded inventory requires one shirt record");
@@ -1481,7 +1474,6 @@ namespace TES3MP::Native
         }
         std::optional<EquipmentSessionValues::WorldCells> worldCells(const InventoryServiceBinding& binding)
         {
-            if (!binding.mStreamExteriors) return {};
             if (binding.mAreas.empty()) throw std::invalid_argument("Streaming domain requires bound areas");
             EquipmentSessionValues::WorldCells result;
             uint32_t index = 0;
@@ -1749,9 +1741,9 @@ namespace TES3MP::Native
                 return false;
             try
             {
-                auto sealed = isSparseWorldSave(currentActorImage) && collectSparse
-                    ? replaceSparseWorldPersonalStories(currentActorImage, collectSparse(prepared.state))
-                    : replaceActorCampaignPersonalScripts(currentActorImage, prepared.image);
+                if (!collectSparse)
+                    return false;
+                auto sealed = replaceSparseWorldPersonalStories(currentActorImage, collectSparse(prepared.state));
                 const auto outcome = persist(std::as_bytes(std::span(sealed)));
                 if (outcome == CanonicalDurabilityResult::Failed)
                 {

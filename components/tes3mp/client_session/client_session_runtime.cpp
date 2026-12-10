@@ -112,7 +112,6 @@ namespace TES3MP
             // do not bind a session or apply gameplay/presentation early.
             if (mSession->stateMachine().state() == ClientSessionState::AwaitingAuthenticationResult
                 && (std::holds_alternative<LatestWinsSnapshot>(message)
-                    || std::holds_alternative<LatestWinsActorSnapshot>(message)
                     || std::holds_alternative<LatestWinsEquipmentSnapshot>(message)
                     || std::holds_alternative<LatestWinsCombatSnapshot>(message)
                     || std::holds_alternative<CompactWorldSnapshotChunk>(message)
@@ -210,15 +209,6 @@ namespace TES3MP
                 mCharacterProfile = std::move(*profile);
                 result.characterProfileApplied = true;
             }
-            else if (auto* dialogue = std::get_if<ReliableDialogueChoiceResult>(&message))
-            {
-                const auto sessionId = mSession->stateMachine().sessionId();
-                if (!sessionId || dialogue->targetSessionId != *sessionId
-                    || dialogue->targetSessionGeneration != mSession->stateMachine().generation()
-                    || !negotiated(mSession->stateMachine(), dialogueChoiceCapability()))
-                    return reject();
-                result.dialogueChoiceResults.push_back(std::move(*dialogue));
-            }
             else if (auto* snapshot = std::get_if<LatestWinsSnapshot>(&message))
             {
                 const auto wasComplete = mSession->stateMachine().interestBaselineComplete();
@@ -280,8 +270,7 @@ namespace TES3MP
                     return reject();
                 result.observationApplied
                     = result.observationApplied || applied == ReliableObservationReceiveResult::Applied;
-                if (applied == ReliableObservationReceiveResult::Applied
-                    && mSession->stateMachine().scalableWireNegotiated() && mCompactSelfCombat)
+                if (applied == ReliableObservationReceiveResult::Applied && mCompactSelfCombat)
                 {
                     const auto observed = mSession->stateMachine().observedPlayers();
                     const auto erased = std::erase_if(mCompactCombatPlayers, [&](const PlayerCombatSnapshot& p) {
@@ -315,8 +304,7 @@ namespace TES3MP
                     return reject();
                 result.baselineApplied
                     = result.baselineApplied || applied == ReliableInterestBaselineReceiveResult::Applied;
-                if (applied == ReliableInterestBaselineReceiveResult::Applied
-                    && mSession->stateMachine().scalableWireNegotiated() && mCompactSelfCombat)
+                if (applied == ReliableInterestBaselineReceiveResult::Applied && mCompactSelfCombat)
                 {
                     const auto observed = mSession->stateMachine().observedPlayers();
                     const auto erased = std::erase_if(mCompactCombatPlayers, [&](const PlayerCombatSnapshot& p) {
@@ -337,70 +325,6 @@ namespace TES3MP
                 {
                     result.baselineCompleted = result.baselineCompleted || !wasComplete || mResyncPending;
                 }
-            }
-            else if (auto* actorSnapshot = std::get_if<LatestWinsActorSnapshot>(&message))
-            {
-                const auto wasComplete = mSession->stateMachine().actorInterestBaselineComplete();
-                if (!mSession->stateMachine().sessionId())
-                {
-                    if (mSession->bindEstablishedSession(actorSnapshot->targetSessionId())
-                        != ClientSessionBindingResult::Bound)
-                        return reject();
-                }
-                const auto applied = mSession->receiveLatestWinsActorSnapshot(std::move(*actorSnapshot));
-                if (applied != ActorReplicationReceiveResult::Applied
-                    && applied != ActorReplicationReceiveResult::IdenticalDuplicate
-                    && applied != ActorReplicationReceiveResult::StaleTick)
-                    return reject(unsigned(applied));
-                result.actorSnapshotApplied
-                    = result.actorSnapshotApplied || applied == ActorReplicationReceiveResult::Applied;
-                result.actorBaselineCompleted = result.actorBaselineCompleted
-                    || (!wasComplete && mSession->stateMachine().actorInterestBaselineComplete());
-                if (mResyncPending && mResyncActorBaselineObserved
-                    && mSession->stateMachine().actorInterestBaselineComplete())
-                    result.actorBaselineCompleted = true;
-            }
-            else if (auto* actorBaseline = std::get_if<ReliableActorInterestBaseline>(&message))
-            {
-                const auto wasComplete = mSession->stateMachine().actorInterestBaselineComplete();
-                if (!mSession->stateMachine().sessionId())
-                {
-                    if (mSession->bindEstablishedSession(actorBaseline->targetSessionId())
-                        != ClientSessionBindingResult::Bound)
-                        return reject();
-                }
-                const auto applied = mSession->receiveReliableActorInterestBaseline(std::move(*actorBaseline));
-                if (applied != ActorReplicationReceiveResult::Applied
-                    && applied != ActorReplicationReceiveResult::IdenticalDuplicate)
-                    return reject();
-                result.actorBaselineApplied
-                    = result.actorBaselineApplied || applied == ActorReplicationReceiveResult::Applied;
-                if (mResyncPending)
-                    mResyncActorBaselineObserved = true;
-                result.actorBaselineCompleted = result.actorBaselineCompleted
-                    || ((!wasComplete || mResyncPending) && mSession->stateMachine().actorInterestBaselineComplete());
-            }
-            else if (auto* objectBaseline = std::get_if<ReliableInteractiveObjectInterestBaseline>(&message))
-            {
-                const auto wasComplete = mSession->stateMachine().interactiveObjectInterestBaselineComplete();
-                if (!mSession->stateMachine().sessionId())
-                {
-                    if (mSession->bindEstablishedSession(objectBaseline->targetSessionId())
-                        != ClientSessionBindingResult::Bound)
-                        return reject();
-                }
-                const auto applied
-                    = mSession->receiveReliableInteractiveObjectInterestBaseline(std::move(*objectBaseline));
-                if (applied != InteractiveObjectReplicationReceiveResult::Applied
-                    && applied != InteractiveObjectReplicationReceiveResult::IdenticalDuplicate)
-                    return reject();
-                result.interactiveObjectBaselineApplied = result.interactiveObjectBaselineApplied
-                    || applied == InteractiveObjectReplicationReceiveResult::Applied;
-                if (mResyncPending)
-                    mResyncObjectBaselineObserved = true;
-                result.interactiveObjectBaselineCompleted = result.interactiveObjectBaselineCompleted
-                    || ((!wasComplete || mResyncPending)
-                        && mSession->stateMachine().interactiveObjectInterestBaselineComplete());
             }
             else if (auto* playerInventory = std::get_if<ReliablePlayerInventoryBaseline>(&message))
             {
@@ -573,8 +497,6 @@ namespace TES3MP
             }
             else if (auto* chunk = std::get_if<CompactWorldSnapshotChunk>(&message))
             {
-                if (!mSession->stateMachine().scalableWireNegotiated())
-                    return reject();
                 if (!mSession->stateMachine().sessionId())
                     continue;
                 const auto key = std::pair{ chunk->canonicalRevision, chunk->serverTick };
@@ -682,12 +604,12 @@ namespace TES3MP
             else if (auto* combat = std::get_if<LatestWinsCombatSnapshot>(&message))
             {
                 const auto sessionId = mSession->stateMachine().sessionId();
-                if (!sessionId || !negotiated(mSession->stateMachine(), combatReplicationCapability())
-                    || combat->targetSessionId() != *sessionId
+                if (!sessionId || combat->targetSessionId() != *sessionId
                     || combat->targetSessionGeneration() != mSession->stateMachine().generation())
                     return reject();
-                if (mCombatSnapshot && (combat->serverTick() < mCombatSnapshot->serverTick()
-                    || combat->canonicalRevision() < mCombatSnapshot->canonicalRevision()))
+                if (mCombatSnapshot
+                    && (combat->serverTick() < mCombatSnapshot->serverTick()
+                        || combat->canonicalRevision() < mCombatSnapshot->canonicalRevision()))
                     continue;
                 if (mCombatSnapshot && combat->serverTick() == mCombatSnapshot->serverTick()
                     && combat->canonicalRevision() == mCombatSnapshot->canonicalRevision()
@@ -695,16 +617,14 @@ namespace TES3MP
                     return reject();
                 result.combatSnapshotApplied = !mCombatSnapshot || *combat != *mCombatSnapshot;
                 mCombatSnapshot = std::move(*combat);
-                if (mSession->stateMachine().scalableWireNegotiated())
-                    seedCompactCombatFromSnapshot(*mCombatSnapshot);
+                seedCompactCombatFromSnapshot(*mCombatSnapshot);
                 if (mResyncPending)
                     mResyncCombatObserved = true;
             }
             else if (auto* personal = std::get_if<ReliablePersonalDialogue>(&message))
             {
                 const auto session = mSession->stateMachine().sessionId();
-                if (!session || !negotiated(mSession->stateMachine(), personalDialogueCapability())
-                    || personal->targetSessionId != *session
+                if (!session || personal->targetSessionId != *session
                     || personal->targetSessionGeneration != mSession->stateMachine().generation()
                     || !validPersonalDialogue(*personal))
                     return reject();
@@ -739,9 +659,9 @@ namespace TES3MP
             else if (auto* ambient = std::get_if<ReliableAmbientBatch>(&message))
             {
                 const auto sessionId = mSession->stateMachine().sessionId();
-                if (!sessionId || !negotiated(mSession->stateMachine(), ambientPresentationCapability())
-                    || ambient->targetSessionId != *sessionId
-                    || ambient->targetSessionGeneration != mSession->stateMachine().generation()) return reject();
+                if (!sessionId || ambient->targetSessionId != *sessionId
+                    || ambient->targetSessionGeneration != mSession->stateMachine().generation())
+                    return reject();
                 if (mLastAmbient)
                 {
                     if (ambient->script != mLastAmbient->script) return reject();
@@ -760,8 +680,7 @@ namespace TES3MP
             else if (auto* events = std::get_if<ReliableCombatEventBatch>(&message))
             {
                 const auto sessionId = mSession->stateMachine().sessionId();
-                if (!sessionId || !negotiated(mSession->stateMachine(), combatReplicationCapability())
-                    || events->targetSessionId() != *sessionId
+                if (!sessionId || events->targetSessionId() != *sessionId
                     || events->targetSessionGeneration() != mSession->stateMachine().generation())
                     return reject();
                 result.combatEvents.emplace_back(std::move(*events));
@@ -801,23 +720,20 @@ namespace TES3MP
             publishCompactCombatIfReady(effectiveTick, effectiveRev, result, true);
         }
         if (mResyncPending && mResyncPlayerBaselineObserved && mSession->stateMachine().interestBaselineComplete()
-            && (!negotiated(mSession->stateMachine(), actorReplicationCapability())
-                || (mResyncActorBaselineObserved && mSession->stateMachine().actorInterestBaselineComplete()))
-            && (!negotiated(mSession->stateMachine(), interactiveObjectReplicationCapability())
-                || (mResyncObjectBaselineObserved
-                    && mSession->stateMachine().interactiveObjectInterestBaselineComplete()))
-            && (!negotiated(mSession->stateMachine(), inventoryReplicationCapability())
+            && (!mResyncRequiresInventory
                 || (mResyncInventoryObserved && mSession->stateMachine().inventoryReplicationComplete()))
-            && (!negotiated(mSession->stateMachine(), combatReplicationCapability()) || mResyncCombatObserved)
-            && (!negotiated(mSession->stateMachine(), weatherReplicationCapability())
+            && (!mResyncRequiresCombat || mResyncCombatObserved)
+            && (!mResyncRequiresWeather
                 || (mResyncWeatherObserved && mSession->stateMachine().weatherBaselineComplete()))
-            && (!negotiated(mSession->stateMachine(), worldTimeReplicationCapability())
+            && (!mResyncRequiresWorldTime
                 || (mResyncWorldTimeObserved && mSession->stateMachine().worldTimeBaselineComplete())))
         {
             mResyncPending = false;
+            mResyncRequiresInventory = false;
+            mResyncRequiresCombat = false;
+            mResyncRequiresWeather = false;
+            mResyncRequiresWorldTime = false;
             mResyncPlayerBaselineObserved = false;
-            mResyncActorBaselineObserved = false;
-            mResyncObjectBaselineObserved = false;
             mResyncInventoryObserved = false;
             mResyncPlayerInventoryObserved = false;
             mResyncGroundItemsObserved = false;
@@ -842,30 +758,22 @@ namespace TES3MP
         return result;
     }
 
-    ClientRuntimeQueueResult ClientSessionRuntime::queueMotionIntent(PlayerMotionIntent intent)
-    {
-        return queueReliable(ReliableOperationBody(std::move(intent)));
-    }
-
     ClientRuntimeQueueResult ClientSessionRuntime::queueLocomotionIntent(LocomotionIntent intent)
     {
         const auto& snapshot = mSession->stateMachine().confirmedSnapshot();
         const auto& negotiatedHello = mSession->stateMachine().negotiatedHello();
-        if (!snapshot || !negotiatedHello || negotiatedHello->selectedVersion().major != 1
-            || negotiatedHello->selectedVersion().minor < 3)
+        if (!snapshot || !negotiatedHello || !mSession->stateMachine().sessionId()
+            || !mSession->stateMachine().interestBaselineComplete())
             return { ClientRuntimeResult::NotConnected, std::nullopt };
-        // A delayed physics acknowledgement fills prediction history without
-        // losing the session. Re-offer the newest retained unreliable control
-        // sample so packet loss or a transient server stall cannot permanently
-        // stall acknowledgement, while leaving new semantic controls with the
-        // caller to retry once reconciliation drains history.
+        if (!intent.controls().valid())
+            return { ClientRuntimeResult::EncodeRejected, std::nullopt };
         if (mLocomotionHistory.size() == MaximumRetainedLocomotionInputs)
         {
-            if (intent.controls() && !mLastRetainedControlPayload.empty() && mLastRetainedControlGeneration
+            if (!mLastRetainedControlPayload.empty() && mLastRetainedControlGeneration
                 && *mLastRetainedControlGeneration == snapshot->header().targetSessionGeneration())
-                (void)queue(MessageClass::PlayerControlSample, mLastRetainedControlKind, mLastRetainedControlPayload);
-            return { intent.controls() ? ClientRuntimeResult::QueueRejected : ClientRuntimeResult::NotConnected,
-                std::nullopt };
+                (void)queue(MessageClass::PlayerControlSample, MessageKind::CompactPlayerControls,
+                    mLastRetainedControlPayload);
+            return { ClientRuntimeResult::QueueRejected, std::nullopt };
         }
         const auto self = std::ranges::find_if(snapshot->view().entries(), [&](const auto& entry) {
             return entry.playerId() == snapshot->header().targetPlayerId()
@@ -884,85 +792,33 @@ namespace TES3MP
         if (!inputTick || !inputSequence)
             return { ClientRuntimeResult::EncodeRejected, std::nullopt };
 
-        const PlayerLocomotionInput input(*inputTick, *inputSequence, intent);
-        ClientRuntimeQueueResult queued{ClientRuntimeResult::EncodeRejected, std::nullopt};
-        std::vector<std::byte> encodedControls;
-        MessageKind encodedControlKind = MessageKind::ClientPlayerControls;
-        if (intent.controls())
-        {
-            if (!negotiated(mSession->stateMachine(), playerPhysicsCapability())
-                || !mSession->stateMachine().sessionId() || !mSession->stateMachine().interestBaselineComplete())
-                return {ClientRuntimeResult::NotConnected, std::nullopt};
-            const auto sequence = CommandSequence::fromValue(inputSequence->value());
-            const auto command = CommandId::fromValue(inputSequence->value());
-            if (!sequence || !command) return queued;
-            if (mSession->stateMachine().scalableWireNegotiated()
-                && inputSequence->value() <= std::numeric_limits<std::uint32_t>::max()
-                && inputTick->value() <= std::numeric_limits<std::uint32_t>::max())
-            {
-                auto samples = mRecentCompactControls;
-                samples.push_back(CompactControlInput{ static_cast<std::uint32_t>(inputSequence->value()),
-                    static_cast<std::uint32_t>(inputTick->value()), intent.mode(), intent.rootFacing(),
-                    *intent.controls() });
-                while (samples.size() > MaximumCompactControlSamples)
-                    samples.erase(samples.begin());
-                CompactPlayerControls compact{ snapshot->header().canonicalRevision().value(),
-                    self->authorityEpoch().value(), std::move(samples) };
-                encodedControls = encodeCompactPlayerControls(compact);
-                if (encodedControls.empty())
-                    return queued;
-                encodedControlKind = MessageKind::CompactPlayerControls;
-                const auto result
-                    = queue(MessageClass::PlayerControlSample, encodedControlKind, encodedControls);
-                if (result == ClientRuntimeResult::Accepted)
-                    mRecentCompactControls = std::move(compact.samples);
-                queued = { result, result == ClientRuntimeResult::Accepted ? sequence : std::nullopt };
-            }
-            else
-            {
-                const auto header = ClientCommandHeader(*mSession->stateMachine().sessionId(),
-                    snapshot->header().targetSessionGeneration(), *sequence, *command,
-                    snapshot->header().canonicalRevision());
-                auto operation = ReliableOperation::create(ReliableOperationHeader(header,
-                    EntityPrecondition(self->entityId(), self->entityRevision(), self->authorityEpoch())), input);
-                const auto* value = std::get_if<ReliableOperation>(&operation);
-                if (!value) return queued;
-                // Reuse the bounded owned locomotion payload, on its own sample lane.
-                encodedControls = encodeReliableOperation(*value);
-                encodedControlKind = MessageKind::ClientPlayerControls;
-                const auto result = queue(MessageClass::PlayerControlSample, encodedControlKind, encodedControls);
-                queued = {result, result == ClientRuntimeResult::Accepted ? sequence : std::nullopt};
-            }
-        }
-        else queued = queueReliable(ReliableOperationBody(input));
-        if (queued.result == ClientRuntimeResult::Accepted
-            && (!queued.sequence || !mLocomotionHistory.retain(*queued.sequence, input)))
-            return { ClientRuntimeResult::QueueRejected, std::nullopt };
-        if (queued.result == ClientRuntimeResult::Accepted)
-        {
-            mLastLocomotionInputTick = *inputTick;
-            mLastLocomotionInputSequence = *inputSequence;
-            if (!encodedControls.empty())
-            {
-                mLastRetainedControlGeneration = snapshot->header().targetSessionGeneration();
-                mLastRetainedControlKind = encodedControlKind;
-                mLastRetainedControlPayload = std::move(encodedControls);
-            }
-        }
-        return queued;
-    }
+        const auto sequence = CommandSequence::fromValue(inputSequence->value());
+        if (!sequence)
+            return { ClientRuntimeResult::EncodeRejected, std::nullopt };
 
-    ClientRuntimeQueueResult ClientSessionRuntime::queueCellTransition(CellTransition transition)
-    {
-        auto queued = queueReliable(ReliableOperationBody(std::move(transition)));
-        if (queued.result == ClientRuntimeResult::Accepted)
-        {
-            mLocomotionHistory.clear();
-            mLastRetainedControlGeneration.reset();
-            mLastRetainedControlPayload.clear();
-            mRecentCompactControls.clear();
-        }
-        return queued;
+        const PlayerLocomotionInput input(*inputTick, *inputSequence, intent);
+        auto samples = mRecentCompactControls;
+        samples.push_back(CompactControlInput{ static_cast<std::uint32_t>(inputSequence->value()),
+            static_cast<std::uint32_t>(inputTick->value()), intent.mode(), intent.rootFacing(), intent.controls() });
+        while (samples.size() > MaximumCompactControlSamples)
+            samples.erase(samples.begin());
+        CompactPlayerControls compact{ snapshot->header().canonicalRevision().value(), self->authorityEpoch().value(),
+            std::move(samples) };
+        auto encodedControls = encodeCompactPlayerControls(compact);
+        if (encodedControls.empty())
+            return { ClientRuntimeResult::EncodeRejected, std::nullopt };
+        const auto queuedResult
+            = queue(MessageClass::PlayerControlSample, MessageKind::CompactPlayerControls, encodedControls);
+        if (queuedResult != ClientRuntimeResult::Accepted)
+            return { queuedResult, std::nullopt };
+        if (!mLocomotionHistory.retain(*sequence, input))
+            return { ClientRuntimeResult::QueueRejected, std::nullopt };
+        mRecentCompactControls = std::move(compact.samples);
+        mLastLocomotionInputTick = *inputTick;
+        mLastLocomotionInputSequence = *inputSequence;
+        mLastRetainedControlGeneration = snapshot->header().targetSessionGeneration();
+        mLastRetainedControlPayload = std::move(encodedControls);
+        return { ClientRuntimeResult::Accepted, sequence };
     }
 
     ClientRuntimeQueueResult ClientSessionRuntime::queueInteractObject(InteractiveObjectId objectId, CellId targetCell,
@@ -973,9 +829,7 @@ namespace TES3MP
     {
         const auto& snapshot = mSession->stateMachine().confirmedSnapshot();
         const auto sessionId = mSession->stateMachine().sessionId();
-        if (!snapshot || !sessionId || !mSession->stateMachine().interestBaselineComplete()
-            || (!negotiated(mSession->stateMachine(), interactiveObjectReplicationCapability())
-                && !negotiated(mSession->stateMachine(), nativeDoorCapability())))
+        if (!snapshot || !sessionId || !mSession->stateMachine().interestBaselineComplete())
             return { ClientRuntimeResult::NotConnected, std::nullopt };
         auto sequence = mLastQueuedSequence ? mLastQueuedSequence->next()
             : snapshot->header().acknowledgedCommandSequence()
@@ -1005,8 +859,7 @@ namespace TES3MP
     {
         const auto& snapshot = mSession->stateMachine().confirmedSnapshot();
         const auto sessionId = mSession->stateMachine().sessionId();
-        if (!snapshot || !sessionId || !mSession->stateMachine().inventoryReplicationComplete()
-            || !negotiated(mSession->stateMachine(), inventoryReplicationCapability()))
+        if (!snapshot || !sessionId || !mSession->stateMachine().inventoryReplicationComplete())
             return { ClientRuntimeResult::NotConnected, std::nullopt };
         auto sequence = mLastQueuedSequence ? mLastQueuedSequence->next()
             : snapshot->header().acknowledgedCommandSequence()
@@ -1040,8 +893,7 @@ namespace TES3MP
             return { ClientRuntimeResult::EncodeRejected, std::nullopt };
         const auto& spatial = mSession->stateMachine().confirmedSnapshot();
         const auto sessionId = mSession->stateMachine().sessionId();
-        if (!spatial || !mCombatSnapshot || !sessionId
-            || !negotiated(mSession->stateMachine(), combatReplicationCapability()))
+        if (!spatial || !mCombatSnapshot || !sessionId)
             return { ClientRuntimeResult::NotConnected, std::nullopt };
         auto sequence = mLastQueuedSequence ? mLastQueuedSequence->next()
             : spatial->header().acknowledgedCommandSequence()
@@ -1069,8 +921,7 @@ namespace TES3MP
     {
         const auto& spatial = mSession->stateMachine().confirmedSnapshot();
         const auto sessionId = mSession->stateMachine().sessionId();
-        if (!spatial || !mCombatSnapshot || !sessionId
-            || !negotiated(mSession->stateMachine(), authoritativeInstantMagicCapability()))
+        if (!spatial || !mCombatSnapshot || !sessionId)
             return { ClientRuntimeResult::NotConnected, std::nullopt };
         const auto sequence = mLastQueuedSequence ? mLastQueuedSequence->next()
             : spatial->header().acknowledgedCommandSequence()
@@ -1117,42 +968,12 @@ namespace TES3MP
         return { queued, queued == ClientRuntimeResult::Accepted ? sequence : std::nullopt };
     }
 
-    ClientRuntimeQueueResult ClientSessionRuntime::queueDialogueChoice(
-        DialogueChoiceId choice, std::optional<CommandId> retainedCommandId)
-    {
-        const auto& snapshot = mSession->stateMachine().confirmedSnapshot();
-        const auto sessionId = mSession->stateMachine().sessionId();
-        if (!snapshot || !sessionId || !mSession->stateMachine().interestBaselineComplete()
-            || !negotiated(mSession->stateMachine(), dialogueChoiceCapability()))
-            return { ClientRuntimeResult::NotConnected, std::nullopt, std::nullopt };
-        const auto sequence = mLastQueuedSequence ? mLastQueuedSequence->next()
-            : snapshot->header().acknowledgedCommandSequence()
-            ? snapshot->header().acknowledgedCommandSequence()->next()
-            : std::optional<CommandSequence>(CommandSequence::initial());
-        if (!sequence)
-            return { ClientRuntimeResult::EncodeRejected, std::nullopt, std::nullopt };
-        const auto commandId = retainedCommandId ? retainedCommandId : CommandId::fromValue(sequence->value());
-        if (!commandId)
-            return { ClientRuntimeResult::EncodeRejected, std::nullopt, std::nullopt };
-        const ClientDialogueChoiceCommand command{ *sessionId, snapshot->header().targetSessionGeneration(), *sequence,
-            *commandId, snapshot->header().canonicalRevision(), choice };
-        const auto encoded = encodeClientDialogueChoiceCommand(command);
-        if (encoded.empty())
-            return { ClientRuntimeResult::EncodeRejected, std::nullopt, std::nullopt };
-        const auto queued = queue(MessageClass::ReliableOperation, MessageKind::ClientDialogueChoiceCommand, encoded);
-        if (queued == ClientRuntimeResult::Accepted)
-            mLastQueuedSequence = *sequence;
-        return { queued, queued == ClientRuntimeResult::Accepted ? sequence : std::nullopt,
-            queued == ClientRuntimeResult::Accepted ? commandId : std::nullopt };
-    }
-
     ClientRuntimeQueueResult ClientSessionRuntime::queueDialogueIntent(
         DialogueIntent intent, std::optional<CommandId> retained)
     {
         const auto& snapshot = mSession->stateMachine().confirmedSnapshot();
         const auto session = mSession->stateMachine().sessionId();
-        if (!snapshot || !session || !mSession->stateMachine().interestBaselineComplete()
-            || !negotiated(mSession->stateMachine(), personalDialogueCapability()))
+        if (!snapshot || !session || !mSession->stateMachine().interestBaselineComplete())
             return { ClientRuntimeResult::NotConnected, {}, {} };
         const auto sequence = mLastQueuedSequence ? mLastQueuedSequence->next()
             : snapshot->header().acknowledgedCommandSequence()
@@ -1178,8 +999,7 @@ namespace TES3MP
     {
         const auto& snapshot = mSession->stateMachine().confirmedSnapshot();
         const auto session = mSession->stateMachine().sessionId();
-        if (!snapshot || !session || !mSession->stateMachine().interestBaselineComplete()
-            || !negotiated(mSession->stateMachine(), personalDialogueCapability()))
+        if (!snapshot || !session || !mSession->stateMachine().interestBaselineComplete())
             return { ClientRuntimeResult::NotConnected, {}, {} };
         const auto sequence = mLastQueuedSequence ? mLastQueuedSequence->next()
             : snapshot->header().acknowledgedCommandSequence()
@@ -1202,23 +1022,19 @@ namespace TES3MP
 
     ClientRuntimeQueueResult ClientSessionRuntime::queuePlayerRespawn()
     {
-        if (!mCombatSnapshot || !mCombatSnapshot->selfDead()
-            || !negotiated(mSession->stateMachine(), playerRespawnCapability()))
-            return {ClientRuntimeResult::NotConnected, std::nullopt, std::nullopt};
+        if (!mCombatSnapshot || !mCombatSnapshot->selfDead())
+            return { ClientRuntimeResult::NotConnected, std::nullopt, std::nullopt };
         const auto found = std::ranges::find_if(mCombatSnapshot->presentation(), [&](const auto& body) {
             return body.kind == 1 && body.id == mCombatSnapshot->selfPlayerId().value() && body.dead;
         });
         if (found == mCombatSnapshot->presentation().end())
-            return {ClientRuntimeResult::NotConnected, std::nullopt, std::nullopt};
-        return queueReliable(ReliableOperationBody(PlayerRespawnRequest{found->life}));
+            return { ClientRuntimeResult::NotConnected, std::nullopt, std::nullopt };
+        return queueReliable(ReliableOperationBody(PlayerRespawnRequest{ found->life }));
     }
 
     ClientRuntimeQueueResult ClientSessionRuntime::queueWaitRest(std::uint8_t hours, WaitRestMode mode)
     {
-        const auto& hello = mSession->stateMachine().negotiatedHello();
-        if (!hello || hello->selectedVersion().major != 1 || hello->selectedVersion().minor < 8
-            || !mSession->stateMachine().worldTimeBaselineComplete() || !mCombatSnapshot
-            || !negotiated(mSession->stateMachine(), authoritativeWaitRestCapability()))
+        if (!mSession->stateMachine().worldTimeBaselineComplete() || !mCombatSnapshot)
             return { ClientRuntimeResult::NotConnected, std::nullopt, std::nullopt };
         auto created = WaitRestRequest::create(hours, mode);
         auto* request = std::get_if<WaitRestRequest>(&created);
@@ -1239,10 +1055,9 @@ namespace TES3MP
         });
         if (self == snapshot->view().entries().end())
             return std::nullopt;
-        const auto acknowledgement = negotiated(mSession->stateMachine(), playerPhysicsCapability())
-            ? (snapshot->playerPhysics() ? CommandSequence::fromValue(snapshot->playerPhysics()->consumedCommand)
-                                        : std::nullopt)
-            : snapshot->header().acknowledgedCommandSequence();
+        const auto acknowledgement = snapshot->playerPhysics()
+            ? CommandSequence::fromValue(snapshot->playerPhysics()->consumedCommand)
+            : std::nullopt;
         const auto reconciled = mLocomotionHistory.reconcile(*self, acknowledgement, hardDiscontinuity,
             snapshot->playerPhysics());
         if (acknowledgement)
@@ -1290,9 +1105,13 @@ namespace TES3MP
         if (result == ClientRuntimeResult::Accepted)
         {
             mResyncPending = true;
+            mResyncRequiresInventory = mSession->stateMachine().inventoryReplicationComplete()
+                || mSession->stateMachine().confirmedPlayerInventoryBaseline().has_value()
+                || mSession->stateMachine().confirmedGroundItemBaseline().has_value();
+            mResyncRequiresCombat = mCombatSnapshot.has_value();
+            mResyncRequiresWeather = mSession->stateMachine().weatherBaselineComplete();
+            mResyncRequiresWorldTime = mSession->stateMachine().worldTimeBaselineComplete();
             mResyncPlayerBaselineObserved = false;
-            mResyncActorBaselineObserved = false;
-            mResyncObjectBaselineObserved = false;
             mResyncInventoryObserved = false;
             mResyncPlayerInventoryObserved = false;
             mResyncGroundItemsObserved = false;
@@ -1483,33 +1302,6 @@ namespace TES3MP
                         return fail(ClientRuntimeResult::ProtocolRejected);
                     break;
                 }
-                case MessageKind::LatestWinsActorSnapshot:
-                {
-                    auto value = decodeLatestWinsActorSnapshot(frame->payload());
-                    if (auto* typed = std::get_if<LatestWinsActorSnapshot>(&value))
-                        result.messages.emplace_back(std::move(*typed));
-                    else
-                        return fail(ClientRuntimeResult::ProtocolRejected);
-                    break;
-                }
-                case MessageKind::ReliableActorInterestBaseline:
-                {
-                    auto value = decodeReliableActorInterestBaseline(frame->payload());
-                    if (auto* typed = std::get_if<ReliableActorInterestBaseline>(&value))
-                        result.messages.emplace_back(std::move(*typed));
-                    else
-                        return fail(ClientRuntimeResult::ProtocolRejected);
-                    break;
-                }
-                case MessageKind::ReliableInteractiveObjectInterestBaseline:
-                {
-                    auto value = decodeReliableInteractiveObjectInterestBaseline(frame->payload());
-                    if (auto* typed = std::get_if<ReliableInteractiveObjectInterestBaseline>(&value))
-                        result.messages.emplace_back(std::move(*typed));
-                    else
-                        return fail(ClientRuntimeResult::ProtocolRejected);
-                    break;
-                }
                 case MessageKind::ReliablePlayerInventoryBaseline:
                 {
                     auto value = decodeReliablePlayerInventoryBaseline(frame->payload());
@@ -1627,15 +1419,6 @@ namespace TES3MP
                         return fail(ClientRuntimeResult::ProtocolRejected);
                     break;
                 }
-                case MessageKind::ReliableDialogueChoiceResult:
-                {
-                    auto value = decodeReliableDialogueChoiceResult(frame->payload());
-                    if (auto* typed = std::get_if<ReliableDialogueChoiceResult>(&value))
-                        result.messages.emplace_back(std::move(*typed));
-                    else
-                        return fail(ClientRuntimeResult::ProtocolRejected);
-                    break;
-                }
                 case MessageKind::ReliableWeatherState:
                 {
                     auto value = decodeReliableWeatherState(frame->payload());
@@ -1713,7 +1496,6 @@ namespace TES3MP
 
     void ClientSessionRuntime::resetCompactCaches() noexcept
     {
-        mLastRetainedControlKind = MessageKind::ClientPlayerControls;
         mRecentCompactControls.clear();
         mPendingCompactTick.reset();
         mLastAppliedCompactTick.reset();
@@ -1818,8 +1600,7 @@ namespace TES3MP
         if (!wasInvComplete && mSession->stateMachine().inventoryReplicationComplete())
             result.inventoryReplicationCompleted = true;
 
-        if (negotiated(mSession->stateMachine(), combatReplicationCapability())
-            && mSession->stateMachine().confirmedSnapshot())
+        if (mSession->stateMachine().confirmedSnapshot())
         {
             const auto selfPlayerId = mSession->stateMachine().confirmedSnapshot()->header().targetPlayerId();
             const auto applySelfCombat = [&](const CompactCombatVitalsDelta& delta) {

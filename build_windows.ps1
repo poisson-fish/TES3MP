@@ -2,7 +2,7 @@
 
 [CmdletBinding()]
 param(
-    [ValidateSet("product", "client", "server", "headless", "checks", "contracts", "protocol", "server-logic", "adapter-tests", "desktop-evidence", "baseline", "doctor", "full", "standalone")]
+    [ValidateSet("product", "client", "server", "tests", "checks", "contracts", "protocol", "server-logic", "adapter-tests", "desktop-evidence", "baseline", "doctor", "full", "standalone")]
     [string]$Target = "product",
 
     [string]$Config = "RelWithDebInfo",
@@ -103,7 +103,8 @@ if ($Target -in @("contracts", "standalone", "protocol", "server-logic", "adapte
         $configureArgs = @("--preset", "tes3mp-standalone", "-DCMAKE_BUILD_TYPE=$Config")
         if ($Clean) { $configureArgs += "--fresh" }
         Invoke-LoggedStage -Name "Configure engine-independent TES3MP graph" -Command "cmake" -Arguments $configureArgs
-        Invoke-LoggedStage -Name "Build and run $Target" -Command "cmake" -Arguments @("--build", "--preset", $standalonePreset, "--parallel")
+        Invoke-LoggedStage -Name "Build $Target" -Command "cmake" -Arguments @("--build", "--preset", $standalonePreset, "--parallel")
+        Invoke-LoggedStage -Name "Test $Target" -Command "ctest" -Arguments @("--preset", $standalonePreset, "--output-on-failure")
     } finally {
         Pop-Location
     }
@@ -120,7 +121,7 @@ $presetByTarget = @{
     full     = "vnext-product-windows"
     client   = "vnext-product-client-windows"
     server   = "vnext-product-server-windows"
-    headless = "vnext-product-headless-windows"
+    tests    = "vnext-product-tests-windows"
     checks   = "vnext-product-checks-windows"
     "desktop-evidence" = "vnext-desktop-evidence-windows"
 }
@@ -132,6 +133,11 @@ $configureArgs = @("--preset", $configurePreset, "-DCMAKE_BUILD_TYPE=$Config")
 if ($Clean) { $configureArgs += "--fresh" }
 Invoke-LoggedStage -Name "Configure $configurePreset" -Command "cmake" -Arguments $configureArgs
 Invoke-LoggedStage -Name "Build $buildPreset" -Command "cmake" -Arguments @("--build", "--preset", $buildPreset, "--parallel")
+if ($Target -eq "tests") {
+    Invoke-LoggedStage -Name "Run CTest ($configurePreset)" -Command "ctest" -Arguments @("--preset", $configurePreset, "--output-on-failure")
+} elseif ($Target -eq "checks") {
+    Invoke-LoggedStage -Name "Run CTest (vnext-product-checks-windows)" -Command "ctest" -Arguments @("--preset", "vnext-product-checks-windows", "--output-on-failure")
+}
 
 # Ensure runtime dependencies that lack automatic CMake deployment are present
 $productBinDir = if ($Target -eq "desktop-evidence") {

@@ -484,7 +484,7 @@ struct NativeNeighbor FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   template <bool B = false>
   bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
-           VerifyOffsetRequired(verifier, VT_BASELINE) &&
+           VerifyOffset(verifier, VT_BASELINE) &&
            verifier.VerifyVector(baseline()) &&
            verifier.EndTable();
   }
@@ -504,7 +504,6 @@ struct NativeNeighborBuilder {
   ::flatbuffers::Offset<NativeNeighbor> Finish() {
     const auto end = fbb_.EndTable(start_);
     auto o = ::flatbuffers::Offset<NativeNeighbor>(end);
-    fbb_.Required(o, NativeNeighbor::VT_BASELINE);
     return o;
   }
 };
@@ -535,11 +534,10 @@ struct ReliableGroundItemBaseline FLATBUFFERS_FINAL_CLASS : private ::flatbuffer
     VT_NATIVE_PLACEMENTS = 10,
     VT_PRESENTATION = 12,
     VT_NATIVE_WORLD = 14,
-    VT_DOOR = 16,
-    VT_TELEPORT_DOORS = 18,
-    VT_DOORS = 20,
-    VT_NEIGHBORS = 22,
-    VT_ACTOR_SPAWNS = 24
+    VT_TELEPORT_DOORS = 16,
+    VT_DOORS = 18,
+    VT_NEIGHBORS = 20,
+    VT_ACTOR_SPAWNS = 22
   };
   const TES3MP::Protocol::Schema::GroundItemBaseline::GroundItemBaselineHeader *header() const {
     return GetPointer<const TES3MP::Protocol::Schema::GroundItemBaseline::GroundItemBaselineHeader *>(VT_HEADER);
@@ -558,9 +556,6 @@ struct ReliableGroundItemBaseline FLATBUFFERS_FINAL_CLASS : private ::flatbuffer
   }
   bool native_world() const {
     return GetField<uint8_t>(VT_NATIVE_WORLD, 0) != 0;
-  }
-  const TES3MP::Protocol::Schema::GroundItemBaseline::NativeDoor *door() const {
-    return GetStruct<const TES3MP::Protocol::Schema::GroundItemBaseline::NativeDoor *>(VT_DOOR);
   }
   const ::flatbuffers::Vector<uint64_t> *teleport_doors() const {
     return GetPointer<const ::flatbuffers::Vector<uint64_t> *>(VT_TELEPORT_DOORS);
@@ -587,7 +582,6 @@ struct ReliableGroundItemBaseline FLATBUFFERS_FINAL_CLASS : private ::flatbuffer
            VerifyOffset(verifier, VT_PRESENTATION) &&
            verifier.VerifyVector(presentation()) &&
            VerifyField<uint8_t>(verifier, VT_NATIVE_WORLD, 1) &&
-           VerifyField<TES3MP::Protocol::Schema::GroundItemBaseline::NativeDoor>(verifier, VT_DOOR, 8) &&
            VerifyOffset(verifier, VT_TELEPORT_DOORS) &&
            verifier.VerifyVector(teleport_doors()) &&
            VerifyOffset(verifier, VT_DOORS) &&
@@ -623,9 +617,6 @@ struct ReliableGroundItemBaselineBuilder {
   void add_native_world(bool native_world) {
     fbb_.AddElement<uint8_t>(ReliableGroundItemBaseline::VT_NATIVE_WORLD, static_cast<uint8_t>(native_world), 0);
   }
-  void add_door(const TES3MP::Protocol::Schema::GroundItemBaseline::NativeDoor *door) {
-    fbb_.AddStruct(ReliableGroundItemBaseline::VT_DOOR, door);
-  }
   void add_teleport_doors(::flatbuffers::Offset<::flatbuffers::Vector<uint64_t>> teleport_doors) {
     fbb_.AddOffset(ReliableGroundItemBaseline::VT_TELEPORT_DOORS, teleport_doors);
   }
@@ -657,7 +648,6 @@ inline ::flatbuffers::Offset<ReliableGroundItemBaseline> CreateReliableGroundIte
     ::flatbuffers::Offset<::flatbuffers::Vector<uint64_t>> native_placements = 0,
     ::flatbuffers::Offset<::flatbuffers::Vector<const TES3MP::Protocol::Schema::GroundItemBaseline::ItemPresentation *>> presentation = 0,
     bool native_world = false,
-    const TES3MP::Protocol::Schema::GroundItemBaseline::NativeDoor *door = nullptr,
     ::flatbuffers::Offset<::flatbuffers::Vector<uint64_t>> teleport_doors = 0,
     ::flatbuffers::Offset<::flatbuffers::Vector<const TES3MP::Protocol::Schema::GroundItemBaseline::NativeDoor *>> doors = 0,
     ::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<TES3MP::Protocol::Schema::GroundItemBaseline::NativeNeighbor>>> neighbors = 0,
@@ -667,7 +657,6 @@ inline ::flatbuffers::Offset<ReliableGroundItemBaseline> CreateReliableGroundIte
   builder_.add_neighbors(neighbors);
   builder_.add_doors(doors);
   builder_.add_teleport_doors(teleport_doors);
-  builder_.add_door(door);
   builder_.add_presentation(presentation);
   builder_.add_native_placements(native_placements);
   builder_.add_items(items);
@@ -685,7 +674,6 @@ inline ::flatbuffers::Offset<ReliableGroundItemBaseline> CreateReliableGroundIte
     const std::vector<uint64_t> *native_placements = nullptr,
     const std::vector<TES3MP::Protocol::Schema::GroundItemBaseline::ItemPresentation> *presentation = nullptr,
     bool native_world = false,
-    const TES3MP::Protocol::Schema::GroundItemBaseline::NativeDoor *door = nullptr,
     const std::vector<uint64_t> *teleport_doors = nullptr,
     const std::vector<TES3MP::Protocol::Schema::GroundItemBaseline::NativeDoor> *doors = nullptr,
     const std::vector<::flatbuffers::Offset<TES3MP::Protocol::Schema::GroundItemBaseline::NativeNeighbor>> *neighbors = nullptr,
@@ -705,7 +693,6 @@ inline ::flatbuffers::Offset<ReliableGroundItemBaseline> CreateReliableGroundIte
       native_placements__,
       presentation__,
       native_world,
-      door,
       teleport_doors__,
       doors__,
       neighbors__,

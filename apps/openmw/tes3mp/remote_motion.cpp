@@ -359,12 +359,6 @@ namespace TES3MP::OpenMWAdapter
             sample.transform(), sample.linearVelocity(), sample.locomotionMode() }, receivedAt);
     }
 
-    bool RemoteMotionBuffer::observe(const ActorSpatialSnapshot& sample, MonotonicInstant receivedAt) noexcept
-    {
-        return observe({ sample.serverTick(), sample.entityId(), sample.entityRevision(), sample.authorityEpoch(),
-            sample.transform(), sample.linearVelocity(), LocomotionMode::Walk }, receivedAt);
-    }
-
     bool RemoteMotionBuffer::observe(const NativeActorMotion& sample, CellId cell, MonotonicInstant receivedAt) noexcept
     {
         const auto tick = ServerTick::fromValue(sample.tick);

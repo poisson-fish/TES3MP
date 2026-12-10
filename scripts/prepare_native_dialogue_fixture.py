@@ -10,8 +10,7 @@ import secrets
 import shutil
 import struct
 import subprocess
-from native_combat_families_capture import sub
-from run_phase12_movement_capture import free_port
+from desktop_capture_support import free_port, sub
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--substitutions', action='store_true', help='Exercise private character/speaker/cell response expansion')
@@ -257,7 +256,7 @@ config.mkdir()
     + f'\ndata="{content.as_posix()}"\ncontent=NpcDoors.esp\n')
 binary = args.binary
 subprocess.run([str(binary / 'tes3mp_native_bootstrap.exe'), str(config), str(runtime), 'NPC Door Contact Test',
-    'player' if args.quest_acquisition else 'npc_door_actor' if args.encounter else 'npc_hit_female', '1', '60:-100:1', str(args.settings),
+    'player' if args.quest_acquisition else 'npc_door_actor' if args.encounter else 'npc_hit_female', 'auto', '60:-100:1', str(args.settings),
     'player-physics', 'shared_script', shared, 'globals', '0'], check=True, cwd=binary)
 native = (runtime / 'native.txt').read_text()
 if not native.startswith('native-runtime-1\n'):

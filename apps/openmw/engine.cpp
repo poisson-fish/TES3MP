@@ -249,11 +249,6 @@ bool OMW::Engine::frame(unsigned frameNumber, float frametime)
             }
         }
 
-#ifdef TES3MP_OPENMW_DESKTOP_AUTOMATION
-        if (!mMultiplayerCoordinator && mStateManager->getState() == MWBase::StateManager::State_Running)
-            TES3MP::OpenMWAdapter::requestStockSpellPresentationCast(frametime);
-#endif
-
         // update game state
         {
             ScopedProfile<UserStatsType::State> profile(frameStart, frameNumber, *timer, *stats);

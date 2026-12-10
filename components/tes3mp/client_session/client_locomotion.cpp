@@ -1,21 +1,9 @@
 #include <tes3mp/client_locomotion.hpp>
 
 #include <algorithm>
-#include <limits>
 
 namespace TES3MP
 {
-    namespace
-    {
-        std::optional<std::int64_t> checkedAdd(std::int64_t left, std::int64_t right) noexcept
-        {
-            if ((right > 0 && left > std::numeric_limits<std::int64_t>::max() - right)
-                || (right < 0 && left < std::numeric_limits<std::int64_t>::min() - right))
-                return std::nullopt;
-            return left + right;
-        }
-    }
-
     ClientLocomotionHistory::ClientLocomotionHistory()
     {
         mInputs.reserve(MaximumRetainedLocomotionInputs);
@@ -55,49 +43,24 @@ namespace TES3MP
                 return retained.commandSequence > *acknowledgedCommand;
             }));
 
-        Transform replayed = authoritative.transform();
-        LinearVelocity3 velocity = authoritative.linearVelocity();
-        if (physics)
+        const Transform replayed = authoritative.transform();
+        const LinearVelocity3 velocity = authoritative.linearVelocity();
+        if (!physics)
+            return { replayed, velocity, 0, hardDiscontinuity };
+
+        LocalLocomotionReconciliation result{ replayed, velocity, 0, hardDiscontinuity, physics };
+        try
         {
-            LocalLocomotionReconciliation result{replayed, velocity, 0, hardDiscontinuity, physics};
-            try
-            {
-                result.physicsReplay.reserve(mInputs.size());
-                for (const auto& retained : mInputs)
-                    if (retained.input.intent().controls()) result.physicsReplay.push_back(retained.input);
-            }
-            catch (...) { mInputs.clear(); return {replayed, velocity, 0, true, physics}; }
-            return result;
+            result.physicsReplay.reserve(mInputs.size());
+            for (const auto& retained : mInputs)
+                result.physicsReplay.push_back(retained.input);
         }
-        std::size_t replayedCount = 0;
-        for (const auto& retained : mInputs)
+        catch (...)
         {
-            const auto& intent = retained.input.intent();
-            if (intent.controls()) continue; // Engine replay requires an acknowledged physics frame.
-            if (intent.position() && intent.orientation())
-            {
-                replayed = Transform(replayed.cell(), *intent.position(), *intent.orientation());
-                velocity = intent.desiredVelocity();
-                ++replayedCount;
-                continue;
-            }
-            const auto desired = intent.desiredVelocity();
-            const auto position = replayed.position();
-            const auto x = checkedAdd(position.x(), desired.x());
-            const auto y = checkedAdd(position.y(), desired.y());
-            const auto z = checkedAdd(position.z(), desired.z());
-            if (!x || !y || !z)
-            {
-                mInputs.clear();
-                return { authoritative.transform(), authoritative.linearVelocity(), 0, true };
-            }
-            const auto orientation = replayed.orientation();
-            replayed = Transform(replayed.cell(), Position3(*x, *y, *z),
-                Orientation3(orientation.x(), orientation.y(), intent.rootFacing()));
-            velocity = desired;
-            ++replayedCount;
+            mInputs.clear();
+            return { replayed, velocity, 0, true, physics };
         }
-        return { replayed, velocity, replayedCount, hardDiscontinuity };
+        return result;
     }
 
     void ClientLocomotionHistory::clear() noexcept

@@ -46,7 +46,6 @@ namespace TES3MP
         CommandIntakeOutcomes = 0x200,
         CommandIntakePending = 0x201,
         CommandReductionOutcomes = 0x202,
-        CanonicalSinkDeliveries = 0x203,
         ServerTickLag = 0x204,
     };
 
@@ -79,7 +78,6 @@ namespace TES3MP
             case MetricKey::CommandIntakePending:
                 return MetricDefinition{ MetricOperation::GaugeSet, MetricUnit::Count };
             case MetricKey::CommandReductionOutcomes:
-            case MetricKey::CanonicalSinkDeliveries:
                 return MetricDefinition{ MetricOperation::CounterAdd, MetricUnit::Count };
             case MetricKey::ServerTickLag:
                 return MetricDefinition{ MetricOperation::DistributionObserve, MetricUnit::Count };
@@ -93,8 +91,6 @@ namespace TES3MP
         SessionOutcome = 2,
         CommandIntakeOutcome = 3,
         CommandReductionOutcome = 4,
-        CanonicalSinkRole = 5,
-        CanonicalSinkDeliveryOutcome = 6,
     };
 
     enum class MetricDimensionValue : std::uint8_t
@@ -137,17 +133,9 @@ namespace TES3MP
         CommandReductionMotionOutOfRange = 57,
         CommandReductionObjectInteractionRejected = 58,
         CommandReductionInventoryTransactionRejected = 59,
-        CanonicalSinkArchive = 60,
-        CanonicalSinkReplay = 61,
-        CanonicalSinkScript = 62,
-        CanonicalSinkMetrics = 63,
-        CanonicalSinkAccepted = 64,
-        CanonicalSinkBackpressured = 65,
-        CanonicalSinkFailed = 66,
         CommandReductionCombatRejected = 67,
-        CommandReductionUnknownDialogueChoice = 68,
-        CommandReductionDialogueChoiceIneligible = 69,
         CommandReductionDialogueChoiceRejected = 70,
+        CommandReductionWaitRestRejected = 71,
     };
 
     struct MetricDimension
@@ -221,7 +209,6 @@ namespace TES3MP
         SessionLifecycle = 2,
         CommandIntake = 3,
         CommandReduction = 4,
-        CanonicalSinkDelivery = 5,
     };
 
     struct ContractObservationEvent
@@ -309,9 +296,8 @@ namespace TES3MP
         ObjectInteractionRejected,
         InventoryTransactionRejected,
         CombatRejected,
-        UnknownDialogueChoice,
-        DialogueChoiceIneligible,
         DialogueChoiceRejected,
+        WaitRestRejected,
     };
 
     struct CommandReductionEvent
@@ -322,31 +308,8 @@ namespace TES3MP
         friend constexpr bool operator==(CommandReductionEvent, CommandReductionEvent) noexcept = default;
     };
 
-    enum class CanonicalSinkObservationRole : std::uint8_t
-    {
-        Archive,
-        Replay,
-        Script,
-        Metrics,
-    };
-
-    enum class CanonicalSinkObservationOutcome : std::uint8_t
-    {
-        Accepted,
-        Backpressured,
-        Failed,
-    };
-
-    struct CanonicalSinkDeliveryEvent
-    {
-        CanonicalSinkObservationRole role;
-        CanonicalSinkObservationOutcome outcome;
-
-        friend constexpr bool operator==(CanonicalSinkDeliveryEvent, CanonicalSinkDeliveryEvent) noexcept = default;
-    };
-
-    using StructuredEventPayload = std::variant<ContractObservationEvent, SessionLifecycleEvent, CommandIntakeEvent,
-        CommandReductionEvent, CanonicalSinkDeliveryEvent>;
+    using StructuredEventPayload
+        = std::variant<ContractObservationEvent, SessionLifecycleEvent, CommandIntakeEvent, CommandReductionEvent>;
 
     class StructuredEvent
     {
@@ -362,9 +325,7 @@ namespace TES3MP
                 return EventKind::SessionLifecycle;
             if (std::holds_alternative<CommandIntakeEvent>(mPayload))
                 return EventKind::CommandIntake;
-            if (std::holds_alternative<CommandReductionEvent>(mPayload))
-                return EventKind::CommandReduction;
-            return EventKind::CanonicalSinkDelivery;
+            return EventKind::CommandReduction;
         }
         constexpr EventSeverity severity() const noexcept { return mSeverity; }
         constexpr std::optional<ServerTick> tick() const noexcept { return mTick; }

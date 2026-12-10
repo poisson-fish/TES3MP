@@ -1,6 +1,7 @@
 #include "actor_scene.hpp"
 #include "actor_processing_regions.hpp"
 #include "loadout.hpp"
+#include <tes3mp/test_support/test_runner.hpp>
 #include <apps/openmw/mwmechanics/obstacle.hpp>
 #include <components/esm3/esmwriter.hpp>
 #include <components/esm3/loadcell.hpp>
@@ -494,21 +495,36 @@ namespace
     }
 }
 
-int main(int argc, char** argv)
+namespace TES3MP::Native::Testing
 {
-    try
+    const std::filesystem::path& integrationConfigDir();
+    std::filesystem::path integrationSettingsFile();
+    std::filesystem::path freshIntegrationScratch(std::string_view tag);
+}
+
+namespace
+{
+    void runActorRegionCase(std::string_view tag, bool playersOnly, bool routines, bool scripted)
     {
-        if ((argc != 4 && argc != 5) || (argc == 5 && std::string_view(argv[4]) != "players"
-                && std::string_view(argv[4]) != "routines" && std::string_view(argv[4]) != "scripted-routines"))
-            throw std::invalid_argument("Usage: actor_region_tests NEW_SCRATCH CONFIG SETTINGS [players|routines|scripted-routines]");
-        check(std::filesystem::absolute(argv[1]), std::filesystem::absolute(argv[2]), std::filesystem::absolute(argv[3]),
-            argc == 5 && std::string_view(argv[4]) == "players",
-            argc == 5 && (std::string_view(argv[4]) == "routines" || std::string_view(argv[4]) == "scripted-routines"),
-            argc == 5 && std::string_view(argv[4]) == "scripted-routines");
-        if (argc == 5 && std::string_view(argv[4]) == "scripted-routines") std::cout << "PASS scripted-routines\n";
-        else if (argc == 5 && std::string_view(argv[4]) == "routines") std::cout << "PASS authored-ai (wander/travel, queues, frozen origins, atomic retry/restart/reentry)\n";
-        else std::cout << (argc == 5 ? "PASS player-physics-scene (shared stock hulls, crossing, jump, stop, rollback/restart)\n" : "PASS actor-regions (synthetic terrain, shared stock physics/navigation, crossing/rollback/restart/reentry)\n");
-        return 0;
+        const auto scratch = TES3MP::Native::Testing::freshIntegrationScratch(tag);
+        struct Cleanup
+        {
+            std::filesystem::path dir;
+            ~Cleanup()
+            {
+                std::error_code ignored;
+                std::filesystem::remove_all(dir, ignored);
+            }
+        } cleanup{ scratch };
+        check(scratch, TES3MP::Native::Testing::integrationConfigDir(),
+            TES3MP::Native::Testing::integrationSettingsFile(), playersOnly, routines, scripted);
     }
-    catch (const std::exception& error) { std::cerr << "FAIL actor-regions: " << error.what() << '\n'; return 1; }
+}
+
+TES3MP_TEST_CASE("native.integration.actor_regions.regions") { runActorRegionCase("regions", false, false, false); }
+TES3MP_TEST_CASE("native.integration.actor_regions.players") { runActorRegionCase("players", true, false, false); }
+TES3MP_TEST_CASE("native.integration.actor_regions.routines") { runActorRegionCase("routines", false, true, false); }
+TES3MP_TEST_CASE("native.integration.actor_regions.scripted_routines")
+{
+    runActorRegionCase("scripted-routines", false, true, true);
 }

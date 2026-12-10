@@ -1,6 +1,7 @@
 #include <tes3mp/server_authentication.hpp>
 #include <tes3mp/test_support/fault_injecting_link.hpp>
 #include <tes3mp/test_support/manual_clock.hpp>
+#include <tes3mp/test_support/test_runner.hpp>
 #include <tes3mp/transport_gns.hpp>
 
 #include <algorithm>
@@ -680,10 +681,11 @@ namespace
     }
 }
 
-int main()
+TES3MP_TEST_CASE("transport.gns.contracts")
 {
-    return establish("127.0.0.1") && establish("localhost") && cancellationAndAttemptCapacity()
-            && stoppedListenerRejectsDelayedAccept() && eventOverflowFailsClosed()
-        ? 0
-        : 1;
+    TES3MP_REQUIRE(establish("127.0.0.1"));
+    TES3MP_REQUIRE(establish("localhost"));
+    TES3MP_REQUIRE(cancellationAndAttemptCapacity());
+    TES3MP_REQUIRE(stoppedListenerRejectsDelayedAccept());
+    TES3MP_REQUIRE(eventOverflowFailsClosed());
 }

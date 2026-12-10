@@ -22,6 +22,7 @@ SOURCE_DIR = ROOT / "components" / "tes3mp"
 CORPUS_DIR = SOURCE_DIR / "tests" / "fuzz" / "corpus" / "spatial_round_trip"
 PROTOCOL_FRAME_CORPUS_DIR = SOURCE_DIR / "tests" / "fuzz" / "corpus" / "protocol_frame"
 PROTOCOL_HANDSHAKE_CORPUS_DIR = SOURCE_DIR / "tests" / "fuzz" / "corpus" / "protocol_handshake"
+PROTOCOL_AUTHENTICATION_CORPUS_DIR = SOURCE_DIR / "tests" / "fuzz" / "corpus" / "protocol_authentication"
 PROTOCOL_EXCHANGE_CORPUS_DIR = SOURCE_DIR / "tests" / "fuzz" / "corpus" / "protocol_exchange"
 PROTOCOL_POSE_CORPUS_DIR = SOURCE_DIR / "tests" / "fuzz" / "corpus" / "protocol_pose"
 CHARACTER_CREATION_CORPUS_DIR = SOURCE_DIR / "tests" / "fuzz" / "corpus" / "character_creation_protocol"
@@ -39,19 +40,11 @@ PROFILES = {
 }
 CONTRACT_EXECUTABLES = (
     "tes3mp_protocol_tests",
-    "tes3mp_protocol_envelope_tests",
-    "tes3mp_protocol_frame_tests",
-    "tes3mp_protocol_handshake_tests",
-    "tes3mp_character_profile_tests",
-    "tes3mp_character_creation_protocol_tests",
-    "tes3mp_protocol_exchange_tests",
-    "tes3mp_protocol_pose_tests",
-    "tes3mp_session_state_tests",
-    "tes3mp_spatial_primitive_tests",
-    "tes3mp_deterministic_facilities_tests",
-    "tes3mp_deterministic_harness_tests",
-    "tes3mp_fault_injection_tests",
-    "tes3mp_observability_tests",
+    "tes3mp_transport_tests",
+    "tes3mp_server_core_tests",
+    "tes3mp_client_session_tests",
+    "tes3mp_server_app_tests",
+    "openmw_tes3mp_adapter_tests",
 )
 ASAN_UBSAN_ENVIRONMENT = {
     "ASAN_OPTIONS": "halt_on_error=1:detect_leaks=1:detect_container_overflow=1",
@@ -108,13 +101,40 @@ DECODER_REGISTRY = {
             "sha256": "97ff29f62842356e8bb826b341b44c568d66e10eb1a28dce328d9a32b03d34b4",
         },
     },
+    "decodeAuthenticationRequest": {
+        "target": "tes3mp_protocol_authentication_fuzz",
+        "source": "tests/fuzz/protocol_authentication_fuzz.cpp",
+        "corpus": "protocol_authentication",
+        "valid_seed": {
+            "name": "valid-join-password",
+            "sha256": "d32fd37b84c47b2d185b49256f4cb955feb0cf5e7b62d42f7fba7a411fe2b67d",
+        },
+    },
+    "decodeAuthenticationAccepted": {
+        "target": "tes3mp_protocol_authentication_fuzz",
+        "source": "tests/fuzz/protocol_authentication_fuzz.cpp",
+        "corpus": "protocol_authentication",
+        "valid_seed": {
+            "name": "valid-authentication-accepted",
+            "sha256": "16dede00bcaab2bf21d3d867ef3800a978bbbbb21e3e73592eda05004083e424",
+        },
+    },
+    "decodeAuthenticationRejected": {
+        "target": "tes3mp_protocol_authentication_fuzz",
+        "source": "tests/fuzz/protocol_authentication_fuzz.cpp",
+        "corpus": "protocol_authentication",
+        "valid_seed": {
+            "name": "valid-authentication-rejected",
+            "sha256": "6ab4eb26667d146652b0761b98159319c4b9f8b00cde151e257c7a7960e91147",
+        },
+    },
     "decodeReliableOperation": {
         "target": "tes3mp_protocol_exchange_fuzz",
         "source": "tests/fuzz/protocol_exchange_fuzz.cpp",
         "corpus": "protocol_exchange",
         "valid_seed": {
             "name": "valid-reliable-operation",
-            "sha256": "0e3b12f0cd4c607788921b6cfb02dbb846f06f3140c823331134424ebb737ece",
+            "sha256": "e3e1cfae20ed8332b85d724b3ffbc2bbf1fb008910f17a29f96227f670c41bec",
         },
     },
     "decodeLatestWinsSnapshot": {
@@ -194,68 +214,98 @@ CORPUS_DIRECTORIES = {
     "spatial_round_trip": CORPUS_DIR,
     "protocol_frame": PROTOCOL_FRAME_CORPUS_DIR,
     "protocol_handshake": PROTOCOL_HANDSHAKE_CORPUS_DIR,
+    "protocol_authentication": PROTOCOL_AUTHENTICATION_CORPUS_DIR,
     "protocol_exchange": PROTOCOL_EXCHANGE_CORPUS_DIR,
     "protocol_pose": PROTOCOL_POSE_CORPUS_DIR,
     "character_creation_protocol": CHARACTER_CREATION_CORPUS_DIR,
 }
 EXPECTED_COMPILED_SOURCES = {
-    "client_session/anchor.cpp",
+    "client_session/client_locomotion.cpp",
     "client_session/client_session.cpp",
-    "protocol/anchor.cpp",
+    "client_session/client_session_runtime.cpp",
+    "client_session/headless_client_session.cpp",
+    "protocol/ambient_replication.cpp",
     "protocol/authentication.cpp",
     "protocol/character_creation_protocol.cpp",
+    "protocol/combat_replication.cpp",
+    "protocol/compact_wire.cpp",
+    "protocol/content_identity.cpp",
+    "protocol/interactive_object_replication.cpp",
+    "protocol/inventory_replication.cpp",
+    "protocol/magic_use.cpp",
+    "protocol/melee_combat.cpp",
+    "protocol/native_door.cpp",
+    "protocol/personal_dialogue.cpp",
+    "protocol/protocol_exchange.cpp",
     "protocol/protocol_frame.cpp",
     "protocol/protocol_handshake.cpp",
-    "protocol/protocol_exchange.cpp",
     "protocol/protocol_pose.cpp",
-    "server_core/character_profile.cpp",
-    "server_core/anchor.cpp",
+    "protocol/weather_replication.cpp",
+    "protocol/world_time_replication.cpp",
+    "server_core/authenticated_join.cpp",
     "server_core/canonical_checksum.cpp",
+    "server_core/canonical_persistence.cpp",
     "server_core/canonical_publication.cpp",
     "server_core/canonical_resync.cpp",
     "server_core/canonical_state.cpp",
+    "server_core/character_profile.cpp",
     "server_core/credential_crypto.cpp",
     "server_core/deterministic_random.cpp",
     "server_core/fixed_tick_scheduler.cpp",
     "server_core/observability.cpp",
+    "server_core/player_identity.cpp",
     "server_core/server_authentication.cpp",
     "server_core/server_command_intake.cpp",
     "server_core/server_command_reducer.cpp",
+    "server_core/server_lifecycle.cpp",
     "server_core/server_session.cpp",
-    "test_support/anchor.cpp",
+    "server_core/world_state.cpp",
     "test_support/deterministic_harness.cpp",
     "test_support/fault_injecting_link.cpp",
     "test_support/in_memory_link.cpp",
+    "test_support/in_memory_peer.cpp",
     "test_support/manual_clock.cpp",
-    "test_support/phase4_in_memory_peer.cpp",
     "test_support/recording_observability.cpp",
+    "test_support/scripted_fake_client.cpp",
     "test_support/spatial_round_trip.cpp",
+    "tests/authenticated_join_tests.cpp",
+    "tests/canonical_persistence_tests.cpp",
+    "tests/canonical_state_tests.cpp",
+    "tests/character_creation_protocol_tests.cpp",
+    "tests/character_profile_tests.cpp",
+    "tests/client_locomotion_tests.cpp",
+    "tests/combat_replication_tests.cpp",
+    "tests/compact_wire_tests.cpp",
     "tests/deterministic_facilities_tests.cpp",
     "tests/deterministic_harness_tests.cpp",
-    "tests/canonical_sink_tests.cpp",
-    "tests/canonical_state_tests.cpp",
     "tests/fault_injection_tests.cpp",
+    "tests/headless_client_tests.cpp",
+    "tests/interactive_object_replication_tests.cpp",
+    "tests/inventory_replication_tests.cpp",
+    "tests/melee_combat_tests.cpp",
     "tests/observability_tests.cpp",
-    "tests/protocol_frame_tests.cpp",
-    "tests/protocol_envelope_tests.cpp",
     "tests/protocol_authentication_tests.cpp",
-    "tests/protocol_handshake_tests.cpp",
-    "tests/character_profile_tests.cpp",
-    "tests/character_creation_protocol_tests.cpp",
+    "tests/protocol_envelope_tests.cpp",
     "tests/protocol_exchange_tests.cpp",
+    "tests/protocol_frame_tests.cpp",
+    "tests/protocol_handshake_tests.cpp",
     "tests/protocol_pose_tests.cpp",
-    "tests/session_state_machine_tests.cpp",
     "tests/server_authentication_tests.cpp",
     "tests/server_command_intake_tests.cpp",
     "tests/server_command_reducer_tests.cpp",
     "tests/server_core_property_tests.cpp",
     "tests/server_core_safety_tests.cpp",
+    "tests/server_lifecycle_tests.cpp",
+    "tests/session_state_machine_tests.cpp",
     "tests/spatial_primitive_tests.cpp",
     "tests/strong_value_tests.cpp",
-    "transport/anchor.cpp",
-    "transport/transport.cpp",
+    "tests/test_main.cpp",
     "tests/transport_lifecycle_tests.cpp",
     "tests/transport_queue_tests.cpp",
+    "tests/weather_replication_tests.cpp",
+    "tests/world_state_tests.cpp",
+    "tests/world_time_replication_tests.cpp",
+    "transport/transport.cpp",
 }
 
 
@@ -306,6 +356,10 @@ def configure_command(cmake: str, profile: str) -> list[str]:
 
 def build_command(cmake: str, profile: str) -> list[str]:
     return [cmake, "--build", "--preset", PROFILES[profile]["preset"], "--parallel", "4"]
+
+
+def test_command(ctest: str, profile: str) -> list[str]:
+    return [ctest, "--preset", PROFILES[profile]["preset"], "--output-on-failure"]
 
 
 def executable_path(profile: str, name: str) -> pathlib.Path:
@@ -373,6 +427,29 @@ def verify_protocol_handshake_corpus() -> list[dict[str, Any]]:
         if size > MAX_CORPUS_FILE_BYTES:
             raise RuntimeSafetyError(
                 f"Protocol-handshake fuzz seed exceeds {MAX_CORPUS_FILE_BYTES} bytes: {path}"
+            )
+        records.append(
+            {
+                "path": str(path.relative_to(ROOT)).replace(os.sep, "/"),
+                "bytes": size,
+                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            }
+        )
+    return records
+
+
+def verify_protocol_authentication_corpus() -> list[dict[str, Any]]:
+    files = sorted(path for path in PROTOCOL_AUTHENTICATION_CORPUS_DIR.iterdir() if path.is_file())
+    if not files or len(files) > MAX_CORPUS_FILES:
+        raise RuntimeSafetyError(
+            f"Protocol-authentication fuzz corpus must contain 1-{MAX_CORPUS_FILES} files, found {len(files)}"
+        )
+    records = []
+    for path in files:
+        size = path.stat().st_size
+        if size > MAX_CORPUS_FILE_BYTES:
+            raise RuntimeSafetyError(
+                f"Protocol-authentication fuzz seed exceeds {MAX_CORPUS_FILE_BYTES} bytes: {path}"
             )
         records.append(
             {
@@ -491,6 +568,7 @@ def verify_decoder_registry() -> list[dict[str, Any]]:
         "tes3mp_spatial_round_trip_fuzz",
         "tes3mp_protocol_frame_fuzz",
         "tes3mp_protocol_handshake_fuzz",
+        "tes3mp_protocol_authentication_fuzz",
         "tes3mp_protocol_exchange_fuzz",
         "tes3mp_protocol_pose_fuzz",
         "tes3mp_character_creation_protocol_fuzz",
@@ -616,6 +694,7 @@ def write_json(path: pathlib.Path, value: dict[str, Any]) -> None:
 def execute(profile: str, fuzz_seconds: int) -> pathlib.Path:
     validate_request(profile, fuzz_seconds)
     cmake = find_tool("cmake", "TES3MP_CMAKE")
+    ctest = find_tool("ctest", "TES3MP_CTEST")
     ninja = find_tool("ninja", "TES3MP_NINJA")
     environment = profile_environment(profile)
     build_dir = pathlib.Path(PROFILES[profile]["build_dir"])
@@ -633,6 +712,7 @@ def execute(profile: str, fuzz_seconds: int) -> pathlib.Path:
     corpus = verify_corpus()
     protocol_frame_corpus = verify_protocol_frame_corpus()
     protocol_handshake_corpus = verify_protocol_handshake_corpus()
+    protocol_authentication_corpus = verify_protocol_authentication_corpus()
     protocol_exchange_corpus = verify_protocol_exchange_corpus()
     protocol_pose_corpus = verify_protocol_pose_corpus()
     character_creation_corpus = verify_character_creation_corpus()
@@ -644,6 +724,7 @@ def execute(profile: str, fuzz_seconds: int) -> pathlib.Path:
         for name in CONTRACT_EXECUTABLES:
             if not executable_path(profile, name).is_file():
                 raise RuntimeSafetyError(f"Expected contract executable is missing: {name}")
+        run_command(test_command(ctest, profile), environment=environment, cwd=SOURCE_DIR, log_path=log_path)
         if fuzz_seconds:
             run_command(
                 fuzz_command(profile, fuzz_seconds, artifact_dir),
@@ -697,6 +778,19 @@ def execute(profile: str, fuzz_seconds: int) -> pathlib.Path:
                     artifact_dir,
                     target="tes3mp_protocol_handshake_fuzz",
                     corpus_dir=PROTOCOL_HANDSHAKE_CORPUS_DIR,
+                    maximum_input_bytes=TES3MP_SESSION_CONTROL_MAX_BYTES + 1,
+                ),
+                environment=environment,
+                cwd=SOURCE_DIR,
+                log_path=log_path,
+            )
+            run_command(
+                fuzz_command(
+                    profile,
+                    fuzz_seconds,
+                    artifact_dir,
+                    target="tes3mp_protocol_authentication_fuzz",
+                    corpus_dir=PROTOCOL_AUTHENTICATION_CORPUS_DIR,
                     maximum_input_bytes=TES3MP_SESSION_CONTROL_MAX_BYTES + 1,
                 ),
                 environment=environment,
@@ -769,6 +863,7 @@ def execute(profile: str, fuzz_seconds: int) -> pathlib.Path:
                         "tes3mp_spatial_round_trip_fuzz",
                         "tes3mp_protocol_frame_fuzz",
                         "tes3mp_protocol_handshake_fuzz",
+                        "tes3mp_protocol_authentication_fuzz",
                         "tes3mp_protocol_exchange_fuzz",
                         "tes3mp_protocol_pose_fuzz",
                         "tes3mp_character_creation_protocol_fuzz",
@@ -781,6 +876,7 @@ def execute(profile: str, fuzz_seconds: int) -> pathlib.Path:
                     "spatial_round_trip": corpus,
                     "protocol_frame": protocol_frame_corpus,
                     "protocol_handshake": protocol_handshake_corpus,
+                    "protocol_authentication": protocol_authentication_corpus,
                     "protocol_exchange": protocol_exchange_corpus,
                     "protocol_pose": protocol_pose_corpus,
                     "character_creation_protocol": character_creation_corpus,
@@ -789,6 +885,7 @@ def execute(profile: str, fuzz_seconds: int) -> pathlib.Path:
                     "spatial_round_trip": MAX_CORPUS_FILE_BYTES,
                     "protocol_frame": MAX_PROTOCOL_FRAME_BYTES + 1,
                     "protocol_handshake": TES3MP_SESSION_CONTROL_MAX_BYTES + 1,
+                    "protocol_authentication": TES3MP_SESSION_CONTROL_MAX_BYTES + 1,
                     "protocol_exchange": TES3MP_LATEST_WINS_SNAPSHOT_MAX_BYTES + 1,
                     "protocol_pose": TES3MP_PRESENTATION_SAMPLE_MAX_BYTES + 1,
                     "character_creation_protocol": TES3MP_LATEST_WINS_SNAPSHOT_MAX_BYTES + 1,
@@ -797,6 +894,7 @@ def execute(profile: str, fuzz_seconds: int) -> pathlib.Path:
                     "spatial_round_trip": MAX_SPATIAL_SNAPSHOT_BYTES,
                     "protocol_frame": MAX_PROTOCOL_FRAME_BYTES,
                     "protocol_handshake": TES3MP_SESSION_CONTROL_MAX_BYTES,
+                    "protocol_authentication": TES3MP_SESSION_CONTROL_MAX_BYTES,
                     "protocol_exchange": TES3MP_LATEST_WINS_SNAPSHOT_MAX_BYTES,
                     "protocol_pose": TES3MP_PRESENTATION_SAMPLE_MAX_BYTES,
                     "character_creation_protocol": TES3MP_LATEST_WINS_SNAPSHOT_MAX_BYTES,

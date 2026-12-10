@@ -1,4 +1,5 @@
 #include <tes3mp/protocol_envelope.hpp>
+#include <tes3mp/test_support/test_runner.hpp>
 
 #include <cstddef>
 #include <optional>
@@ -162,19 +163,18 @@ namespace
     }
 }
 
-int main()
+TES3MP_TEST_CASE("protocol.envelope")
 {
-    return reliable_header_retains_session_generation_sequence_id_and_observed_tick()
-            && reliable_precondition_is_explicitly_optional() && one_reliable_envelope_is_one_apply_once_unit()
-            && reliable_envelope_exposes_no_writer_admission_or_canonical_result()
-            && snapshot_header_binds_target_session_generation_and_server_tick()
-            && snapshot_ack_is_absent_before_any_finalized_command()
-            && snapshot_ack_means_contiguous_finalized_progress_not_acceptance()
-            && snapshot_recency_uses_server_tick_without_snapshot_sequence()
-            && entity_revision_and_authority_epoch_remain_entry_scoped()
-            && envelope_headers_have_no_generic_bytes_strings_maps_or_generated_views()
-            && envelope_headers_compile_without_openmw_transport_flatbuffers_or_test_support()
-            && identical_metadata_inputs_produce_identical_owned_values()
-        ? 0
-        : 1;
+    TES3MP_REQUIRE(reliable_header_retains_session_generation_sequence_id_and_observed_tick());
+    TES3MP_REQUIRE(reliable_precondition_is_explicitly_optional());
+    TES3MP_REQUIRE(one_reliable_envelope_is_one_apply_once_unit());
+    TES3MP_REQUIRE(reliable_envelope_exposes_no_writer_admission_or_canonical_result());
+    TES3MP_REQUIRE(snapshot_header_binds_target_session_generation_and_server_tick());
+    TES3MP_REQUIRE(snapshot_ack_is_absent_before_any_finalized_command());
+    TES3MP_REQUIRE(snapshot_ack_means_contiguous_finalized_progress_not_acceptance());
+    TES3MP_REQUIRE(snapshot_recency_uses_server_tick_without_snapshot_sequence());
+    TES3MP_REQUIRE(entity_revision_and_authority_epoch_remain_entry_scoped());
+    TES3MP_REQUIRE(envelope_headers_have_no_generic_bytes_strings_maps_or_generated_views());
+    TES3MP_REQUIRE(envelope_headers_compile_without_openmw_transport_flatbuffers_or_test_support());
+    TES3MP_REQUIRE(identical_metadata_inputs_produce_identical_owned_values());
 }

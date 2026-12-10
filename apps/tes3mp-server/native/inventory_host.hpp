@@ -25,8 +25,7 @@ namespace TES3MP::Native
     //   interior "CELL_NAME" | exterior X Y
     //   doors auto
     //   cell interior:SPACE | exterior:SPACE:X:Y
-    //   areas COUNT
-    //   [COUNT-1 pairs of (interior|exterior, cell ...)]
+    //   areas auto
     //   actors auto "NAV_SETTINGS_FILE"
     //   respawn TICKS
     // Optional trailing sections (composable in any order):

@@ -1,4 +1,5 @@
 #include <tes3mp/character_profile.hpp>
+#include <tes3mp/test_support/test_runner.hpp>
 
 #include <array>
 #include <cstdlib>
@@ -41,63 +42,62 @@ namespace
     }
 }
 
-int main(int argc, char** argv)
+TES3MP_TEST_CASE("protocol.character_profile.catalog_bounds")
 {
-    if (argc == 2 && std::string_view(argv[1]) == "catalog-bounds")
+    const auto base = catalog();
+    const auto create = [&](const auto& races) {
+        return CharacterContentCatalog::create(base.manifest(), base.creationSpawn(), base.completionSpawn(), races,
+            std::span(base.find(id<ClassRecordId>(1)), 1), std::span(base.find(id<BirthsignRecordId>(1)), 1), {});
+    };
+    std::vector<CharacterRaceDefinition> races;
+    for (size_t i = 0; i < MaximumCharacterAppearances / MaximumRaceAppearances; ++i)
     {
-        const auto base = catalog();
-        const auto create = [&](const auto& races) {
-            return CharacterContentCatalog::create(base.manifest(), base.creationSpawn(), base.completionSpawn(), races,
-                std::span(base.find(id<ClassRecordId>(1)), 1), std::span(base.find(id<BirthsignRecordId>(1)), 1), {});
-        };
-        std::vector<CharacterRaceDefinition> races;
-        for (size_t i = 0; i < MaximumCharacterAppearances / MaximumRaceAppearances; ++i)
-        {
-            CharacterRaceDefinition race{id<RaceRecordId>(i + 1), {}};
-            for (size_t j = 0; j < MaximumRaceAppearances; ++j)
-                race.appearances.push_back({race.id, id<HeadRecordId>(j + 1), id<HairRecordId>(1), CharacterSex::Male});
-            races.push_back(std::move(race));
-        }
-        require(bool(create(races)));
-        races.front().appearances.push_back(races.front().appearances.front());
-        require(!create(races)); // Per-race overflow.
-        races.front().appearances.pop_back();
-        races.push_back({id<RaceRecordId>(99), {{id<RaceRecordId>(99), id<HeadRecordId>(1), id<HairRecordId>(1), CharacterSex::Female}}});
-        require(!create(races)); // Total overflow with every race individually bounded.
-        std::cout << "PASS catalog-bounds: per-race and total preallocation limits\n";
-        return 0;
+        CharacterRaceDefinition race{ id<RaceRecordId>(i + 1), {} };
+        for (size_t j = 0; j < MaximumRaceAppearances; ++j)
+            race.appearances.push_back({ race.id, id<HeadRecordId>(j + 1), id<HairRecordId>(1), CharacterSex::Male });
+        races.push_back(std::move(race));
     }
-    if (argc != 1) return 2;
+    require(bool(create(races)));
+    races.front().appearances.push_back(races.front().appearances.front());
+    require(!create(races)); // Per-race overflow.
+    races.front().appearances.pop_back();
+    races.push_back({ id<RaceRecordId>(99),
+        { { id<RaceRecordId>(99), id<HeadRecordId>(1), id<HairRecordId>(1), CharacterSex::Female } } });
+    require(!create(races)); // Total overflow with every race individually bounded.
+}
+
+TES3MP_TEST_CASE("protocol.character_profile.lifecycle")
+{
     auto profile = CharacterProfile::fresh();
     require(profile.lifecycle() == CharacterLifecycle::NewCharacter
         && profile.phase() == CharacterCreationPhase::AwaitingName);
-    require(!CharacterProfile::restore(CharacterLifecycle::CreatingCharacter,
-        CharacterCreationPhase::AwaitingRace, {}, std::nullopt, std::nullopt, std::nullopt, {}, {},
-        id<CharacterProfileRevision>(2)));
-    require(!CharacterProfile::restore(CharacterLifecycle::CreatingCharacter,
-        CharacterCreationPhase::AwaitingClass, "Jiub", std::nullopt, std::nullopt, std::nullopt, {}, {},
-        id<CharacterProfileRevision>(2)));
-    const auto stale = applyCharacterCreation(profile, catalog(),
-        { id<CharacterProfileRevision>(2), SetCharacterName{ "Nerevarine" } });
+    require(!CharacterProfile::restore(CharacterLifecycle::CreatingCharacter, CharacterCreationPhase::AwaitingRace, {},
+        std::nullopt, std::nullopt, std::nullopt, {}, {}, id<CharacterProfileRevision>(2)));
+    require(!CharacterProfile::restore(CharacterLifecycle::CreatingCharacter, CharacterCreationPhase::AwaitingClass,
+        "Jiub", std::nullopt, std::nullopt, std::nullopt, {}, {}, id<CharacterProfileRevision>(2)));
+    const auto stale = applyCharacterCreation(
+        profile, catalog(), { id<CharacterProfileRevision>(2), SetCharacterName{ "Nerevarine" } });
     require(std::get<CharacterProfileError>(stale) == CharacterProfileError::StaleRevision
         && profile.lifecycle() == CharacterLifecycle::NewCharacter);
-    require(std::get<CharacterProfileError>(applyCharacterCreation(profile, catalog(),
-        { profile.revision(), SetCharacterName{ " bad" } })) == CharacterProfileError::InvalidName);
+    require(std::get<CharacterProfileError>(
+                applyCharacterCreation(profile, catalog(), { profile.revision(), SetCharacterName{ " bad" } }))
+        == CharacterProfileError::InvalidName);
 
     profile = apply(std::move(profile), SetCharacterName{ "Nerevarine" });
     require(profile.lifecycle() == CharacterLifecycle::CreatingCharacter
         && profile.phase() == CharacterCreationPhase::AwaitingRace);
-    profile = apply(std::move(profile), SetCharacterAppearance{
-        { id<RaceRecordId>(1), id<HeadRecordId>(10), id<HairRecordId>(20), CharacterSex::Female } });
+    profile = apply(std::move(profile),
+        SetCharacterAppearance{ { id<RaceRecordId>(1), id<HeadRecordId>(10), id<HairRecordId>(20),
+            CharacterSex::Female } });
     profile = apply(std::move(profile), SetCharacterClass{ id<ClassRecordId>(1) });
     profile = apply(std::move(profile), SetCharacterBirthsign{ id<BirthsignRecordId>(1) });
-    require(profile.phase() == CharacterCreationPhase::AwaitingReview
-        && profile.derived().attributes[0] == 40 && profile.derived().skills[3] == 25
-        && profile.derived().skills[7] == 35 && profile.derived().startingSpells.size() == 2);
+    require(profile.phase() == CharacterCreationPhase::AwaitingReview && profile.derived().attributes[0] == 40
+        && profile.derived().skills[3] == 25 && profile.derived().skills[7] == 35
+        && profile.derived().startingSpells.size() == 2);
     profile = apply(std::move(profile), CompleteCharacterCreation{});
     require(profile.lifecycle() == CharacterLifecycle::EstablishedCharacter
         && profile.phase() == CharacterCreationPhase::Complete && profile.startingInventory().size() == 1);
-    require(std::get<CharacterProfileError>(applyCharacterCreation(profile, catalog(),
-        { profile.revision(), SetCharacterName{ "Other" } })) == CharacterProfileError::AlreadyEstablished);
-    std::cout << "character profile contracts passed\n";
+    require(std::get<CharacterProfileError>(
+                applyCharacterCreation(profile, catalog(), { profile.revision(), SetCharacterName{ "Other" } }))
+        == CharacterProfileError::AlreadyEstablished);
 }

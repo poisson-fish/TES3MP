@@ -1,6 +1,7 @@
 #include "character_construction.hpp"
 #include "../player_identity_file.hpp"
 #include <tes3mp/authenticated_join.hpp>
+#include <tes3mp/test_support/test_runner.hpp>
 #include <apps/openmw/mwmechanics/playerconstruction.hpp>
 #include <apps/openmw/mwworld/esmstore.hpp>
 #include <components/esm3/loadbody.hpp>
@@ -26,7 +27,7 @@ namespace
     Transform spawn(int64_t x)
     {
         const auto zero = Turn32::fromValue(0);
-        return { CellId::interior(id<CellSpaceId>(7)), Position3(x, 20, 30), Orientation3(zero, zero, zero) };
+        return { CellId::interior(id<CellSpaceId>(DerivedInteriorCellSpaceTag | 7)), Position3(x, 20, 30), Orientation3(zero, zero, zero) };
     }
     struct Content
     {
@@ -249,7 +250,7 @@ namespace
         require(!discover(), "invalid class index truncated during discovery");
         content.characterClass.mData.mSkills[0][0] = 2; content.store.overrideRecord(content.characterClass);
         auto hair = *content.store.get<ESM::BodyPart>().find(ref("female_hair"));
-        for (int i = 0; i < 32; ++i)
+        for (int i = 0; i < 257; ++i)
         {
             head.mId = ESM::RefId::stringRefId("head_" + std::to_string(i)); head.mData.mFlags = ESM::BodyPart::BPF_Female;
             hair.mId = ESM::RefId::stringRefId("hair_" + std::to_string(i));
@@ -338,9 +339,8 @@ namespace
         std::vector<std::byte> nativeImage;
         std::shared_ptr<const CanonicalStatePublication> publication;
         CanonicalDurabilityResult commit(const std::shared_ptr<const CanonicalStatePublication>& candidate,
-            CanonicalRevision, std::span<const DurableCommandOrder>, const CanonicalInventoryWorld*,
-            const CanonicalCombatWorld*, const CanonicalInteractiveObjectWorld*, const CanonicalActorWorld*,
-            const CanonicalWorldState*, const CanonicalScriptState*, std::span<const std::byte> image) noexcept override
+            CanonicalRevision, std::span<const DurableCommandOrder>, const CanonicalWorldState*,
+            std::span<const std::byte> image) noexcept override
         try
         {
             if (reject) return CanonicalDurabilityResult::Rejected;
@@ -359,7 +359,7 @@ namespace
         CanonicalCommandReducer reducer(std::get<CanonicalServerState>(createCanonicalServerState({}, {})), observation,
             testContentManifest());
         SyntheticNative engine; CampaignPersistence campaign;
-        if (native) require(reducer.configureDurability(campaign, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &engine),
+        if (native) require(reducer.configureDurability(campaign, nullptr, &engine),
             "native completion durability configuration failed");
         auto joins = AuthenticatedJoinCoordinator::create(spawn(10), testContentManifest(), id<SessionId>(1), *registry, reducer).value();
         const auto first = std::get<AuthenticatedJoinResult>(joins.join(id<PrincipalId>(1), SessionGeneration::initial(), id<ServerTick>(1)));
@@ -482,20 +482,21 @@ namespace
     }
 }
 
-int main(int argc, char** argv)
-try
+TES3MP_TEST_CASE("native.unit.character.construction") { construction(); }
+TES3MP_TEST_CASE("native.unit.character.discovery") { discovery(); }
+TES3MP_TEST_CASE("native.unit.character.completion")
 {
-    require(argc >= 2, "Usage: tes3mp_native_character_tests construction | discovery | completion NEW_IDENTITY_FILE");
-    if (std::string_view(argv[1]) == "construction" && argc == 2) construction();
-    else if (std::string_view(argv[1]) == "discovery" && argc == 2) discovery();
-    else if (std::string_view(argv[1]) == "completion" && argc == 3) completion(std::filesystem::absolute(argv[2]));
-    else if (std::string_view(argv[1]) == "completion-native" && argc == 3) completion(std::filesystem::absolute(argv[2]), true);
-    else throw std::runtime_error("unknown character test filter");
-    std::cout << "PASS native character " << argv[1] << '\n';
-    return 0;
+    const auto path = std::filesystem::temp_directory_path() / "tes3mp-native-char-completion.txt";
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    completion(path, false);
+    std::filesystem::remove(path, ec);
 }
-catch (const std::exception& error)
+TES3MP_TEST_CASE("native.unit.character.completion_native")
 {
-    std::cerr << "FAIL: " << error.what() << '\n';
-    return 1;
+    const auto path = std::filesystem::temp_directory_path() / "tes3mp-native-char-completion-native.txt";
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    completion(path, true);
+    std::filesystem::remove(path, ec);
 }

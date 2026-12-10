@@ -3,7 +3,7 @@
 
 #include <apps/openmw/mwworld/ptr.hpp>
 #include <components/esm3/objectstate.hpp>
-#include <tes3mp/inventory_world.hpp>
+#include <tes3mp/inventory_replication.hpp>
 #include <memory>
 #include <span>
 #include <string>

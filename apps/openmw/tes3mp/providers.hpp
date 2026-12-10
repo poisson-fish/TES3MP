@@ -1,7 +1,6 @@
 #ifndef OPENMW_TES3MP_PROVIDERS_HPP
 #define OPENMW_TES3MP_PROVIDERS_HPP
 
-#include <tes3mp/actor_replication.hpp>
 #include <tes3mp/ambient_replication.hpp>
 #include <tes3mp/personal_dialogue.hpp>
 
@@ -47,12 +46,6 @@ namespace TES3MP::OpenMWAdapter
         Accepted,
         ContentMappingFailed,
         PresentationFailed,
-    };
-
-    struct CellTransitionCapture
-    {
-        ProviderResult result = ProviderResult::Accepted;
-        std::optional<CellTransition> transition;
     };
 
     struct LocalVrPose
@@ -138,8 +131,6 @@ namespace TES3MP::OpenMWAdapter
     {
     public:
         virtual ~SemanticInputProvider() = default;
-        virtual CellTransitionCapture captureCellTransition() noexcept = 0;
-        virtual std::optional<LocomotionIntent> sampleCurrentIntent() noexcept = 0;
         virtual std::optional<LocomotionIntent> samplePlayerControls() noexcept { return {}; }
         virtual std::optional<ObjectInteractionCapture> captureObjectInteraction() noexcept { return std::nullopt; }
         virtual std::optional<InventoryTransactionCapture> captureInventoryTransaction() noexcept
@@ -152,7 +143,6 @@ namespace TES3MP::OpenMWAdapter
         {
             return {};
         }
-        virtual std::optional<DialogueChoiceId> mapDialogueChoice(int) const noexcept { return std::nullopt; }
         virtual void clearSessionState() noexcept {}
     };
 
@@ -182,16 +172,6 @@ namespace TES3MP::OpenMWAdapter
             std::span<const ObservedPlayer> observedPlayers, bool allowLocalCellCorrection, MonotonicInstant receivedAt,
             const std::optional<LocalLocomotionReconciliation>& localReconciliation = std::nullopt) noexcept = 0;
         virtual ProviderResult advance(MonotonicInstant now) noexcept = 0;
-        virtual ProviderResult applyActors(
-            const LatestWinsActorSnapshot&, std::span<const ActorInterestMember>, MonotonicInstant) noexcept
-        {
-            return ProviderResult::Accepted;
-        }
-        virtual ProviderResult applyInteractiveObjects(
-            const ReliableInteractiveObjectInterestBaseline&, MonotonicInstant) noexcept
-        {
-            return ProviderResult::Accepted;
-        }
         virtual ProviderResult applyPublicEquipment(const LatestWinsEquipmentSnapshot&, MonotonicInstant) noexcept
         {
             return ProviderResult::Accepted;
@@ -212,11 +192,6 @@ namespace TES3MP::OpenMWAdapter
         }
         virtual ProviderResult applyCombat(
             const LatestWinsCombatSnapshot&, std::span<const ReliableCombatEventBatch>, MonotonicInstant) noexcept
-        {
-            return ProviderResult::Accepted;
-        }
-        virtual ProviderResult applyQuestJournal(
-            const QuestJournalCatalog&, const CanonicalPlayerQuestJournalState&, MonotonicInstant) noexcept
         {
             return ProviderResult::Accepted;
         }
@@ -244,9 +219,6 @@ namespace TES3MP::OpenMWAdapter
         }
         virtual void clear() noexcept = 0;
     };
-
-    ProviderResult applyCommittedQuestJournal(PresentationProvider& presentation,
-        const CanonicalWorldState& committedWorld, PlayerId player, MonotonicInstant receivedAt) noexcept;
 }
 
 #endif

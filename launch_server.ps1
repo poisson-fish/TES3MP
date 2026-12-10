@@ -18,8 +18,6 @@ if (-not $ServerBin) {
     $binCandidates = @(
         "$repoRoot\build\vnext-product\tes3mp_server.exe",
         "$repoRoot\build\vnext-product\apps\tes3mp-server\tes3mp_server.exe",
-        "$repoRoot\build\slice82-openmw-full\RelWithDebInfo\tes3mp_server.exe",
-        "$repoRoot\build\slice82-openmw-full\Release\tes3mp_server.exe",
         "$repoRoot\build\vnext-baseline-install\bin\tes3mp_server.exe",
         "$repoRoot\build\vnext-baseline\tes3mp-server\tes3mp_server.exe",
         "$repoRoot\build\vnext-baseline\tes3mp_server.exe"
@@ -57,8 +55,6 @@ if (-not $ConfigPath -and $env:TES3MP_SERVER_CONFIG) {
 if (-not $ConfigPath) {
     $configCandidates = @(
         "$repoRoot\build\vnext-product\resources\vfs\tes3mp\server.cfg",
-        "$repoRoot\build\slice82-openmw-full\RelWithDebInfo\resources\vfs\tes3mp\server.cfg",
-        "$repoRoot\build\slice82-openmw-full\Release\resources\vfs\tes3mp\server.cfg",
         "$repoRoot\files\data\tes3mp\server.cfg"
     )
     foreach ($cand in $configCandidates) {

@@ -1,10 +1,9 @@
 #include "connection_session_coordinator.hpp"
-#include "authenticated_join_composition.hpp"
-#include "combat_interest_projection.hpp"
-#include "inventory_interest_projection.hpp"
-#include "inventory_command_binding.hpp"
-#include "resume_token_context.hpp"
 
+#include "authenticated_join_composition.hpp"
+#include "inventory_command_binding.hpp"
+#include "inventory_interest_projection.hpp"
+#include "resume_token_context.hpp"
 #include "tes3mp/authentication.hpp"
 #include "tes3mp/character_creation_protocol.hpp"
 #include "tes3mp/combat_replication.hpp"
@@ -13,7 +12,6 @@
 #include "tes3mp/protocol_frame.hpp"
 #include "tes3mp/protocol_handshake.hpp"
 
-#include <algorithm>
 #include <cstdio>
 #include <variant>
 
@@ -37,10 +35,7 @@ namespace TES3MP::ServerApp
 
     ConnectionSessionCoordinator::ConnectionSessionCoordinator(MonotonicClock& clock, Observability& observability,
         SessionTimeoutPolicy timeouts, CapabilityOffer offer, ServerAuthenticationService& authentication,
-        OutboundQueueSet& queues, std::size_t capacity, const CanonicalActorWorld* actors,
-        const CanonicalInteractiveObjectWorld* objects, CanonicalInventoryWorld* inventory,
-        CanonicalCombatWorld* combat, const CanonicalPlayerCombatTemplate* playerCombatTemplate,
-        const ItemPrototypeCatalog* itemCatalog, const CharacterContentCatalog* characterContent,
+        OutboundQueueSet& queues, std::size_t capacity, const CharacterContentCatalog* characterContent,
         const CanonicalWorldState* world, NativeInventoryService* nativeInventory) noexcept
         : mClock(clock)
         , mObservability(observability)
@@ -49,13 +44,7 @@ namespace TES3MP::ServerApp
         , mAuthentication(authentication)
         , mQueues(queues)
         , mCapacity(capacity)
-        , mActors(actors)
-        , mObjects(objects)
-        , mInventory(inventory)
         , mNativeInventory(nativeInventory)
-        , mCombat(combat)
-        , mPlayerCombatTemplate(playerCombatTemplate)
-        , mItemCatalog(itemCatalog)
         , mCharacterContent(characterContent)
         , mWorld(world)
     {
@@ -223,8 +212,7 @@ namespace TES3MP::ServerApp
             || frame->messageKind() == MessageKind::ClientInteractObjectCommand
             || frame->messageKind() == MessageKind::ClientInventoryTransactionCommand
             || frame->messageKind() == MessageKind::ClientMeleeAttackCommand
-            || frame->messageKind() == MessageKind::ClientMagicUseCommand
-            || frame->messageKind() == MessageKind::ClientDialogueChoiceCommand;
+            || frame->messageKind() == MessageKind::ClientMagicUseCommand;
         if (gameplayCommand && mCharacterContent)
         {
             const auto* progress = state->sessionId() ? joins.state().findActiveSession(*state->sessionId()) : nullptr;
@@ -252,9 +240,8 @@ namespace TES3MP::ServerApp
 
         if (frame->messageKind() == MessageKind::ReliableOperation)
         {
-            if (frame->messageClass() != MessageClass::ReliableOperation)
-                return ConnectionSessionResult::ProtocolRejected;
-            if (state->state() != ServerSessionState::Established || !state->sessionId())
+            if (frame->messageClass() != MessageClass::ReliableOperation
+                || state->state() != ServerSessionState::Established || !state->sessionId())
                 return ConnectionSessionResult::ProtocolRejected;
             auto decodedOperation = decodeReliableOperation(frame->payload());
             auto* operation = std::get_if<ReliableOperation>(&decodedOperation);
@@ -263,70 +250,20 @@ namespace TES3MP::ServerApp
                 || operation->header().commandHeader().sessionGeneration() != state->generation())
                 return ConnectionSessionResult::ProtocolRejected;
             const auto& header = operation->header().commandHeader();
-            const auto negotiated = state->negotiatedHello()->selectedVersion();
-            if (const auto* transition = std::get_if<CellTransition>(&operation->body()))
-            {
-                ServerCommandProposal proposal(header.sessionId(), header.sessionGeneration(), header.commandSequence(),
-                    header.commandId(), header.observedCanonicalRevision(), *operation->header().entityPrecondition(),
-                    CellTransitionCommandProposal(transition->requestedCell()));
-                return intake.submit(std::move(proposal)) == CommandSubmissionResult::Accepted
-                    ? ConnectionSessionResult::CommandSubmitted
-                    : ConnectionSessionResult::QueueRejected;
-            }
-            if (const auto* motion = std::get_if<PlayerMotionIntent>(&operation->body()))
-            {
-                if (negotiated.major != 1 || negotiated.minor != 2)
-                    return ConnectionSessionResult::ProtocolRejected;
-                ServerCommandProposal proposal(header.sessionId(), header.sessionGeneration(), header.commandSequence(),
-                    header.commandId(), header.observedCanonicalRevision(), *operation->header().entityPrecondition(),
-                    PlayerMotionCommandProposal(motion->desiredVelocity()));
-                return intake.submit(std::move(proposal)) == CommandSubmissionResult::Accepted
-                    ? ConnectionSessionResult::CommandSubmitted
-                    : ConnectionSessionResult::QueueRejected;
-            }
-            if (const auto* locomotion = std::get_if<PlayerLocomotionInput>(&operation->body()))
-            {
-                if (mNativeInventory && mNativeInventory->ownsPlayerPhysics()) return ConnectionSessionResult::ProtocolRejected;
-                if (negotiated.major != 1 || negotiated.minor < 3)
-                    return ConnectionSessionResult::ProtocolRejected;
-                auto& connectionState = mConnections.find(connection)->second;
-                const auto expectedSequence = connectionState.lastLocomotionInputSequence
-                    ? connectionState.lastLocomotionInputSequence->next()
-                    : std::optional<LocomotionInputSequence>(LocomotionInputSequence::initial());
-                if (!expectedSequence || locomotion->inputSequence() != *expectedSequence
-                    || (connectionState.lastLocomotionInputTick
-                        && locomotion->inputTick() <= *connectionState.lastLocomotionInputTick))
-                    return ConnectionSessionResult::ProtocolRejected;
-                ServerCommandProposal proposal(header.sessionId(), header.sessionGeneration(), header.commandSequence(),
-                    header.commandId(), header.observedCanonicalRevision(), *operation->header().entityPrecondition(),
-                    PlayerLocomotionCommandProposal(
-                        locomotion->inputTick(), locomotion->inputSequence(), locomotion->intent()));
-                if (intake.submit(std::move(proposal)) != CommandSubmissionResult::Accepted)
-                    return ConnectionSessionResult::QueueRejected;
-                connectionState.lastLocomotionInputTick = locomotion->inputTick();
-                connectionState.lastLocomotionInputSequence = locomotion->inputSequence();
-                return ConnectionSessionResult::CommandSubmitted;
-            }
             if (const auto* respawn = std::get_if<PlayerRespawnRequest>(&operation->body()))
             {
-                const auto& capabilities = state->negotiatedHello()->negotiatedCapabilities();
-                if (!mNativeInventory || !std::ranges::binary_search(capabilities, playerRespawnCapability())
-                    || !std::ranges::binary_search(capabilities, playerLifeReplicationCapability()))
+                if (!mNativeInventory)
                     return ConnectionSessionResult::ProtocolRejected;
                 ServerCommandProposal proposal(header.sessionId(), header.sessionGeneration(), header.commandSequence(),
                     header.commandId(), header.observedCanonicalRevision(), *operation->header().entityPrecondition(),
-                    PlayerRespawnCommandProposal{*respawn});
+                    PlayerRespawnCommandProposal{ *respawn });
                 return intake.submit(std::move(proposal)) == CommandSubmissionResult::Accepted
-                    ? ConnectionSessionResult::CommandSubmitted : ConnectionSessionResult::QueueRejected;
+                    ? ConnectionSessionResult::CommandSubmitted
+                    : ConnectionSessionResult::QueueRejected;
             }
             if (const auto* waitRest = std::get_if<WaitRestRequest>(&operation->body()))
             {
-                const auto& capabilities = state->negotiatedHello()->negotiatedCapabilities();
-                if (negotiated.major != 1 || negotiated.minor < 8 || !mWorld
-                    || !((mNativeInventory && mNativeInventory->hasNativeCombat()) || (mCombat && mActors))
-                    || !std::ranges::binary_search(capabilities, worldTimeReplicationCapability())
-                    || !std::ranges::binary_search(capabilities, combatReplicationCapability())
-                    || !std::ranges::binary_search(capabilities, authoritativeWaitRestCapability()))
+                if (!mWorld || !mNativeInventory)
                     return ConnectionSessionResult::ProtocolRejected;
                 ServerCommandProposal proposal(header.sessionId(), header.sessionGeneration(), header.commandSequence(),
                     header.commandId(), header.observedCanonicalRevision(), *operation->header().entityPrecondition(),
@@ -342,38 +279,20 @@ namespace TES3MP::ServerApp
         {
             const auto report = decodeClientDoorObstruction(frame->payload());
             if (!mNativeInventory || state->state() != ServerSessionState::Established || !state->sessionId()
-                || !state->negotiatedHello() || !std::ranges::binary_search(
-                    state->negotiatedHello()->negotiatedCapabilities(), nativeDoorCapability())
                 || !report || report->session != *state->sessionId() || report->generation != state->generation())
                 return ConnectionSessionResult::ProtocolRejected;
-            // Sensor telemetry is transient and cannot acknowledge a world mutation.
-            // Applicability, ordering and freshness are checked by the native owner.
             mNativeInventory->reportDoorObstruction(joins.state(), *report, tick);
             return ConnectionSessionResult::CommandSubmitted;
         }
 
         if (frame->messageKind() == MessageKind::ClientInteractObjectCommand)
         {
-            if (frame->messageClass() != MessageClass::ReliableOperation)
-                return ConnectionSessionResult::ProtocolRejected;
-            if (state->state() != ServerSessionState::Established || !state->sessionId())
+            if (frame->messageClass() != MessageClass::ReliableOperation || !mNativeInventory
+                || state->state() != ServerSessionState::Established || !state->sessionId())
                 return ConnectionSessionResult::ProtocolRejected;
             auto decodedCmd = decodeClientInteractObjectCommand(frame->payload());
             auto* cmd = std::get_if<ClientInteractObjectCommand>(&decodedCmd);
             if (!cmd || cmd->sessionId != *state->sessionId() || cmd->sessionGeneration != state->generation())
-                return ConnectionSessionResult::ProtocolRejected;
-            const auto& hello = state->negotiatedHello();
-            if (!hello
-                || (!std::ranges::binary_search(hello->negotiatedCapabilities(), interactiveObjectReplicationCapability())
-                    && !(mNativeInventory && std::ranges::binary_search(hello->negotiatedCapabilities(), nativeDoorCapability()))))
-                return ConnectionSessionResult::ProtocolRejected;
-            if ((cmd->kind == ObjectInteractionKind::UnlockWithKey || cmd->kind == ObjectInteractionKind::PickLock
-                    || cmd->kind == ObjectInteractionKind::DisarmTrap)
-                && !mInventory)
-                return ConnectionSessionResult::ProtocolRejected;
-            if ((cmd->kind == ObjectInteractionKind::PickLock || cmd->kind == ObjectInteractionKind::DisarmTrap)
-                && (hello->selectedVersion().major != 1 || hello->selectedVersion().minor < 10 || !mCombat
-                    || !std::ranges::binary_search(hello->negotiatedCapabilities(), authoritativeSecurityCapability())))
                 return ConnectionSessionResult::ProtocolRejected;
             const auto* progress = joins.state().findActiveSession(*state->sessionId());
             const auto* player = progress ? joins.state().findPlayer(progress->playerId()) : nullptr;
@@ -395,10 +314,6 @@ namespace TES3MP::ServerApp
             if (frame->messageClass() != MessageClass::ReliableOperation || !mCharacterContent
                 || state->state() != ServerSessionState::Established || !state->sessionId())
                 return ConnectionSessionResult::ProtocolRejected;
-            const auto& characterHello = state->negotiatedHello();
-            if (!characterHello
-                || !std::ranges::binary_search(characterHello->negotiatedCapabilities(), characterCreationCapability()))
-                return ConnectionSessionResult::ProtocolRejected;
             auto decodedCharacter = decodeClientCharacterCreationCommand(frame->payload());
             auto* command = std::get_if<ClientCharacterCreationCommand>(&decodedCharacter);
             if (!command || command->sessionId != *state->sessionId()
@@ -413,8 +328,7 @@ namespace TES3MP::ServerApp
             const auto* progress = joins.state().findActiveSession(*state->sessionId());
             if (!progress)
                 return ConnectionSessionResult::ProtocolRejected;
-            auto prepared = joins.prepareCharacterCreation(progress->playerId(), *mCharacterContent, command->command,
-                tick, mInventory, mCombat, mPlayerCombatTemplate, mItemCatalog);
+            auto prepared = joins.prepareCharacterCreation(progress->playerId(), *mCharacterContent, command->command, tick);
             CharacterConfirmationResult result = CharacterConfirmationResult::Confirmed;
             if (const auto* rejected = std::get_if<CharacterProfileError>(&prepared))
                 result = characterConfirmationResult(*rejected);
@@ -423,9 +337,8 @@ namespace TES3MP::ServerApp
             if (!profile)
                 return ConnectionSessionResult::ProtocolRejected;
             auto encoded = encodeProtocolFrame(MessageClass::ReliableOperation, MessageKind::ReliableCharacterProfile,
-                encodeReliableCharacterProfile(
-                    { *state->sessionId(), state->generation(), progress->playerId(), result, *profile,
-                        pending ? std::optional(pending->candidateRevision()) : std::nullopt }));
+                encodeReliableCharacterProfile({ *state->sessionId(), state->generation(), progress->playerId(), result,
+                    *profile, pending ? std::optional(pending->candidateRevision()) : std::nullopt }));
             auto* bytes = std::get_if<std::vector<std::byte>>(&encoded);
             if (!bytes)
             {
@@ -439,101 +352,40 @@ namespace TES3MP::ServerApp
             messages.reserve(8);
             owned.push_back(std::move(*bytes));
             messages.push_back({ connection, TransportChannel::ReliableOrdered, owned.back() });
-            if (pending && pending->profile().lifecycle() == CharacterLifecycle::EstablishedCharacter)
+            if (pending && pending->profile().lifecycle() == CharacterLifecycle::EstablishedCharacter
+                && mNativeInventory && pending->candidateNativeInventory())
             {
                 const auto& candidateState = pending->candidateState();
                 const auto revision = pending->candidateRevision();
-                if (mNativeInventory && pending->candidateNativeInventory())
+                for (const auto& target : candidateState.activeSessions())
                 {
-                    for (const auto& target : candidateState.activeSessions())
+                    const auto targetConnection = connectionForSession(target.sessionId());
+                    if (!targetConnection)
+                        continue;
+                    auto delivery = mNativeInventory->projectInventory(
+                        candidateState, target.sessionId(), tick, revision, pending->candidateNativeInventory());
+                    if (!delivery || !appendInventoryInterestMessages(owned, messages, *targetConnection, *delivery))
                     {
-                        const auto targetConnection = connectionForSession(target.sessionId());
-                        const auto* targetSession = targetConnection ? session(*targetConnection) : nullptr;
-                        if (!targetConnection || !targetSession || !targetSession->negotiatedHello()) continue;
-                        const auto& capabilities = targetSession->negotiatedHello()->negotiatedCapabilities();
-                        if (std::ranges::binary_search(capabilities, inventoryReplicationCapability()))
-                        {
-                            auto delivery = mNativeInventory->projectInventory(candidateState, target.sessionId(),
-                                tick, revision, pending->candidateNativeInventory());
-                            if (!delivery || !appendInventoryInterestMessages(owned, messages, *targetConnection, *delivery))
-                            {
-                                (void)joins.cancelCharacterCreation(std::move(*pending));
-                                return ConnectionSessionResult::ProtocolRejected;
-                            }
-                        }
-                        if (mNativeInventory->hasNativeCombat()
-                            && std::ranges::binary_search(capabilities, combatReplicationCapability()))
-                        {
-                            auto snapshot = mNativeInventory->projectCombat(candidateState, target.sessionId(),
-                                tick, revision, pending->candidateNativeInventory());
-                            if (!snapshot)
-                            {
-                                (void)joins.cancelCharacterCreation(std::move(*pending));
-                                return ConnectionSessionResult::ProtocolRejected;
-                            }
-                            auto nativeFrame = encodeProtocolFrame(MessageClass::LatestWinsSnapshot,
-                                MessageKind::LatestWinsCombatSnapshot, encodeLatestWinsCombatSnapshot(*snapshot));
-                            auto* frameBytes = std::get_if<std::vector<std::byte>>(&nativeFrame);
-                            if (!frameBytes)
-                            {
-                                (void)joins.cancelCharacterCreation(std::move(*pending));
-                                return ConnectionSessionResult::ProtocolRejected;
-                            }
-                            owned.push_back(std::move(*frameBytes));
-                            messages.push_back({*targetConnection, TransportChannel::LatestWins, owned.back()});
-                        }
+                        (void)joins.cancelCharacterCreation(std::move(*pending));
+                        return ConnectionSessionResult::ProtocolRejected;
                     }
-                }
-                if (mInventory && pending->candidateInventory())
-                {
-                    for (const auto& target : candidateState.activeSessions())
+                    auto snapshot = mNativeInventory->projectCombat(
+                        candidateState, target.sessionId(), tick, revision, pending->candidateNativeInventory());
+                    if (!snapshot)
                     {
-                        const auto targetConnection = connectionForSession(target.sessionId());
-                        const auto* targetSession = targetConnection ? session(*targetConnection) : nullptr;
-                        const bool capable = targetSession && targetSession->negotiatedHello()
-                            && std::ranges::binary_search(targetSession->negotiatedHello()->negotiatedCapabilities(),
-                                inventoryReplicationCapability());
-                        if (!targetConnection || !capable)
-                            continue;
-                        auto delivery = projectInventoryInterestBaseline(
-                            candidateState, *pending->candidateInventory(), target.sessionId(), tick, revision);
-                        if (!delivery
-                            || !appendInventoryInterestMessages(owned, messages, *targetConnection, *delivery))
-                        {
-                            (void)joins.cancelCharacterCreation(std::move(*pending));
-                            return ConnectionSessionResult::ProtocolRejected;
-                        }
+                        (void)joins.cancelCharacterCreation(std::move(*pending));
+                        return ConnectionSessionResult::ProtocolRejected;
                     }
-                }
-                if (mCombat && mActors && pending->candidateCombat())
-                {
-                    for (const auto& target : candidateState.activeSessions())
+                    auto nativeFrame = encodeProtocolFrame(MessageClass::LatestWinsSnapshot,
+                        MessageKind::LatestWinsCombatSnapshot, encodeLatestWinsCombatSnapshot(*snapshot));
+                    auto* frameBytes = std::get_if<std::vector<std::byte>>(&nativeFrame);
+                    if (!frameBytes)
                     {
-                        const auto targetConnection = connectionForSession(target.sessionId());
-                        const auto* targetSession = targetConnection ? session(*targetConnection) : nullptr;
-                        const bool capable = targetSession && targetSession->negotiatedHello()
-                            && std::ranges::binary_search(targetSession->negotiatedHello()->negotiatedCapabilities(),
-                                combatReplicationCapability());
-                        if (!targetConnection || !capable)
-                            continue;
-                        auto snapshot = projectCombatSnapshot(
-                            candidateState, *mActors, *pending->candidateCombat(), target.sessionId(), tick, revision);
-                        if (!snapshot)
-                        {
-                            (void)joins.cancelCharacterCreation(std::move(*pending));
-                            return ConnectionSessionResult::ProtocolRejected;
-                        }
-                        auto combatFrame = encodeProtocolFrame(MessageClass::LatestWinsSnapshot,
-                            MessageKind::LatestWinsCombatSnapshot, encodeLatestWinsCombatSnapshot(*snapshot));
-                        auto* frameBytes = std::get_if<std::vector<std::byte>>(&combatFrame);
-                        if (!frameBytes)
-                        {
-                            (void)joins.cancelCharacterCreation(std::move(*pending));
-                            return ConnectionSessionResult::ProtocolRejected;
-                        }
-                        owned.push_back(std::move(*frameBytes));
-                        messages.push_back({ *targetConnection, TransportChannel::LatestWins, owned.back() });
+                        (void)joins.cancelCharacterCreation(std::move(*pending));
+                        return ConnectionSessionResult::ProtocolRejected;
                     }
+                    owned.push_back(std::move(*frameBytes));
+                    messages.push_back({ *targetConnection, TransportChannel::LatestWins, owned.back() });
                 }
             }
             auto stagedQueues = mQueues;
@@ -552,7 +404,7 @@ namespace TES3MP::ServerApp
 
         if (frame->messageKind() == MessageKind::ClientInventoryTransactionCommand)
         {
-            if (frame->messageClass() != MessageClass::ReliableOperation || (!mInventory && !mNativeInventory)
+            if (frame->messageClass() != MessageClass::ReliableOperation || !mNativeInventory
                 || state->state() != ServerSessionState::Established || !state->sessionId())
                 return ConnectionSessionResult::ProtocolRejected;
             auto decodedTransaction = decodeClientInventoryTransactionCommand(frame->payload());
@@ -560,12 +412,10 @@ namespace TES3MP::ServerApp
             if (!command || command->sessionId != *state->sessionId()
                 || command->sessionGeneration != state->generation())
                 return ConnectionSessionResult::ProtocolRejected;
-            const auto& hello = state->negotiatedHello();
-            if (!hello
-                || !std::ranges::binary_search(hello->negotiatedCapabilities(), inventoryReplicationCapability()))
+            auto binding
+                = InventoryCommandBinding::resolve(joins.state(), *state->sessionId(), state->generation(), *command);
+            if (!binding)
                 return ConnectionSessionResult::ProtocolRejected;
-            auto binding = InventoryCommandBinding::resolve(joins.state(), *state->sessionId(), state->generation(), *command);
-            if (!binding) return ConnectionSessionResult::ProtocolRejected;
             return intake.submit(binding->proposal()) == CommandSubmissionResult::Accepted
                 ? ConnectionSessionResult::CommandSubmitted
                 : ConnectionSessionResult::QueueRejected;
@@ -573,10 +423,8 @@ namespace TES3MP::ServerApp
 
         if (frame->messageKind() == MessageKind::ClientDialogueIntent)
         {
-            if (frame->messageClass() != MessageClass::ReliableOperation
-                || state->state() != ServerSessionState::Established || !state->sessionId() || !state->negotiatedHello()
-                || !std::ranges::binary_search(
-                    state->negotiatedHello()->negotiatedCapabilities(), personalDialogueCapability()))
+            if (frame->messageClass() != MessageClass::ReliableOperation || !mNativeInventory
+                || state->state() != ServerSessionState::Established || !state->sessionId())
                 return ConnectionSessionResult::ProtocolRejected;
             auto command = decodeClientDialogueIntent(frame->payload());
             if (!command || command->sessionId != *state->sessionId()
@@ -597,10 +445,8 @@ namespace TES3MP::ServerApp
 
         if (frame->messageKind() == MessageKind::ClientPartyCommand)
         {
-            if (frame->messageClass() != MessageClass::ReliableOperation
-                || state->state() != ServerSessionState::Established || !state->sessionId() || !state->negotiatedHello()
-                || !std::ranges::binary_search(
-                    state->negotiatedHello()->negotiatedCapabilities(), personalDialogueCapability()))
+            if (frame->messageClass() != MessageClass::ReliableOperation || !mNativeInventory
+                || state->state() != ServerSessionState::Established || !state->sessionId())
                 return ConnectionSessionResult::ProtocolRejected;
             auto command = decodeClientPartyCommand(frame->payload());
             if (!command || command->sessionId != *state->sessionId()
@@ -619,44 +465,15 @@ namespace TES3MP::ServerApp
                 : ConnectionSessionResult::QueueRejected;
         }
 
-        if (frame->messageKind() == MessageKind::ClientDialogueChoiceCommand)
-        {
-            if (frame->messageClass() != MessageClass::ReliableOperation
-                || state->state() != ServerSessionState::Established || !state->sessionId())
-                return ConnectionSessionResult::ProtocolRejected;
-            const auto& hello = state->negotiatedHello();
-            if (!hello || !std::ranges::binary_search(hello->negotiatedCapabilities(), dialogueChoiceCapability()))
-                return ConnectionSessionResult::ProtocolRejected;
-            auto decodedChoice = decodeClientDialogueChoiceCommand(frame->payload());
-            auto* command = std::get_if<ClientDialogueChoiceCommand>(&decodedChoice);
-            if (!command || command->sessionId != *state->sessionId()
-                || command->sessionGeneration != state->generation())
-                return ConnectionSessionResult::ProtocolRejected;
-            const auto* progress = joins.state().findActiveSession(*state->sessionId());
-            const auto* player = progress ? joins.state().findPlayer(progress->playerId()) : nullptr;
-            if (!progress || !player)
-                return ConnectionSessionResult::ProtocolRejected;
-            ServerCommandProposal proposal(command->sessionId, command->sessionGeneration, command->commandSequence,
-                command->commandId, command->observedCanonicalRevision,
-                EntityPrecondition(progress->entityId(), player->entityRevision(), player->authorityEpoch()),
-                DialogueChoiceCommandProposal(command->choiceId));
-            return intake.submit(std::move(proposal)) == CommandSubmissionResult::Accepted
-                ? ConnectionSessionResult::CommandSubmitted
-                : ConnectionSessionResult::QueueRejected;
-        }
-
         if (frame->messageKind() == MessageKind::ClientMeleeAttackCommand)
         {
-            if (frame->messageClass() != MessageClass::ReliableOperation
+            if (frame->messageClass() != MessageClass::ReliableOperation || !mNativeInventory
                 || state->state() != ServerSessionState::Established || !state->sessionId())
                 return ConnectionSessionResult::ProtocolRejected;
             auto decodedCommand = decodeClientMeleeAttackCommand(frame->payload());
             auto* command = std::get_if<ClientMeleeAttackCommand>(&decodedCommand);
             if (!command || command->sessionId != *state->sessionId()
                 || command->sessionGeneration != state->generation())
-                return ConnectionSessionResult::ProtocolRejected;
-            const auto& hello = state->negotiatedHello();
-            if (!hello || !std::ranges::binary_search(hello->negotiatedCapabilities(), combatReplicationCapability()))
                 return ConnectionSessionResult::ProtocolRejected;
             const auto* progress = joins.state().findActiveSession(*state->sessionId());
             const auto* player = progress ? joins.state().findPlayer(progress->playerId()) : nullptr;
@@ -673,17 +490,13 @@ namespace TES3MP::ServerApp
 
         if (frame->messageKind() == MessageKind::ClientMagicUseCommand)
         {
-            if (frame->messageClass() != MessageClass::ReliableOperation
+            if (frame->messageClass() != MessageClass::ReliableOperation || !mNativeInventory
                 || state->state() != ServerSessionState::Established || !state->sessionId())
                 return ConnectionSessionResult::ProtocolRejected;
             auto decodedCommand = decodeClientMagicUseCommand(frame->payload());
             auto* command = std::get_if<ClientMagicUseCommand>(&decodedCommand);
             if (!command || command->sessionId != *state->sessionId()
                 || command->sessionGeneration != state->generation())
-                return ConnectionSessionResult::ProtocolRejected;
-            const auto& hello = state->negotiatedHello();
-            if (!hello
-                || !std::ranges::binary_search(hello->negotiatedCapabilities(), authoritativeInstantMagicCapability()))
                 return ConnectionSessionResult::ProtocolRejected;
             const auto* progress = joins.state().findActiveSession(*state->sessionId());
             const auto* player = progress ? joins.state().findPlayer(progress->playerId()) : nullptr;
@@ -753,8 +566,7 @@ namespace TES3MP::ServerApp
         auto context = makeResumeTokenContext(*state->negotiatedHello(), crypto);
         if (!context)
             return ConnectionSessionResult::ProtocolRejected;
-        TransportJoinResponseQueue responses(mQueues, connection, this, mActors, mObjects, mInventory, mCombat,
-            mPlayerCombatTemplate, mItemCatalog, mCharacterContent, mWorld, mNativeInventory);
+        TransportJoinResponseQueue responses(mQueues, connection, this, mCharacterContent, mWorld, mNativeInventory);
         AuthenticatedJoinComposition composition(joins, mAuthentication, responses);
         auto outcome = composition.join(*state->principal(), state->generation(), tick, *context, state->playerClaim(),
             state->takePlayerCredential(), state->username());

@@ -12,12 +12,6 @@
 
 namespace TES3MP::OpenMWAdapter
 {
-    constexpr std::int64_t DesktopFixtureSpeedQuantaPerTick = 4096;
-
-    // Engine-space yaw in radians; world velocity and network facing share the
-    // conversion declared in remote_motion.hpp.
-    LocomotionIntent mapPlanarMovement(double right, double forward, double yawRadians,
-        LocomotionMode mode = LocomotionMode::Walk) noexcept;
     std::uint64_t movementCorrectionDistanceQuanta(
         Position3 authoritative, double localXQuanta, double localYQuanta, double localZQuanta) noexcept;
 
@@ -32,7 +26,7 @@ namespace TES3MP::OpenMWAdapter
         void sample(LocomotionIntent intent, MonotonicInstant sampledAt) noexcept;
         void observeAcknowledgement(
             std::optional<CommandSequence> acknowledgement, MonotonicInstant observedAt) noexcept;
-        std::optional<LocomotionIntent> next(LinearVelocity3 authoritativeVelocity) const noexcept;
+        std::optional<LocomotionIntent> next() const noexcept;
         bool markQueued(CommandSequence sequence, LocomotionIntent intent, MonotonicInstant queuedAt) noexcept;
         std::uint8_t latestControlSubsteps(LocomotionInputSequence sequence, MonotonicInstant now) const noexcept;
         bool pending() const noexcept { return mPending.has_value(); }

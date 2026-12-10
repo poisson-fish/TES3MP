@@ -582,11 +582,9 @@ namespace TES3MP::Native
                 EquipmentBytes sealed;
                 const auto compose = [&](std::span<const std::byte> inventory) {
                     // A prepared frame or replacement scene already owns the
-                    // actor image; only the fallback needs the retained decode.
+                    // actor image; only the fallback needs the retained scene.
                     const auto retained = !actor && !memberScene
-                        ? (isSparseWorldSave(service.mActorImage)
-                            ? std::span<const char>(service.mLastSceneImage)
-                            : readActorCampaign(service.mActorImage).actor)
+                        ? std::span<const char>(service.mLastSceneImage)
                         : std::span<const char>{};
                     const std::span<const char> candidate(reinterpret_cast<const char*>(inventory.data()), inventory.size());
                     if (!wornCore.empty()) wornInventory = service.replaceAreaCore(candidate, wornCore);
@@ -656,7 +654,7 @@ namespace TES3MP::Native
                     }
                     service.mMelee = std::move(melee);
                     service.mMeleeTarget = target; service.mMeleeContacted = contact;
-                    if (true && combat)
+                    if (combat)
                         for (size_t index = 0; index < service.playerCount(); ++index)
                             if (combat->playerLives[index].generation != service.mCombat->playerLives[index].generation
                                 || combat->playerLives[index].respawnTick != service.mCombat->playerLives[index].respawnTick)
@@ -760,9 +758,7 @@ namespace TES3MP::Native
                 EquipmentBytes sealed;
                 const auto result = native->commit([&](std::span<const std::byte> image) {
                     const auto bytes = std::span(reinterpret_cast<const char*>(image.data()), image.size());
-                    sealed = isSparseWorldSave(bytes)
-                        ? replaceSparseWorldPlayerPhysics(bytes, states)
-                        : replaceActorCampaignPlayerPhysics(bytes, states);
+                    sealed = replaceSparseWorldPlayerPhysics(bytes, states);
                     const auto outcome = persist(std::as_bytes(std::span(sealed)));
                     if (outcome == CanonicalDurabilityResult::Committed)
                     {

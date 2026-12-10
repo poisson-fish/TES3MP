@@ -218,7 +218,7 @@ namespace TES3MP::Native
             return s.last.character == session->playerId().value() && s.encounterLife
                 && !s.encounterReturned && !s.relocation && s.last.sourceReference == request.speaker;
         });
-        const bool activeRelocatedSpeaker = true && receipt->encounterLife
+        const bool activeRelocatedSpeaker = receipt->encounterLife
             && receipt->relocation && !receipt->encounterReturned && callerScope != 1
             && receipt->last.sourceReference == request.speaker && receipt->encounterLife == request.life;
         if (speakerDeparted
@@ -430,7 +430,6 @@ namespace TES3MP::Native
         std::vector<std::optional<MWMechanics::NpcStats>> partyPlayerStats(playersCount);
         std::vector<std::optional<std::string_view>> partyCustomClasses(playersCount);
         std::vector<PersonalScripts::ParticipantContext> partyParticipants;
-        if (true)
         {
             for (size_t i = 0; i < prior->state.size(); ++i)
             {
@@ -450,14 +449,12 @@ namespace TES3MP::Native
                 }
             }
         }
-        if (true)
         {
             try
             {
                 playerInventory = extractPersonalPlayerItems(mRuntime.installedValues(self), mRuntime.mStore,
                     prior->itemTransfers, session->playerId().value());
                 stagedPlayerInventory = std::span<const PersonalScripts::ItemBalance>(playerInventory);
-                if (true)
                 {
                     for (size_t pIdx = 0; pIdx < playersCount; ++pIdx)
                     {
@@ -595,7 +592,7 @@ namespace TES3MP::Native
         };
         if (mBinding.mPersonalScripts->stockDialogue(request.story))
         {
-            if (mBinding.mSharedScript || !world->globals().empty())
+            if (mBinding.mSharedScript)
                 return reject("town global writer unavailable");
             const auto* inventory = mRuntime.inventoryStorage(self);
             if (!inventory) return reject("character equipment unavailable");
@@ -715,7 +712,7 @@ namespace TES3MP::Native
                 return reject(error.what());
             }
         }
-        if (prepared.result.executed && true)
+        if (prepared.result.executed)
         {
             auto& story = *std::ranges::find_if(prepared.state, [&](const auto& value) {
                 return value.last.character == session->playerId().value() && value.last.story == request.story;
@@ -816,7 +813,7 @@ namespace TES3MP::Native
                         if (bal.item == MWWorld::ContainerStore::sGoldId)
                             postGold += bal.count;
                     std::vector<ESM::Global> postStockGlobals;
-                    if (mBinding.mPersonalScripts->stockDialogue() && !mBinding.mSharedScript && world->globals().empty())
+                    if (mBinding.mPersonalScripts->stockDialogue() && !mBinding.mSharedScript)
                     {
                         const char* ignoredErr = nullptr;
                         if (!buildStockReadOnlyGlobals(prior->state, charId, charStats.getBounty(), postGold, false,
@@ -873,7 +870,6 @@ namespace TES3MP::Native
                 }); callerIt != prior->state.end())
                 fitWireSpeakerTopics(*callerIt, output);
             prior->outputs.push_back(std::move(output));
-            if (true)
             {
                 for (size_t i = 0; i < prior->state.size(); ++i)
                 {
@@ -1064,7 +1060,7 @@ namespace TES3MP::Native
 
     bool InventoryService::hasTownDeparture(PlayerId player, const PreparedNativeInventory* candidate) const
     {
-        if (!mBinding.mStreamExteriors || !mBinding.mPersonalScripts || !mBinding.mPersonalScripts->stockDialogue())
+        if (!mBinding.mPersonalScripts || !mBinding.mPersonalScripts->stockDialogue())
             return false;
         const auto* stories = personalState(candidate);
         if (!stories) return false;
@@ -1094,18 +1090,17 @@ namespace TES3MP::Native
 
     uint64_t InventoryService::sourceOpportunityOwner() const
     {
-        if (!mBinding.mPersonalScripts || !true || !mLife) return 0;
+        if (!mBinding.mPersonalScripts || !mLife) return 0;
         const auto* state = personalState(nullptr);
         return state ? PersonalScripts::reservationOwner(*state, mLife->generation + bool(mLife->respawnTick)) : 0;
     }
 
     bool InventoryService::sourceOpportunityAllows(uint64_t player) const
     {
-        if (!mBinding.mPersonalScripts || !true || !mLife) return true;
+        if (!mBinding.mPersonalScripts || !mLife) return true;
         const auto* state = personalState(nullptr);
         if (!state) return true;
         const uint64_t life = mLife->generation + bool(mLife->respawnTick);
-        if (true)
             return PersonalScripts::reservationAllows(*state, life, player);
         const uint64_t owner = PersonalScripts::reservationOwner(*state, life);
         return !owner || owner == player;
@@ -1115,7 +1110,7 @@ namespace TES3MP::Native
     bool InventoryService::applyPartyEnrollment(uint64_t story, uint64_t partyId, PlayerId controller,
         PlayerId character, bool helper, const NativeInventoryCommit& persist)
     {
-        if (!mBinding.mPersonalScripts || !true || !mPersonalScriptState
+        if (!mBinding.mPersonalScripts || !mPersonalScriptState
             || mRuntime.mFailedClosed || inventoryImage().empty())
             return false;
         const auto prepared = mBinding.mPersonalScripts->preparePartyEnroll(
@@ -1129,7 +1124,7 @@ namespace TES3MP::Native
     bool InventoryService::applyPartyLeave(uint64_t story, PlayerId actorPlayer, PlayerId targetPlayer, bool dissolve,
         const NativeInventoryCommit& persist)
     {
-        if (!mBinding.mPersonalScripts || !true || !mPersonalScriptState
+        if (!mBinding.mPersonalScripts || !mPersonalScriptState
             || mRuntime.mFailedClosed || inventoryImage().empty())
             return false;
         const auto prepared = mBinding.mPersonalScripts->preparePartyLeave(
@@ -1142,7 +1137,7 @@ namespace TES3MP::Native
 
     bool InventoryService::applyPartyDisconnect(uint64_t story, PlayerId player, const NativeInventoryCommit& persist)
     {
-        if (!mBinding.mPersonalScripts || !true || !mPersonalScriptState
+        if (!mBinding.mPersonalScripts || !mPersonalScriptState
             || mRuntime.mFailedClosed || inventoryImage().empty())
             return false;
         const auto prepared
@@ -1156,7 +1151,7 @@ namespace TES3MP::Native
     bool InventoryService::applyPartyResume(uint64_t story, PlayerId player, bool asHelper,
         const NativeInventoryCommit& persist)
     {
-        if (!mBinding.mPersonalScripts || !true || !mPersonalScriptState
+        if (!mBinding.mPersonalScripts || !mPersonalScriptState
             || mRuntime.mFailedClosed || inventoryImage().empty())
             return false;
         const auto prepared
@@ -1170,7 +1165,7 @@ namespace TES3MP::Native
     bool InventoryService::applyPartyController(uint64_t story, PlayerId newController,
         const NativeInventoryCommit& persist)
     {
-        if (!mBinding.mPersonalScripts || !true || !mPersonalScriptState
+        if (!mBinding.mPersonalScripts || !mPersonalScriptState
             || mRuntime.mFailedClosed || inventoryImage().empty())
             return false;
         const auto prepared
@@ -1183,7 +1178,7 @@ namespace TES3MP::Native
 
     bool InventoryService::hasLockedQuestProvenance(PlayerId player, const ESM::RefId& item) const
     {
-        if (!mBinding.mPersonalScripts || !true || item.empty()) return false;
+        if (!mBinding.mPersonalScripts || item.empty()) return false;
         const auto* state = personalState(nullptr);
         if (!state) return false;
         for (const auto& inst : *state)
@@ -1201,8 +1196,8 @@ namespace TES3MP::Native
         const CanonicalServerState& players, const ServerApp::InventoryCommandBinding& bound)
     {
         validate(players, bound);
-        if (!mBinding.mPersonalScripts || !true || !mPersonalScriptState
-            || !true || mRuntime.mFailedClosed || inventoryImage().empty())
+        if (!mBinding.mPersonalScripts || !mPersonalScriptState
+            || mRuntime.mFailedClosed || inventoryImage().empty())
             return {};
         const auto& input = bound.transaction();
         if (input.kind != InventoryTransactionKind::TakeFromContainer || !input.containerId || !input.stackId)
@@ -1387,7 +1382,7 @@ namespace TES3MP::Native
         if (!transaction || &transaction->service != this) return rejected;
         if (transaction->consumed || transaction->personalInvalid || transaction->beforeGeneration != mActorImageGeneration
             || inventoryImage().empty() || !mBinding.mPersonalScripts
-            || (dialogue && true))
+            || (dialogue))
         { transaction->personalInvalid = true; return rejected; }
         const auto& binding = transaction->membership ? *transaction->membership : mBinding;
         const auto player = std::ranges::find_if(binding.mPlayers,

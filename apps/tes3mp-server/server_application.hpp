@@ -2,18 +2,12 @@
 #define TES3MP_SERVER_APPLICATION_HPP
 
 #include "connection_session_coordinator.hpp"
-#include "server_config.hpp"
-#include "native_inventory_service.hpp"
 #include "native_environment_service.hpp"
-#include "tes3mp/actor_simulation.hpp"
-#include "tes3mp/combat_world.hpp"
+#include "native_inventory_service.hpp"
+#include "server_config.hpp"
 #include "tes3mp/compact_wire.hpp"
-#include "tes3mp/interactive_object_catalog.hpp"
-#include "tes3mp/interactive_object_world.hpp"
-#include "tes3mp/inventory_world.hpp"
 #include "tes3mp/protocol_pose.hpp"
 #include "tes3mp/server_lifecycle.hpp"
-#include "tes3mp/server_scripting.hpp"
 #include "tes3mp/world_state.hpp"
 
 #include <map>
@@ -34,27 +28,7 @@ namespace TES3MP::ServerApp
         ServerCommandIntakeCoordinator& intake;
         CanonicalCommandReducer& reducer;
         ServerLifecycleCoordinator& lifecycle;
-        const ActorCatalog* actorCatalog = nullptr;
-        CanonicalActorWorld* actors = nullptr;
-        ServerCollisionQuery* actorCollision = nullptr;
-        const InteractiveObjectCatalog* interactiveObjectCatalog = nullptr;
-        CanonicalInteractiveObjectWorld* interactiveObjects = nullptr;
-        const ItemPrototypeCatalog* itemCatalog = nullptr;
-        CanonicalInventoryWorld* inventory = nullptr;
-        CanonicalCombatWorld* combat = nullptr;
-        const MeleeWeaponCatalog* meleeWeapons = nullptr;
-        const CanonicalPlayerCombatTemplate* playerCombatTemplate = nullptr;
-        const OpenMwMeleeSettings* meleeSettings = nullptr;
-        const MeleeAuthorityPolicy* meleePolicy = nullptr;
-        ServerMeleeContactQuery* meleeContact = nullptr;
-        ServerMeleeContactHistory* meleeContactHistory = nullptr;
-        const DirectMagicCatalog* directMagic = nullptr;
-        const OpenMwSecuritySettings* securitySettings = nullptr;
-        DeterministicServerScriptRuntime* scripts = nullptr;
-        const GlobalVariableCatalog* globalCatalog = nullptr;
         CanonicalWorldState* world = nullptr;
-        const ServerScriptStateCatalog* scriptStateCatalog = nullptr;
-        CanonicalScriptState* scriptState = nullptr;
         NativeInventoryService* nativeInventory = nullptr;
         NativeEnvironmentService* nativeEnvironment = nullptr;
     };
@@ -82,10 +56,17 @@ namespace TES3MP::ServerApp
             std::vector<std::byte> payload;
         };
 
-        struct RetainedDialogueChoiceResult
+        struct RetainedControls
         {
-            DialogueChoiceId choice;
-            DialogueChoiceDisposition disposition = DialogueChoiceDisposition::Rejected;
+            SessionGeneration generation = SessionGeneration::initial();
+            CommandSequence sequence = CommandSequence::initial();
+            CommandId commandId = CommandId::fromValue(1).value();
+            CanonicalRevision observedRevision = CanonicalRevision::initial();
+            EntityPrecondition precondition;
+            LocomotionInputTick inputTick = LocomotionInputTick::fromValue(1).value();
+            LocomotionInputSequence inputSequence = LocomotionInputSequence::initial();
+            LocomotionIntent intent{ LocomotionMode::Walk, Turn32::fromValue(0) };
+            bool pending = false;
         };
 
         struct RetainedWaitRestConsent
@@ -180,15 +161,11 @@ namespace TES3MP::ServerApp
         std::string mFailure;
         std::optional<ServerApplicationWiring> mWiring;
         std::map<SessionId, RetainedPose> mLatestPoses;
-        struct RetainedControls { ReliableOperation sample; bool pending; };
         std::map<SessionId, RetainedControls> mLatestControls;
-        std::map<std::pair<SessionId, CommandId>, RetainedDialogueChoiceResult> mDialogueChoiceResults;
         std::map<SessionId, RetainedWaitRestConsent> mWaitRestConsents;
-        std::map<std::pair<uint64_t, uint64_t>, ReliablePersonalDialogue> mPersonalDialogueViews;
+        std::map<std::pair<std::uint64_t, std::uint64_t>, ReliablePersonalDialogue> mPersonalDialogueViews;
         std::map<SessionId, ScalableObserverState> mScalableObservers;
         std::map<TransportConnectionId, MonotonicInstant> mRejectedCloseDeadlines;
-        // Chargen may commit during a transport pump before a simulation tick is
-        // due. Retain its pre-change interest until the next tick publishes it.
         std::optional<CanonicalServerState> mDirectMutationBase;
         std::optional<CanonicalRevision> mDirectMutationBaseRevision;
 
@@ -200,16 +177,6 @@ namespace TES3MP::ServerApp
         bool expireSessions(ServerTick tick) noexcept;
         bool relayPose(TransportConnectionId connection, const TransportMessage& message) noexcept;
         bool receivePlayerControls(TransportConnectionId connection, const TransportMessage& message) noexcept;
-        bool supportsActors(TransportConnectionId connection) const noexcept;
-        bool supportsInteractiveObjects(TransportConnectionId connection) const noexcept;
-        bool supportsInventory(TransportConnectionId connection) const noexcept;
-        bool supportsCombat(TransportConnectionId connection) const noexcept;
-        bool supportsCharacterCreation(TransportConnectionId connection) const noexcept;
-        bool supportsDialogueChoices(TransportConnectionId connection) const noexcept;
-        bool supportsWeather(TransportConnectionId connection) const noexcept;
-        bool supportsWorldTime(TransportConnectionId connection) const noexcept;
-        bool supportsWaitRest(TransportConnectionId connection) const noexcept;
-        bool supportsScalableWire(TransportConnectionId connection) const noexcept;
         void markScalablePeersEquipmentDirty(SessionId changedSession) noexcept;
     };
 }

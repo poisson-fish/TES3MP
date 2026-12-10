@@ -32,7 +32,6 @@ namespace TES3MP::Native
     std::optional<PlayerPhysicsBaseline> InventoryService::projectPlayerPhysics(
         const CanonicalServerState& players, PlayerId player, const PreparedNativeInventory* candidate) const
     {
-        if (!true) return {};
         if (candidate)
         {
             for (const auto& motion : candidate->playerMotions())
@@ -68,13 +67,13 @@ namespace TES3MP::Native
                 || mCombat->hitRecoveryTicks[index] || hasParalysis(mTimedEffects, index))};
     }
 
-    std::unique_ptr<PreparedNativeInventory> InventoryService::prepareNativePlayerTick(
+    std::unique_ptr<PreparedNativeInventory> InventoryService::prepareNativeTick(
         const CanonicalServerState& inputPlayers, ServerTick tick, float seconds,
         std::unique_ptr<PreparedNativeInventory> command, const CanonicalWorldState* world,
         std::optional<WaitRestRequest> waitRest, std::span<const ServerCommandProposal> controls)
     {
-        if (!ownsPlayerPhysics())
-            return prepareNativeScheduledTick(inputPlayers, tick, seconds, std::move(command), world, waitRest);
+        if (!mBinding.mNavigatingActor)
+            return prepareNativeTick(inputPlayers, tick, seconds, std::move(command), {}, world, {}, {}, {}, {}, waitRest);
         std::unique_ptr<DialogueTransaction> dialogue;
         if (auto* value = dynamic_cast<DialogueTransaction*>(command.get()))
         {
@@ -97,7 +96,6 @@ namespace TES3MP::Native
         // When a teleport door or join changed a player's cell during
         // prepareCommands, load the destination region BEFORE binding player
         // hulls so the player enters loaded geometry with zero redundant rebuild.
-        if (mBinding.mStreamExteriors)
         {
             bool needsCellSync = !mBinding.mNavigatingActor->loaded();
             for (const auto& session : inputPlayers.activeSessions())
@@ -109,8 +107,8 @@ namespace TES3MP::Native
                 const auto playerCell = player->transform().cell();
                 if (!worldDomain(playerCell))
                 {
-                    if (mBinding.mDynamicCells) { needsCellSync = true; break; }
-                    continue;
+                    needsCellSync = true;
+                    break;
                 }
                 const size_t idx = worldIndex(playerCell);
                 if (idx >= mActiveAreas.size() || !mActiveAreas[idx])
@@ -118,24 +116,21 @@ namespace TES3MP::Native
                     needsCellSync = true;
                     break;
                 }
-                if (mBinding.mDynamicCells)
+                if (const auto* ext = playerCell.asExterior())
                 {
-                    if (const auto* ext = playerCell.asExterior())
-                    {
-                        for (int dy = -1; dy <= 1 && !needsCellSync; ++dy)
-                            for (int dx = -1; dx <= 1; ++dx)
+                    for (int dy = -1; dy <= 1 && !needsCellSync; ++dy)
+                        for (int dx = -1; dx <= 1; ++dx)
+                        {
+                            const int64_t gx = int64_t(ext->gridX()) + dx;
+                            const int64_t gy = int64_t(ext->gridY()) + dy;
+                            if (gx >= -32768 && gx <= 32767 && gy >= -32768 && gy <= 32767
+                                && !worldDomain(CellId::exterior(ext->worldspace(), int32_t(gx), int32_t(gy))))
                             {
-                                const int64_t gx = int64_t(ext->gridX()) + dx;
-                                const int64_t gy = int64_t(ext->gridY()) + dy;
-                                if (gx >= -32768 && gx <= 32767 && gy >= -32768 && gy <= 32767
-                                    && !worldDomain(CellId::exterior(ext->worldspace(), int32_t(gx), int32_t(gy))))
-                                {
-                                    needsCellSync = true;
-                                    break;
-                                }
+                                needsCellSync = true;
+                                break;
                             }
-                        if (needsCellSync) break;
-                    }
+                        }
+                    if (needsCellSync) break;
                 }
             }
             if (needsCellSync)
@@ -298,10 +293,10 @@ namespace TES3MP::Native
                     || proposal.entityPrecondition().entityId() != player->entityId()
                     || proposal.entityPrecondition().expectedAuthorityEpoch() != player->authorityEpoch()) continue;
                 const auto* input = std::get_if<PlayerLocomotionCommandProposal>(&proposal.payload());
-                if (!input || !input->intent().controls()) throw std::invalid_argument("Player control shape invalid");
+                if (!input) throw std::invalid_argument("Player control shape invalid");
                 const uint8_t prevDraw = state.controls.drawState;
-                jump |= input->intent().controls()->jump && !state.controls.jump;
-                state.controls = *input->intent().controls(); state.facing = input->intent().rootFacing();
+                jump |= input->intent().controls().jump && !state.controls.jump;
+                state.controls = input->intent().controls(); state.facing = input->intent().rootFacing();
                 state.mode = input->intent().mode(); state.inputTick = tick.value();
                 state.sequence = proposal.commandSequence().value();
                 if ((hadSessionControl && state.controls.drawState != prevDraw)
@@ -698,11 +693,11 @@ namespace TES3MP::Native
             {
                 const CellId destCell = relocation.second.cell();
                 relocationCells.push_back(destCell);
-                if (mBinding.mDynamicCells && !worldDomain(destCell))
+                if (!worldDomain(destCell))
                     missingCells.push_back(destCell);
             }
             bool needsGeometry = false;
-            if (mBinding.mStreamExteriors && mBinding.mGeometryActivity && missingCells.empty())
+            if (mBinding.mGeometryActivity && missingCells.empty())
             {
                 for (const auto& destCell : relocationCells)
                 {
@@ -726,7 +721,7 @@ namespace TES3MP::Native
                 mPreparingPersonalState = scopeRestore.previous;
                 for (const auto& cell : missingCells)
                     admitCellNeighborhood(cell);
-                if (mBinding.mStreamExteriors && mBinding.mGeometryActivity)
+                if (mBinding.mGeometryActivity)
                 {
                     std::vector<bool> geometry = mActiveGeometry;
                     if (geometry.size() < mBinding.mAreas.size())
@@ -757,7 +752,7 @@ namespace TES3MP::Native
                         mActiveGeometry = std::move(geometry);
                     }
                 }
-                return prepareNativePlayerTick(inputPlayers, tick, seconds, std::move(reCommand), world, waitRest, controls);
+                return prepareNativeTick(inputPlayers, tick, seconds, std::move(reCommand), world, waitRest, controls);
             }
             std::vector<uint64_t> removed;
             for (const auto& relocation : native->relocations) removed.push_back(PlayerHullBase + actor(relocation.first));
@@ -807,7 +802,7 @@ namespace TES3MP::Native
                 transaction->candidateWorld.reset();
             }
         }
-        if (mBinding.mPersonalScripts && true)
+        if (mBinding.mPersonalScripts)
         {
             const auto* current = personalState(transaction.get());
             auto stories = *current;
@@ -965,7 +960,7 @@ namespace TES3MP::Native
                 };
                 stepForeignActivities();
                 if (!story.activity || story.encounterReturned || story.activity->completed || story.activity->tick >= tick.value()) continue;
-                if (true && story.party.partyId)
+                if (story.party.partyId)
                 {
                     if (story.party.suspended || story.party.helper || !story.party.controller) continue;
                     if (story.party.sharedScope > 1 && story.party.controller != story.last.character) continue;
@@ -1069,7 +1064,7 @@ namespace TES3MP::Native
                 story.relocation->validate(true);
                 activity.actorImage.assign(step->image().begin(), step->image().end());
                 activity.tick = tick.value(); ++activity.steps; changed = true;
-                if (true && story.party.partyId && story.party.sharedScope > 1)
+                if (story.party.partyId && story.party.sharedScope > 1)
                 {
                     for (size_t m = 0; m < stories.size(); ++m)
                         if (m != s && stories[m].last.story == story.last.story
@@ -1088,7 +1083,6 @@ namespace TES3MP::Native
                 native->personalScripts->state = std::move(stories);
                 native->personalScripts->image = mBinding.mPersonalScripts->encode(native->personalScripts->state);
             }
-            if (true)
             {
                 std::vector<uint64_t> active;
                 active.reserve(playersCount);
@@ -1105,7 +1099,6 @@ namespace TES3MP::Native
                 std::vector<PersonalScripts::PlayerInventory> playerInventories;
                 std::vector<std::string> playerCellNameStorage(playersCount);
                 std::vector<PersonalScripts::PlayerLocation> playerLocations;
-                if (true)
                 {
                     if (!native->life || !native->combat || native->combat->npcPlacements.empty())
                         throw std::invalid_argument("Story wait source snapshot absent");
@@ -1179,7 +1172,6 @@ namespace TES3MP::Native
                         privateSourceStats.push_back(loadCombatStats(mRuntime.mStore, life.spawnStats, {}, playersCount + k));
                         src.stats = &sourceStats.back();
                         src.privateStats = &privateSourceStats.back();
-                        if (true)
                         {
                             if (life.deaths.size() > PersonalScripts::MaximumLifeEvents)
                                 throw std::invalid_argument("Story life-event history capacity exhausted");
@@ -1189,7 +1181,6 @@ namespace TES3MP::Native
                                     event.killerKind == 1 ? event.killer : 0, event.killerKind == 1 ? event.killerLife : 0});
                             src.events = lifeEvents[k];
                         }
-                        if (true)
                         {
                             src.playerInventories = playerInventories;
                             src.playerLocations = playerLocations;
@@ -1300,7 +1291,6 @@ namespace TES3MP::Native
                 }
                 if (scripts.result.executed)
                 {
-                    if (true)
                     {
                         bool seededActivity = false;
                         const auto& defs = mBinding.mPersonalScripts->definitions();
@@ -1400,7 +1390,7 @@ namespace TES3MP::Native
         // V88 additionally stages stock source Enable against the living original
         // life. V90 also clears the private destination hull and retains its pose
         // dormant, without Enable or a source move. Completed banks stay frozen.
-        if (mBinding.mPersonalScripts && true && native->combat && native->relocations.empty())
+        if (mBinding.mPersonalScripts && native->combat && native->relocations.empty())
         {
             for (size_t i = 0; i < playersCount; ++i)
             {
@@ -1473,7 +1463,7 @@ namespace TES3MP::Native
                 const auto invocations = native->personalScripts ? native->personalScripts->invocations : 0;
                 if (true
                     && invocations >= PersonalScripts::MaximumInvocationsPerTransaction) continue;
-                if ((true || pose) && std::ranges::any_of(*stories, [&](const auto& story) {
+                if (std::ranges::any_of(*stories, [&](const auto& story) {
                     return story.last.character == player.value() && story.encounterLife
                         && (story.activity || story.encounterLife != storyLife->generation);
                 })) continue;
@@ -1495,12 +1485,12 @@ namespace TES3MP::Native
         const auto* request = std::get_if<PlayerRespawnCommandProposal>(&proposal.payload());
         const auto* session = players.findActiveSession(proposal.sessionId());
         if (!request || !session || session->sessionGeneration() != proposal.sessionGeneration()
-            || !true || !mCombat || mRuntime.mFailedClosed) return {};
+            || !mCombat || mRuntime.mFailedClosed) return {};
         const auto index = actor(session->playerId());
         const auto& life = mCombat->playerLives[index];
         if (!request->request.life || request->request.life != life.generation || !life.respawnTick
             || !life.spawn || mCombat->actors[index][8][2] > 0
-            || (true && !mBinding.mCharacters[index])) return {};
+            || (!mBinding.mCharacters[index])) return {};
         struct Request final : PreparedNativeInventory
         {
             std::pair<PlayerId, uint64_t> value;
@@ -1518,7 +1508,7 @@ namespace TES3MP::Native
     try
     {
         const auto index = actor(player);
-        if (!true || mBinding.mCharacters[index] || !players.findPlayer(player)
+        if (mBinding.mCharacters[index] || !players.findPlayer(player)
             || !mCombat || mRuntime.mFailedClosed || tick.value() < mActorTick)
             return {};
         auto constructed = constructNativeCharacter(profile,

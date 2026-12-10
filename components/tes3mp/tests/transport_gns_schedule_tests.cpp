@@ -1,3 +1,4 @@
+#include <tes3mp/test_support/test_runner.hpp>
 #include "transport/transport_gns_detail.hpp"
 
 #include <algorithm>
@@ -216,12 +217,13 @@ namespace
     }
 }
 
-int main()
+TES3MP_TEST_CASE("transport.gns.schedule")
 {
-    return preferenceStaggerAndCapacityAreExact() && failureRetryWinnerAndCancellationAreTerminal()
-            && sameSeedReplaysAndDifferentSeedsVary() && resultBoundsAndGenerationExhaustionFailClosed()
-            && reusedHandlesRejectDelayedGenerations() && admissionScopeDerivationIsKeyedAndNormalized()
-            && admissionScopeDerivationRejectsInvalidKeyAndAddress()
-        ? 0
-        : 1;
+    TES3MP_REQUIRE(preferenceStaggerAndCapacityAreExact());
+    TES3MP_REQUIRE(failureRetryWinnerAndCancellationAreTerminal());
+    TES3MP_REQUIRE(sameSeedReplaysAndDifferentSeedsVary());
+    TES3MP_REQUIRE(resultBoundsAndGenerationExhaustionFailClosed());
+    TES3MP_REQUIRE(reusedHandlesRejectDelayedGenerations());
+    TES3MP_REQUIRE(admissionScopeDerivationIsKeyedAndNormalized());
+    TES3MP_REQUIRE(admissionScopeDerivationRejectsInvalidKeyAndAddress());
 }

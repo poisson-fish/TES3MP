@@ -34,16 +34,6 @@ namespace TES3MP
         friend bool operator==(const CanonicalSpatialTickRecord&, const CanonicalSpatialTickRecord&) noexcept = default;
     };
 
-    struct CanonicalDialogueChoiceRecord
-    {
-        CanonicalStateVersion stateVersion;
-        ServerTick commitTick;
-        PlayerId player;
-        DialogueChoiceId choice;
-        friend constexpr bool operator==(CanonicalDialogueChoiceRecord, CanonicalDialogueChoiceRecord) noexcept
-            = default;
-    };
-
     struct CanonicalWeatherChangeRecord
     {
         CanonicalStateVersion stateVersion;
@@ -93,10 +83,6 @@ namespace TES3MP
         {
             return mPlayerReplacement;
         }
-        constexpr const std::optional<ObjectInteractionOutcome>& objectInteractionOutcome() const noexcept
-        {
-            return mObjectInteractionOutcome;
-        }
 
         friend bool operator==(const CanonicalStateChangeRecord&, const CanonicalStateChangeRecord&) noexcept = default;
 
@@ -106,8 +92,7 @@ namespace TES3MP
         CanonicalStateChangeRecord(CanonicalStateVersion stateVersion, WriterAdmissionStamp stamp, SessionId sessionId,
             SessionGeneration sessionGeneration, CommandSequence commandSequence, CommandId commandId,
             CommandDisposition disposition, CanonicalSessionProgress sessionReplacement,
-            std::optional<CanonicalPlayerEntityState> playerReplacement,
-            std::optional<ObjectInteractionOutcome> objectInteractionOutcome = std::nullopt) noexcept
+            std::optional<CanonicalPlayerEntityState> playerReplacement) noexcept
             : mStateVersion(stateVersion)
             , mStamp(stamp)
             , mSessionId(sessionId)
@@ -117,7 +102,6 @@ namespace TES3MP
             , mDisposition(disposition)
             , mSessionReplacement(sessionReplacement)
             , mPlayerReplacement(playerReplacement)
-            , mObjectInteractionOutcome(std::move(objectInteractionOutcome))
         {
         }
         CanonicalStateVersion mStateVersion;
@@ -129,7 +113,6 @@ namespace TES3MP
         CommandDisposition mDisposition;
         CanonicalSessionProgress mSessionReplacement;
         std::optional<CanonicalPlayerEntityState> mPlayerReplacement;
-        std::optional<ObjectInteractionOutcome> mObjectInteractionOutcome;
     };
 
     class CanonicalStatePublication
@@ -143,7 +126,6 @@ namespace TES3MP
         std::span<const CanonicalSessionJoinedRecord> joinedSessions() const noexcept { return mJoinedSessions; }
         std::span<const CanonicalSpatialTickRecord> spatialTicks() const noexcept { return mSpatialTicks; }
         std::span<const CanonicalSessionLifecycleRecord> sessionLifecycle() const noexcept { return mSessionLifecycle; }
-        std::span<const CanonicalDialogueChoiceRecord> dialogueChoices() const noexcept { return mDialogueChoices; }
         std::span<const CanonicalWeatherChangeRecord> weatherChanges() const noexcept { return mWeatherChanges; }
 
         friend bool operator==(const CanonicalStatePublication&, const CanonicalStatePublication&) noexcept;
@@ -162,20 +144,8 @@ namespace TES3MP
         std::vector<CanonicalSessionJoinedRecord> mJoinedSessions;
         std::vector<CanonicalSpatialTickRecord> mSpatialTicks;
         std::vector<CanonicalSessionLifecycleRecord> mSessionLifecycle;
-        std::vector<CanonicalDialogueChoiceRecord> mDialogueChoices;
         std::vector<CanonicalWeatherChangeRecord> mWeatherChanges;
     };
-
-    enum class CanonicalPublicationReadAction : std::uint8_t
-    {
-        NoChange,
-        ApplyContiguousChanges,
-        ReplaceFromSnapshot,
-        OlderPublication,
-    };
-
-    CanonicalPublicationReadAction classifyCanonicalPublication(
-        CanonicalStateVersion lastConsumedVersion, const CanonicalStatePublication& publication) noexcept;
 
     bool canReserveCanonicalStateVersions(CanonicalStateVersion currentVersion, std::size_t maximumChanges) noexcept;
 }

@@ -37,13 +37,9 @@ namespace TES3MP
         MissingEntityPrecondition,
         MissingBody,
         UnknownBody,
-        MissingDesiredVelocity,
-        InvalidLocomotionInputTick,
-        InvalidLocomotionInputSequence,
         InvalidLocomotionMode,
         InvalidWaitRestHours,
         InvalidWaitRestMode,
-        MissingRequestedCell,
         InvalidStrongValue,
         InvalidAcknowledgementPresence,
         TooManySnapshotEntries,
@@ -59,22 +55,6 @@ namespace TES3MP
         TooManyInterestMembers,
         InterestMembersNotStrictlySorted,
         InvalidResyncReason,
-    };
-
-    class CellTransition
-    {
-    public:
-        constexpr explicit CellTransition(CellId requestedCell) noexcept
-            : mRequestedCell(requestedCell)
-        {
-        }
-
-        constexpr const CellId& requestedCell() const noexcept { return mRequestedCell; }
-
-        friend constexpr bool operator==(const CellTransition&, const CellTransition&) noexcept = default;
-
-    private:
-        CellId mRequestedCell;
     };
 
     enum class ResyncReason : std::uint8_t
@@ -121,23 +101,6 @@ namespace TES3MP
         CanonicalStateVersion mLastObservedStateVersion;
     };
 
-    class PlayerMotionIntent
-    {
-    public:
-        constexpr explicit PlayerMotionIntent(LinearVelocity3 desiredVelocity) noexcept
-            : mDesiredVelocity(desiredVelocity)
-        {
-        }
-
-        constexpr LinearVelocity3 desiredVelocity() const noexcept { return mDesiredVelocity; }
-
-        friend constexpr bool operator==(PlayerMotionIntent, PlayerMotionIntent) noexcept = default;
-        friend constexpr auto operator<=>(PlayerMotionIntent, PlayerMotionIntent) noexcept = default;
-
-    private:
-        LinearVelocity3 mDesiredVelocity;
-    };
-
     class PlayerLocomotionInput
     {
     public:
@@ -180,18 +143,11 @@ namespace TES3MP
         friend constexpr bool operator==(PlayerRespawnRequest, PlayerRespawnRequest) noexcept = default;
     };
 
-    using ReliableOperationBody
-        = std::variant<PlayerMotionIntent, CellTransition, PlayerLocomotionInput, WaitRestRequest, PlayerRespawnRequest>;
+    using ReliableOperationBody = std::variant<WaitRestRequest, PlayerRespawnRequest>;
 
     class ReliableOperation
     {
     public:
-        static std::variant<ReliableOperation, ExchangeDecodeError> create(
-            ReliableOperationHeader header, PlayerMotionIntent intent) noexcept;
-        static std::variant<ReliableOperation, ExchangeDecodeError> create(
-            ReliableOperationHeader header, CellTransition transition) noexcept;
-        static std::variant<ReliableOperation, ExchangeDecodeError> create(
-            ReliableOperationHeader header, PlayerLocomotionInput input) noexcept;
         static std::variant<ReliableOperation, ExchangeDecodeError> create(
             ReliableOperationHeader header, WaitRestRequest request) noexcept;
         static std::variant<ReliableOperation, ExchangeDecodeError> create(

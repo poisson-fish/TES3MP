@@ -1,4 +1,5 @@
 #include <tes3mp/authenticated_join.hpp>
+#include <tes3mp/test_support/test_runner.hpp>
 
 #include <algorithm>
 #include <array>
@@ -30,14 +31,14 @@ namespace
     Transform spawn()
     {
         const auto zero = Turn32::fromValue(0);
-        return Transform(CellId::interior(id<CellSpaceId>(7)), Position3(10, 20, 30),
+        return Transform(CellId::interior(id<CellSpaceId>(DerivedInteriorCellSpaceTag | 7)), Position3(10, 20, 30),
             Orientation3(zero, zero, zero));
     }
 
     Transform completionSpawn()
     {
         const auto zero = Turn32::fromValue(0);
-        return Transform(CellId::interior(id<CellSpaceId>(7)), Position3(100, 200, 300),
+        return Transform(CellId::interior(id<CellSpaceId>(DerivedInteriorCellSpaceTag | 7)), Position3(100, 200, 300),
             Orientation3(zero, zero, zero));
     }
 
@@ -156,8 +157,10 @@ namespace
             std::get<CanonicalServerState>(createCanonicalServerState({}, {})), observability, testContentManifest());
         const auto zero = Turn32::fromValue(0);
         const std::array spawns{
-            Transform(CellId::interior(id<CellSpaceId>(7)), Position3(10, 20, 30), Orientation3(zero, zero, zero)),
-            Transform(CellId::interior(id<CellSpaceId>(7)), Position3(40, 50, 60), Orientation3(zero, zero, zero)) };
+            Transform(CellId::interior(id<CellSpaceId>(DerivedInteriorCellSpaceTag | 7)), Position3(10, 20, 30),
+                Orientation3(zero, zero, zero)),
+            Transform(CellId::interior(id<CellSpaceId>(DerivedInteriorCellSpaceTag | 7)), Position3(40, 50, 60),
+                Orientation3(zero, zero, zero)) };
         auto joins = *AuthenticatedJoinCoordinator::create(
             spawns, testContentManifest(), id<SessionId>(1), *registry, reducer);
 
@@ -429,7 +432,7 @@ namespace
         assert(profile && *profile == CharacterProfile::fresh() && !restarted->savedPlayer(player));
     }
 
-    void character_completion_atomically_bootstraps_inventory_and_combat()
+    void character_completion_atomically_persists_profile_and_safe_point()
     {
         FakeCrypto crypto;
         MemoryPersistence persistence;
@@ -457,56 +460,26 @@ namespace
         applyChoice(SetCharacterClass{ id<ClassRecordId>(1) });
         applyChoice(SetCharacterBirthsign{ id<BirthsignRecordId>(1) });
 
-        const std::array itemDeclarations{ ItemPrototypeDeclaration{ id<ItemPrototypeId>(4),
-            ItemCategory::Weapon, 25, 10, 100, 0, slotToMask(EquipmentSlot::CarriedRight), false,
-            std::nullopt } };
-        const auto itemCatalog = *ItemPrototypeCatalog::create(testContentManifest(), itemDeclarations);
-        auto inventory = *CanonicalInventoryWorld::create(testContentManifest(), itemCatalog, {}, {});
-        const auto randomKey = *RandomStreamKey::fromValues(5, 1);
-        auto combat = std::get<CanonicalCombatWorld>(createCanonicalCombatWorld({}, {},
-            Xoshiro256StarStar::fromWorldSeed(9, randomKey).snapshot()));
-        CanonicalPlayerCombatTemplate base;
-        base.stats.strength = 40.f;
-        base.maximumEncumbranceWeightUnits = 400;
         const auto* review = registry->characterProfile(joined.player);
         assert(review && review->lifecycle() == CharacterLifecycle::CreatingCharacter);
         const CharacterCreationCommand completion{ review->revision(), CompleteCharacterCreation{} };
-        const auto beforeInventory = inventory;
-        const auto beforeCombat = combat;
         const auto beforeRoot = reducer.state().findPlayer(joined.player)->transform();
 
         persistence.reject = true;
-        auto rejected = joins.prepareCharacterCreation(joined.player, catalog, completion, id<ServerTick>(3),
-            &inventory, &combat, &base, &itemCatalog);
+        auto rejected = joins.prepareCharacterCreation(joined.player, catalog, completion, id<ServerTick>(3));
         auto* rejectedPreparation = std::get_if<PreparedCharacterCreation>(&rejected);
         assert(rejectedPreparation && !joins.commitCharacterCreation(std::move(*rejectedPreparation)));
-        assert(*registry->characterProfile(joined.player) == *review && inventory == beforeInventory
-            && combat == beforeCombat && reducer.state().findPlayer(joined.player)->transform() == beforeRoot);
+        assert(*registry->characterProfile(joined.player) == *review
+            && reducer.state().findPlayer(joined.player)->transform() == beforeRoot);
 
         persistence.reject = false;
-        auto prepared = joins.prepareCharacterCreation(joined.player, catalog, completion, id<ServerTick>(3),
-            &inventory, &combat, &base, &itemCatalog);
+        auto prepared = joins.prepareCharacterCreation(joined.player, catalog, completion, id<ServerTick>(3));
         auto* accepted = std::get_if<PreparedCharacterCreation>(&prepared);
         assert(accepted && joins.commitCharacterCreation(std::move(*accepted)));
-        const auto* initializedInventory = inventory.findPlayer(joined.player);
-        const auto* initializedCombat = combat.findPlayer(joined.player);
         assert(registry->characterProfile(joined.player)->lifecycle() == CharacterLifecycle::EstablishedCharacter
-            && reducer.state().findPlayer(joined.player)->transform() == completionSpawn()
-            && initializedInventory && initializedInventory->stacks.size() == 1
-            && initializedInventory->stacks.front().condition == 100
-            && initializedInventory->equipment[static_cast<std::size_t>(EquipmentSlot::CarriedRight)]
-                == initializedInventory->stacks.front().stackId
-            && initializedCombat && initializedCombat->stats.strength == 50.f
-            && initializedCombat->stats.handToHandSkill == 5.f
-            && initializedCombat->weaponSkills[static_cast<std::size_t>(MeleeWeaponSkill::LongBlade)] == 20.f
-            && initializedCombat->stats.fatigue == 170.f
-            && initializedCombat->stats.normalizedEncumbrance == 0.05f);
-        const auto completedInventory = inventory;
-        const auto completedCombat = combat;
-        auto duplicate = joins.prepareCharacterCreation(joined.player, catalog, completion, id<ServerTick>(4),
-            &inventory, &combat, &base, &itemCatalog);
-        assert(std::get<CharacterProfileError>(duplicate) == CharacterProfileError::AlreadyEstablished
-            && inventory == completedInventory && combat == completedCombat);
+            && reducer.state().findPlayer(joined.player)->transform() == completionSpawn());
+        auto duplicate = joins.prepareCharacterCreation(joined.player, catalog, completion, id<ServerTick>(4));
+        assert(std::get<CharacterProfileError>(duplicate) == CharacterProfileError::AlreadyEstablished);
     }
 
     void persistent_identity_skips_reserved_actor_entities()
@@ -535,7 +508,7 @@ namespace
     }
 }
 
-int main()
+TES3MP_TEST_CASE("server_core.authenticated_join")
 {
     distinctAtomicJoins();
     configuredSpawnsAreDeterministic();
@@ -546,7 +519,6 @@ int main()
     cancelledPreparationLeavesNoStateAndReusesIdentity();
     persistent_identity_reattaches_and_failed_commit_is_atomic();
     incomplete_character_profile_restarts_from_the_pre_chargen_safe_point();
-    character_completion_atomically_bootstraps_inventory_and_combat();
+    character_completion_atomically_persists_profile_and_safe_point();
     persistent_identity_skips_reserved_actor_entities();
-    std::cout << "authenticated join contracts passed\n";
 }

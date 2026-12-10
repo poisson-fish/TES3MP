@@ -67,7 +67,7 @@ struct NativeDoor {
 }
 
 table NativeNeighbor {
-  baseline:[ubyte] (required);
+  baseline:[ubyte] (id: 0);
 }
 
 struct ActorSpawn {
@@ -82,11 +82,10 @@ table ReliableGroundItemBaseline {
   native_placements:[ulong] (id: 3);
   presentation:[ItemPresentation] (id: 4);
   native_world:bool (id: 5);
-  door:NativeDoor (id: 6);
-  teleport_doors:[ulong] (id: 7);
-  doors:[NativeDoor] (id: 8);
-  neighbors:[NativeNeighbor] (id: 9);
-  actor_spawns:[ActorSpawn] (id: 10);
+  teleport_doors:[ulong] (id: 6);
+  doors:[NativeDoor] (id: 7);
+  neighbors:[NativeNeighbor] (id: 8);
+  actor_spawns:[ActorSpawn] (id: 9);
 }
 
 root_type ReliableGroundItemBaseline;

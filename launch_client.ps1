@@ -21,8 +21,6 @@ if (-not $OpenMWBin -and $env:OPENMW_BIN) {
 if (-not $OpenMWBin) {
     $binCandidates = @(
         "$repoRoot\build\vnext-product\openmw.exe",
-        "$repoRoot\build\slice82-openmw-full\RelWithDebInfo\openmw.exe",
-        "$repoRoot\build\slice82-openmw-full\Release\openmw.exe",
         "$repoRoot\build\vnext-baseline-install\bin\openmw.exe",
         "$repoRoot\build\vnext-baseline\openmw.exe"
     )

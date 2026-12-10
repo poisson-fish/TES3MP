@@ -86,83 +86,83 @@ struct ActiveMagicEffectSnapshot {
 }
 
 table PlayerSwingSnapshot {
-  player_id:ulong;
-  command:ulong;
-  source:ulong;
-  target_life:ulong;
-  direction:ubyte;
-  phase:ubyte;
-  interruption:ubyte;
-  strength:float;
-  completion:float;
-  group:string;
+  player_id:ulong (id: 0);
+  command:ulong (id: 1);
+  source:ulong (id: 2);
+  target_life:ulong (id: 3);
+  direction:ubyte (id: 4);
+  phase:ubyte (id: 5);
+  interruption:ubyte (id: 6);
+  strength:float (id: 7);
+  completion:float (id: 8);
+  group:string (id: 9);
 }
 
 table ActorPresentationSnapshot {
-  id:ulong;
-  life:ulong = 1;
-  action:ulong;
-  body_action:ulong;
-  kind:ubyte;
-  phase:ubyte;
-  direction:ubyte;
-  body_state:ubyte = 1;
-  hit_group:ubyte;
-  strength:float;
-  completion:float;
-  rate:float;
-  body_frame:float;
-  body_stop:ushort;
-  loop_start:ushort;
-  loop_stop:ushort;
-  group:string;
-  dead:bool;
-  cast:ulong;
-  cast_phase:ubyte;
-  cast_range:ubyte;
-  cast_elapsed:ushort;
-  cast_release:ushort;
-  cast_stop:ushort;
-  visibility:[float];
-  movement:[float];
-  movement_owned:bool;
-  visual_effects:[ushort];
-  telekinesis:float;
-  draw_state:ubyte;
-  werewolf:bool;
-  charge_state:ubyte;
-  charge_completion:float;
+  id:ulong (id: 0);
+  life:ulong = 1 (id: 1);
+  action:ulong (id: 2);
+  body_action:ulong (id: 3);
+  kind:ubyte (id: 4);
+  phase:ubyte (id: 5);
+  direction:ubyte (id: 6);
+  body_state:ubyte = 1 (id: 7);
+  hit_group:ubyte (id: 8);
+  strength:float (id: 9);
+  completion:float (id: 10);
+  rate:float (id: 11);
+  body_frame:float (id: 12);
+  body_stop:ushort (id: 13);
+  loop_start:ushort (id: 14);
+  loop_stop:ushort (id: 15);
+  group:string (id: 16);
+  dead:bool (id: 17);
+  cast:ulong (id: 18);
+  cast_phase:ubyte (id: 19);
+  cast_range:ubyte (id: 20);
+  cast_elapsed:ushort (id: 21);
+  cast_release:ushort (id: 22);
+  cast_stop:ushort (id: 23);
+  visibility:[float] (id: 24);
+  movement:[float] (id: 25);
+  movement_owned:bool (id: 26);
+  visual_effects:[ushort] (id: 27);
+  telekinesis:float (id: 28);
+  draw_state:ubyte (id: 29);
+  werewolf:bool (id: 30);
+  charge_state:ubyte (id: 31);
+  charge_completion:float (id: 32);
 }
 
 table PhysicalProjectileSnapshot {
-  caster_kind:ubyte;
-  terminal:ubyte;
-  caster:ulong;
-  caster_life:ulong;
-  command:ulong;
-  release_tick:ulong;
-  record:string;
-  x:float;
-  y:float;
-  z:float;
-  vx:float;
-  vy:float;
-  vz:float;
+  caster_kind:ubyte (id: 0);
+  terminal:ubyte (id: 1);
+  caster:ulong (id: 2);
+  caster_life:ulong (id: 3);
+  command:ulong (id: 4);
+  release_tick:ulong (id: 5);
+  record:string (id: 6);
+  x:float (id: 7);
+  y:float (id: 8);
+  z:float (id: 9);
+  vx:float (id: 10);
+  vy:float (id: 11);
+  vz:float (id: 12);
 }
 
 table MagicProjectileSnapshot {
-  caster_kind:ubyte;
-  source_kind:ubyte;
-  caster:ulong;
-  caster_life:ulong;
-  command:ulong;
-  record:string;
-  x:float;
-  y:float;
-  z:float;
-  vx:float;
-  vy:float;
-  vz:float;
+  caster_kind:ubyte (id: 0);
+  source_kind:ubyte (id: 1);
+  caster:ulong (id: 2);
+  caster_life:ulong (id: 3);
+  command:ulong (id: 4);
+  record:string (id: 5);
+  x:float (id: 6);
+  y:float (id: 7);
+  z:float (id: 8);
+  vx:float (id: 9);
+  vy:float (id: 10);
+  vz:float (id: 11);
 }
 
 table LatestWinsCombatSnapshot {

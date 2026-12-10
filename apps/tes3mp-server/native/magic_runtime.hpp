@@ -28,7 +28,7 @@ namespace TES3MP::Native
     bool wholeSourceCure(ESM::RefId effect);
     bool passiveActionEffect(ESM::RefId effect);
     std::optional<PreparedInstantEffects> preparePersistentEffects(const ESM::Spell& spell,
-        const MWWorld::ESMStore& content, bool specialConditions = false, bool equipmentEffects = false, bool summonEffects = false);
+        const MWWorld::ESMStore& content, bool summonEffects = true);
     int fortifyDynamicStat(ESM::RefId effect);
     void applyPermanentStatEffect(MWMechanics::NpcStats& target, const ESM::ENAMstruct& effect,
         float magnitude, const MWWorld::ESMStore& content, bool affectsBase = false, bool isPlayer = false);
@@ -77,23 +77,16 @@ namespace TES3MP::Native
 
     std::optional<PreparedEnchantmentCast> prepareEnchantmentCast(const ESM::Enchantment& enchantment,
         const MWMechanics::NpcStats& caster, float charge, const MWWorld::ESMStore& content,
-        bool actorLifecycle = false, bool expandedEffects = false, bool specialConditions = false,
-        bool movementEffects = false, bool objectMagic = false, bool playerTravel = false, bool equipmentEffects = false, bool summonEffects = false);
+        bool summonEffects = true);
 
     std::optional<PreparedInstantEffects> prepareConstantEffects(ESM::RefId enchantment,
-        const MWWorld::ESMStore& content, bool expandedEffects = false, bool specialConditions = false,
-        bool movementEffects = false, bool aiEffects = false, bool objectEffects = false, bool equipmentEffects = false, bool summonEffects = false, bool passiveSelf = false);
+        const MWWorld::ESMStore& content, bool summonEffects = true, bool passiveSelf = true);
     std::optional<PreparedInstantEffects> preparePassiveActorEffects(const ESM::Spell& spell,
-        const MWWorld::ESMStore& content, bool movementEffects, bool aiEffects, bool objectEffects = false, bool equipmentEffects = false, bool summonEffects = false, bool passiveSelf = false);
+        const MWWorld::ESMStore& content, bool summonEffects = true, bool passiveSelf = true);
     std::optional<PreparedInstantEffects> prepareInstantEffects(const ESM::EffectList& effects,
-        const MWWorld::ESMStore& content, bool actorLifecycle = false, bool expandedEffects = false,
-        bool persistentSpecial = false, bool specialConditions = false, bool movementEffects = false,
-        bool objectMagic = false, bool playerTravel = false, bool equipmentEffects = false, bool summonEffects = false);
+        const MWWorld::ESMStore& content, bool summonEffects = true, bool persistentSpecial = false);
     std::optional<PreparedInstantSpell> prepareInstantSpell(const ESM::Spell& spell,
-        const MWWorld::ESMStore& content, bool actorLifecycle = false, bool expandedEffects = false,
-        bool specialConditions = false, bool movementEffects = false, bool objectMagic = false,
-        bool playerTravel = false, bool equipmentEffects = false, bool summonEffects = false,
-        bool powerSources = false);
+        const MWWorld::ESMStore& content, bool summonEffects = true, bool allowPowers = true);
     InstantSpellResult applyInstantEffects(const PreparedInstantEffects& effects, int range,
         MWMechanics::CreatureStats& target, Misc::Rng::Generator* rng = nullptr,
         const MWWorld::ESMStore* content = nullptr, bool uncappedDamageFatigue = false);

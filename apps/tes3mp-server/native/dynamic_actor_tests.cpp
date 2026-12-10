@@ -1,4 +1,5 @@
 #include "dynamic_actor_ownership.hpp"
+#include <tes3mp/test_support/test_runner.hpp>
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
@@ -73,30 +74,33 @@ namespace
     {
         DynamicActorOwnership live;
         for (size_t i = 0; i < DynamicActorOwnership::MaximumActors; ++i)
-            live.stageSpawn(source(i), record, spawn);
+            live.stageSpawn(source(0, {10 + i, 1, 1}), record, spawn);
         const auto before = live.image();
         size_t calls = 0;
-        rejects([&] { live.stageSpawn(source(33), record, [&](auto, auto, auto) { ++calls; return true; }); },
+        rejects([&] { live.stageSpawn(source(0, {10 + DynamicActorOwnership::MaximumActors, 1, 1}), record,
+                [&](auto, auto, auto) { ++calls; return true; }); },
             "Body capacity admitted another actor");
         require(!calls && live.image() == before, "Capacity rejection leaked creation or identity");
         live.stageRemove(live.entries.front().actor);
-        const auto next = live.stageSpawn(source(34), record, spawn);
-        require(next == DynamicActorOwnership::IdentityTag + 33, "Capacity was not reclaimed without reusing identity");
+        const auto next = live.stageSpawn(source(0, {11 + DynamicActorOwnership::MaximumActors, 1, 1}), record, spawn);
+        require(next == DynamicActorOwnership::IdentityTag + DynamicActorOwnership::MaximumActors + 1,
+            "Capacity was not reclaimed without reusing identity");
         live.stageRemove(live.entries.front().actor);
         const auto valid = live.image();
-        auto invalid = source(35, {DynamicActorOwnership::IdentityTag + 100, 2, 1});
+        auto invalid = source(0, {DynamicActorOwnership::IdentityTag + DynamicActorOwnership::MaximumActors + 100, 2, 1});
         rejects([&] { live.stageSpawn(invalid, record, spawn); }, "Missing dynamic owner accepted");
         require(live.image() == valid, "Invalid owner leaked mutation");
         live.stageRemove(live.entries.front().actor);
         const auto previous = live.image();
-        rejects([&] { live.stageSpawn(source(36), record, [](auto, auto, auto) -> bool {
-            throw std::runtime_error("detached construction failed");
-        }); }, "Factory exception accepted");
+        rejects([&] { live.stageSpawn(source(1, {12 + DynamicActorOwnership::MaximumActors, 1, 1}), record,
+                [](auto, auto, auto) -> bool {
+                    throw std::runtime_error("detached construction failed");
+                }); }, "Factory exception accepted");
         require(live.image() == previous, "Construction failure consumed identity or source");
         auto failed = DynamicActorOwnership{};
         for (size_t i = 0; i < DynamicActorOwnership::MaximumSources; ++i)
         {
-            auto key = source(i % 64);
+            auto key = source(i % 32);
             key.source += i;
             failed.stageSpawn(key, record, [](auto, auto, auto) { return false; });
         }
@@ -218,21 +222,7 @@ namespace
     }
 }
 
-int main(int argc, char** argv)
-try
-{
-    if (argc != 2) throw std::invalid_argument("Select ownership, capacity, recovery or stock-seams");
-    const std::string_view filter(argv[1]);
-    if (filter == "ownership") ownership();
-    else if (filter == "capacity") capacityRollback();
-    else if (filter == "recovery") recovery();
-    else if (filter == "stock-seams") stockSeams();
-    else throw std::invalid_argument("Unknown dynamic actor test filter");
-    std::cout << "PASS dynamic-actors " << filter << '\n';
-    return 0;
-}
-catch (const std::exception& error)
-{
-    std::cerr << "FAIL dynamic-actors: " << error.what() << '\n';
-    return 1;
-}
+TES3MP_TEST_CASE("native.unit.dynamic_actor.ownership") { ownership(); }
+TES3MP_TEST_CASE("native.unit.dynamic_actor.capacity") { capacityRollback(); }
+TES3MP_TEST_CASE("native.unit.dynamic_actor.recovery") { recovery(); }
+TES3MP_TEST_CASE("native.unit.dynamic_actor.stock_seams") { stockSeams(); }

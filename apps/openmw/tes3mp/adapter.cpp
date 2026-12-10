@@ -11,42 +11,10 @@
 
 namespace TES3MP::OpenMWAdapter
 {
-    ProviderResult applyCommittedQuestJournal(PresentationProvider& presentation,
-        const CanonicalWorldState& committedWorld, PlayerId player, MonotonicInstant receivedAt) noexcept
-    try
-    {
-        if (!committedWorld.questJournalCatalog())
-            return ProviderResult::ContentMappingFailed;
-        const auto found = std::ranges::lower_bound(
-            committedWorld.questJournal(), player, {}, &CanonicalPlayerQuestJournalState::player);
-        const CanonicalPlayerQuestJournalState initial{ player };
-        const auto& state = found != committedWorld.questJournal().end() && found->player == player ? *found : initial;
-        return presentation.applyQuestJournal(*committedWorld.questJournalCatalog(), state, receivedAt);
-    }
-    catch (...)
-    {
-        return ProviderResult::PresentationFailed;
-    }
-
     ClientHello makeClientHello(ContentManifestId contentManifest)
     {
-        auto versions = std::get<ProtocolVersionRange>(ProtocolVersionRange::create(1, 10, 10));
-        std::vector optional{ vrPoseCapability(), actorReplicationCapability(),
-            interactiveObjectReplicationCapability(), inventoryReplicationCapability(), combatReplicationCapability(),
-            characterCreationCapability(), dialogueChoiceCapability(), weatherReplicationCapability(),
-            worldTimeReplicationCapability(), authoritativeWaitRestCapability(), authoritativeSecurityCapability(),
-            authoritativeInstantMagicCapability(), authoritativeTimedAreaMagicCapability(), nativeDoorCapability(),
-            nativeTeleportCapability(), nativeEnvironmentCapability(), nativeStreamingCapability(),
-            nativeLeveledActorsCapability(), nativeActorMotionCapability(), actorCastReplicationCapability(),
-            actorCastLifecycleCapability(), playerSwingPresentationCapability(), knockoutPresentationCapability(),
-            expandedCombatEffectsCapability(), actorPresentationCapability(), magicVisualReplicationCapability(),
-            magicEffectVisualLoopsCapability(), playerLifeReplicationCapability(),
-            committedDeathPresentationCapability(), spellApplicationPresentationCapability(),
-            extendedSpellSourcesCapability(), playerAppearanceCapability(), playerRespawnCapability(),
-            playerPhysicsCapability(), ambientPresentationCapability(), personalDialogueCapability(),
-            storyEncounterCapability(), storyRelocationCapability(), scalableWireCapability() };
-        std::ranges::sort(optional);
-        optional.erase(std::unique(optional.begin(), optional.end()), optional.end());
+        auto versions = currentProtocolVersionRange();
+        std::vector optional{ vrPoseCapability() };
         auto offer = std::get<CapabilityOffer>(
             CapabilityOffer::create(std::move(versions), optional, {}, contentManifest));
         return ClientHello::fromOffer(std::move(offer));
@@ -57,103 +25,12 @@ namespace TES3MP::OpenMWAdapter
         constexpr std::uint64_t RetryIntervalNanoseconds = 1'000'000'000;
         constexpr std::uint64_t PoseSampleIntervalNanoseconds = 50'000'000;
 
-        bool nativeDoorNegotiated(const ClientSessionRuntime& runtime) noexcept
-        {
-            const auto& hello = runtime.session().stateMachine().negotiatedHello();
-            return hello && std::ranges::binary_search(hello->negotiatedCapabilities(), nativeDoorCapability());
-        }
-
-        bool scalableWireNegotiated(const ClientSessionRuntime& runtime) noexcept
-        {
-            return runtime.session().stateMachine().scalableWireNegotiated();
-        }
-
         bool poseNegotiated(const ClientSessionRuntime& runtime) noexcept
         {
             const auto& hello = runtime.session().stateMachine().negotiatedHello();
             return hello
                 && std::binary_search(
                     hello->negotiatedCapabilities().begin(), hello->negotiatedCapabilities().end(), vrPoseCapability());
-        }
-
-        bool actorsNegotiated(const ClientSessionRuntime& runtime) noexcept
-        {
-            const auto& hello = runtime.session().stateMachine().negotiatedHello();
-            return hello
-                && std::binary_search(hello->negotiatedCapabilities().begin(), hello->negotiatedCapabilities().end(),
-                    actorReplicationCapability());
-        }
-
-        bool interactiveObjectsNegotiated(const ClientSessionRuntime& runtime) noexcept
-        {
-            const auto& hello = runtime.session().stateMachine().negotiatedHello();
-            return hello
-                && std::binary_search(hello->negotiatedCapabilities().begin(), hello->negotiatedCapabilities().end(),
-                    interactiveObjectReplicationCapability());
-        }
-
-        bool inventoryNegotiated(const ClientSessionRuntime& runtime) noexcept
-        {
-            const auto& hello = runtime.session().stateMachine().negotiatedHello();
-            return hello
-                && std::binary_search(hello->negotiatedCapabilities().begin(), hello->negotiatedCapabilities().end(),
-                    inventoryReplicationCapability());
-        }
-
-        bool combatNegotiated(const ClientSessionRuntime& runtime) noexcept
-        {
-            const auto& hello = runtime.session().stateMachine().negotiatedHello();
-            return hello
-                && std::binary_search(hello->negotiatedCapabilities().begin(), hello->negotiatedCapabilities().end(),
-                    combatReplicationCapability());
-        }
-
-        bool directMagicNegotiated(const ClientSessionRuntime& runtime) noexcept
-        {
-            const auto& hello = runtime.session().stateMachine().negotiatedHello();
-            return hello
-                && std::binary_search(hello->negotiatedCapabilities().begin(), hello->negotiatedCapabilities().end(),
-                    authoritativeInstantMagicCapability());
-        }
-
-        bool dialogueChoicesNegotiated(const ClientSessionRuntime& runtime) noexcept
-        {
-            const auto& hello = runtime.session().stateMachine().negotiatedHello();
-            return hello
-                && std::binary_search(hello->negotiatedCapabilities().begin(), hello->negotiatedCapabilities().end(),
-                    dialogueChoiceCapability());
-        }
-
-        bool weatherNegotiated(const ClientSessionRuntime& runtime) noexcept
-        {
-            const auto& hello = runtime.session().stateMachine().negotiatedHello();
-            return hello
-                && std::binary_search(hello->negotiatedCapabilities().begin(), hello->negotiatedCapabilities().end(),
-                    weatherReplicationCapability());
-        }
-
-        bool worldTimeNegotiated(const ClientSessionRuntime& runtime) noexcept
-        {
-            const auto& hello = runtime.session().stateMachine().negotiatedHello();
-            return hello
-                && std::binary_search(hello->negotiatedCapabilities().begin(), hello->negotiatedCapabilities().end(),
-                    worldTimeReplicationCapability());
-        }
-
-        bool waitRestNegotiated(const ClientSessionRuntime& runtime) noexcept
-        {
-            const auto& hello = runtime.session().stateMachine().negotiatedHello();
-            return hello && hello->selectedVersion().major == 1 && hello->selectedVersion().minor >= 8
-                && std::binary_search(hello->negotiatedCapabilities().begin(), hello->negotiatedCapabilities().end(),
-                    authoritativeWaitRestCapability());
-        }
-
-        bool securityNegotiated(const ClientSessionRuntime& runtime) noexcept
-        {
-            const auto& hello = runtime.session().stateMachine().negotiatedHello();
-            return hello && hello->selectedVersion().major == 1 && hello->selectedVersion().minor >= 10
-                && std::binary_search(hello->negotiatedCapabilities().begin(), hello->negotiatedCapabilities().end(),
-                    authoritativeSecurityCapability());
         }
 
         struct ResumeContinuity
@@ -163,14 +40,6 @@ namespace TES3MP::OpenMWAdapter
             EntityId entity;
             EntityRevision revision;
             std::optional<CommandSequence> acknowledged;
-        };
-
-        struct PendingDialogueChoice
-        {
-            int localChoice = 0;
-            DialogueChoiceId choice;
-            CommandId commandId;
-            CommandSequence commandSequence;
         };
 
         const SpatialEntitySnapshot* selfEntry(const LatestWinsSnapshot& snapshot)
@@ -205,18 +74,6 @@ namespace TES3MP::OpenMWAdapter
                     && *current->acknowledged >= *prior.acknowledged));
         }
 
-        bool preservesDialogueChoice(const LatestWinsSnapshot& snapshot, SessionGeneration generation,
-            const ResumeContinuity& prior, CommandSequence pendingSequence)
-        {
-            const auto current = continuity(snapshot);
-            const bool acknowledgementPreserved = current
-                && (current->acknowledged == prior.acknowledged
-                    || current->acknowledged == std::optional<CommandSequence>(pendingSequence));
-            return current && snapshot.header().targetSessionGeneration() == generation
-                && current->session == prior.session && current->player == prior.player
-                && current->entity == prior.entity && current->revision == prior.revision && acknowledgementPreserved;
-        }
-
         class Coordinator final : public EngineCoordinator
         {
         public:
@@ -246,7 +103,8 @@ namespace TES3MP::OpenMWAdapter
             {
                 mInput.clearSessionState();
                 mPresentation.clear();
-                mPersonalDialogue.clear(); mPersonalDialogueDirty.clear();
+                mPersonalDialogue.clear();
+                mPersonalDialogueDirty.clear();
                 mPendingPersonal.reset();
                 mPendingParty.reset();
                 mPendingDiscontinuityResyncAt.reset();
@@ -287,19 +145,6 @@ namespace TES3MP::OpenMWAdapter
                     return;
                 }
 
-                const bool hadSnapshot = mRuntime->session().stateMachine().interestBaselineComplete();
-                CellTransitionCapture captured;
-                if (mGameRunning && hadSnapshot && !mResuming
-                    && mRuntime->characterLifecycle() == CharacterLifecycle::EstablishedCharacter
-                    && !mMinimumEstablishedSnapshotRevision && !ownsPlayerMovement())
-                {
-                    captured = mInput.captureCellTransition();
-                    if (captured.result != ProviderResult::Accepted)
-                    {
-                        closeForProviderFailure(captured.result);
-                        return;
-                    }
-                }
                 const auto advanced = mRuntime->advance();
                 if (advanced.result != ClientRuntimeResult::Accepted)
                 {
@@ -328,24 +173,18 @@ namespace TES3MP::OpenMWAdapter
                         && (view.encounter ? view.encounter->partyRevision : 0) > mPendingParty->priorPartyRevision)
                         mPendingParty.reset();
                 }
-                for (const auto& dialogue : advanced.dialogueChoiceResults)
-                {
-                    if (!mPendingDialogueChoice || dialogue.commandId != mPendingDialogueChoice->commandId
-                        || dialogue.commandSequence != mPendingDialogueChoice->commandSequence
-                        || dialogue.choiceId != mPendingDialogueChoice->choice)
-                    {
-                        closeTerminal(ConnectionStatus::ProtocolRejected);
-                        return;
-                    }
-                    mDialogueChoiceResolution = DialogueChoiceResolution{ mPendingDialogueChoice->localChoice,
-                        dialogue.disposition, dialogue.duplicate };
-                    mPendingDialogueChoice.reset();
-                }
+                if (advanced.inventoryReplicationCompleted || advanced.playerInventoryApplied
+                    || advanced.groundItemsApplied || advanced.equipmentSnapshotApplied)
+                    mHasInventoryLane = true;
+                if (advanced.combatSnapshotApplied)
+                    mHasCombatLane = true;
+                if (advanced.weatherBaselineCompleted || advanced.weatherStateApplied)
+                    mHasWeatherLane = true;
+                if (advanced.worldTimeBaselineCompleted || advanced.worldTimeStateApplied)
+                    mHasWorldTimeLane = true;
                 if (mAwaitingResync)
                 {
                     mResyncPlayerBaseline = mResyncPlayerBaseline || advanced.baselineCompleted;
-                    mResyncActorBaseline = mResyncActorBaseline || advanced.actorBaselineCompleted;
-                    mResyncObjectBaseline = mResyncObjectBaseline || advanced.interactiveObjectBaselineCompleted;
                     mResyncInventory = mResyncInventory || advanced.inventoryReplicationCompleted;
                     mResyncCombat = mResyncCombat || advanced.combatSnapshotApplied;
                     mResyncWeather = mResyncWeather || advanced.weatherBaselineCompleted;
@@ -388,11 +227,6 @@ namespace TES3MP::OpenMWAdapter
                 // Only validated live snapshots renew the client's resume window.
                 if (advanced.snapshotApplied && mResumeToken && !mResuming)
                     mTokenDeadline = sessionDeadline(now, mRuntime->resumeLifetimeMilliseconds() * 1'000'000);
-                // A server teleport also marks the engine scene as changed.
-                // Do not echo that correction as a new client cell request.
-                if (captured.transition && snapshot && selfEntry(*snapshot)
-                    && captured.transition->requestedCell() == selfEntry(*snapshot)->transform().cell())
-                    captured.transition.reset();
                 if (advanced.characterProfileApplied
                     && mRuntime->characterLifecycle() == CharacterLifecycle::EstablishedCharacter)
                 {
@@ -409,35 +243,24 @@ namespace TES3MP::OpenMWAdapter
                     mPendingCharacterCompletionRevision.reset();
                 }
                 if (snapshot)
-                    mMotion.observeAcknowledgement(ownsPlayerMovement()
-                        ? (snapshot->playerPhysics() ? CommandSequence::fromValue(snapshot->playerPhysics()->consumedCommand)
-                                                     : std::nullopt)
-                        : snapshot->header().acknowledgedCommandSequence(), now);
+                    mMotion.observeAcknowledgement(
+                        snapshot->playerPhysics()
+                            ? CommandSequence::fromValue(snapshot->playerPhysics()->consumedCommand)
+                            : snapshot->header().acknowledgedCommandSequence(),
+                        now);
                 if (mPendingRespawn && snapshot && snapshot->header().acknowledgedCommandSequence()
                     && *snapshot->header().acknowledgedCommandSequence() >= *mPendingRespawn)
                     mPendingRespawn.reset();
-                bool finalizedCellTransition = false;
-                if (snapshot && mPendingCellTransition && snapshot->header().acknowledgedCommandSequence()
-                    && *snapshot->header().acknowledgedCommandSequence() >= *mPendingCellTransition)
-                {
-                    mPendingCellTransition.reset();
-                    finalizedCellTransition = true;
-                    mMinimumActorBaselineRevision = snapshot->header().canonicalRevision();
-                    mMinimumObjectBaselineRevision = snapshot->header().canonicalRevision();
-                    mMinimumInventoryRevision = snapshot->header().canonicalRevision();
-                }
-                const bool completeInitialBaselines = mRuntime->session().stateMachine().interestBaselineComplete()
-                    && (!weatherNegotiated(*mRuntime) || mRuntime->session().stateMachine().weatherBaselineComplete())
-                    && (!worldTimeNegotiated(*mRuntime)
-                        || mRuntime->session().stateMachine().worldTimeBaselineComplete());
+                const auto& stateMachine = mRuntime->session().stateMachine();
+                const bool completeInitialBaselines = stateMachine.interestBaselineComplete()
+                    && (!mHasWeatherLane || stateMachine.weatherBaselineComplete())
+                    && (!mHasWorldTimeLane || stateMachine.worldTimeBaselineComplete());
                 if (mResuming && completeInitialBaselines
                     && (advanced.baselineCompleted || advanced.weatherBaselineCompleted
                         || advanced.worldTimeBaselineCompleted))
                 {
                     const bool preserved = mAttemptGeneration && mContinuity && snapshot
-                        && (mPendingDialogueChoice ? preservesDialogueChoice(*snapshot, *mAttemptGeneration,
-                                                         *mContinuity, mPendingDialogueChoice->commandSequence)
-                                                   : preserves(*snapshot, *mAttemptGeneration, *mContinuity));
+                        && preserves(*snapshot, *mAttemptGeneration, *mContinuity);
                     if (!preserved)
                     {
                         closeTerminal(ConnectionStatus::ResumeFailed);
@@ -445,9 +268,6 @@ namespace TES3MP::OpenMWAdapter
                     }
                     mResuming = false;
                     mReady = true;
-                    const auto& hello = mRuntime->session().stateMachine().negotiatedHello();
-                    mOwnsPlayerLives = hello && std::ranges::binary_search(
-                        hello->negotiatedCapabilities(), playerLifeReplicationCapability());
                     if (mPendingPersonal)
                     {
                         const auto queued
@@ -465,11 +285,6 @@ namespace TES3MP::OpenMWAdapter
                             found != mPersonalDialogue.end() && found->serverTick > mPendingPersonal->priorServerTick)
                             mPendingPersonal->priorServerTick = found->serverTick;
                     }
-                    if (!retryDialogueChoice())
-                    {
-                        closeTerminal(ConnectionStatus::TransportFailed);
-                        return;
-                    }
                     mStatus.report(ConnectionStatus::Resumed);
                 }
                 const bool firstBaseline = !mResuming && completeInitialBaselines && !mReady
@@ -486,9 +301,6 @@ namespace TES3MP::OpenMWAdapter
                     mContinuity = std::move(current);
                     mAttemptGeneration = snapshot->header().targetSessionGeneration();
                     mReady = true;
-                    const auto& hello = mRuntime->session().stateMachine().negotiatedHello();
-                    mOwnsPlayerLives = hello && std::ranges::binary_search(
-                        hello->negotiatedCapabilities(), playerLifeReplicationCapability());
                     mPresentationBootstrapPending = true;
                 }
                 if (!mResuming && mReady && snapshot)
@@ -503,43 +315,27 @@ namespace TES3MP::OpenMWAdapter
                     const auto& ground = state.confirmedGroundItemBaseline();
                     const auto& gear = state.confirmedEquipmentSnapshot();
                     const auto& combat = mRuntime->confirmedCombatSnapshot();
-                    const auto& actors = state.confirmedActorInterestBaseline();
-                    const auto& objects = state.confirmedInteractiveObjectInterestBaseline();
                     const auto* self = selfEntry(*snapshot);
                     const auto& profile = mRuntime->confirmedCharacterProfile();
-                    const auto& hello = state.negotiatedHello();
-                    const bool bodiesRequired = hello && std::ranges::binary_search(
-                        hello->negotiatedCapabilities(), playerAppearanceCapability());
-                    const bool bodyReady = !bodiesRequired || (gear && gear->characterBodies && profile
+                    const bool requireFullLanes = profile && profile->canonicalRevision.has_value();
+                    const bool needInventory = requireFullLanes || mHasInventoryLane;
+                    const bool needCombat = requireFullLanes || mHasCombatLane;
+                    const bool bodyReady = !needInventory || (gear && gear->characterBodies && profile
                         && std::ranges::any_of(gear->appearances, [&](const auto& body) {
                             return body.player == snapshot->header().targetPlayerId()
                                 && profile->profile.appearance() == body.appearance;
                         }));
-                    const bool scalable = scalableWireNegotiated(*mRuntime);
                     const bool installedImageReady = state.interestBaselineComplete() && interest && self
                         && bodyReady
                         && snapshot->header().canonicalRevision() >= revision
-                        && (!inventoryNegotiated(*mRuntime) || (state.inventoryReplicationComplete()
+                        && (!needInventory || (state.inventoryReplicationComplete()
                             && inventory && ground && gear && ground->cell == self->transform().cell()
                             && (!mAwaitingResync || mResyncInventory)
                             && inventory->header.canonicalRevision >= revision
                             && ground->header.canonicalRevision >= revision
                             && ground->header.canonicalRevision >= interest->canonicalRevision()
-                            && (scalable
-                                ? (gear->canonicalRevision >= revision)
-                                : (inventory->header.canonicalRevision >= interest->canonicalRevision()
-                                    && inventory->header.canonicalRevision <= snapshot->header().canonicalRevision()
-                                    && ground->header.canonicalRevision == inventory->header.canonicalRevision
-                                    && gear->canonicalRevision >= inventory->header.canonicalRevision))))
-                        && (!combatNegotiated(*mRuntime) || (combat && combat->canonicalRevision() >= revision))
-                        && (!actorsNegotiated(*mRuntime) || (actors && state.actorInterestBaselineComplete()
-                            && actors->canonicalRevision() >= revision
-                            && actors->canonicalRevision() >= interest->canonicalRevision()
-                            && actors->canonicalRevision() <= snapshot->header().canonicalRevision()))
-                        && (!interactiveObjectsNegotiated(*mRuntime) || (objects
-                            && state.interactiveObjectInterestBaselineComplete() && objects->canonicalRevision() >= revision
-                            && objects->canonicalRevision() >= interest->canonicalRevision()
-                            && objects->canonicalRevision() <= snapshot->header().canonicalRevision()));
+                            && gear->canonicalRevision >= revision))
+                        && (!needCombat || (combat && combat->canonicalRevision() >= revision));
                     if (installedImageReady)
                     {
                         if (profile && mPresentation.applyCharacterProfile(profile->profile, now) != ProviderResult::Accepted)
@@ -548,8 +344,6 @@ namespace TES3MP::OpenMWAdapter
                             return;
                         }
                         if (profile) mInstalledCharacterProfileRevision = profile->profile.revision();
-                        mMinimumActorBaselineRevision = revision;
-                        mMinimumObjectBaselineRevision = revision;
                         mMinimumInventoryRevision = revision;
                         mMinimumEstablishedSnapshotRevision.reset();
                         mCharacterInstallationDeadline.reset();
@@ -559,14 +353,11 @@ namespace TES3MP::OpenMWAdapter
                     else if (mCharacterInstallationDeadline && now >= *mCharacterInstallationDeadline
                         && !mAwaitingResync)
                     {
-                        if (mRuntime->requestResync(ResyncReason::EntityRevisionMismatch) != ClientRuntimeResult::Accepted)
+                        if (!beginResync(ResyncReason::EntityRevisionMismatch))
                         {
                             closeTerminal(ConnectionStatus::TransportFailed);
                             return;
                         }
-                        mAwaitingResync = true;
-                        mResyncPlayerBaseline = mResyncActorBaseline = mResyncObjectBaseline = false;
-                        mResyncInventory = mResyncCombat = mResyncWeather = mResyncWorldTime = false;
                         mCharacterInstallationDeadline = sessionDeadline(now, RetryIntervalNanoseconds);
                     }
                 }
@@ -587,10 +378,8 @@ namespace TES3MP::OpenMWAdapter
                 // Configure public body membership before motion can create a replica.
                 // Until its first equipment image arrives, a chargen peer has no remote bodies.
                 const auto& publicEquipment = mRuntime->session().stateMachine().confirmedEquipmentSnapshot();
-                const auto& negotiated = mRuntime->session().stateMachine().negotiatedHello();
-                const bool awaitingCharacterBodies = !publicEquipment && negotiated && std::ranges::binary_search(
-                    negotiated->negotiatedCapabilities(), playerAppearanceCapability());
-                if (mGameRunning && mPresentation.setPlayerAppearances(publicEquipment ? publicEquipment->characterBodies : awaitingCharacterBodies,
+                if (mGameRunning && mPresentation.setPlayerAppearances(
+                        publicEquipment ? publicEquipment->characterBodies : mHasInventoryLane,
                         publicEquipment ? std::span<const PublicPlayerAppearance>(publicEquipment->appearances)
                                         : std::span<const PublicPlayerAppearance>{}) != ProviderResult::Accepted)
                 {
@@ -611,54 +400,36 @@ namespace TES3MP::OpenMWAdapter
                         if (!firstBaseline && !mPresentationBootstrapPending)
                         {
                             // Drop old-cell semantic targets and reset desktop
-                            // velocity sampling across the discontinuous move.
+                            // control sampling across the discontinuous move.
                             mInput.clearSessionState();
                             mAppliedInventoryRevision.reset();
                             mAppliedInventoryCell.reset();
                             mPendingDiscontinuityResyncAt.reset();
-                            mMinimumActorBaselineRevision = snapshot->header().canonicalRevision();
-                            mMinimumObjectBaselineRevision = snapshot->header().canonicalRevision();
                             const auto& inv = mRuntime->session().stateMachine().confirmedPlayerInventoryBaseline();
                             const auto& ground = mRuntime->session().stateMachine().confirmedGroundItemBaseline();
                             const auto& equip = mRuntime->session().stateMachine().confirmedEquipmentSnapshot();
                             const auto& interest = mRuntime->session().stateMachine().confirmedInterestBaseline();
                             const auto* self = selfEntry(*snapshot);
-                            const bool scalable = scalableWireNegotiated(*mRuntime);
                             const bool destinationInventoryReady = inv && ground && equip && interest && self
                                 && ground->cell == self->transform().cell()
                                 && ground->header.canonicalRevision >= interest->canonicalRevision()
-                                && (scalable
-                                    ? (equip->canonicalRevision >= interest->canonicalRevision())
-                                    : (inv->header.canonicalRevision >= interest->canonicalRevision()
-                                        && ground->header.canonicalRevision == inv->header.canonicalRevision
-                                        && equip->canonicalRevision >= inv->header.canonicalRevision))
+                                && equip->canonicalRevision >= interest->canonicalRevision()
                                 && mRuntime->session().stateMachine().inventoryReplicationComplete();
                             mMinimumInventoryRevision = destinationInventoryReady
-                                ? (scalable ? ground->header.canonicalRevision : inv->header.canonicalRevision)
+                                ? ground->header.canonicalRevision
                                 : snapshot->header().canonicalRevision();
-                            // A delayed spatial snapshot can be newer than the
-                            // destination's one-shot inventory baseline. Request
-                            // a coherent image immediately if the destination
-                            // baseline is already stale; otherwise wait briefly
-                            // for the in-flight reliable destination baselines
-                            // before requesting a full resync.
                             const bool destinationInventoryStale = inv && ground && self
                                 && ground->cell == self->transform().cell()
-                                && (scalable || ground->header.canonicalRevision == inv->header.canonicalRevision)
                                 && ground->header.canonicalRevision < snapshot->header().canonicalRevision();
-                            if (inventoryNegotiated(*mRuntime) && !destinationInventoryReady && !mAwaitingResync)
+                            if (mHasInventoryLane && !destinationInventoryReady && !mAwaitingResync)
                             {
                                 if (destinationInventoryStale)
                                 {
-                                    if (mRuntime->requestResync(ResyncReason::EntityRevisionMismatch)
-                                        != ClientRuntimeResult::Accepted)
+                                    if (!beginResync(ResyncReason::EntityRevisionMismatch))
                                     {
                                         closeTerminal(ConnectionStatus::TransportFailed);
                                         return;
                                     }
-                                    mAwaitingResync = true;
-                                    mResyncPlayerBaseline = mResyncActorBaseline = mResyncObjectBaseline = false;
-                                    mResyncInventory = mResyncCombat = mResyncWeather = mResyncWorldTime = false;
                                 }
                                 else
                                     mPendingDiscontinuityResyncAt = sessionDeadline(now, 250'000'000);
@@ -674,34 +445,23 @@ namespace TES3MP::OpenMWAdapter
                     const auto& equip = mRuntime->session().stateMachine().confirmedEquipmentSnapshot();
                     const auto& interest = mRuntime->session().stateMachine().confirmedInterestBaseline();
                     const auto* self = selfEntry(*snapshot);
-                    const bool scalable = scalableWireNegotiated(*mRuntime);
                     const bool destinationInventoryReady = inv && ground && equip && interest && self
                         && ground->cell == self->transform().cell()
                         && ground->header.canonicalRevision >= interest->canonicalRevision()
-                        && (scalable
-                            ? (equip->canonicalRevision >= interest->canonicalRevision()
-                                && (!mMinimumInventoryRevision
-                                    || ground->header.canonicalRevision >= *mMinimumInventoryRevision))
-                            : (inv->header.canonicalRevision >= interest->canonicalRevision()
-                                && ground->header.canonicalRevision == inv->header.canonicalRevision
-                                && equip->canonicalRevision >= inv->header.canonicalRevision
-                                && (!mMinimumInventoryRevision
-                                    || inv->header.canonicalRevision >= *mMinimumInventoryRevision)))
+                        && equip->canonicalRevision >= interest->canonicalRevision()
+                        && (!mMinimumInventoryRevision
+                            || ground->header.canonicalRevision >= *mMinimumInventoryRevision)
                         && mRuntime->session().stateMachine().inventoryReplicationComplete();
                     if (destinationInventoryReady || mAwaitingResync)
                         mPendingDiscontinuityResyncAt.reset();
                     else if (now >= *mPendingDiscontinuityResyncAt)
                     {
                         mPendingDiscontinuityResyncAt.reset();
-                        if (mRuntime->requestResync(ResyncReason::EntityRevisionMismatch)
-                            != ClientRuntimeResult::Accepted)
+                        if (!beginResync(ResyncReason::EntityRevisionMismatch))
                         {
                             closeTerminal(ConnectionStatus::TransportFailed);
                             return;
                         }
-                        mAwaitingResync = true;
-                        mResyncPlayerBaseline = mResyncActorBaseline = mResyncObjectBaseline = false;
-                        mResyncInventory = mResyncCombat = mResyncWeather = mResyncWorldTime = false;
                     }
                 }
                 if (mGameRunning && mRuntime->characterLifecycle() == CharacterLifecycle::EstablishedCharacter
@@ -713,59 +473,15 @@ namespace TES3MP::OpenMWAdapter
                         tailSubsteps = mMotion.latestControlSubsteps(
                             localReconciliation->physicsReplay.back().inputSequence(), now);
                     mPresentation.setPendingControlReplaySubsteps(tailSubsteps);
-                    const auto applied
-                        = mPresentation.applyAuthoritative(*snapshot, mRuntime->session().observedPlayers(),
-                            ownsPlayerMovement() || (!mPendingCellTransition && !mDeferredCellTransition && !captured.transition), now,
-                            localReconciliation);
+                    const auto applied = mPresentation.applyAuthoritative(
+                        *snapshot, mRuntime->session().observedPlayers(), true, now, localReconciliation);
                     if (applied != ProviderResult::Accepted)
                     {
                         closeForProviderFailure(applied);
                         return;
                     }
                 }
-                const auto& actorSnapshot = mRuntime->session().stateMachine().confirmedActorSnapshot();
                 const auto& playerBaseline = mRuntime->session().stateMachine().confirmedInterestBaseline();
-                const auto& actorBaseline = mRuntime->session().stateMachine().confirmedActorInterestBaseline();
-                if (mGameRunning
-                    && (mPresentationBootstrapPending || advanced.actorBaselineCompleted
-                        || advanced.actorBaselineApplied || advanced.actorSnapshotApplied || advanced.baselineCompleted
-                        || advanced.snapshotApplied)
-                    && !mPendingCellTransition && !mDeferredCellTransition && !captured.transition && actorSnapshot
-                    && playerBaseline && actorBaseline
-                    && actorBaseline->canonicalRevision() >= playerBaseline->canonicalRevision() && snapshot
-                    && actorBaseline->canonicalRevision() <= snapshot->header().canonicalRevision()
-                    && (!mMinimumActorBaselineRevision
-                        || actorBaseline->canonicalRevision() >= *mMinimumActorBaselineRevision)
-                    && mRuntime->session().stateMachine().actorInterestBaselineComplete())
-                {
-                    const auto applied = mPresentation.applyActors(
-                        *actorSnapshot, mRuntime->session().stateMachine().observedActors(), now);
-                    if (applied != ProviderResult::Accepted)
-                    {
-                        closeForProviderFailure(applied);
-                        return;
-                    }
-                }
-                const auto& objectBaseline
-                    = mRuntime->session().stateMachine().confirmedInteractiveObjectInterestBaseline();
-                if (mGameRunning
-                    && (mPresentationBootstrapPending || advanced.interactiveObjectBaselineCompleted
-                        || advanced.interactiveObjectBaselineApplied || advanced.baselineCompleted
-                        || advanced.snapshotApplied)
-                    && !mPendingCellTransition && !mDeferredCellTransition && !captured.transition && objectBaseline
-                    && playerBaseline && objectBaseline->canonicalRevision() >= playerBaseline->canonicalRevision()
-                    && snapshot && objectBaseline->canonicalRevision() <= snapshot->header().canonicalRevision()
-                    && (!mMinimumObjectBaselineRevision
-                        || objectBaseline->canonicalRevision() >= *mMinimumObjectBaselineRevision)
-                    && mRuntime->session().stateMachine().interactiveObjectInterestBaselineComplete())
-                {
-                    const auto applied = mPresentation.applyInteractiveObjects(*objectBaseline, now);
-                    if (applied != ProviderResult::Accepted)
-                    {
-                        closeForProviderFailure(applied);
-                        return;
-                    }
-                }
                 const auto& playerInventory = mRuntime->session().stateMachine().confirmedPlayerInventoryBaseline();
                 const auto& groundItems = mRuntime->session().stateMachine().confirmedGroundItemBaseline();
                 const auto& equipment = mRuntime->session().stateMachine().confirmedEquipmentSnapshot();
@@ -774,7 +490,6 @@ namespace TES3MP::OpenMWAdapter
                 if (mGameRunning && equipment && playerBaseline && snapshot
                     && (mPresentationBootstrapPending || advanced.equipmentSnapshotApplied
                         || advanced.baselineCompleted || advanced.snapshotApplied)
-                    && !mPendingCellTransition && !mDeferredCellTransition && !captured.transition
                     && equipment->canonicalRevision >= playerBaseline->canonicalRevision()
                     && (!mMinimumInventoryRevision || equipment->canonicalRevision >= *mMinimumInventoryRevision))
                 {
@@ -785,26 +500,18 @@ namespace TES3MP::OpenMWAdapter
                         return;
                     }
                 }
-                const bool scalableInv = scalableWireNegotiated(*mRuntime);
                 std::optional<CanonicalRevision> effectiveInvRev;
                 if (playerInventory && groundItems)
                 {
-                    if (scalableInv)
+                    CanonicalRevision maxRev = std::max(
+                        playerInventory->header.canonicalRevision, groundItems->header.canonicalRevision);
+                    for (const auto& container :
+                        mRuntime->session().stateMachine().confirmedContainerInventoryBaselines())
                     {
-                        CanonicalRevision maxRev = std::max(
-                            playerInventory->header.canonicalRevision, groundItems->header.canonicalRevision);
-                        for (const auto& container :
-                            mRuntime->session().stateMachine().confirmedContainerInventoryBaselines())
-                        {
-                            if (container.header.canonicalRevision > maxRev)
-                                maxRev = container.header.canonicalRevision;
-                        }
-                        effectiveInvRev = maxRev;
+                        if (container.header.canonicalRevision > maxRev)
+                            maxRev = container.header.canonicalRevision;
                     }
-                    else
-                    {
-                        effectiveInvRev = playerInventory->header.canonicalRevision;
-                    }
+                    effectiveInvRev = maxRev;
                 }
                 const bool inventoryBaselineChanged = mPresentationBootstrapPending
                     || advanced.inventoryReplicationCompleted || advanced.playerInventoryApplied
@@ -817,19 +524,11 @@ namespace TES3MP::OpenMWAdapter
                         || ((advanced.equipmentSnapshotApplied || advanced.baselineCompleted
                                 || advanced.snapshotApplied)
                             && pendingUnappliedInventory))
-                    && !mPendingCellTransition && !mDeferredCellTransition && !captured.transition && playerInventory
-                    && groundItems && equipment && playerBaseline && snapshot
+                    && playerInventory && groundItems && equipment && playerBaseline && snapshot
                     && selfEntry(*snapshot) && groundItems->cell == selfEntry(*snapshot)->transform().cell()
-                    && (scalableInv
-                        ? (groundItems->header.canonicalRevision >= playerBaseline->canonicalRevision()
-                            && equipment->canonicalRevision >= playerBaseline->canonicalRevision()
-                            && (!mMinimumInventoryRevision || *effectiveInvRev >= *mMinimumInventoryRevision))
-                        : (playerInventory->header.canonicalRevision >= playerBaseline->canonicalRevision()
-                            && playerInventory->header.canonicalRevision <= snapshot->header().canonicalRevision()
-                            && groundItems->header.canonicalRevision == playerInventory->header.canonicalRevision
-                            && equipment->canonicalRevision >= playerInventory->header.canonicalRevision
-                            && (!mMinimumInventoryRevision
-                                || playerInventory->header.canonicalRevision >= *mMinimumInventoryRevision)))
+                    && groundItems->header.canonicalRevision >= playerBaseline->canonicalRevision()
+                    && equipment->canonicalRevision >= playerBaseline->canonicalRevision()
+                    && (!mMinimumInventoryRevision || *effectiveInvRev >= *mMinimumInventoryRevision)
                     && (!mAwaitingResync || mResyncInventory)
                     && mRuntime->session().stateMachine().inventoryReplicationComplete())
                 {
@@ -851,7 +550,6 @@ namespace TES3MP::OpenMWAdapter
                 if (mGameRunning && groundItems && groundItems->nativeWorld && snapshot && playerBaseline
                     && (mPresentationBootstrapPending || advanced.groundItemsApplied || advanced.doorStateApplied
                         || advanced.baselineCompleted || advanced.snapshotApplied)
-                    && !mPendingCellTransition && !mDeferredCellTransition && !captured.transition
                     && selfEntry(*snapshot) && groundItems->cell == selfEntry(*snapshot)->transform().cell()
                     && groundItems->header.canonicalRevision >= playerBaseline->canonicalRevision()
                     && (!mMinimumInventoryRevision
@@ -965,9 +663,8 @@ namespace TES3MP::OpenMWAdapter
                     }
                 }
                 mPersonalDialogueDirty.clear();
-                if (mPendingPersonal && mRuntime->session().stateMachine().confirmedSnapshot())
+                if (mPendingPersonal && snapshot)
                 {
-                    const auto& snapshot = mRuntime->session().stateMachine().confirmedSnapshot();
                     const auto ack = snapshot->header().acknowledgedCommandSequence();
                     if (ack && *ack >= mPendingPersonal->sequence
                         && std::ranges::any_of(mPersonalDialogue, [&](const auto& view) {
@@ -977,9 +674,8 @@ namespace TES3MP::OpenMWAdapter
                            }))
                         mPendingPersonal.reset();
                 }
-                if (mPendingParty && mRuntime->session().stateMachine().confirmedSnapshot())
+                if (mPendingParty && snapshot)
                 {
-                    const auto& snapshot = mRuntime->session().stateMachine().confirmedSnapshot();
                     const auto ack = snapshot->header().acknowledgedCommandSequence();
                     if (ack && *ack >= mPendingParty->sequence
                         && std::ranges::any_of(mPersonalDialogue, [&](const auto& view) {
@@ -1002,49 +698,21 @@ namespace TES3MP::OpenMWAdapter
                 }
                 if (mGameRunning)
                     mPresentationBootstrapPending = false;
-                if (mAwaitingResync && mResyncPlayerBaseline && (!actorsNegotiated(*mRuntime) || mResyncActorBaseline)
-                    && (!interactiveObjectsNegotiated(*mRuntime) || mResyncObjectBaseline)
-                    && (!inventoryNegotiated(*mRuntime) || mResyncInventory)
-                    && (!combatNegotiated(*mRuntime) || mResyncCombat)
-                    && (!weatherNegotiated(*mRuntime) || mResyncWeather)
-                    && (!worldTimeNegotiated(*mRuntime) || mResyncWorldTime))
+                if (mAwaitingResync && mResyncPlayerBaseline
+                    && (!mResyncRequiresInventory || mResyncInventory)
+                    && (!mResyncRequiresCombat || mResyncCombat)
+                    && (!mResyncRequiresWeather || mResyncWeather)
+                    && (!mResyncRequiresWorldTime || mResyncWorldTime))
                 {
                     mAwaitingResync = false;
                     if (mControl) mControl->resyncCompleted();
                 }
-                if (mPendingDialogueChoice)
+                if (mResuming || !mReady || !mGameRunning)
                 {
                     if (mRuntime->flushOutbound() != ClientRuntimeResult::Accepted)
                         handleRuntimeFailure(
                             ClientRuntimeResult::TransportFailed, ClientSessionAction::SessionClosed, now);
                     return;
-                }
-                if (mResuming || !mReady)
-                {
-                    if (mRuntime->flushOutbound() != ClientRuntimeResult::Accepted)
-                        handleRuntimeFailure(
-                            ClientRuntimeResult::TransportFailed, ClientSessionAction::SessionClosed, now);
-                    return;
-                }
-                if (!mGameRunning)
-                {
-                    if (mRuntime->flushOutbound() != ClientRuntimeResult::Accepted)
-                        handleRuntimeFailure(
-                            ClientRuntimeResult::TransportFailed, ClientSessionAction::SessionClosed, now);
-                    return;
-                }
-                if (captured.transition)
-                {
-                    if (mPendingCellTransition)
-                        mDeferredCellTransition = std::move(captured.transition);
-                    else
-                        queueCellTransition(std::move(*captured.transition));
-                }
-                else if (finalizedCellTransition && mDeferredCellTransition)
-                {
-                    auto deferred = std::move(*mDeferredCellTransition);
-                    mDeferredCellTransition.reset();
-                    queueCellTransition(std::move(deferred));
                 }
                 if (mClosed)
                     return;
@@ -1052,56 +720,18 @@ namespace TES3MP::OpenMWAdapter
                 {
                     if (auto reason = mControl->resyncRequested())
                     {
-                        if (mAwaitingResync || mRuntime->requestResync(*reason) != ClientRuntimeResult::Accepted)
+                        if (mAwaitingResync || !beginResync(*reason))
                         {
                             closeTerminal(ConnectionStatus::TransportFailed);
                             return;
                         }
-                        mAwaitingResync = true;
-                        mResyncPlayerBaseline = false;
-                        mResyncActorBaseline = false;
-                        mResyncObjectBaseline = false;
-                        mResyncInventory = false;
-                        mResyncCombat = false;
-                        mResyncWeather = false;
-                        mResyncWorldTime = false;
                     }
                 }
 
-                if (mReady && !mPendingCellTransition && !mDeferredCellTransition && !captured.transition
-                    && (interactiveObjectsNegotiated(*mRuntime) || nativeDoorNegotiated(*mRuntime)))
+                if (mReady)
                 {
                     if (auto interaction = mInput.captureObjectInteraction())
                     {
-                        if ((interaction->kind == ObjectInteractionKind::PickLock
-                                || interaction->kind == ObjectInteractionKind::DisarmTrap)
-                            && !securityNegotiated(*mRuntime))
-                        {
-                            closeTerminal(ConnectionStatus::ProtocolVersionMismatch);
-                            return;
-                        }
-                        if (!ownsPlayerMovement() && snapshot && !mAwaitingResync
-                            && mRuntime->session().stateMachine().interestBaselineComplete())
-                        {
-                            const auto* self = selfEntry(*snapshot);
-                            const auto& hello = mRuntime->session().stateMachine().negotiatedHello();
-                            if (self && self->transform().position() != interaction->interactionOrigin
-                                && hello && hello->selectedVersion().minor >= 3)
-                            {
-                                if (auto currentIntent = mInput.sampleCurrentIntent();
-                                    currentIntent && currentIntent->position())
-                                {
-                                    const LocomotionIntent queuedIntent = *currentIntent;
-                                    const auto queuedLocomotion = mRuntime->queueLocomotionIntent(std::move(*currentIntent));
-                                    if (queuedLocomotion.result == ClientRuntimeResult::Accepted && queuedLocomotion.sequence)
-                                    {
-                                        mMotion.clear();
-                                        mMotion.sample(queuedIntent, now);
-                                        (void)mMotion.markQueued(*queuedLocomotion.sequence, queuedIntent, now);
-                                    }
-                                }
-                            }
-                        }
                         const auto queued = mRuntime->queueInteractObject(interaction->objectId,
                             interaction->targetCell, interaction->interactionOrigin, interaction->expectedRevision,
                             interaction->kind, interaction->requestedKey, interaction->requestedTool,
@@ -1114,36 +744,10 @@ namespace TES3MP::OpenMWAdapter
                         }
                     }
                 }
-                if (mReady && !mAwaitingResync && !mPendingCellTransition && !mDeferredCellTransition
-                    && !captured.transition && inventoryNegotiated(*mRuntime)
-                    && mRuntime->session().stateMachine().inventoryReplicationComplete())
+                if (mReady && !mAwaitingResync && mRuntime->session().stateMachine().inventoryReplicationComplete())
                 {
-                    // Keep the bounded pending proposal while a new inventory
-                    // set is incomplete; that transient gap is not transport loss.
                     if (auto transaction = mInput.captureInventoryTransaction())
                     {
-                        if (!ownsPlayerMovement() && snapshot && !mAwaitingResync
-                            && mRuntime->session().stateMachine().interestBaselineComplete())
-                        {
-                            const auto* self = selfEntry(*snapshot);
-                            const auto& hello = mRuntime->session().stateMachine().negotiatedHello();
-                            if (self && self->transform().position() != transaction->interactionOrigin
-                                && hello && hello->selectedVersion().minor >= 3)
-                            {
-                                if (auto currentIntent = mInput.sampleCurrentIntent();
-                                    currentIntent && currentIntent->position())
-                                {
-                                    const LocomotionIntent queuedIntent = *currentIntent;
-                                    const auto queuedLocomotion = mRuntime->queueLocomotionIntent(std::move(*currentIntent));
-                                    if (queuedLocomotion.result == ClientRuntimeResult::Accepted && queuedLocomotion.sequence)
-                                    {
-                                        mMotion.clear();
-                                        mMotion.sample(queuedIntent, now);
-                                        (void)mMotion.markQueued(*queuedLocomotion.sequence, queuedIntent, now);
-                                    }
-                                }
-                            }
-                        }
                         const auto queued = mRuntime->queueInventoryTransaction(transaction->kind, transaction->prototypeId,
                                 transaction->stackId, transaction->count, transaction->expectedInventoryRevision,
                                 transaction->interactionOrigin, transaction->containerId, transaction->slot,
@@ -1156,8 +760,7 @@ namespace TES3MP::OpenMWAdapter
                         }
                     }
                 }
-                if (mReady && !mAwaitingResync && !mPendingCellTransition && !mDeferredCellTransition
-                    && !captured.transition && combatNegotiated(*mRuntime))
+                if (mReady && !mAwaitingResync)
                 {
                     if (auto attack = mInput.captureMeleeAttack())
                     {
@@ -1171,10 +774,6 @@ namespace TES3MP::OpenMWAdapter
                             return;
                         }
                     }
-                }
-                if (mReady && !mAwaitingResync && !mPendingCellTransition && !mDeferredCellTransition
-                    && !captured.transition && directMagicNegotiated(*mRuntime))
-                {
                     if (auto magic = mInput.captureMagicUse())
                     {
                         const auto queued = mRuntime->queueMagicUse(magic->sourceKind, magic->sourceId,
@@ -1190,7 +789,7 @@ namespace TES3MP::OpenMWAdapter
                 }
                 if (snapshot && !mAwaitingResync && mRuntime->session().stateMachine().interestBaselineComplete())
                 {
-                    if (auto intent = ownsPlayerMovement() ? mInput.samplePlayerControls() : mInput.sampleCurrentIntent())
+                    if (auto intent = mInput.samplePlayerControls())
                         mMotion.sample(std::move(*intent), now);
                     const auto* self = selfEntry(*snapshot);
                     if (!self)
@@ -1198,18 +797,14 @@ namespace TES3MP::OpenMWAdapter
                         closeTerminal(ConnectionStatus::TransportFailed);
                         return;
                     }
-                    if (auto intent = mMotion.next(self->linearVelocity()))
+                    if (auto intent = mMotion.next())
                     {
                         const LocomotionIntent queuedIntent = *intent;
-                        const auto& hello = mRuntime->session().stateMachine().negotiatedHello();
-                        const auto queued = hello && hello->selectedVersion().minor >= 3
-                            ? mRuntime->queueLocomotionIntent(std::move(*intent))
-                            : mRuntime->queueMotionIntent(PlayerMotionIntent(intent->desiredVelocity()));
+                        const auto queued = mRuntime->queueLocomotionIntent(std::move(*intent));
                         // Keep desired controls and a pending jump edge until
                         // acknowledgement frees replay capacity. A rejected
                         // sample consumes neither a sequence nor prediction time.
-                        const bool backpressured = queuedIntent.controls()
-                            && queued.result == ClientRuntimeResult::QueueRejected;
+                        const bool backpressured = queued.result == ClientRuntimeResult::QueueRejected;
                         if (!backpressured && (queued.result != ClientRuntimeResult::Accepted || !queued.sequence
                             || !mMotion.markQueued(*queued.sequence, queuedIntent, now)))
                         {
@@ -1245,25 +840,25 @@ namespace TES3MP::OpenMWAdapter
                         }
                     }
                 }
-                if (mReady && !mAwaitingResync && !mPendingCellTransition && !mDeferredCellTransition
-                    && nativeDoorNegotiated(*mRuntime) && (!mNextDoorReport || now >= *mNextDoorReport))
+                if (mReady && !mAwaitingResync && (!mNextDoorReport || now >= *mNextDoorReport))
                 {
                     const auto& ground = mRuntime->session().stateMachine().confirmedGroundItemBaseline();
-                    std::vector<NativeDoorSnapshot> doors;
-                    if (ground) { doors = ground->doors; if (ground->door) doors.push_back(*ground->door); }
-                    for (const auto& door : doors)
+                    if (ground)
                     {
-                        if (!door.direction) continue;
-                        if (auto blocked = mPresentation.nativeDoorObstruction(door))
+                        for (const auto& door : ground->doors)
                         {
-                            if (mDoorReportSequence == std::numeric_limits<uint64_t>::max())
-                            { closeTerminal(ConnectionStatus::TransportFailed); return; }
-                            const ClientDoorObstruction report{ground->header.targetSessionId,
-                                ground->header.targetSessionGeneration, ground->header.serverTick,
-                                door.placement, door.motion, ++mDoorReportSequence, *blocked};
-                            if (mRuntime->queue(MessageClass::ReliableOperation, MessageKind::ClientDoorObstruction,
-                                    encodeClientDoorObstruction(report)) != ClientRuntimeResult::Accepted)
-                            { closeTerminal(ConnectionStatus::TransportFailed); return; }
+                            if (!door.direction) continue;
+                            if (auto blocked = mPresentation.nativeDoorObstruction(door))
+                            {
+                                if (mDoorReportSequence == std::numeric_limits<uint64_t>::max())
+                                { closeTerminal(ConnectionStatus::TransportFailed); return; }
+                                const ClientDoorObstruction report{ground->header.targetSessionId,
+                                    ground->header.targetSessionGeneration, ground->header.serverTick,
+                                    door.placement, door.motion, ++mDoorReportSequence, *blocked};
+                                if (mRuntime->queue(MessageClass::ReliableOperation, MessageKind::ClientDoorObstruction,
+                                        encodeClientDoorObstruction(report)) != ClientRuntimeResult::Accepted)
+                                { closeTerminal(ConnectionStatus::TransportFailed); return; }
+                            }
                         }
                     }
                     if (now.nanoseconds() <= std::numeric_limits<uint64_t>::max() - PoseSampleIntervalNanoseconds)
@@ -1280,20 +875,13 @@ namespace TES3MP::OpenMWAdapter
                 return mReady ? MultiplayerState::Ready : MultiplayerState::Connecting;
             }
 
-            bool ownsPlayerLives() const noexcept override { return mOwnsPlayerLives && !mClosed; }
-            bool ownsPlayerMovement() const noexcept override
-            {
-                if (!mRuntime || mClosed) return false;
-                const auto& hello = mRuntime->session().stateMachine().negotiatedHello();
-                return hello && std::ranges::binary_search(hello->negotiatedCapabilities(), playerPhysicsCapability());
-            }
+            bool ownsPlayerLives() const noexcept override { return mReady && !mClosed; }
+            bool ownsPlayerMovement() const noexcept override { return mRuntime && !mClosed; }
             bool canRespawn() const noexcept override
             {
                 if (!mRuntime || !mReady || mClosed || mResuming || !mGameRunning || mPendingRespawn) return false;
-                const auto& hello = mRuntime->session().stateMachine().negotiatedHello();
                 const auto& combat = mRuntime->confirmedCombatSnapshot();
-                return combat && combat->selfDead() && hello && std::ranges::binary_search(
-                    hello->negotiatedCapabilities(), playerRespawnCapability());
+                return combat && combat->selfDead();
             }
             bool submitRespawn() noexcept override
             try
@@ -1354,10 +942,7 @@ namespace TES3MP::OpenMWAdapter
 
             bool ownsPersonalDialogue() const noexcept override
             {
-                return mRuntime && mRuntime->session().stateMachine().negotiatedHello()
-                    && std::ranges::binary_search(
-                        mRuntime->session().stateMachine().negotiatedHello()->negotiatedCapabilities(),
-                        personalDialogueCapability());
+                return mRuntime && mRuntime->session().stateMachine().negotiatedHello().has_value();
             }
             std::span<const ReliablePersonalDialogue> personalDialogue() const noexcept override
             {
@@ -1460,38 +1045,10 @@ namespace TES3MP::OpenMWAdapter
                 return false;
             }
 
-            DialogueChoiceSubmissionResult submitDialogueChoice(int localChoice) noexcept override
-            try
-            {
-                if (!mRuntime || !mReady || mResuming || mPendingDialogueChoice
-                    || !dialogueChoicesNegotiated(*mRuntime))
-                    return DialogueChoiceSubmissionResult::Unavailable;
-                const auto choice = mInput.mapDialogueChoice(localChoice);
-                if (!choice)
-                    return DialogueChoiceSubmissionResult::Unmapped;
-                const auto queued = mRuntime->queueDialogueChoice(*choice);
-                if (queued.result != ClientRuntimeResult::Accepted || !queued.sequence || !queued.commandId)
-                    return DialogueChoiceSubmissionResult::Backpressured;
-                mPendingDialogueChoice
-                    = PendingDialogueChoice{ localChoice, *choice, *queued.commandId, *queued.sequence };
-                return DialogueChoiceSubmissionResult::Pending;
-            }
-            catch (...)
-            {
-                return DialogueChoiceSubmissionResult::Backpressured;
-            }
-
-            std::optional<DialogueChoiceResolution> takeDialogueChoiceResolution() noexcept override
-            {
-                auto result = mDialogueChoiceResolution;
-                mDialogueChoiceResolution.reset();
-                return result;
-            }
-
             bool submitWaitRest(std::uint8_t hours, WaitRestMode mode) noexcept override
             try
             {
-                if (!mRuntime || !mReady || mResuming || !mGameRunning || !waitRestNegotiated(*mRuntime))
+                if (!mRuntime || !mReady || mResuming || !mGameRunning)
                     return false;
                 return mRuntime->queueWaitRest(hours, mode).result == ClientRuntimeResult::Accepted;
             }
@@ -1517,6 +1074,25 @@ namespace TES3MP::OpenMWAdapter
             }
 
         private:
+            bool beginResync(ResyncReason reason) noexcept
+            {
+                if (!mRuntime || mRuntime->requestResync(reason) != ClientRuntimeResult::Accepted)
+                    return false;
+                const auto& state = mRuntime->session().stateMachine();
+                mAwaitingResync = true;
+                mResyncPlayerBaseline = false;
+                mResyncInventory = false;
+                mResyncCombat = false;
+                mResyncWeather = false;
+                mResyncWorldTime = false;
+                mResyncRequiresInventory = mHasInventoryLane || state.inventoryReplicationComplete()
+                    || state.confirmedPlayerInventoryBaseline().has_value();
+                mResyncRequiresCombat = mHasCombatLane || mRuntime->confirmedCombatSnapshot().has_value();
+                mResyncRequiresWeather = mHasWeatherLane || state.weatherBaselineComplete();
+                mResyncRequiresWorldTime = mHasWorldTimeLane || state.worldTimeBaselineComplete();
+                return true;
+            }
+
             void handleRuntimeFailure(ClientRuntimeResult result, ClientSessionAction action, MonotonicInstant now)
             {
                 std::fprintf(stderr, "TES3MP runtime failure: result=%u action=%u\n",
@@ -1563,7 +1139,8 @@ namespace TES3MP::OpenMWAdapter
                 }
                 mInput.clearSessionState();
                 mPresentation.clear();
-                mPersonalDialogue.clear(); mPersonalDialogueDirty.clear();
+                mPersonalDialogue.clear();
+                mPersonalDialogueDirty.clear();
                 mPendingParty.reset();
                 mMotion = MotionIntentTracker(mMovementMetrics);
                 mPoseEvidence.clear();
@@ -1572,18 +1149,16 @@ namespace TES3MP::OpenMWAdapter
                 mNextDoorReport.reset();
                 mNextPoseSample.reset();
                 mPendingRespawn.reset();
-                mPendingCellTransition.reset();
-                mDeferredCellTransition.reset();
                 mAwaitingResync = false;
                 mResyncPlayerBaseline = false;
-                mResyncActorBaseline = false;
-                mResyncObjectBaseline = false;
                 mResyncInventory = false;
                 mResyncCombat = false;
                 mResyncWeather = false;
                 mResyncWorldTime = false;
-                mMinimumActorBaselineRevision.reset();
-                mMinimumObjectBaselineRevision.reset();
+                mResyncRequiresInventory = false;
+                mResyncRequiresCombat = false;
+                mResyncRequiresWeather = false;
+                mResyncRequiresWorldTime = false;
                 mMinimumInventoryRevision.reset();
                 mPendingDiscontinuityResyncAt.reset();
                 mAppliedInventoryRevision.reset();
@@ -1646,7 +1221,8 @@ namespace TES3MP::OpenMWAdapter
 
                 mInput.clearSessionState();
                 mPresentation.clear();
-                mPersonalDialogue.clear(); mPersonalDialogueDirty.clear();
+                mPersonalDialogue.clear();
+                mPersonalDialogueDirty.clear();
                 mPendingPersonal.reset();
                 mPendingParty.reset();
                 mPendingDiscontinuityResyncAt.reset();
@@ -1689,49 +1265,6 @@ namespace TES3MP::OpenMWAdapter
                     mStatus.report(ConnectionStatus::TransportFailed);
             }
 
-            void queueCellTransition(CellTransition transition) noexcept
-            {
-                const auto& hello = mRuntime->session().stateMachine().negotiatedHello();
-                const auto& snapshot = mRuntime->session().stateMachine().confirmedSnapshot();
-                const auto* self = snapshot ? selfEntry(*snapshot) : nullptr;
-                const auto* from = self ? self->transform().cell().asExterior() : nullptr;
-                const auto* to = transition.requestedCell().asExterior();
-                const bool walking = hello && std::ranges::binary_search(hello->negotiatedCapabilities(), nativeStreamingCapability())
-                    && from && to && from->worldspace() == to->worldspace()
-                    && std::abs(int64_t(from->gridX()) - to->gridX()) <= 1
-                    && std::abs(int64_t(from->gridY()) - to->gridY()) <= 1;
-                auto position = walking ? mInput.sampleCurrentIntent() : std::nullopt;
-                if (walking && (!position || !position->position()))
-                {
-                    closeForProviderFailure(ProviderResult::PresentationFailed);
-                    return;
-                }
-                // Exterior membership is derived by the server from the same
-                // position update that crosses the boundary. Keep the existing
-                // baseline barrier until that update has been acknowledged.
-                const auto queued = walking ? mRuntime->queueLocomotionIntent(std::move(*position))
-                    : mRuntime->queueCellTransition(std::move(transition));
-                if (queued.result != ClientRuntimeResult::Accepted || !queued.sequence)
-                {
-                    closeForProviderFailure(ProviderResult::PresentationFailed);
-                    return;
-                }
-                mPendingCellTransition = queued.sequence;
-            }
-
-            bool retryDialogueChoice() noexcept
-            {
-                if (!mPendingDialogueChoice)
-                    return true;
-                const auto queued
-                    = mRuntime->queueDialogueChoice(mPendingDialogueChoice->choice, mPendingDialogueChoice->commandId);
-                if (queued.result != ClientRuntimeResult::Accepted || !queued.sequence || !queued.commandId
-                    || *queued.commandId != mPendingDialogueChoice->commandId)
-                    return false;
-                mPendingDialogueChoice->commandSequence = *queued.sequence;
-                return true;
-            }
-
             void closeForProviderFailure(ProviderResult result,
                 std::source_location location = std::source_location::current()) noexcept
             {
@@ -1748,7 +1281,8 @@ namespace TES3MP::OpenMWAdapter
                     unsigned(status), location.line());
                 mInput.clearSessionState();
                 mPresentation.clear();
-                mPersonalDialogue.clear(); mPersonalDialogueDirty.clear();
+                mPersonalDialogue.clear();
+                mPersonalDialogueDirty.clear();
                 mPendingPersonal.reset();
                 mPendingParty.reset();
                 mPendingDiscontinuityResyncAt.reset();
@@ -1777,16 +1311,20 @@ namespace TES3MP::OpenMWAdapter
             MotionIntentTracker mMotion;
             PoseEvidenceTracker mPoseEvidence;
             bool mClosed = false;
+            bool mHasInventoryLane = false;
+            bool mHasCombatLane = false;
+            bool mHasWeatherLane = false;
+            bool mHasWorldTimeLane = false;
             bool mAwaitingResync = false;
             bool mResyncPlayerBaseline = false;
-            bool mResyncActorBaseline = false;
-            bool mResyncObjectBaseline = false;
             bool mResyncInventory = false;
             bool mResyncCombat = false;
             bool mResyncWeather = false;
             bool mResyncWorldTime = false;
-            std::optional<CanonicalRevision> mMinimumActorBaselineRevision;
-            std::optional<CanonicalRevision> mMinimumObjectBaselineRevision;
+            bool mResyncRequiresInventory = false;
+            bool mResyncRequiresCombat = false;
+            bool mResyncRequiresWeather = false;
+            bool mResyncRequiresWorldTime = false;
             std::optional<CanonicalRevision> mMinimumInventoryRevision;
             std::optional<MonotonicInstant> mPendingDiscontinuityResyncAt;
             std::optional<CanonicalRevision> mAppliedInventoryRevision;
@@ -1814,15 +1352,10 @@ namespace TES3MP::OpenMWAdapter
             std::optional<PendingParty> mPendingParty;
             std::vector<ReliablePersonalDialogue> mPersonalDialogue;
             std::vector<uint64_t> mPersonalDialogueDirty;
-            std::optional<PendingDialogueChoice> mPendingDialogueChoice;
-            std::optional<DialogueChoiceResolution> mDialogueChoiceResolution;
             bool mReady = false;
-            bool mOwnsPlayerLives = false;
             bool mGameRunning = true;
             bool mPresentationBootstrapPending = false;
             bool mResuming = false;
-            std::optional<CommandSequence> mPendingCellTransition;
-            std::optional<CellTransition> mDeferredCellTransition;
             std::optional<PoseSampleSequence> mPoseSequence;
             uint64_t mDoorReportSequence = 0;
             std::optional<MonotonicInstant> mNextDoorReport;

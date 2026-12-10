@@ -1,5 +1,4 @@
 #include "inventory_transfer_command.hpp"
-#include "runtime_phases.hpp"
 #include <limits>
 #include <stdexcept>
 
@@ -41,7 +40,6 @@ namespace TES3MP::Native
     InventoryNotificationDelivery consumeInventoryNotifications(
         std::unique_ptr<const InventoryTransferSuccess>& pending, InventoryNotificationConsumer& consumer) noexcept
     {
-        Allocations::InPhase phase(Allocations::Phase::Delivery);
         auto committed = std::move(pending);
         if (!committed)
             return {};

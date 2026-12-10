@@ -6,6 +6,7 @@
 #include "providers.hpp"
 #include "remote_motion.hpp"
 #include <tes3mp/client_locomotion.hpp>
+#include <tes3mp/test_support/test_runner.hpp>
 
 #include <array>
 #include <cmath>
@@ -49,67 +50,17 @@ namespace
             TES3MP::LinearVelocity3(velocity, 0, 0), mode);
     }
 
-    TES3MP::ServerHello serverHello(bool pose = false, bool actors = false, bool interactiveObjects = false,
-        bool inventory = false, bool combat = false, std::uint16_t minor = 2, bool dialogueChoices = false,
-        bool weather = false, bool worldTime = false, bool waitRest = false, bool instantMagic = false,
-        bool playerAppearances = false, bool respawn = false, bool ambient = false, bool personal = false)
+    TES3MP::ServerHello serverHello(bool pose = false)
     {
-        auto versions = std::get<TES3MP::ProtocolVersionRange>(TES3MP::ProtocolVersionRange::create(1, minor, minor));
+        auto versions = TES3MP::currentProtocolVersionRange();
         std::vector<TES3MP::CapabilityId> capabilities;
-        if (ambient) capabilities.push_back(TES3MP::ambientPresentationCapability());
-        if (personal)
-            capabilities.push_back(TES3MP::personalDialogueCapability());
         if (pose)
             capabilities.push_back(TES3MP::vrPoseCapability());
-        if (actors)
-            capabilities.push_back(TES3MP::actorReplicationCapability());
-        if (interactiveObjects)
-            capabilities.push_back(TES3MP::interactiveObjectReplicationCapability());
-        if (inventory)
-            capabilities.push_back(TES3MP::inventoryReplicationCapability());
-        if (playerAppearances)
-            capabilities.push_back(TES3MP::playerAppearanceCapability());
-        if (combat)
-            capabilities.push_back(TES3MP::combatReplicationCapability());
-        if (respawn)
-        {
-            capabilities.push_back(TES3MP::playerLifeReplicationCapability());
-            capabilities.push_back(TES3MP::playerRespawnCapability());
-        }
-        if (dialogueChoices)
-            capabilities.push_back(TES3MP::dialogueChoiceCapability());
-        if (weather)
-            capabilities.push_back(TES3MP::weatherReplicationCapability());
-        if (worldTime)
-            capabilities.push_back(TES3MP::worldTimeReplicationCapability());
-        if (waitRest)
-            capabilities.push_back(TES3MP::authoritativeWaitRestCapability());
-        if (instantMagic)
-        {
-            capabilities.push_back(TES3MP::authoritativeInstantMagicCapability());
-            capabilities.push_back(TES3MP::authoritativeTimedAreaMagicCapability());
-        }
-        std::ranges::sort(capabilities);
         auto client = std::get<TES3MP::CapabilityOffer>(TES3MP::CapabilityOffer::create(versions, capabilities, {}));
         auto server
             = std::get<TES3MP::CapabilityOffer>(TES3MP::CapabilityOffer::create(std::move(versions), capabilities, {}));
         auto negotiated = TES3MP::negotiateClientHello(TES3MP::ClientHello::fromOffer(std::move(client)), server);
         return std::get<TES3MP::ServerHello>(std::move(negotiated));
-    }
-
-    TES3MP::ReliableInteractiveObjectInterestBaseline interactiveObjectBaseline(TES3MP::SessionGeneration generation,
-        std::uint64_t tick, std::uint64_t revision, std::optional<std::uint64_t> objectRevision = std::nullopt)
-    {
-        const std::array members{ TES3MP::InteractiveObjectInterestMember{
-            *TES3MP::InteractiveObjectId::fromValue(101),
-            *TES3MP::ObjectRevision::fromValue(objectRevision.value_or(revision)),
-            TES3MP::DoorState::Open,
-            TES3MP::LockState::Unlocked,
-            TES3MP::TrapState::Disarmed,
-        } };
-        auto created = TES3MP::ReliableInteractiveObjectInterestBaseline::create(value<TES3MP::SessionId>(1),
-            generation, value<TES3MP::ServerTick>(tick), value<TES3MP::CanonicalRevision>(revision), members);
-        return std::get<TES3MP::ReliableInteractiveObjectInterestBaseline>(std::move(created));
     }
 
     TES3MP::InventoryBaselineHeader inventoryHeader(
@@ -287,33 +238,6 @@ namespace
             value<TES3MP::CanonicalStateVersion>(canonicalRevision), value<TES3MP::ServerTick>(serverTick), members));
     }
 
-    TES3MP::LatestWinsActorSnapshot actorSnapshot(
-        TES3MP::SessionGeneration generation, std::uint64_t canonicalRevision, std::uint64_t serverTick)
-    {
-        const auto zero = TES3MP::Turn32::fromValue(0);
-        const std::array entries{ TES3MP::ActorSpatialSnapshot(value<TES3MP::ServerTick>(serverTick),
-            value<TES3MP::ActorId>(1), value<TES3MP::EntityId>(9), value<TES3MP::ActorPrototypeId>(1),
-            value<TES3MP::EntityRevision>(canonicalRevision), TES3MP::AuthorityEpoch::initial(),
-            TES3MP::Transform(TES3MP::CellId::interior(value<TES3MP::CellSpaceId>(7)),
-                TES3MP::Position3(static_cast<std::int64_t>(canonicalRevision), 0, 0),
-                TES3MP::Orientation3(zero, zero, zero)),
-            TES3MP::LinearVelocity3(1, 0, 0), TES3MP::ActorActivity::Wander) };
-        auto view = std::get<TES3MP::ActorWorldView>(TES3MP::ActorWorldView::create(entries));
-        return TES3MP::LatestWinsActorSnapshot(value<TES3MP::SessionId>(1), generation,
-            value<TES3MP::ServerTick>(serverTick), value<TES3MP::CanonicalRevision>(canonicalRevision),
-            std::move(view));
-    }
-
-    TES3MP::ReliableActorInterestBaseline actorBaseline(
-        TES3MP::SessionGeneration generation, std::uint64_t canonicalRevision, std::uint64_t serverTick)
-    {
-        const std::array members{ TES3MP::ActorInterestMember{
-            value<TES3MP::ActorId>(1), value<TES3MP::EntityId>(9), value<TES3MP::ActorPrototypeId>(1) } };
-        return std::get<TES3MP::ReliableActorInterestBaseline>(
-            TES3MP::ReliableActorInterestBaseline::create(value<TES3MP::SessionId>(1), generation,
-                value<TES3MP::ServerTick>(serverTick), value<TES3MP::CanonicalRevision>(canonicalRevision), members));
-    }
-
     class MotionMetrics final : public TES3MP::OpenMWAdapter::RemoteMotionMetricSink
     {
     public:
@@ -456,21 +380,11 @@ namespace
     class Input final : public TES3MP::OpenMWAdapter::SemanticInputProvider
     {
     public:
-        TES3MP::OpenMWAdapter::CellTransitionCapture captureCellTransition() noexcept override
-        {
-            if (nextTransition)
-            {
-                auto val = *nextTransition;
-                nextTransition.reset();
-                return val;
-            }
-            return {};
-        }
-        std::optional<TES3MP::LocomotionIntent> sampleCurrentIntent() noexcept override
+        std::optional<TES3MP::LocomotionIntent> samplePlayerControls() noexcept override
         {
             ++calls;
-            return TES3MP::LocomotionIntent(
-                TES3MP::LocomotionMode::Walk, TES3MP::Turn32::fromValue(0), TES3MP::LinearVelocity3(1, 2, 3));
+            return TES3MP::LocomotionIntent(TES3MP::LocomotionMode::Walk, TES3MP::Turn32::fromValue(0),
+                TES3MP::PlayerMovementControls{ 0, 1024, 0, TES3MP::Turn32::fromValue(0), false });
         }
         std::optional<TES3MP::OpenMWAdapter::ObjectInteractionCapture> captureObjectInteraction() noexcept override
         {
@@ -507,10 +421,6 @@ namespace
             nextMagic.reset();
             return value;
         }
-        std::optional<TES3MP::DialogueChoiceId> mapDialogueChoice(int localChoice) const noexcept override
-        {
-            return localChoice == 7 ? TES3MP::DialogueChoiceId::fromValue(40) : std::nullopt;
-        }
         void clearSessionState() noexcept override
         {
             ++clearCalls;
@@ -525,7 +435,6 @@ namespace
         unsigned meleeCalls = 0;
         unsigned magicCalls = 0;
         unsigned clearCalls = 0;
-        std::optional<TES3MP::OpenMWAdapter::CellTransitionCapture> nextTransition;
         std::optional<TES3MP::OpenMWAdapter::ObjectInteractionCapture> nextInteraction;
         std::optional<TES3MP::OpenMWAdapter::InventoryTransactionCapture> nextInventory;
         std::optional<TES3MP::OpenMWAdapter::MeleeAttackCapture> nextMelee;
@@ -576,21 +485,6 @@ namespace
             const TES3MP::ServerVrPoseSnapshot&, TES3MP::MonotonicInstant) noexcept override
         {
             ++poses;
-            return TES3MP::OpenMWAdapter::ProviderResult::Accepted;
-        }
-        TES3MP::OpenMWAdapter::ProviderResult applyActors(const TES3MP::LatestWinsActorSnapshot&,
-            std::span<const TES3MP::ActorInterestMember>, TES3MP::MonotonicInstant) noexcept override
-        {
-            ++actors;
-            return TES3MP::OpenMWAdapter::ProviderResult::Accepted;
-        }
-        TES3MP::OpenMWAdapter::ProviderResult applyInteractiveObjects(
-            const TES3MP::ReliableInteractiveObjectInterestBaseline& baseline,
-            TES3MP::MonotonicInstant) noexcept override
-        {
-            ++interactiveObjects;
-            for (const auto& member : baseline.members())
-                objectRevisions.insert_or_assign(member.objectId, member.revision);
             return TES3MP::OpenMWAdapter::ProviderResult::Accepted;
         }
         TES3MP::OpenMWAdapter::ProviderResult applyPublicEquipment(const TES3MP::LatestWinsEquipmentSnapshot& equipment,
@@ -653,14 +547,6 @@ namespace
             lastWorldTime = state;
             return TES3MP::OpenMWAdapter::ProviderResult::Accepted;
         }
-        TES3MP::OpenMWAdapter::ProviderResult applyQuestJournal(const TES3MP::QuestJournalCatalog& catalog,
-            const TES3MP::CanonicalPlayerQuestJournalState& state, TES3MP::MonotonicInstant) noexcept override
-        {
-            ++questJournals;
-            lastQuestCatalogSize = catalog.quests().size();
-            lastQuestJournal = state;
-            return TES3MP::OpenMWAdapter::ProviderResult::Accepted;
-        }
         std::optional<TES3MP::ObjectRevision> observedObjectRevision(
             TES3MP::InteractiveObjectId id) const noexcept override
         {
@@ -702,7 +588,6 @@ namespace
         std::vector<float> doorAngles;
         std::optional<TES3MP::CellId> lastGroundCell;
         unsigned combats = 0;
-        unsigned questJournals = 0;
         unsigned weathers = 0;
         unsigned poseFallbacks = 0;
         double lastPoseWeight = 0.0;
@@ -713,8 +598,6 @@ namespace
         std::size_t lastEquipmentCount = 0;
         float lastCombatFatigue = 0.f;
         std::size_t lastCombatEvents = 0;
-        std::size_t lastQuestCatalogSize = 0;
-        std::optional<TES3MP::CanonicalPlayerQuestJournalState> lastQuestJournal;
         TES3MP::OpenMWAdapter::ProviderResult weatherResult = TES3MP::OpenMWAdapter::ProviderResult::Accepted;
         std::optional<TES3MP::ServerTick> lastWeatherTick;
         std::vector<TES3MP::WeatherRegionSnapshot> lastWeatherRegions;
@@ -809,16 +692,7 @@ void teleportPresentation(bool pickupBarrier = false, bool doorProgress = false,
     auto runtime = std::get<std::unique_ptr<ClientSessionRuntime>>(
         ClientSessionRuntime::create(*transport, *clock, timeouts, SessionGeneration::initial(), outbound));
     auto* runtimeObserver = runtime.get();
-    std::vector capabilities{inventoryReplicationCapability()};
-    if (ambientProgress && ambientProgress != 4) capabilities.push_back(ambientPresentationCapability());
-    if (personalProgress && personalProgress != 4)
-        capabilities.push_back(personalDialogueCapability());
-    if (bodyProgress) capabilities.push_back(playerAppearanceCapability());
-    if (respawnProgress || snapshotPublications)
-        for (const auto cap : {combatReplicationCapability(), playerLifeReplicationCapability(), playerRespawnCapability()})
-            capabilities.push_back(cap);
-    auto offer = std::get<CapabilityOffer>(CapabilityOffer::create(
-        std::get<ProtocolVersionRange>(ProtocolVersionRange::create(1,2,2)), capabilities, {}));
+    auto offer = std::get<CapabilityOffer>(CapabilityOffer::create(currentProtocolVersionRange(), {}, {}));
     const std::array passwordBytes{std::byte{1}};
     require(runtime->start(endpoint, ClientHello::fromOffer(std::move(offer)),
         AuthenticationRequest::join(*AuthenticationMaterial::create(passwordBytes))) == HeadlessClientResult::Accepted);
@@ -826,9 +700,7 @@ void teleportPresentation(bool pickupBarrier = false, bool doorProgress = false,
         reconnect, input, presentation, status);
     coordinator->frame(.01f);
     wire->enqueue(MessageClass::SessionControl, MessageKind::ServerHello,
-        encodeServerHello(
-            serverHello(false, false, false, true, respawnProgress || snapshotPublications, 2, false, false, false, false, false, bodyProgress,
-                respawnProgress || snapshotPublications, ambientProgress && ambientProgress != 4, personalProgress && personalProgress != 4)),
+        encodeServerHello(serverHello()),
         TransportChannel::ReliableOrdered);
     coordinator->frame(.01f);
     wire->enqueue(MessageClass::SessionControl, MessageKind::AuthenticationAccepted,
@@ -1211,8 +1083,9 @@ void teleportPresentation(bool pickupBarrier = false, bool doorProgress = false,
     if (bodyProgress)
     {
         const auto installedInventories = presentation.inventories;
-        // A newer private image with missing ground delivery must not block
+        // A newer spatial/private baseline with missing ground delivery must not block
         // equip, replacement, unequip or breakage on the public lane.
+        sendSpatial(2, first);
         wire->enqueue(MessageClass::ReliableOperation, MessageKind::ReliablePlayerInventoryBaseline,
             encodeReliablePlayerInventoryBaseline(playerInventoryBaseline(generation, 2, 2)), TransportChannel::ReliableOrdered);
         coordinator->frame(.01f);
@@ -1268,15 +1141,15 @@ void teleportPresentation(bool pickupBarrier = false, bool doorProgress = false,
     if (doorProgress)
     {
         const auto sendDoor = [&](uint64_t revision, CellId cell, float angle, uint8_t direction, bool blocked) {
-            auto ground = groundItemBaseline(generation, revision, revision);
-            ground.cell = cell;
-            ground.nativeWorld = true;
-            ground.doors = {{(uint64_t(1) << 63) | 50, 2, angle, 1.f / 30.f, direction, blocked}};
-            wire->enqueue(MessageClass::ReliableOperation, MessageKind::ReliableGroundItemBaseline,
-                encodeReliableGroundItemBaseline(ground), TransportChannel::ReliableOrdered);
+            ReliableDoorStateUpdate update;
+            update.serverTick = value<ServerTick>(revision);
+            update.canonicalRevision = value<CanonicalRevision>(revision);
+            update.cell = cell;
+            update.doors = { { (uint64_t(1) << 63) | 50, 2, angle, 1.f / 30.f, direction, blocked } };
+            wire->enqueue(MessageClass::ReliableOperation, MessageKind::ReliableDoorStateUpdate,
+                encodeReliableDoorStateUpdate(update), TransportChannel::ReliableOrdered);
         };
-        // Each committed angle arrives while the inventory/equipment and
-        // movement lanes are still on an older revision. Never wait until idle.
+        // Each committed angle arrives via ReliableDoorStateUpdate without re-applying full inventory.
         for (uint64_t revision = 2; revision <= 5; ++revision)
         {
             const float angle = float(revision - 1) * .1f;
@@ -1289,7 +1162,13 @@ void teleportPresentation(bool pickupBarrier = false, bool doorProgress = false,
         sendDoor(7, first, .3f, 2, false); coordinator->frame(.01f);
         require(presentation.doorAngles.back() == .3f);
         const auto beforeTransition = presentation.doorAngles.size();
-        sendDoor(8, second, .2f, 2, false); coordinator->frame(.01f);
+        auto groundSecond = groundItemBaseline(generation, 8, 8);
+        groundSecond.cell = second;
+        groundSecond.nativeWorld = true;
+        groundSecond.doors = { { (uint64_t(1) << 63) | 50, 2, .2f, 1.f / 30.f, 2, false } };
+        wire->enqueue(MessageClass::ReliableOperation, MessageKind::ReliableGroundItemBaseline,
+            encodeReliableGroundItemBaseline(groundSecond), TransportChannel::ReliableOrdered);
+        coordinator->frame(.01f);
         require(presentation.doorAngles.size() == beforeTransition);
         sendSpatial(8, second); coordinator->frame(.01f);
         require(presentation.doorAngles.back() == .2f);
@@ -1303,8 +1182,9 @@ void teleportPresentation(bool pickupBarrier = false, bool doorProgress = false,
     }
     if (pickupBarrier)
     {
-        // Reliable inventory and ground updates can span frames. Picking up
+        // Reliable interest, inventory, and ground updates can span frames. Picking up
         // during that gap must retain the proposal instead of closing transport.
+        sendSpatial(2, first);
         wire->enqueue(MessageClass::ReliableOperation, MessageKind::ReliablePlayerInventoryBaseline,
             encodeReliablePlayerInventoryBaseline(playerInventoryBaseline(generation, 2, 2)),
             TransportChannel::ReliableOrdered);
@@ -1316,7 +1196,7 @@ void teleportPresentation(bool pickupBarrier = false, bool doorProgress = false,
         coordinator->frame(.01f);
         require(input.nextInventory && status.last != ConnectionStatus::TransportFailed);
         require(presentation.inventories == 1);
-        sendSpatial(2, first); sendInventory(2, first); coordinator->frame(.01f);
+        sendInventory(2, first); coordinator->frame(.01f);
         require(!input.nextInventory && status.last != ConnectionStatus::TransportFailed);
         require(presentation.inventories == 2);
         unsigned pickups = 0;
@@ -1357,17 +1237,8 @@ void teleportPresentation(bool pickupBarrier = false, bool doorProgress = false,
     // must not be reinstalled while the destination baseline is still in flight.
     sendSpatial(2, second); coordinator->frame(.01f);
     require(presentation.inventories == 1 && presentation.lastAllowLocalCellCorrection && input.clearCalls == 1);
-    const auto sent = wire->sentFrames.size();
-    input.nextTransition = CellTransitionCapture{ProviderResult::Accepted, CellTransition(second)};
     sendInventory(2, second); coordinator->frame(.01f);
     require(presentation.inventories == 2 && presentation.lastGroundCell == second);
-    for (size_t i = sent; i < wire->sentFrames.size(); ++i)
-    {
-        const auto decoded = std::get<DecodedFrame>(decodeProtocolFrame(wire->sentFrames[i]));
-        if (decoded.messageKind() != MessageKind::ReliableOperation) continue;
-        const auto command = std::get<ReliableOperation>(decodeReliableOperation(decoded.payload()));
-        require(!std::holds_alternative<CellTransition>(command.body()));
-    }
     // Reverse order on return: the baseline cannot install before its committed
     // spatial snapshot. Once both arrive the old activators are replaced.
     sendInventory(3, first); coordinator->frame(.01f);
@@ -1398,11 +1269,7 @@ void chargenInstallation()
         const ReconnectConfiguration reconnect{endpoint, timeouts, outbound, testContentManifestId()};
         auto runtime = std::get<std::unique_ptr<ClientSessionRuntime>>(
             ClientSessionRuntime::create(*wire, *timer, timeouts, SessionGeneration::initial(), outbound));
-        std::vector capabilities{inventoryReplicationCapability(), combatReplicationCapability(), playerAppearanceCapability(),
-            personalDialogueCapability()};
-        std::ranges::sort(capabilities);
-        auto offer = std::get<CapabilityOffer>(CapabilityOffer::create(
-            std::get<ProtocolVersionRange>(ProtocolVersionRange::create(1,3,3)), capabilities, {}));
+        auto offer = std::get<CapabilityOffer>(CapabilityOffer::create(currentProtocolVersionRange(), {}, {}));
         const std::array password{std::byte{1}};
         require(runtime->start(endpoint, ClientHello::fromOffer(std::move(offer)),
             AuthenticationRequest::join(*AuthenticationMaterial::create(password))) == HeadlessClientResult::Accepted);
@@ -1412,7 +1279,7 @@ void chargenInstallation()
         const auto hello = [&] {
             coordinator->frame(.01f);
             wire->enqueue(MessageClass::SessionControl, MessageKind::ServerHello,
-                encodeServerHello(serverHello(false,false,false,true,true,3,false,false,false,false,false,true,false,false,true)),
+                encodeServerHello(serverHello()),
                 TransportChannel::ReliableOrdered);
             coordinator->frame(.01f);
         };
@@ -1542,36 +1409,39 @@ void remoteLocomotionCoordinates()
             {
                 const double yaw = heading * std::numbers::pi / 4;
                 const auto [right, forward] = directions[direction];
-                const auto intent = mapPlanarMovement(right, forward, yaw, mode);
-                const auto velocity = intent.desiredVelocity();
-                require(intent.rootFacing() == networkTurnFromOpenMW(yaw));
-                const auto orientation = Orientation3(zero, zero, intent.rootFacing());
+                const double speed = mode == LocomotionMode::Run ? 8192.0 : mode == LocomotionMode::Sneak ? 2048.0 : 4096.0;
+                const double length = std::hypot(right, forward);
+                const double nx = right / length, ny = forward / length;
+                const double wx = nx * std::cos(yaw) + ny * std::sin(yaw);
+                const double wy = -nx * std::sin(yaw) + ny * std::cos(yaw);
+                const LinearVelocity3 velocity(
+                    static_cast<std::int64_t>(std::llround(wx * speed)),
+                    static_cast<std::int64_t>(std::llround(wy * speed)), 0);
+                const auto facing = networkTurnFromOpenMW(yaw);
+                const auto orientation = Orientation3(zero, zero, facing);
                 const auto position = Position3(100 * 1024, 200 * 1024, 300 * 1024);
                 const auto tick = value<ServerTick>(100);
                 const SpatialEntitySnapshot player(tick, value<PlayerId>(1), value<EntityId>(2), value<AppearanceId>(1),
                     EntityRevision::initial(), AuthorityEpoch::initial(), Transform(cell, position, orientation), velocity, mode);
-                const ActorSpatialSnapshot npc(tick, value<ActorId>(1), value<EntityId>(9), value<ActorPrototypeId>(1),
-                    EntityRevision::initial(), AuthorityEpoch::initial(), Transform(cell, position, orientation), velocity, ActorActivity::Wander);
                 NullRemoteMotionMetricSink metrics;
-                RemoteMotionBuffer playerMotion(metrics), npcMotion(metrics), nativeMotion(metrics);
+                RemoteMotionBuffer playerMotion(metrics), nativeMotion(metrics);
                 const auto now = MonotonicInstant::fromNanoseconds(0);
-                require(playerMotion.observe(player, now) && npcMotion.observe(npc, now));
+                require(playerMotion.observe(player, now));
                 NativeActorMotion native;
                 native.placement = 9; native.tick = 100; native.yaw = float(yaw);
                 native.position = {100,200,300};
                 native.velocity = {float(double(velocity.x()) * 30 / 1024), float(double(velocity.y()) * 30 / 1024),0};
                 require(nativeMotion.observe(native, cell, now));
-                const auto playerPose = *playerMotion.advance(now), npcPose = *npcMotion.advance(now);
+                const auto playerPose = *playerMotion.advance(now);
                 auto nativePose = *nativeMotion.advance(now);
                 // Native motion carries no gait; direction is shared for every gait.
                 nativePose.locomotionMode = mode;
-                auto actorPose = npcPose; actorPose.locomotionMode = mode;
                 const auto& expected = mode == LocomotionMode::Run ? run : mode == LocomotionMode::Sneak ? sneak : walk;
                 const auto matches = [&](RemoteLocomotionAnimation animation) {
                     if (direction < 4) return animation == expected[direction];
                     return animation == expected[forward > 0 ? 0 : 1] || animation == expected[right < 0 ? 2 : 3];
                 };
-                require(matches(remoteLocomotionAnimation(playerPose)) && matches(remoteLocomotionAnimation(actorPose))
+                require(matches(remoteLocomotionAnimation(playerPose))
                     && matches(remoteLocomotionAnimation(nativePose)));
                 require(playerPose.x == position.x() && playerPose.y == position.y() && playerPose.z == position.z()
                     && nativePose.velocity == velocity && nativePose.x == position.x() && nativePose.y == position.y());
@@ -1592,18 +1462,15 @@ void remoteLocomotionCoordinates()
     std::cout << "PASS remote-locomotion-coordinates: players and both NPC streams; forward/back/strafe/diagonals; 17 headings; walk/run/sneak; world interpolation unchanged\n";
 }
 
-int main(int argc, char** argv)
+TES3MP_TEST_CASE("adapter.snapshot_publications")
+{
+    teleportPresentation(false, false, false, false, false, false, 0, 0, true);
+}
+
+TES3MP_TEST_CASE("adapter.personal_dialogue")
 {
     using namespace TES3MP;
     using namespace TES3MP::OpenMWAdapter;
-    if (argc == 2 && std::string_view(argv[1]) == "snapshot-publications")
-    {
-        teleportPresentation(false, false, false, false, false, false, 0, 0, true);
-        return 0;
-    }
-    if (argc == 2 && std::string_view(argv[1]) == "personal-dialogue")
-    {
-        using namespace TES3MP;
         ClientDialogueIntent command{ value<SessionId>(1), SessionGeneration::initial(), value<CommandSequence>(2),
             value<CommandId>(3), value<CanonicalRevision>(4), { 71, 41, 3, 0, "arbitrary topic", -1 } };
         const auto bytes = encodeClientDialogueIntent(command);
@@ -1638,7 +1505,7 @@ int main(int argc, char** argv)
         malformed = encoded;
         malformed.push_back(std::byte{ 0 });
         require(!decodeReliablePersonalDialogue(malformed));
-        malformed = encoded; malformed[0] = std::byte{1};
+        malformed = encoded; malformed[0] = std::byte{2};
         require(!decodeReliablePersonalDialogue(malformed));
         auto badJournal = view; badJournal.entries.front().dayOfMonth = 0;
         require(encodeReliablePersonalDialogue(badJournal).empty());
@@ -1655,7 +1522,7 @@ int main(int argc, char** argv)
         view.response = "Committed response";
         view.encounter = DialogueEncounterStatus{ 41, 1, 2, 3, 4, "fargoth", 901, 4, 11, 2, 2, true, true };
         const auto encodedV4 = encodeReliablePersonalDialogue(view);
-        require(!encodedV4.empty() && encodedV4[0] == std::byte{ 4 }
+        require(!encodedV4.empty() && encodedV4[0] == std::byte{ 1 }
             && decodeReliablePersonalDialogue(encodedV4) == view);
         for (size_t n = 0; n < encodedV4.size(); ++n)
             require(!decodeReliablePersonalDialogue(std::span(encodedV4).first(n)));
@@ -1679,7 +1546,7 @@ int main(int argc, char** argv)
             }
             v5.entries.clear();
             const auto encodedV5 = encodeReliablePersonalDialogue(v5);
-            require(!encodedV5.empty() && encodedV5[0] == std::byte{ 5 }
+            require(!encodedV5.empty() && encodedV5[0] == std::byte{ 1 }
                 && decodeReliablePersonalDialogue(encodedV5) == v5);
             for (size_t n = 0; n < encodedV5.size(); ++n)
                 require(!decodeReliablePersonalDialogue(std::span(encodedV5).first(n)));
@@ -1711,7 +1578,7 @@ int main(int argc, char** argv)
                 { "Seyda Neen", StockDialogueStory, 0 },
             };
             const auto encodedV6 = encodeReliablePersonalDialogue(v6);
-            require(!encodedV6.empty() && encodedV6[0] == std::byte{ 6 }
+            require(!encodedV6.empty() && encodedV6[0] == std::byte{ 1 }
                 && decodeReliablePersonalDialogue(encodedV6) == v6);
             for (size_t n = 0; n < encodedV6.size(); ++n)
                 require(!decodeReliablePersonalDialogue(std::span(encodedV6).first(n)));
@@ -1722,7 +1589,7 @@ int main(int argc, char** argv)
             auto emptyV6 = view;
             emptyV6.speakerTopics = std::vector<DialogueAvailableTopic>{};
             const auto encodedEmpty = encodeReliablePersonalDialogue(emptyV6);
-            require(!encodedEmpty.empty() && encodedEmpty[0] == std::byte{ 6 }
+            require(!encodedEmpty.empty() && encodedEmpty[0] == std::byte{ 1 }
                 && decodeReliablePersonalDialogue(encodedEmpty) == emptyV6);
             // Reject duplicate case-insensitive topic names, zero story, out-of-range flags, revision 0, and >128 bound.
             auto dupCase = v6;
@@ -1785,15 +1652,14 @@ int main(int argc, char** argv)
                 value<CommandId>(3), value<CanonicalRevision>(4), bad };
             require(encodeClientPartyCommand(cmd).empty());
         }
-        for (int scenario = 1; scenario <= 5; ++scenario)
+        for (int scenario : { 1, 2, 3, 5 })
             teleportPresentation(false, false, false, false, false, false, 0, scenario);
-        std::cout << "PASS personal dialogue: bounded decode; capability/session/generation; scoped committed "
-                     "presentation; duplicate/stale/conflict suppression; silent installed state; owned pending "
-                     "receipt/rejection retry and intent wire\n";
-        return 0;
-    }
-    if (argc == 2 && std::string_view(argv[1]) == "ambient")
-    {
+}
+
+TES3MP_TEST_CASE("adapter.ambient")
+{
+    using namespace TES3MP;
+    using namespace TES3MP::OpenMWAdapter;
         ReliableAmbientBatch batch{value<SessionId>(1), SessionGeneration::initial(), value<ServerTick>(2),
             value<CanonicalRevision>(2), 40, std::string(128, 's'), std::vector<std::string>(8, std::string(256, 'm'))};
         const auto bytes = encodeReliableAmbientBatch(batch);
@@ -1807,23 +1673,23 @@ int main(int argc, char** argv)
         batch.messages.emplace_back("excess"); require(encodeReliableAmbientBatch(batch).empty());
         batch.messages.resize(1); batch.messages[0].push_back('m'); require(encodeReliableAmbientBatch(batch).empty());
         batch.messages = {std::string("a\0b", 3)}; require(encodeReliableAmbientBatch(batch).empty());
-        const auto versions = std::get<ProtocolVersionRange>(ProtocolVersionRange::create(1, 10, 10));
-        const std::array required{ambientPresentationCapability()};
-        const auto server = std::get<CapabilityOffer>(CapabilityOffer::create(versions, {}, required, testContentManifestId()));
+        const auto versions = currentProtocolVersionRange();
+        const auto server = std::get<CapabilityOffer>(CapabilityOffer::create(versions, {}, {}, testContentManifestId()));
         require(std::holds_alternative<ServerHello>(negotiateClientHello(makeClientHello(testContentManifestId()), server)));
-        const auto legacy = std::get<CapabilityOffer>(CapabilityOffer::create(versions, {}, {}, testContentManifestId()));
+        const auto legacy = std::get<CapabilityOffer>(CapabilityOffer::create(
+            std::get<ProtocolVersionRange>(ProtocolVersionRange::create(1, 0, 0)), {}, {}, testContentManifestId()));
         require(!std::holds_alternative<ServerHello>(negotiateClientHello(ClientHello::fromOffer(legacy), server)));
-        for (int scenario : {1, 2, 3, 4}) teleportPresentation(false, false, false, false, false, false, scenario);
-        std::cout << "PASS ambient: bounded atomic decode, capability/session/generation, duplicate/stale/conflict rejection, presentation and reentry\n";
-        return 0;
-    }
-    if (argc == 2 && std::string_view(argv[1]) == "player-physics")
-    {
+        for (int scenario : {1, 2, 3}) teleportPresentation(false, false, false, false, false, false, scenario);
+}
+
+TES3MP_TEST_CASE("adapter.player_physics")
+{
+    using namespace TES3MP;
+    using namespace TES3MP::OpenMWAdapter;
         const auto now = [](uint64_t ns) { return MonotonicInstant::fromNanoseconds(ns); };
         const auto zero = Turn32::fromValue(0);
-        const LocomotionIntent held(LocomotionMode::Run, zero, LinearVelocity3(0, 0, 0), {}, {},
-            PlayerMovementControls{1024, 0, 0, zero, false});
-        const LocomotionIntent stopped(LocomotionMode::Walk, zero, LinearVelocity3(0, 0, 0), {}, {}, PlayerMovementControls{});
+        const LocomotionIntent held(LocomotionMode::Run, zero, PlayerMovementControls{1024, 0, 0, zero, false});
+        const LocomotionIntent stopped(LocomotionMode::Walk, zero, PlayerMovementControls{});
         MotionIntentTracker tracker;
         // Fractional frame timing must not accumulate into a lost control tick
         // every other send. Late frames skip missed slots without a burst.
@@ -1833,16 +1699,16 @@ int main(int argc, char** argv)
         {
             const auto instant = now(frame * 16'666'666);
             cadence.sample(held, instant);
-            if (const auto next = cadence.next({0, 0, 0}))
+            if (const auto next = cadence.next())
                 require(cadence.markQueued(value<CommandSequence>(++sends), *next, instant));
         }
         require(sends == 60);
         cadence.sample(stopped, now(4'000'000'000));
-        require(cadence.next({0, 0, 0}) == stopped);
+        require(cadence.next() == stopped);
         require(cadence.markQueued(value<CommandSequence>(++sends), stopped, now(4'000'000'000)));
-        require(!cadence.next({0, 0, 0}));
+        require(!cadence.next());
         tracker.sample(held, now(0));
-        require(tracker.next({0, 0, 0}) == held);
+        require(tracker.next() == held);
         require(tracker.markQueued(value<CommandSequence>(1), held, now(0)));
         require(tracker.latestControlSubsteps(value<LocomotionInputSequence>(1), now(0)) == 0);
         require(tracker.latestControlSubsteps(value<LocomotionInputSequence>(1), now(16'666'667)) == 1);
@@ -1850,12 +1716,12 @@ int main(int argc, char** argv)
         require(tracker.latestControlSubsteps(value<LocomotionInputSequence>(1), now(50'000'000)) == 2);
         require(tracker.latestControlSubsteps(value<LocomotionInputSequence>(99), now(0)) == 2);
         tracker.sample(stopped, now(10'000'000));
-        require(!tracker.next({0, 0, 0})); // Multiple render samples cannot buy replay time.
+        require(!tracker.next()); // Multiple render samples cannot buy replay time.
         tracker.sample(held, now(33'333'334));
-        require(tracker.next({0, 0, 0}) == held); // Heartbeat proceeds while acknowledgements are delayed.
+        require(tracker.next() == held); // Heartbeat proceeds while acknowledgements are delayed.
         require(tracker.markQueued(value<CommandSequence>(2), held, now(33'333'334)));
         tracker.sample(stopped, now(66'666'668));
-        require(tracker.next({0, 0, 0}) == stopped);
+        require(tracker.next() == stopped);
         ClientLocomotionHistory history;
         require(history.retain(value<CommandSequence>(1), PlayerLocomotionInput(
             value<LocomotionInputTick>(1), value<LocomotionInputSequence>(1), held)));
@@ -1870,32 +1736,34 @@ int main(int argc, char** argv)
         const auto reset = history.reconcile(remoteSample(5, 5, 4096, 0, 2), std::nullopt, false, physics);
         require(reset.hardDiscontinuity && reset.physicsReplay.empty() && history.size() == 0);
         tracker.clear(); tracker.sample(stopped, now(66'666'668));
-        require(tracker.next({0, 0, 0}) == stopped);
+        require(tracker.next() == stopped);
         require(tracker.markQueued(value<CommandSequence>(3), stopped, now(66'666'668)));
-        const LocomotionIntent jump(LocomotionMode::Walk, zero, LinearVelocity3(0,0,0), {}, {},
-            PlayerMovementControls{0, 0, 0, zero, true});
+        const LocomotionIntent jump(LocomotionMode::Walk, zero, PlayerMovementControls{0, 0, 0, zero, true});
         tracker.sample(jump, now(70'000'000));
         tracker.sample(stopped, now(100'000'002));
-        const auto pulse = tracker.next({0,0,0});
-        require(pulse && pulse->controls()->jump); // A short press survives the send cadence.
+        const auto pulse = tracker.next();
+        require(pulse && pulse->controls().jump); // A short press survives the send cadence.
         require(tracker.markQueued(value<CommandSequence>(4), *pulse, now(100'000'002)));
         tracker.sample(stopped, now(133'333'336));
-        require(tracker.next({0,0,0})->controls()->jump); // Loss repeats the edge until the solver acknowledges it.
+        require(tracker.next()->controls().jump); // Loss repeats the edge until the solver acknowledges it.
         tracker.observeAcknowledgement(value<CommandSequence>(4), now(140'000'000));
-        require(tracker.next({0,0,0}) == stopped);
-        std::cout << "PASS player-physics controls and replay history\n";
-        return 0;
-    }
-    if (argc == 2 && std::string_view(argv[1]) == "remote-locomotion-coordinates")
-    {
-        remoteLocomotionCoordinates(); return 0;
-    }
-    if (argc == 2 && std::string_view(argv[1]) == "chargen-installation")
-    {
-        chargenInstallation(); return 0;
-    }
-    if (argc == 2 && std::string_view(argv[1]) == "projectile-presentation")
-    {
+        require(tracker.next() == stopped);
+}
+
+TES3MP_TEST_CASE("adapter.remote_locomotion_coordinates")
+{
+    remoteLocomotionCoordinates();
+}
+
+TES3MP_TEST_CASE("adapter.chargen_installation")
+{
+    chargenInstallation();
+}
+
+TES3MP_TEST_CASE("adapter.projectile_presentation")
+{
+    using namespace TES3MP;
+    using namespace TES3MP::OpenMWAdapter;
         ActorPresentationTimeline timeline;
         PhysicalProjectileSnapshot shot{1, 0, 1, 1, 9, 100, "iron arrow", {0, 0, 110}, {0, 900, 0}};
         MagicProjectileSnapshot magicShot{1, 0, 1, 1, 19, "fireball", {0, 0, 110}, {0, 900, 0}};
@@ -1949,10 +1817,12 @@ int main(int argc, char** argv)
         require(timeline.sampleProjectiles().size() == 1 && timeline.sampleProjectiles()[0].command == 10
             && timeline.sampleMagicProjectiles().size() == 1
             && timeline.sampleMagicProjectiles()[0].command == 20);
-        return 0;
-    }
-    if (argc == 2 && std::string_view(argv[1]) == "combat-audit")
-    {
+}
+
+TES3MP_TEST_CASE("adapter.combat_audit")
+{
+    using namespace TES3MP;
+    using namespace TES3MP::OpenMWAdapter;
         // 1. Empty combat snapshot after active projectiles/poses clears stale state instead of freezing forever,
         //    and clear() resets terminal-cue dedup while reconnect preserves it.
         ActorPresentationTimeline timeline;
@@ -2007,11 +1877,7 @@ int main(int argc, char** argv)
         auto* timer = clock.get();
         auto runtime = std::get<std::unique_ptr<ClientSessionRuntime>>(
             ClientSessionRuntime::create(*transport, *clock, timeouts, SessionGeneration::initial(), tightOutbound));
-        std::vector<CapabilityId> caps{ combatReplicationCapability(), authoritativeInstantMagicCapability(),
-            authoritativeTimedAreaMagicCapability() };
-        std::ranges::sort(caps);
-        auto offer = std::get<CapabilityOffer>(CapabilityOffer::create(
-            std::get<ProtocolVersionRange>(ProtocolVersionRange::create(1, 2, 2)), caps, {}));
+        auto offer = std::get<CapabilityOffer>(CapabilityOffer::create(currentProtocolVersionRange(), {}, {}));
         require(runtime->start(endpoint, ClientHello::fromOffer(std::move(offer)),
                     AuthenticationRequest::join(*AuthenticationMaterial::create(std::array{ std::byte{ 'o' } })))
             == HeadlessClientResult::Accepted);
@@ -2022,7 +1888,7 @@ int main(int argc, char** argv)
         coordinator->frame(.01f);
         timer->nanoseconds += 2'000'000'000;
         wire->enqueue(MessageClass::SessionControl, MessageKind::ServerHello,
-            encodeServerHello(serverHello(false, false, false, false, true, 2, false, false, false, false, true)),
+            encodeServerHello(serverHello()),
             TransportChannel::ReliableOrdered);
         coordinator->frame(.01f);
         timer->nanoseconds += 2'000'000'000;
@@ -2064,11 +1930,12 @@ int main(int argc, char** argv)
         launcher->resetToIdle();
         require(launcher->multiplayerState() == MultiplayerState::Idle);
 #endif
-        std::cout << "PASS combat-audit: empty presentation flush, terminal clear, QueueRejected resilience, resetToIdle\n";
-        return 0;
-    }
-    if (argc == 2 && std::string_view(argv[1]) == "cast-presentation")
-    {
+}
+
+TES3MP_TEST_CASE("adapter.cast_presentation")
+{
+    using namespace TES3MP;
+    using namespace TES3MP::OpenMWAdapter;
         ActorPresentationTimeline timeline;
         ActorPresentationSnapshot pose;
         pose.id = 9; pose.kind = 2;
@@ -2121,11 +1988,12 @@ int main(int argc, char** argv)
         require(sample()->life == 1 && sample()->castFrame == 15);
         advance(4'000'000'000);
         require(sample()->life == 2 && sample()->castFrame == 1);
-        std::cout << "PASS cast-presentation: release/recovery, loss, pause, interruption, generation and life\n";
-        return 0;
-    }
-    if (argc == 2 && std::string_view(argv[1]) == "actor-presentation")
-    {
+}
+
+TES3MP_TEST_CASE("adapter.actor_presentation")
+{
+    using namespace TES3MP;
+    using namespace TES3MP::OpenMWAdapter;
         ActorPresentationTimeline timeline;
         ActorPresentationSnapshot pose;
         pose.id = pose.kind = 1; pose.action = 10; pose.phase = 1;
@@ -2161,10 +2029,12 @@ int main(int argc, char** argv)
         require(timeline.sample(1,1)->action == 11 && timeline.sample(1,1)->completion == .7f);
         const auto wire = encodeLatestWinsCombatSnapshot(snapshot(300,2));
         require(std::get<LatestWinsCombatSnapshot>(decodeLatestWinsCombatSnapshot(wire)) == snapshot(300,2));
-        return 0;
-    }
-    if (argc == 2 && std::string_view(argv[1]) == "body-timeline")
-    {
+}
+
+TES3MP_TEST_CASE("adapter.body_timeline")
+{
+    using namespace TES3MP;
+    using namespace TES3MP::OpenMWAdapter;
         ActorPresentationTimeline timeline;
         ActorPresentationSnapshot pose;
         pose.life = 1; pose.action = 10; pose.phase = 1;
@@ -2255,48 +2125,37 @@ int main(int argc, char** argv)
         pose.life = 2; pose.bodyState = 2; pose.bodyAction = 200; pose.bodyFrame = 8;
         pose.bodyStop = 90; observe(150, 2);
         require(sample().life == 2 && sample().bodyState == 2 && sample().bodyFrame == 8);
-        std::cout << "PASS body-timeline: four actors, attack modes, hit, fall, loop, get-up, death, loss, reconnect\n";
-        return 0;
-    }
-    if (argc == 2 && std::string_view(argv[1]) == "native-capabilities")
-    {
-        std::vector required{ nativeDoorCapability(), nativeStreamingCapability(),
-            nativeLeveledActorsCapability(), nativeActorMotionCapability(), actorCastReplicationCapability(), actorCastLifecycleCapability(),
-            playerSwingPresentationCapability(), knockoutPresentationCapability(), expandedCombatEffectsCapability(), actorPresentationCapability(),
-            magicVisualReplicationCapability(), magicEffectVisualLoopsCapability(), playerLifeReplicationCapability(),
-            committedDeathPresentationCapability(), spellApplicationPresentationCapability(), extendedSpellSourcesCapability(), playerAppearanceCapability() };
-        std::ranges::sort(required);
-        required.erase(std::unique(required.begin(), required.end()), required.end());
-        const auto versions = std::get<ProtocolVersionRange>(ProtocolVersionRange::create(1, 10, 10));
-        const auto server = std::get<CapabilityOffer>(CapabilityOffer::create(
-            versions, {}, required, testContentManifestId()));
-        require(std::holds_alternative<ServerHello>(negotiateClientHello(makeClientHello(testContentManifestId()), server)));
-        std::vector oldCapabilities(required);
-        std::erase(oldCapabilities, playerAppearanceCapability());
-        oldCapabilities.push_back(characterCreationCapability());
-        std::ranges::sort(oldCapabilities);
-        const auto oldOffer = std::get<CapabilityOffer>(CapabilityOffer::create(
-            versions, oldCapabilities, {}, testContentManifestId()));
-        require(!std::holds_alternative<ServerHello>(negotiateClientHello(ClientHello::fromOffer(oldOffer), server)));
-        std::cout << "PASS native-capabilities: current desktop admitted, missing player appearance rejected\n";
-        return 0;
-    }
-    if (argc == 2 && (std::string_view(argv[1]) == "teleport-presentation"
-        || std::string_view(argv[1]) == "inventory-stale-baselines"
-        || std::string_view(argv[1]) == "inventory-pickup-barrier"
-        || std::string_view(argv[1]) == "native-door-presentation"
-        || std::string_view(argv[1]) == "travel-discontinuity-resync"
-        || std::string_view(argv[1]) == "player-appearances"
-        || std::string_view(argv[1]) == "player-respawn"))
-    {
-        teleportPresentation(std::string_view(argv[1]) == "inventory-pickup-barrier",
-            std::string_view(argv[1]) == "native-door-presentation",
-            std::string_view(argv[1]) == "travel-discontinuity-resync",
-            std::string_view(argv[1]) == "player-appearances",
-            std::string_view(argv[1]) == "player-respawn",
-            std::string_view(argv[1]) == "inventory-stale-baselines");
-        return 0;
-    }
+}
+
+TES3MP_TEST_CASE("adapter.protocol_v2_handshake")
+{
+    using namespace TES3MP;
+    using namespace TES3MP::OpenMWAdapter;
+    const auto versions = currentProtocolVersionRange();
+    const auto server = std::get<CapabilityOffer>(CapabilityOffer::create(
+        versions, {}, {}, testContentManifestId()));
+    require(std::holds_alternative<ServerHello>(negotiateClientHello(makeClientHello(testContentManifestId()), server)));
+    const auto legacyVersions = std::get<ProtocolVersionRange>(ProtocolVersionRange::create(1, 0, 0));
+    const auto oldOffer = std::get<CapabilityOffer>(CapabilityOffer::create(
+        legacyVersions, {}, {}, testContentManifestId()));
+    require(!std::holds_alternative<ServerHello>(negotiateClientHello(ClientHello::fromOffer(oldOffer), server)));
+}
+
+TES3MP_TEST_CASE("adapter.teleport_presentation")
+{
+    teleportPresentation();
+    teleportPresentation(true, false, false, false, false, false);
+    teleportPresentation(false, true, false, false, false, false);
+    teleportPresentation(false, false, true, false, false, false);
+    teleportPresentation(false, false, false, true, false, false);
+    teleportPresentation(false, false, false, false, true, false);
+    teleportPresentation(false, false, false, false, false, true);
+}
+
+TES3MP_TEST_CASE("adapter.core_and_coordinator")
+{
+    using namespace TES3MP;
+    using namespace TES3MP::OpenMWAdapter;
 
     const auto credentialDirectory = std::filesystem::temp_directory_path() / "tes3mp-openmw-player-credential-test";
     std::filesystem::remove_all(credentialDirectory);
@@ -2331,19 +2190,6 @@ int main(int argc, char** argv)
     const auto outbound = *OutboundQueuePolicy::create(64, 512 * 1024, 8, 4, 8, 1, 4, 1, 8, 250);
     const ReconnectConfiguration reconnect{ endpoint, timeouts, outbound, testContentManifestId() };
 
-    require(mapPlanarMovement(0, 0, 0).desiredVelocity() == LinearVelocity3(0, 0, 0));
-    require(mapPlanarMovement(1, 0, 0).desiredVelocity() == LinearVelocity3(DesktopFixtureSpeedQuantaPerTick, 0, 0));
-    require(mapPlanarMovement(0, 1, 0).desiredVelocity() == LinearVelocity3(0, DesktopFixtureSpeedQuantaPerTick, 0));
-    require(mapPlanarMovement(1, 1, 0).desiredVelocity() == LinearVelocity3(2896, 2896, 0));
-    require(mapPlanarMovement(0, 1, std::numbers::pi / 2).desiredVelocity()
-        == LinearVelocity3(DesktopFixtureSpeedQuantaPerTick, 0, 0));
-    require(
-        mapPlanarMovement(0.5 / DesktopFixtureSpeedQuantaPerTick, 0, 0).desiredVelocity() == LinearVelocity3(0, 0, 0));
-    require(
-        mapPlanarMovement(1.5 / DesktopFixtureSpeedQuantaPerTick, 0, 0).desiredVelocity() == LinearVelocity3(2, 0, 0));
-    require(
-        mapPlanarMovement(std::numeric_limits<double>::infinity(), 1, 0).desiredVelocity() == LinearVelocity3(0, 0, 0));
-
     MotionMetrics motionMetrics;
     RemoteMotionBuffer remote(motionMetrics);
     require(remote.observe(remoteSample(0, 1, 0), MonotonicInstant::fromNanoseconds(0)));
@@ -2355,7 +2201,7 @@ int main(int argc, char** argv)
     require(pose && std::abs(pose->x - 4096.0) < 1.0);
     require(remote.observe(remoteSample(3, 4, 12'288), MonotonicInstant::fromNanoseconds(100'000'000)));
     require(remote.observe(remoteSample(4, 5, 16'384), MonotonicInstant::fromNanoseconds(133'333'334)));
-    require(remote.sampleCount() == MaximumRemoteMotionSamples);
+    require(remote.sampleCount() == 5);
 
     RemoteMotionBuffer adaptive(motionMetrics);
     require(adaptive.observe(remoteSample(0, 1, 0), MonotonicInstant::fromNanoseconds(0)));
@@ -2363,7 +2209,7 @@ int main(int argc, char** argv)
     require(adaptive.playbackDelayTicks() == RemotePlaybackDelayFloorTicks);
     require(adaptive.observe(remoteSample(2, 3, 8192), MonotonicInstant::fromNanoseconds(100'000'000)));
     require(adaptive.playbackDelayTicks() == RemotePlaybackDelayCeilingTicks);
-    for (std::uint64_t tick = 3; tick < 7; ++tick)
+    for (std::uint64_t tick = 3; tick < 3 + RemotePlaybackStableSamples; ++tick)
         require(adaptive.observe(remoteSample(tick, tick + 2, static_cast<std::int64_t>(tick * 4096)),
             MonotonicInstant::fromNanoseconds(100'000'000 + (tick - 2) * 33'333'333)));
     require(adaptive.playbackDelayTicks() == RemotePlaybackDelayFloorTicks);
@@ -2378,7 +2224,9 @@ int main(int argc, char** argv)
     require(remoteLocomotionAnimation(locomotionPose) == RemoteLocomotionAnimation::RunForward);
     locomotionPose.locomotionMode = LocomotionMode::Jump;
     require(remoteLocomotionAnimation(locomotionPose) == RemoteLocomotionAnimation::Jump);
-    require(remote.observe(remoteSample(5, 6, 20'480), MonotonicInstant::fromNanoseconds(166'666'667)));
+    for (std::uint64_t tick = 5; tick <= MaximumRemoteMotionSamples + 1; ++tick)
+        require(remote.observe(remoteSample(tick, tick + 1, static_cast<std::int64_t>(tick * 4096)),
+            MonotonicInstant::fromNanoseconds(166'666'667 + (tick - 5) * 33'333'333)));
     require(remote.sampleCount() == MaximumRemoteMotionSamples);
 
     MotionMetrics extrapolationMetrics;
@@ -2440,23 +2288,24 @@ int main(int argc, char** argv)
 
     MotionMetrics trackerMetrics;
     MotionIntentTracker motion(&trackerMetrics);
-    const auto moving = LocomotionIntent(LocomotionMode::Walk, Turn32::fromValue(0), LinearVelocity3(10, 0, 0));
-    const auto stopped = LocomotionIntent(LocomotionMode::Walk, Turn32::fromValue(0), LinearVelocity3(0, 0, 0));
+    const auto moving = LocomotionIntent(LocomotionMode::Walk, Turn32::fromValue(0),
+        PlayerMovementControls{ 1024, 0, 0, Turn32::fromValue(0), false });
+    const auto stopped = LocomotionIntent(LocomotionMode::Walk, Turn32::fromValue(0), PlayerMovementControls{});
     motion.sample(moving, MonotonicInstant::fromNanoseconds(90));
-    require(motion.next(LinearVelocity3(0, 0, 0)).has_value());
+    require(motion.next().has_value());
     require(motion.markQueued(CommandSequence::initial(), moving, MonotonicInstant::fromNanoseconds(100))
         && motion.pending());
     motion.sample(stopped, MonotonicInstant::fromNanoseconds(125));
-    require(!motion.next(LinearVelocity3(0, 0, 0)));
+    require(!motion.next());
     motion.observeAcknowledgement(CommandSequence::initial(), MonotonicInstant::fromNanoseconds(175));
     require(!motion.pending());
     require(trackerMetrics.has(MovementMetricKey::CommandAcknowledgementNanoseconds));
-    require(motion.next(LinearVelocity3(10, 0, 0))->desiredVelocity() == LinearVelocity3(0, 0, 0));
-    require(motion.markQueued(*CommandSequence::initial().next(), stopped, MonotonicInstant::fromNanoseconds(200)));
-    motion.observeAcknowledgement(*CommandSequence::initial().next(), MonotonicInstant::fromNanoseconds(300));
-    require(!motion.next(LinearVelocity3(0, 0, 0)));
+    motion.sample(stopped, MonotonicInstant::fromNanoseconds(40'000'000));
+    require(motion.next() == stopped);
+    require(motion.markQueued(*CommandSequence::initial().next(), stopped, MonotonicInstant::fromNanoseconds(40'000'000)));
+    motion.observeAcknowledgement(*CommandSequence::initial().next(), MonotonicInstant::fromNanoseconds(50'000'000));
+    require(!motion.next());
     require(trackerMetrics.has(MovementMetricKey::StopAcknowledgementNanoseconds));
-    require(trackerMetrics.maximum(MovementMetricKey::StopAcknowledgementNanoseconds) == 175);
 
     PoseEvidenceTracker poseEvidence(&trackerMetrics);
     poseEvidence.observe(value<EntityId>(9), AuthorityEpoch::initial(), PoseSampleSequence::initial(),
@@ -2492,34 +2341,9 @@ int main(int argc, char** argv)
     require(bounded.acceptedCount() == 1 && bounded.droppedCount() == 1
         && std::string_view(movementMetricName(MovementMetricKey::BufferDepth)) == "remote_buffer_depth");
 
-    {
-        const std::array<GlobalVariableCatalogEntry, 0> globals{};
-        const auto globalCatalog = GlobalVariableCatalog::create(globals).value();
-        const std::array quests{ QuestCatalogEntry{
-            value<QuestId>(10), value<QuestStage>(0), { value<QuestStage>(0), value<QuestStage>(20) } } };
-        const std::array journal{ JournalCatalogEntry{
-            value<JournalEntryId>(100), value<QuestId>(10), value<QuestStage>(20) } };
-        const auto catalog = QuestJournalCatalog::create(testContentManifestId(), quests, journal).value();
-        CanonicalWorldTimeState time;
-        auto committed = CanonicalWorldState::initial(time, globalCatalog, catalog).value();
-        auto quest = setCanonicalQuestStage(committed, value<PlayerId>(1), value<QuestId>(10), QuestRevision::initial(),
-            value<QuestStage>(20), value<ServerTick>(3));
-        committed = std::get<CanonicalWorldState>(std::move(quest));
-        auto entry = addCanonicalJournalEntry(committed, value<PlayerId>(1), value<QuestId>(10),
-            JournalRevision::initial(), value<JournalEntryId>(100), value<ServerTick>(3));
-        committed = std::get<CanonicalWorldState>(std::move(entry));
-        Presentation questPresentation;
-        require(applyCommittedQuestJournal(
-                    questPresentation, committed, value<PlayerId>(1), MonotonicInstant::fromNanoseconds(1))
-            == ProviderResult::Accepted);
-        require(questPresentation.questJournals == 1 && questPresentation.lastQuestCatalogSize == 1
-            && questPresentation.lastQuestJournal && questPresentation.lastQuestJournal->quests.size() == 1
-            && questPresentation.lastQuestJournal->journal.size() == 1);
-    }
-
     Input input;
-    auto intent = input.sampleCurrentIntent();
-    require(input.calls == 1 && intent && intent->desiredVelocity() == TES3MP::LinearVelocity3(1, 2, 3));
+    auto intent = input.samplePlayerControls();
+    require(input.calls == 1 && intent && intent->controls().forward == 1024);
     Presentation presentation;
     Status status;
     Coordinator coordinator;
@@ -2554,9 +2378,8 @@ int main(int argc, char** argv)
     auto rejectedCreated = ClientSessionRuntime::create(
         *rejectedTransport, *rejectedClock, timeouts, SessionGeneration::initial(), outbound);
     auto rejectedRuntime = std::get<std::unique_ptr<ClientSessionRuntime>>(std::move(rejectedCreated));
-    auto rejectedVersions = std::get<ProtocolVersionRange>(ProtocolVersionRange::create(1, 2, 3));
     auto rejectedClientOffer
-        = std::get<CapabilityOffer>(CapabilityOffer::create(rejectedVersions, {}, {}, testContentManifestId()));
+        = std::get<CapabilityOffer>(CapabilityOffer::create(currentProtocolVersionRange(), {}, {}, testContentManifestId()));
     auto rejectedMaterial = AuthenticationMaterial::create({});
     require(rejectedRuntime->start(endpoint, ClientHello::fromOffer(std::move(rejectedClientOffer)),
                 AuthenticationRequest::join(std::move(*rejectedMaterial)))
@@ -2567,12 +2390,10 @@ int main(int argc, char** argv)
     std::array<std::byte, ContentManifestIdBytes> mismatchedManifestBytes{};
     mismatchedManifestBytes.fill(std::byte{ 1 });
     const auto mismatchedManifest = *ContentManifestId::fromBytes(mismatchedManifestBytes);
-    auto serverVersions = std::get<ProtocolVersionRange>(ProtocolVersionRange::create(1, 2, 3));
     auto serverOffer
-        = std::get<CapabilityOffer>(CapabilityOffer::create(std::move(serverVersions), {}, {}, mismatchedManifest));
-    auto clientVersions = std::get<ProtocolVersionRange>(ProtocolVersionRange::create(1, 2, 3));
+        = std::get<CapabilityOffer>(CapabilityOffer::create(currentProtocolVersionRange(), {}, {}, mismatchedManifest));
     auto clientOffer = std::get<CapabilityOffer>(
-        CapabilityOffer::create(std::move(clientVersions), {}, {}, testContentManifestId()));
+        CapabilityOffer::create(currentProtocolVersionRange(), {}, {}, testContentManifestId()));
     const auto negotiation = negotiateClientHello(ClientHello::fromOffer(std::move(clientOffer)), serverOffer);
     require(std::holds_alternative<SessionRejected>(negotiation));
     auto rejectionFrame = encodeProtocolFrame(MessageClass::SessionControl, MessageKind::SessionRejected,
@@ -2593,9 +2414,8 @@ int main(int argc, char** argv)
     auto authRejectedCreated = ClientSessionRuntime::create(
         *authRejectedTransport, *authRejectedClock, timeouts, SessionGeneration::initial(), outbound);
     auto authRejectedRuntime = std::get<std::unique_ptr<ClientSessionRuntime>>(std::move(authRejectedCreated));
-    auto authRejectedVersions = std::get<ProtocolVersionRange>(ProtocolVersionRange::create(1, 2, 3));
     auto authRejectedClientOffer
-        = std::get<CapabilityOffer>(CapabilityOffer::create(authRejectedVersions, {}, {}, testContentManifestId()));
+        = std::get<CapabilityOffer>(CapabilityOffer::create(currentProtocolVersionRange(), {}, {}, testContentManifestId()));
     const std::array dummyPasswordBytes{ std::byte{ 1 } };
     auto authRejectedMaterial = AuthenticationMaterial::create(dummyPasswordBytes);
     require(authRejectedMaterial
@@ -2626,9 +2446,8 @@ int main(int argc, char** argv)
         *concurrentProtocolRejectedClock, timeouts, SessionGeneration::initial(), outbound);
     auto concurrentProtocolRejectedRuntime
         = std::get<std::unique_ptr<ClientSessionRuntime>>(std::move(concurrentProtocolRejectedCreated));
-    auto concurrentProtocolRejectedVersions = std::get<ProtocolVersionRange>(ProtocolVersionRange::create(1, 2, 3));
     auto concurrentProtocolRejectedOffer = std::get<CapabilityOffer>(
-        CapabilityOffer::create(std::move(concurrentProtocolRejectedVersions), {}, {}, testContentManifestId()));
+        CapabilityOffer::create(currentProtocolVersionRange(), {}, {}, testContentManifestId()));
     auto concurrentProtocolRejectedPassword = AuthenticationMaterial::create(dummyPasswordBytes);
     require(concurrentProtocolRejectedPassword
         && concurrentProtocolRejectedRuntime->start(endpoint,
@@ -2661,9 +2480,8 @@ int main(int argc, char** argv)
     auto reconnectCreated = ClientSessionRuntime::create(
         *reconnectTransport, *reconnectClock, timeouts, SessionGeneration::initial(), outbound);
     auto reconnectRuntime = std::get<std::unique_ptr<ClientSessionRuntime>>(std::move(reconnectCreated));
-    auto versions = std::get<ProtocolVersionRange>(ProtocolVersionRange::create(1, 2, 2));
-    const std::array poseCapabilities{ vrPoseCapability(), actorReplicationCapability() };
-    auto offer = std::get<CapabilityOffer>(CapabilityOffer::create(std::move(versions), poseCapabilities, {}));
+    const std::array poseCapabilities{ vrPoseCapability() };
+    auto offer = std::get<CapabilityOffer>(CapabilityOffer::create(currentProtocolVersionRange(), poseCapabilities, {}));
     const std::array passwordBytes{ std::byte{ 1 } };
     auto password = AuthenticationMaterial::create(passwordBytes);
     require(password
@@ -2676,7 +2494,7 @@ int main(int argc, char** argv)
         std::move(reconnectRuntime), reconnect, reconnectInput, reconnectPresentation, reconnectStatus, &disconnect,
         &poseInput, std::move(credentialPersistence), &trackerMetrics);
     reconnectCoordinator->frame(0.01f);
-    auto helloPayload = encodeServerHello(serverHello(true, true));
+    auto helloPayload = encodeServerHello(serverHello(true));
     reconnectTransportObserver->enqueue(
         MessageClass::SessionControl, MessageKind::ServerHello, helloPayload, TransportChannel::ReliableOrdered);
     reconnectCoordinator->frame(0.01f);
@@ -2691,11 +2509,6 @@ int main(int argc, char** argv)
     auto initialSnapshotPayload = encodeLatestWinsSnapshot(initialSnapshot);
     reconnectTransportObserver->enqueue(MessageClass::LatestWinsSnapshot, MessageKind::LatestWinsSnapshot,
         initialSnapshotPayload, TransportChannel::LatestWins);
-    reconnectTransportObserver->enqueue(MessageClass::ReliableOperation, MessageKind::ReliableActorInterestBaseline,
-        encodeReliableActorInterestBaseline(actorBaseline(SessionGeneration::initial(), 1, 1)),
-        TransportChannel::ReliableOrdered);
-    reconnectTransportObserver->enqueue(MessageClass::LatestWinsSnapshot, MessageKind::LatestWinsActorSnapshot,
-        encodeLatestWinsActorSnapshot(actorSnapshot(SessionGeneration::initial(), 1, 1)), TransportChannel::LatestWins);
     const auto zero = Turn32::fromValue(0);
     const auto head = VrTrackedTransform(*VrPoseOffset3::create(4, 5, 6), Orientation3(zero, zero, zero));
     const auto remotePose = ServerVrPoseSnapshot(value<SessionId>(1), SessionGeneration::initial(), value<PlayerId>(2),
@@ -2704,7 +2517,7 @@ int main(int argc, char** argv)
     reconnectTransportObserver->enqueue(MessageClass::PresentationSample, MessageKind::ServerVrPoseSnapshot,
         encodeServerVrPoseSnapshot(remotePose), TransportChannel::PresentationLatest);
     reconnectCoordinator->frame(0.01f);
-    require(reconnectPresentation.calls == 1 && reconnectPresentation.actors == 1 && reconnectPresentation.poses == 1
+    require(reconnectPresentation.calls == 1 && reconnectPresentation.poses == 1
         && reconnectPresentation.poseFallbacks == 1 && reconnectPresentation.lastPoseWeight == 1.0
         && poseInput.calls == 1 && credentialPersistenceObserver->calls == 1
         && credentialPersistenceObserver->bytes.front() == std::byte{ 2 });
@@ -2744,14 +2557,8 @@ int main(int argc, char** argv)
     auto resumedSnapshotPayload = encodeLatestWinsSnapshot(resumedSnapshot);
     reconnectTransportObserver->enqueue(MessageClass::LatestWinsSnapshot, MessageKind::LatestWinsSnapshot,
         resumedSnapshotPayload, TransportChannel::LatestWins);
-    reconnectTransportObserver->enqueue(MessageClass::ReliableOperation, MessageKind::ReliableActorInterestBaseline,
-        encodeReliableActorInterestBaseline(actorBaseline(*SessionGeneration::initial().next(), 1, 1)),
-        TransportChannel::ReliableOrdered);
-    reconnectTransportObserver->enqueue(MessageClass::LatestWinsSnapshot, MessageKind::LatestWinsActorSnapshot,
-        encodeLatestWinsActorSnapshot(actorSnapshot(*SessionGeneration::initial().next(), 1, 1)),
-        TransportChannel::LatestWins);
     reconnectCoordinator->frame(0.01f);
-    require(reconnectPresentation.calls == 2 && reconnectPresentation.actors == 2
+    require(reconnectPresentation.calls == 2
         && reconnectPresentation.poseFallbacks == 2 && reconnectPresentation.lastPoseWeight == 0.0
         && reconnectStatus.last == ConnectionStatus::Resumed);
 
@@ -2767,14 +2574,6 @@ int main(int argc, char** argv)
                 && std::get<DecodedFrame>(decoded).messageKind() == MessageKind::SessionResyncRequest);
     }
     require(sentResync && disconnect.resyncCompletions == 0);
-    reconnectTransportObserver->enqueue(MessageClass::ReliableOperation, MessageKind::ReliableActorInterestBaseline,
-        encodeReliableActorInterestBaseline(actorBaseline(*SessionGeneration::initial().next(), 1, 2)),
-        TransportChannel::ReliableOrdered);
-    reconnectTransportObserver->enqueue(MessageClass::LatestWinsSnapshot, MessageKind::LatestWinsActorSnapshot,
-        encodeLatestWinsActorSnapshot(actorSnapshot(*SessionGeneration::initial().next(), 1, 2)),
-        TransportChannel::LatestWins);
-    reconnectCoordinator->frame(0.01f);
-    require(disconnect.resyncCompletions == 0 && reconnectPresentation.calls == 2 && reconnectPresentation.actors == 3);
     reconnectTransportObserver->enqueue(MessageClass::ReliableOperation, MessageKind::ReliableInterestBaseline,
         encodeReliableInterestBaseline(selfBaseline(*SessionGeneration::initial().next(), true, 1, 1)),
         TransportChannel::ReliableOrdered);
@@ -2782,80 +2581,18 @@ int main(int argc, char** argv)
         encodeLatestWinsSnapshot(selfSnapshot(*SessionGeneration::initial().next(), true, 1, 1)),
         TransportChannel::LatestWins);
     reconnectCoordinator->frame(0.01f);
-    require(disconnect.resyncCompletions == 1 && reconnectPresentation.calls == 3 && reconnectPresentation.actors == 4);
+    require(disconnect.resyncCompletions == 1 && reconnectPresentation.calls == 3);
 
-    // Verify unnegotiated interactive object capability does not queue commands or capture interactions
-    const auto sentBeforeUnneg = reconnectTransportObserver->sentFrames.size();
-    const auto unnegInteractionsBefore = reconnectInput.interactionCalls;
+    // Test queueing object activation on established v2.0 coordinator
     reconnectInput.nextInteraction = ObjectInteractionCapture{ *InteractiveObjectId::fromValue(101),
         CellId::interior(value<CellSpaceId>(7)), Position3(100, 200, 300), *ObjectRevision::fromValue(1) };
+    const auto sentBeforeInteract = reconnectTransportObserver->sentFrames.size();
     reconnectCoordinator->frame(0.01f);
-    require(reconnectInput.interactionCalls == unnegInteractionsBefore);
-    for (std::size_t index = sentBeforeUnneg; index < reconnectTransportObserver->sentFrames.size(); ++index)
+    require(reconnectInput.interactionCalls >= 1);
+    bool foundInteractCommand = false;
+    for (std::size_t index = sentBeforeInteract; index < reconnectTransportObserver->sentFrames.size(); ++index)
     {
         const auto decoded = decodeProtocolFrame(reconnectTransportObserver->sentFrames[index]);
-        if (std::holds_alternative<DecodedFrame>(decoded))
-        {
-            require(std::get<DecodedFrame>(decoded).messageKind() != MessageKind::ClientInteractObjectCommand);
-        }
-    }
-
-    Input objInput;
-    Presentation objPresentation;
-    Status objStatus;
-    DisconnectOnce objDisconnect;
-    objDisconnect.pending = false;
-    auto objTransport = std::make_unique<IdleTransport>();
-    auto* objTransportObserver = objTransport.get();
-    objTransportObserver->acceptConnections = true;
-    auto objClock = std::make_unique<Clock>();
-    auto objCreated
-        = ClientSessionRuntime::create(*objTransport, *objClock, timeouts, SessionGeneration::initial(), outbound);
-    auto objRuntime = std::get<std::unique_ptr<ClientSessionRuntime>>(std::move(objCreated));
-    auto objVersions = std::get<ProtocolVersionRange>(ProtocolVersionRange::create(1, 2, 2));
-    const std::array objCapabilities{ interactiveObjectReplicationCapability() };
-    auto objOffer = std::get<CapabilityOffer>(CapabilityOffer::create(std::move(objVersions), objCapabilities, {}));
-    auto objPassword = AuthenticationMaterial::create(passwordBytes);
-    require(objPassword
-        && objRuntime->start(endpoint, ClientHello::fromOffer(std::move(objOffer)),
-               AuthenticationRequest::join(std::move(*objPassword)))
-            == HeadlessClientResult::Accepted);
-    auto objCoordinator = makeCoordinator(std::move(objTransport), std::move(objClock), std::move(objRuntime),
-        reconnect, objInput, objPresentation, objStatus, &objDisconnect);
-    require(static_cast<bool>(objCoordinator));
-    auto objHello = encodeServerHello(serverHello(false, false, true));
-    objTransportObserver->enqueue(
-        MessageClass::SessionControl, MessageKind::ServerHello, objHello, TransportChannel::ReliableOrdered);
-    objCoordinator->frame(0.01f);
-    auto objAccepted = accepted(std::byte{ 5 });
-    objTransportObserver->enqueue(MessageClass::SessionControl, MessageKind::AuthenticationAccepted,
-        encodeAuthenticationAccepted(objAccepted), TransportChannel::ReliableOrdered);
-    objTransportObserver->enqueue(MessageClass::ReliableOperation, MessageKind::ReliableInterestBaseline,
-        encodeReliableInterestBaseline(selfBaseline(SessionGeneration::initial(), true, 1, 1)),
-        TransportChannel::ReliableOrdered);
-    objTransportObserver->enqueue(MessageClass::LatestWinsSnapshot, MessageKind::LatestWinsSnapshot,
-        encodeLatestWinsSnapshot(selfSnapshot(SessionGeneration::initial(), true, 1, 1)), TransportChannel::LatestWins);
-    objTransportObserver->enqueue(MessageClass::ReliableOperation,
-        MessageKind::ReliableInteractiveObjectInterestBaseline,
-        encodeReliableInteractiveObjectInterestBaseline(interactiveObjectBaseline(SessionGeneration::initial(), 1, 1)),
-        TransportChannel::ReliableOrdered);
-    objCoordinator->frame(0.01f);
-    require(objPresentation.calls == 1 && objPresentation.interactiveObjects == 1);
-    require(
-        objPresentation.observedObjectRevision(*InteractiveObjectId::fromValue(101)) == *ObjectRevision::fromValue(1));
-
-    // Test queueing object activation when capability is negotiated
-    objInput.nextInteraction = ObjectInteractionCapture{ *InteractiveObjectId::fromValue(101),
-        CellId::interior(value<CellSpaceId>(7)), Position3(100, 200, 300), *ObjectRevision::fromValue(1) };
-    const auto sentBeforeInteract = objTransportObserver->sentFrames.size();
-    objCoordinator->frame(0.01f);
-    require(objInput.interactionCalls >= 1);
-    require(objTransportObserver->sentFrames.size() > sentBeforeInteract);
-
-    bool foundInteractCommand = false;
-    for (std::size_t index = sentBeforeInteract; index < objTransportObserver->sentFrames.size(); ++index)
-    {
-        const auto decoded = decodeProtocolFrame(objTransportObserver->sentFrames[index]);
         if (std::holds_alternative<DecodedFrame>(decoded))
         {
             const auto& frame = std::get<DecodedFrame>(decoded);
@@ -2875,45 +2612,6 @@ int main(int argc, char** argv)
     }
     require(foundInteractCommand);
 
-    objDisconnect.resyncPending = true;
-    objCoordinator->frame(0.01f);
-    require(objDisconnect.resyncCompletions == 0);
-    objTransportObserver->enqueue(MessageClass::ReliableOperation, MessageKind::ReliableInterestBaseline,
-        encodeReliableInterestBaseline(selfBaseline(SessionGeneration::initial(), true, 2, 2)),
-        TransportChannel::ReliableOrdered);
-    objTransportObserver->enqueue(MessageClass::LatestWinsSnapshot, MessageKind::LatestWinsSnapshot,
-        encodeLatestWinsSnapshot(selfSnapshot(SessionGeneration::initial(), true, 2, 2)), TransportChannel::LatestWins);
-    objCoordinator->frame(0.01f);
-    require(objDisconnect.resyncCompletions == 0);
-    require(objPresentation.calls == 2);
-    require(objPresentation.interactiveObjects == 1);
-    objTransportObserver->enqueue(MessageClass::ReliableOperation,
-        MessageKind::ReliableInteractiveObjectInterestBaseline,
-        encodeReliableInteractiveObjectInterestBaseline(interactiveObjectBaseline(SessionGeneration::initial(), 2, 2)),
-        TransportChannel::ReliableOrdered);
-    objCoordinator->frame(0.01f);
-    require(objDisconnect.resyncCompletions == 1 && objPresentation.interactiveObjects == 2);
-    require(
-        objPresentation.observedObjectRevision(*InteractiveObjectId::fromValue(101)) == *ObjectRevision::fromValue(2));
-
-    // Verify revision gating: object baseline with revision > snapshot revision is not applied to presentation
-    objTransportObserver->enqueue(MessageClass::ReliableOperation,
-        MessageKind::ReliableInteractiveObjectInterestBaseline,
-        encodeReliableInteractiveObjectInterestBaseline(interactiveObjectBaseline(SessionGeneration::initial(), 3, 5)),
-        TransportChannel::ReliableOrdered);
-    objCoordinator->frame(0.01f);
-    require(objPresentation.interactiveObjects == 2);
-
-    // A newer baseline may not regress an individual object's revision.
-    objTransportObserver->enqueue(MessageClass::ReliableOperation,
-        MessageKind::ReliableInteractiveObjectInterestBaseline,
-        encodeReliableInteractiveObjectInterestBaseline(
-            interactiveObjectBaseline(SessionGeneration::initial(), 4, 6, 4)),
-        TransportChannel::ReliableOrdered);
-    objCoordinator->frame(0.01f);
-    require(objStatus.last == ConnectionStatus::Reconnecting && objPresentation.interactiveObjects == 2);
-    require(objInput.clearCalls == 1);
-
     // Inventory views apply only after the complete private/container/ground/equipment set, then UI proposals
     // leave as one authenticated transaction command.
     Input inventoryInput;
@@ -2928,10 +2626,7 @@ int main(int argc, char** argv)
     auto inventoryCreated = ClientSessionRuntime::create(
         *inventoryTransport, *inventoryClock, timeouts, SessionGeneration::initial(), outbound);
     auto inventoryRuntime = std::get<std::unique_ptr<ClientSessionRuntime>>(std::move(inventoryCreated));
-    auto inventoryVersions = std::get<ProtocolVersionRange>(ProtocolVersionRange::create(1, 2, 2));
-    const std::array inventoryCapabilities{ inventoryReplicationCapability() };
-    auto inventoryOffer
-        = std::get<CapabilityOffer>(CapabilityOffer::create(std::move(inventoryVersions), inventoryCapabilities, {}));
+    auto inventoryOffer = std::get<CapabilityOffer>(CapabilityOffer::create(currentProtocolVersionRange(), {}, {}));
     auto inventoryPassword = AuthenticationMaterial::create(passwordBytes);
     require(inventoryPassword
         && inventoryRuntime->start(endpoint, ClientHello::fromOffer(std::move(inventoryOffer)),
@@ -2942,7 +2637,7 @@ int main(int argc, char** argv)
             reconnect, inventoryInput, inventoryPresentation, inventoryStatus, &inventoryControl);
     inventoryCoordinator->frame(0.01f);
     inventoryTransportObserver->enqueue(MessageClass::SessionControl, MessageKind::ServerHello,
-        encodeServerHello(serverHello(false, false, false, true)), TransportChannel::ReliableOrdered);
+        encodeServerHello(serverHello()), TransportChannel::ReliableOrdered);
     inventoryCoordinator->frame(0.01f);
     auto inventoryAccepted = accepted(std::byte{ 7 });
     inventoryTransportObserver->enqueue(MessageClass::SessionControl, MessageKind::AuthenticationAccepted,
@@ -3032,11 +2727,7 @@ int main(int argc, char** argv)
     auto combatCreated = ClientSessionRuntime::create(
         *combatTransport, *combatClock, timeouts, SessionGeneration::initial(), outbound);
     auto combatRuntime = std::get<std::unique_ptr<ClientSessionRuntime>>(std::move(combatCreated));
-    auto combatVersions = std::get<ProtocolVersionRange>(ProtocolVersionRange::create(1, 10, 10));
-    const std::array combatCapabilities{ combatReplicationCapability(), authoritativeInstantMagicCapability(),
-        authoritativeTimedAreaMagicCapability() };
-    auto combatOffer
-        = std::get<CapabilityOffer>(CapabilityOffer::create(std::move(combatVersions), combatCapabilities, {}));
+    auto combatOffer = std::get<CapabilityOffer>(CapabilityOffer::create(currentProtocolVersionRange(), {}, {}));
     auto combatPassword = AuthenticationMaterial::create(passwordBytes);
     require(combatPassword
         && combatRuntime->start(endpoint, ClientHello::fromOffer(std::move(combatOffer)),
@@ -3046,8 +2737,7 @@ int main(int argc, char** argv)
         std::move(combatRuntime), reconnect, combatInput, combatPresentation, combatStatus);
     combatCoordinator->frame(0.01f);
     combatTransportObserver->enqueue(MessageClass::SessionControl, MessageKind::ServerHello,
-        encodeServerHello(serverHello(false, false, false, false, true, 10, false, false, false, false, true)),
-        TransportChannel::ReliableOrdered);
+        encodeServerHello(serverHello()), TransportChannel::ReliableOrdered);
     combatCoordinator->frame(0.01f);
     combatTransportObserver->enqueue(MessageClass::SessionControl, MessageKind::AuthenticationAccepted,
         encodeAuthenticationAccepted(accepted(std::byte{ 8 })), TransportChannel::ReliableOrdered);
@@ -3107,10 +2797,7 @@ int main(int argc, char** argv)
     auto weatherCreated = ClientSessionRuntime::create(
         *weatherTransport, *weatherClock, timeouts, SessionGeneration::initial(), outbound);
     auto weatherRuntime = std::get<std::unique_ptr<ClientSessionRuntime>>(std::move(weatherCreated));
-    auto weatherVersions = std::get<ProtocolVersionRange>(ProtocolVersionRange::create(1, 7, 7));
-    const std::array weatherCapabilities{ weatherReplicationCapability() };
-    auto weatherOffer
-        = std::get<CapabilityOffer>(CapabilityOffer::create(std::move(weatherVersions), weatherCapabilities, {}));
+    auto weatherOffer = std::get<CapabilityOffer>(CapabilityOffer::create(currentProtocolVersionRange(), {}, {}));
     auto weatherPassword = AuthenticationMaterial::create(passwordBytes);
     require(weatherPassword
         && weatherRuntime->start(endpoint, ClientHello::fromOffer(std::move(weatherOffer)),
@@ -3120,8 +2807,7 @@ int main(int argc, char** argv)
         std::move(weatherRuntime), reconnect, weatherInput, weatherPresentation, weatherStatus);
     weatherCoordinator->frame(0.01f);
     weatherTransportObserver->enqueue(MessageClass::SessionControl, MessageKind::ServerHello,
-        encodeServerHello(serverHello(false, false, false, false, false, 7, false, true)),
-        TransportChannel::ReliableOrdered);
+        encodeServerHello(serverHello()), TransportChannel::ReliableOrdered);
     weatherCoordinator->frame(0.01f);
     weatherTransportObserver->enqueue(MessageClass::SessionControl, MessageKind::AuthenticationAccepted,
         encodeAuthenticationAccepted(accepted(std::byte{ 14 })), TransportChannel::ReliableOrdered);
@@ -3130,7 +2816,7 @@ int main(int argc, char** argv)
     weatherTransportObserver->enqueue(MessageClass::LatestWinsSnapshot, MessageKind::LatestWinsSnapshot,
         encodeLatestWinsSnapshot(selfSnapshot(SessionGeneration::initial())), TransportChannel::LatestWins);
     weatherCoordinator->frame(0.01f);
-    require(weatherCoordinator->multiplayerState() != MultiplayerState::Ready && weatherPresentation.weathers == 0);
+    require(weatherCoordinator->multiplayerState() == MultiplayerState::Ready && weatherPresentation.weathers == 0);
     const auto weatherBaseline = weatherState(SessionGeneration::initial(), 5, 1, 1, true);
     weatherTransportObserver->enqueue(MessageClass::ReliableOperation, MessageKind::ReliableWeatherState,
         encodeReliableWeatherState(weatherBaseline), TransportChannel::ReliableOrdered);
@@ -3160,10 +2846,7 @@ int main(int argc, char** argv)
     auto timeCreated
         = ClientSessionRuntime::create(*timeTransport, *timeClock, timeouts, SessionGeneration::initial(), outbound);
     auto timeRuntime = std::get<std::unique_ptr<ClientSessionRuntime>>(std::move(timeCreated));
-    auto timeVersions = std::get<ProtocolVersionRange>(ProtocolVersionRange::create(1, 8, 8));
-    const std::array timeCapabilities{ combatReplicationCapability(), worldTimeReplicationCapability(),
-        authoritativeWaitRestCapability() };
-    auto timeOffer = std::get<CapabilityOffer>(CapabilityOffer::create(std::move(timeVersions), timeCapabilities, {}));
+    auto timeOffer = std::get<CapabilityOffer>(CapabilityOffer::create(currentProtocolVersionRange(), {}, {}));
     auto timePassword = AuthenticationMaterial::create(passwordBytes);
     require(timePassword
         && timeRuntime->start(endpoint, ClientHello::fromOffer(std::move(timeOffer)),
@@ -3173,8 +2856,7 @@ int main(int argc, char** argv)
         reconnect, timeInput, timePresentation, timeStatus);
     timeCoordinator->frame(0.01f);
     timeTransportObserver->enqueue(MessageClass::SessionControl, MessageKind::ServerHello,
-        encodeServerHello(serverHello(false, false, false, false, true, 8, false, false, true, true)),
-        TransportChannel::ReliableOrdered);
+        encodeServerHello(serverHello()), TransportChannel::ReliableOrdered);
     timeCoordinator->frame(0.01f);
     timeTransportObserver->enqueue(MessageClass::SessionControl, MessageKind::AuthenticationAccepted,
         encodeAuthenticationAccepted(accepted(std::byte{ 15 })), TransportChannel::ReliableOrdered);
@@ -3186,7 +2868,7 @@ int main(int argc, char** argv)
         encodeLatestWinsCombatSnapshot(combatSnapshot(SessionGeneration::initial(), 1, 1)),
         TransportChannel::LatestWins);
     timeCoordinator->frame(0.01f);
-    require(timeCoordinator->multiplayerState() != MultiplayerState::Ready && timePresentation.worldTimes == 0);
+    require(timeCoordinator->multiplayerState() == MultiplayerState::Ready && timePresentation.worldTimes == 0);
     const auto timeBaseline = worldTimeState(SessionGeneration::initial(), 5, true);
     timeTransportObserver->enqueue(MessageClass::ReliableOperation, MessageKind::ReliableWorldTimeState,
         encodeReliableWorldTimeState(timeBaseline), TransportChannel::ReliableOrdered);
@@ -3216,100 +2898,6 @@ int main(int argc, char** argv)
     }
     require(sentWaitRest && !timeCoordinator->submitWaitRest(0, WaitRestMode::Rest));
 
-    Input dialogueInput;
-    Presentation dialoguePresentation;
-    Status dialogueStatus;
-    DisconnectOnce dialogueDisconnect;
-    dialogueDisconnect.pending = false;
-    auto dialogueTransport = std::make_unique<IdleTransport>();
-    auto* dialogueTransportObserver = dialogueTransport.get();
-    dialogueTransportObserver->acceptConnections = true;
-    auto dialogueClock = std::make_unique<Clock>();
-    auto dialogueCreated = ClientSessionRuntime::create(
-        *dialogueTransport, *dialogueClock, timeouts, SessionGeneration::initial(), outbound);
-    auto dialogueRuntime = std::get<std::unique_ptr<ClientSessionRuntime>>(std::move(dialogueCreated));
-    auto dialogueVersions = std::get<ProtocolVersionRange>(ProtocolVersionRange::create(1, 6, 6));
-    const std::array dialogueCapabilities{ dialogueChoiceCapability() };
-    auto dialogueOffer = std::get<CapabilityOffer>(
-        CapabilityOffer::create(std::move(dialogueVersions), dialogueCapabilities, {}, testContentManifestId()));
-    const std::array dialoguePasswordBytes{ std::byte{ 12 } };
-    auto dialoguePassword = AuthenticationMaterial::create(dialoguePasswordBytes);
-    require(dialoguePassword
-        && dialogueRuntime->start(endpoint, ClientHello::fromOffer(std::move(dialogueOffer)),
-               AuthenticationRequest::join(std::move(*dialoguePassword)))
-            == HeadlessClientResult::Accepted);
-    auto dialogueCoordinator
-        = makeCoordinator(std::move(dialogueTransport), std::move(dialogueClock), std::move(dialogueRuntime), reconnect,
-            dialogueInput, dialoguePresentation, dialogueStatus, &dialogueDisconnect);
-    dialogueCoordinator->frame(0.01f);
-    const auto dialogueHello = encodeServerHello(serverHello(false, false, false, false, false, 6, true));
-    dialogueTransportObserver->enqueue(
-        MessageClass::SessionControl, MessageKind::ServerHello, dialogueHello, TransportChannel::ReliableOrdered);
-    dialogueCoordinator->frame(0.01f);
-    dialogueTransportObserver->enqueue(MessageClass::SessionControl, MessageKind::AuthenticationAccepted,
-        encodeAuthenticationAccepted(accepted(std::byte{ 12 }, 2 * MinimumResumeTokenLifetimeMilliseconds)),
-        TransportChannel::ReliableOrdered);
-    dialogueTransportObserver->enqueue(MessageClass::ReliableOperation, MessageKind::ReliableInterestBaseline,
-        encodeReliableInterestBaseline(selfBaseline(SessionGeneration::initial())), TransportChannel::ReliableOrdered);
-    dialogueTransportObserver->enqueue(MessageClass::LatestWinsSnapshot, MessageKind::LatestWinsSnapshot,
-        encodeLatestWinsSnapshot(selfSnapshot(SessionGeneration::initial())), TransportChannel::LatestWins);
-    dialogueCoordinator->frame(0.01f);
-    require(dialogueCoordinator->multiplayerState() == MultiplayerState::Ready);
-    require(dialogueCoordinator->submitDialogueChoice(8) == DialogueChoiceSubmissionResult::Unmapped);
-    require(dialogueCoordinator->submitDialogueChoice(7) == DialogueChoiceSubmissionResult::Pending);
-    require(dialogueCoordinator->submitDialogueChoice(7) == DialogueChoiceSubmissionResult::Unavailable);
-    require(!dialogueCoordinator->takeDialogueChoiceResolution());
-    dialogueCoordinator->frame(0.01f);
-
-    std::vector<ClientDialogueChoiceCommand> sentDialogueChoices;
-    const auto collectDialogueChoices = [&] {
-        sentDialogueChoices.clear();
-        for (const auto& bytes : dialogueTransportObserver->sentFrames)
-        {
-            const auto decoded = decodeProtocolFrame(bytes);
-            const auto* decodedFrame = std::get_if<DecodedFrame>(&decoded);
-            if (!decodedFrame || decodedFrame->messageKind() != MessageKind::ClientDialogueChoiceCommand)
-                continue;
-            const auto command = decodeClientDialogueChoiceCommand(decodedFrame->payload());
-            if (const auto* value = std::get_if<ClientDialogueChoiceCommand>(&command))
-                sentDialogueChoices.push_back(*value);
-        }
-    };
-    collectDialogueChoices();
-    require(sentDialogueChoices.size() == 1 && sentDialogueChoices.front().choiceId == value<DialogueChoiceId>(40));
-    const auto retainedDialogueCommandId = sentDialogueChoices.front().commandId;
-
-    dialogueDisconnect.pending = true;
-    dialogueCoordinator->frame(0.01f);
-    require(dialogueStatus.last == ConnectionStatus::Reconnecting);
-    dialogueCoordinator->frame(0.01f);
-    dialogueTransportObserver->enqueue(
-        MessageClass::SessionControl, MessageKind::ServerHello, dialogueHello, TransportChannel::ReliableOrdered);
-    dialogueCoordinator->frame(0.01f);
-    const auto resumedGeneration = *SessionGeneration::initial().next();
-    dialogueTransportObserver->enqueue(MessageClass::SessionControl, MessageKind::AuthenticationAccepted,
-        encodeAuthenticationAccepted(accepted(std::byte{ 13 })), TransportChannel::ReliableOrdered);
-    dialogueTransportObserver->enqueue(MessageClass::ReliableOperation, MessageKind::ReliableInterestBaseline,
-        encodeReliableInterestBaseline(selfBaseline(resumedGeneration)), TransportChannel::ReliableOrdered);
-    dialogueTransportObserver->enqueue(MessageClass::LatestWinsSnapshot, MessageKind::LatestWinsSnapshot,
-        encodeLatestWinsSnapshot(selfSnapshot(resumedGeneration)), TransportChannel::LatestWins);
-    dialogueCoordinator->frame(0.01f);
-    dialogueCoordinator->frame(0.01f);
-    collectDialogueChoices();
-    require(sentDialogueChoices.size() == 2 && sentDialogueChoices.back().commandId == retainedDialogueCommandId
-        && sentDialogueChoices.back().choiceId == value<DialogueChoiceId>(40)
-        && dialogueStatus.last == ConnectionStatus::Resumed);
-    const auto& retriedDialogue = sentDialogueChoices.back();
-    dialogueTransportObserver->enqueue(MessageClass::ReliableOperation, MessageKind::ReliableDialogueChoiceResult,
-        encodeReliableDialogueChoiceResult(
-            { value<SessionId>(1), resumedGeneration, retriedDialogue.commandSequence, retainedDialogueCommandId,
-                value<DialogueChoiceId>(40), DialogueChoiceDisposition::Committed, true, value<CanonicalRevision>(2) }),
-        TransportChannel::ReliableOrdered);
-    dialogueCoordinator->frame(0.01f);
-    const auto dialogueResolution = dialogueCoordinator->takeDialogueChoiceResolution();
-    require(dialogueResolution && dialogueResolution->localChoice == 7 && dialogueResolution->committed()
-        && dialogueResolution->duplicate && !dialogueCoordinator->takeDialogueChoiceResolution());
-
     Input deferredInput;
     Presentation deferredPresentation;
     Status deferredStatus;
@@ -3320,8 +2908,7 @@ int main(int argc, char** argv)
     auto deferredCreated = ClientSessionRuntime::create(
         *deferredTransport, *deferredClock, timeouts, SessionGeneration::initial(), outbound);
     auto deferredRuntime = std::get<std::unique_ptr<ClientSessionRuntime>>(std::move(deferredCreated));
-    auto deferredVersions = std::get<ProtocolVersionRange>(ProtocolVersionRange::create(1, 2, 2));
-    auto deferredOffer = std::get<CapabilityOffer>(CapabilityOffer::create(std::move(deferredVersions), {}, {}));
+    auto deferredOffer = std::get<CapabilityOffer>(CapabilityOffer::create(currentProtocolVersionRange(), {}, {}));
     auto deferredPassword = AuthenticationMaterial::create(passwordBytes);
     require(deferredPassword
         && deferredRuntime->start(endpoint, ClientHello::fromOffer(std::move(deferredOffer)),
@@ -3360,8 +2947,7 @@ int main(int argc, char** argv)
     auto chargenCreated = ClientSessionRuntime::create(
         *chargenTransport, *chargenClock, timeouts, SessionGeneration::initial(), outbound);
     auto chargenRuntime = std::get<std::unique_ptr<ClientSessionRuntime>>(std::move(chargenCreated));
-    auto chargenVersions = std::get<ProtocolVersionRange>(ProtocolVersionRange::create(1, 3, 3));
-    auto chargenOffer = std::get<CapabilityOffer>(CapabilityOffer::create(std::move(chargenVersions), {}, {}));
+    auto chargenOffer = std::get<CapabilityOffer>(CapabilityOffer::create(currentProtocolVersionRange(), {}, {}));
     auto chargenPassword = AuthenticationMaterial::create(passwordBytes);
     require(chargenPassword
         && chargenRuntime->start(endpoint, ClientHello::fromOffer(std::move(chargenOffer)),
@@ -3371,7 +2957,7 @@ int main(int argc, char** argv)
         std::move(chargenRuntime), reconnect, chargenInput, chargenPresentation, chargenStatus);
     chargenCoordinator->frame(0.01f);
     chargenTransportObserver->enqueue(MessageClass::SessionControl, MessageKind::ServerHello,
-        encodeServerHello(serverHello(false, false, false, false, false, 3)), TransportChannel::ReliableOrdered);
+        encodeServerHello(serverHello()), TransportChannel::ReliableOrdered);
     chargenCoordinator->frame(0.01f);
     chargenTransportObserver->enqueue(MessageClass::SessionControl, MessageKind::AuthenticationAccepted,
         encodeAuthenticationAccepted(
@@ -3412,37 +2998,6 @@ int main(int argc, char** argv)
     chargenCoordinator->frame(0.01f);
     require(chargenCoordinator->characterLifecycle() == CharacterLifecycle::EstablishedCharacter
         && chargenPresentation.calls == 1 && chargenPresentation.lastObservedPlayers == 2 && chargenInput.calls == 1);
-
-    const auto transientStartupCell = CellId::exterior(value<CellSpaceId>(4), 0, 0);
-    chargenInput.nextTransition
-        = CellTransitionCapture{ ProviderResult::Accepted, CellTransition(transientStartupCell) };
-    chargenPresentation.lastAllowLocalCellCorrection = false;
-    const auto sentBeforeTransientTransition = chargenTransportObserver->sentFrames.size();
-    chargenCoordinator->frame(0.01f);
-    std::optional<CommandSequence> transientTransitionSequence;
-    for (std::size_t index = sentBeforeTransientTransition; index < chargenTransportObserver->sentFrames.size();
-        ++index)
-    {
-        auto decoded = decodeProtocolFrame(chargenTransportObserver->sentFrames[index]);
-        const auto* commandFrame = std::get_if<DecodedFrame>(&decoded);
-        if (!commandFrame || commandFrame->messageKind() != MessageKind::ReliableOperation)
-            continue;
-        auto operation = decodeReliableOperation(commandFrame->payload());
-        const auto* reliable = std::get_if<ReliableOperation>(&operation);
-        const auto* transition = reliable ? std::get_if<CellTransition>(&reliable->body()) : nullptr;
-        if (transition && transition->requestedCell() == transientStartupCell)
-            transientTransitionSequence = reliable->header().commandHeader().commandSequence();
-    }
-    require(transientTransitionSequence && chargenCoordinator->multiplayerState() == MultiplayerState::Ready
-        && !chargenPresentation.lastAllowLocalCellCorrection);
-
-    chargenTransportObserver->enqueue(MessageClass::LatestWinsSnapshot, MessageKind::LatestWinsSnapshot,
-        encodeLatestWinsSnapshot(selfSnapshot(SessionGeneration::initial(), true, safePointRevision + 1,
-            safePointRevision + 1, transientTransitionSequence->value())),
-        TransportChannel::LatestWins);
-    chargenCoordinator->frame(0.01f);
-    require(chargenCoordinator->multiplayerState() == MultiplayerState::Ready
-        && chargenPresentation.lastAllowLocalCellCorrection);
 
     require(
         std::get<TES3MP::OpenMWAdapter::ClientCompositionFailure>(TES3MP::OpenMWAdapter::makeClientCoordinator("", 0, 0,
@@ -3523,23 +3078,6 @@ int main(int argc, char** argv)
         require(loaded.deleteProfile("Jiub"));
         require(loaded.profiles().size() == 1);
         require(loaded.getProfile("Jiub") == nullptr);
-
-        std::filesystem::remove(tempProfileFile);
-        {
-            std::ofstream legacy(tempProfileFile);
-            legacy << "{\n  \"active\": \"Jiub\",\n  \"profiles\": [\n"
-                      "    { \"username\": \"Jiub\", \"password\": \"oldpass\" }\n  ]\n}\n";
-        }
-        PlayerProfileManager migrated;
-        require(migrated.load(tempProfileFile));
-        require(migrated.getProfile("Jiub")
-            && migrated.getProfile("Jiub")->credential == computeCredentialHash("Jiub", "oldpass"));
-        require(migrated.save(tempProfileFile));
-        {
-            std::ifstream saved(tempProfileFile);
-            const std::string text((std::istreambuf_iterator<char>(saved)), std::istreambuf_iterator<char>());
-            require(text.find("oldpass") == std::string::npos && text.find("\"password\"") == std::string::npos);
-        }
         std::filesystem::remove(tempProfileFile);
     }
 
@@ -3558,4 +3096,9 @@ int main(int argc, char** argv)
     require(launcher->failure().empty());
     launcher->confirmGameStart(false);
 #endif
+}
+
+int main(int argc, char** argv)
+{
+    return TES3MP::TestSupport::runRegisteredTests(argc, argv);
 }

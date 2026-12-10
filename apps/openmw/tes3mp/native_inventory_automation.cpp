@@ -211,16 +211,9 @@ namespace TES3MP::OpenMWAdapter
         }
     }
 
-    bool DesktopAutomation::nativeInventoryRole() const noexcept
-    {
-        return mRole == DesktopAutomationRole::NativePut || mRole == DesktopAutomationRole::NativeTake
-            || mRole == DesktopAutomationRole::NativeTraversal
-            || mRole == DesktopAutomationRole::NativeRecoverOne || mRole == DesktopAutomationRole::NativeRecoverTwo;
-    }
-
     ProviderResult DesktopAutomation::advanceCharacterCreation(MonotonicInstant now) noexcept
     {
-        if (mRole != DesktopAutomationRole::NativeTraversal || mFinished) return ProviderResult::Accepted;
+        if (mFinished) return ProviderResult::Accepted;
         try { advanceNativeTraversal(now); }
         catch (const std::exception& error)
         {
@@ -232,7 +225,7 @@ namespace TES3MP::OpenMWAdapter
 
     std::optional<InventoryTransactionCapture> DesktopAutomation::captureInventoryTransaction() noexcept
     {
-        auto captured = nativeInventoryRole() && mDesktopInput ? mDesktopInput->captureInventoryTransaction() : std::nullopt;
+        auto captured = mDesktopInput ? mDesktopInput->captureInventoryTransaction() : std::nullopt;
         if (captured)
             writeNativeInventory(captured->kind == InventoryTransactionKind::PutIntoContainer
                 ? "native_put_intent_captured" : "native_take_intent_captured");
@@ -241,15 +234,13 @@ namespace TES3MP::OpenMWAdapter
 
     void DesktopAutomation::clearSessionState() noexcept
     {
-        if (nativeInventoryRole() && mDesktopInput)
+        if (mDesktopInput)
             mDesktopInput->clearSessionState();
     }
 
     void DesktopAutomation::writeNativeInventory(std::string_view event)
     {
-        if (mRole == DesktopAutomationRole::NativeTraversal && mEvidenceEvents >= MaximumEvidenceEvents) return;
-        if (!mOutput || mEvidenceEvents >= MaximumEvidenceEvents)
-            throw std::runtime_error("Native evidence event budget exhausted");
+        if (!mOutput || mEvidenceEvents >= MaximumEvidenceEvents) return;
         mOutput << "{\"event\":\"" << event << "\",\"role\":\"" << roleName()
                 << "\",\"player_count\":" << mNativePlayerCount.value_or(0)
                 << ",\"container_count\":" << mNativeContainerCount.value_or(0)
@@ -287,9 +278,8 @@ namespace TES3MP::OpenMWAdapter
     try
     {
         const auto result = mPresentation.applyNativeDoors(groundItems, receivedAt);
-        if (result != ProviderResult::Accepted || mRole != DesktopAutomationRole::NativeTraversal) return result;
+        if (result != ProviderResult::Accepted) return result;
         auto doors = groundItems.doors;
-        if (groundItems.door) doors.push_back(*groundItems.door);
         for (const auto& neighbor : groundItems.neighbors)
             doors.insert(doors.end(), neighbor.doors.begin(), neighbor.doors.end());
         if (doors == mPresentedNativeDoors) return result;
@@ -1211,100 +1201,5 @@ namespace TES3MP::OpenMWAdapter
         else throw std::runtime_error("Unknown traversal control action");
         mTraversalSequence = sequence;
         writeNativeTraversal(action);
-    }
-
-    void DesktopAutomation::advanceNativeInventory(MonotonicInstant now)
-    {
-        constexpr uint64_t Second = 1'000'000'000;
-        if (now.nanoseconds() - mStartedAt->nanoseconds() > 60 * Second)
-        { writeNativeInventory("native_timeout"); finish(false); return; }
-        if (!mNativePlayerCount || !mNativeContainerCount || !mNativeContainerId || mSnapshots == 0) return;
-        const auto ptr = placedContainer(*mNativeContainerId);
-        if (ptr.isEmpty()) throw std::runtime_error("Native evidence placed container missing");
-        auto wm = MWBase::Environment::get().getWindowManager();
-        if (!wm->containsMode(MWGui::GM_Container)) wm->pushGuiMode(MWGui::GM_Container, ptr);
-        auto* container = containerWindow();
-        auto* inventory = wm->getInventoryWindow();
-        MWGui::ItemView* playerView = nullptr;
-        inventory->getWidget(playerView, "ItemView");
-        auto* containerView = container->getItemView();
-        if (!container->isVisible() || !inventory->isVisible()
-            || !matches(*playerView, mNativePlayerStacks) || !matches(*containerView, mNativeContainerStacks))
-            throw std::runtime_error("Native GUI items/counts/charge/souls differ from committed baseline");
-        const bool first = mRole == DesktopAutomationRole::NativePut || mRole == DesktopAutomationRole::NativeRecoverOne;
-        const bool recovery = mRole == DesktopAutomationRole::NativeRecoverOne || mRole == DesktopAutomationRole::NativeRecoverTwo;
-        const auto changeStage = [&](unsigned value) { mNativeStage = value; mNativeStageAt = now; };
-        const auto submit = [&](bool put, CanonicalItemStack stack) {
-            mNativeSelected = stack;
-            mNativeSubmittedRevision = mNativeRevision;
-            clickItem(put ? *playerView : *containerView, stack);
-            if (put) containerView->eventBackgroundClicked();
-            writeNativeInventory(put ? "native_gui_put_submitted" : "native_gui_take_submitted");
-        };
-        const auto held = [&]() {
-            const auto found = std::ranges::find(mNativePlayerStacks, mNativeSelected->prototypeId, &CanonicalItemStack::prototypeId);
-            if (found == mNativePlayerStacks.end()) throw std::runtime_error("Taken native item missing");
-            auto stack = *found; stack.count = mNativeSelected->count; return stack;
-        };
-        if (mNativeStage == 0)
-        {
-            mNativeInitialCount = *mNativeContainerCount;
-            if (recovery && mNativeInitialCount != 0) throw std::runtime_error("Restart refilled the chest");
-            if (!recovery && first && mNativeInitialCount == 0) throw std::runtime_error("Chest has no initial loot");
-            writeNativeInventory(recovery ? "native_gui_recovered" : first ? "native_gui_initial" : "native_gui_late_join");
-            changeStage(1); return;
-        }
-        const auto age = now.nanoseconds() - mNativeStageAt->nanoseconds();
-        if (!recovery)
-        {
-            if (first && mNativeStage == 1 && age >= Second)
-            { submit(false, mNativeContainerStacks.front()); changeStage(2); return; }
-            if (first && mNativeStage == 2 && mNativeRevision > mNativeSubmittedRevision)
-            { writeNativeInventory("native_gui_first_take_observed"); changeStage(3); return; }
-            if (first && mNativeStage == 3 && mSawPeer && age >= 3 * Second)
-            { submit(true, held()); changeStage(4); return; }
-            if (first && mNativeStage == 4 && mNativeRevision > mNativeSubmittedRevision)
-            { writeNativeInventory("native_gui_put_observed"); changeStage(5); return; }
-            if (!first && mNativeStage == 1 && *mNativeContainerCount > mNativeInitialCount)
-            { writeNativeInventory("native_gui_put_observed"); changeStage(5); return; }
-            if (!first && mNativeStage == 5 && age >= Second && !mNativeContainerStacks.empty())
-            { submit(false, mNativeContainerStacks.front()); changeStage(6); return; }
-            if (!first && mNativeStage == 6 && mNativeRevision > mNativeSubmittedRevision)
-            { writeNativeInventory("native_gui_take_observed"); changeStage(5); return; }
-            if (mNativeStage == 5 && mNativeContainerStacks.empty())
-            {
-                mNativeExpectedPlayer = mNativePlayerStacks;
-                writeNativeInventory("native_gui_emptied"); changeStage(9);
-                mReadyToDisconnect = true;
-                mNextDisconnect = MonotonicInstant::fromNanoseconds(now.nanoseconds() + Second);
-                return;
-            }
-            if (mNativeStage == 9 && mResumes == 1 && mNativeInventoryAfterResume && age >= 3 * Second)
-            {
-                if (mNativePlayerStacks != mNativeExpectedPlayer || !mNativeContainerStacks.empty())
-                    throw std::runtime_error("Reconnect changed item identities or refilled loot");
-                writeNativeInventory("native_gui_resumed"); finish(mPlayerIdentityStable && mSawPeer);
-            }
-        }
-        else
-        {
-            if (!first && mNativeStage == 1 && mSawPeer && age >= 2 * Second)
-            {
-                const auto shirt = MWWorld::inventoryRecordId(ESM::RefId::stringRefId("common_shirt_01"));
-                const auto item = std::ranges::find_if(mNativePlayerStacks, [&](const auto& s) { return s.prototypeId.value() != shirt; });
-                if (item == mNativePlayerStacks.end()) throw std::runtime_error("Recovered loot missing");
-                submit(true, *item); changeStage(2); return;
-            }
-            if (first && mNativeStage == 1 && !mNativeContainerStacks.empty())
-            { writeNativeInventory("native_gui_put_observed"); changeStage(2); return; }
-            if (!first && mNativeStage == 2 && mNativeRevision > mNativeSubmittedRevision)
-            { writeNativeInventory("native_gui_put_observed"); changeStage(3); return; }
-            if (first && mNativeStage == 2 && age >= Second)
-            { submit(false, mNativeContainerStacks.front()); changeStage(3); return; }
-            if (mNativeStage == 3 && mNativeContainerStacks.empty() && mNativeRevision > mNativeSubmittedRevision)
-            { writeNativeInventory("native_gui_take_observed"); changeStage(9); return; }
-            if (mNativeStage == 9 && age >= 2 * Second)
-            { writeNativeInventory("native_gui_restart_continuation"); finish(mPlayerIdentityStable && mSawPeer); }
-        }
     }
 }

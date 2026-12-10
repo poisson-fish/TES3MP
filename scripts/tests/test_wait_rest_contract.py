@@ -22,24 +22,22 @@ class WaitRestContractTests(unittest.TestCase):
         source = (ROOT / "apps/tes3mp-server/server_application.cpp").read_text(encoding="utf-8")
         consent = source.index("waitRestConsentsCandidate.size() == prepared.candidateState().activeSessions().size()")
         exact = source.index("found->second.request == first", consent)
-        native = source.index("stageNativeDoorStep", exact)
-        recovery = source.index("applyAuthoritativeWaitRestRecovery", exact)
-        time = source.index("advanceCanonicalWorldTimeByHours", recovery)
-        stage = source.index("stageSimulationCandidates", time)
+        native = source.index("stageNativeTick", exact)
+        applied = source.index("waitRestApplied()", native)
+        time = source.index("advanceCanonicalWorldTimeByHours", applied)
+        stage = source.index("stageWorldCandidate", time)
         commit = source.index("reducer.commit", stage)
         self.assertLess(consent, exact)
-        self.assertLess(exact, recovery)
-        self.assertLess(native, recovery)
-        self.assertLess(recovery, time)
+        self.assertLess(exact, native)
+        self.assertLess(native, applied)
+        self.assertLess(applied, time)
         self.assertLess(time, stage)
         self.assertLess(stage, commit)
 
-    def test_bounds_combat_gate_and_session_generation_are_explicit(self):
+    def test_bounds_and_session_generation_are_explicit(self):
         primitive = (ROOT / "components/tes3mp/include/tes3mp/wait_rest.hpp").read_text(encoding="utf-8")
-        combat = (ROOT / "components/tes3mp/server_core/combat_world.cpp").read_text(encoding="utf-8")
         application = (ROOT / "apps/tes3mp-server/server_application.cpp").read_text(encoding="utf-8")
         self.assertIn("MaximumWaitRestHours = 24", primitive)
-        self.assertIn("WaitRestRecoveryError::ActiveCombat", combat)
         self.assertIn("active->sessionGeneration() != entry.second.generation", application)
 
 

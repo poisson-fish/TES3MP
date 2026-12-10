@@ -2,6 +2,7 @@
 #include <tes3mp/inventory_replication.hpp>
 #include <tes3mp/protocol_frame.hpp>
 #include <tes3mp/protocol_handshake.hpp>
+#include <tes3mp/test_support/test_runner.hpp>
 
 #include <cassert>
 #include <cstdlib>
@@ -66,7 +67,6 @@ namespace
         auto shared = scoped; shared.physicalScope = 1; shared.hiddenActors.clear();
         assert(decodeLatestWinsEquipmentSnapshot(encodeLatestWinsEquipmentSnapshot(shared))
             == EquipmentSnapshotDecodeResult(shared));
-        assert(storyEncounterCapability().value() == 41);
         auto relocated = scoped; relocated.hiddenActors.clear();
         relocated.actors.push_back({id<ContainerId>(npc)});
         relocated.motions.push_back({npc, 2, {200, -32, 1}, {}, 1.5707963f});
@@ -91,17 +91,6 @@ namespace
         const auto posedBytes = encodeLatestWinsEquipmentSnapshot(relocated);
         for (size_t size = 0; size < posedBytes.size(); ++size)
             assert(std::holds_alternative<InventoryReplicationDecodeError>(decodeLatestWinsEquipmentSnapshot(std::span(posedBytes).first(size))));
-        assert(storyRelocationCapability().value() == 42);
-        const auto versions = std::get<ProtocolVersionRange>(ProtocolVersionRange::create(1, 0, 0));
-        const std::array required{storyRelocationCapability()};
-        const std::array oldCapabilities{storyEncounterCapability()};
-        const std::array currentCapabilities{storyEncounterCapability(), storyRelocationCapability()};
-        const auto server = std::get<CapabilityOffer>(CapabilityOffer::create(versions, {}, required));
-        const auto oldClient = ClientHello::fromOffer(std::get<CapabilityOffer>(CapabilityOffer::create(versions, oldCapabilities, {})));
-        const auto currentClient = ClientHello::fromOffer(std::get<CapabilityOffer>(CapabilityOffer::create(versions, currentCapabilities, {})));
-        assert(std::holds_alternative<SessionRejected>(negotiateClientHello(oldClient, server)));
-        assert(std::holds_alternative<ServerHello>(negotiateClientHello(currentClient, server)));
-        std::cout << "PASS encounter: scoped source suppression, malformed bounds/identities and shared compatibility\n";
     }
 
     void appearances()
@@ -212,7 +201,7 @@ namespace
                 children.push_back(S::CreateNativeNeighbor(builder,
                     builder.CreateVector(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size())));
             auto root = S::CreateReliableGroundItemBaselineDirect(builder, h, &cell, nullptr, nullptr, nullptr,
-                true, nullptr, nullptr, nullptr, &children);
+                true, nullptr, nullptr, &children);
             S::FinishSizePrefixedReliableGroundItemBaselineBuffer(builder, root);
             const auto* begin = reinterpret_cast<const std::byte*>(builder.GetBufferPointer());
             return std::vector<std::byte>(begin, begin + builder.GetSize());
@@ -282,26 +271,36 @@ namespace
     }
 }
 
-int main(int argc, char** argv)
+TES3MP_TEST_CASE("protocol.inventory_replication.encounter")
 {
-    if (argc == 2 && std::string_view(argv[1]) == "encounter") { encounter(); return 0; }
+    encounter();
+}
+
+TES3MP_TEST_CASE("protocol.inventory_replication.appearances")
+{
+    appearances();
+}
+
+TES3MP_TEST_CASE("protocol.inventory_replication.neighborhoods")
+{
+    neighborhoods();
+}
+
+TES3MP_TEST_CASE("protocol.inventory_replication.container_lock")
+{
     using namespace TES3MP;
-    if (argc == 2 && std::string_view(argv[1]) == "appearances") { appearances(); return 0; }
-    if (argc == 2 && std::string_view(argv[1]) == "neighborhoods") { neighborhoods(); return 0; }
-    if (argc == 2 && std::string_view(argv[1]) == "ground-items") { groundItems(); return 0; }
-    if (argc == 2 && std::string_view(argv[1]) == "container-lock")
-    {
-        const auto cell = CellId::interior(id<CellSpaceId>(7));
-        const CanonicalItemStack stack{ id<ItemStackId>(10), id<ItemPrototypeId>(20), 1, 30, 40, std::nullopt };
-        const auto baseline = ReliableContainerInventoryBaseline::create(header(), id<ContainerId>(2), cell,
-            Position3(1, 2, 3), id<ContainerRevision>(5), 100, std::span(&stack, 1), {}, 50, 2);
-        assert(std::holds_alternative<ReliableContainerInventoryBaseline>(baseline));
-        const auto wire = encodeReliableContainerInventoryBaseline(std::get<ReliableContainerInventoryBaseline>(baseline));
-        assert(decodeReliableContainerInventoryBaseline(wire) == baseline);
-        std::cout << "PASS container-lock: wire retains lock and contact revision\n";
-        return 0;
-    }
-    assert(argc == 1);
+    const auto cell = CellId::interior(id<CellSpaceId>(7));
+    const CanonicalItemStack stack{ id<ItemStackId>(10), id<ItemPrototypeId>(20), 1, 30, 40, std::nullopt };
+    const auto baseline = ReliableContainerInventoryBaseline::create(header(), id<ContainerId>(2), cell,
+        Position3(1, 2, 3), id<ContainerRevision>(5), 100, std::span(&stack, 1), {}, 50, 2);
+    assert(std::holds_alternative<ReliableContainerInventoryBaseline>(baseline));
+    const auto wire = encodeReliableContainerInventoryBaseline(std::get<ReliableContainerInventoryBaseline>(baseline));
+    assert(decodeReliableContainerInventoryBaseline(wire) == baseline);
+}
+
+TES3MP_TEST_CASE("protocol.inventory_replication.core")
+{
+    using namespace TES3MP;
     const CanonicalItemStack stack{ id<ItemStackId>(10), id<ItemPrototypeId>(20), 2, 30, 40, id<ActorPrototypeId>(50) };
     const EquipmentBinding binding{ EquipmentSlot::CarriedRight, stack.stackId };
     auto player = ReliablePlayerInventoryBaseline::create(
@@ -475,5 +474,4 @@ int main(int argc, char** argv)
         == MessageClass::ReliableOperation);
     assert(
         messageDescriptor(MessageKind::LatestWinsEquipmentSnapshot)->messageClass == MessageClass::LatestWinsSnapshot);
-    assert(inventoryReplicationCapability().value() == InventoryReplicationCapabilityValue);
 }

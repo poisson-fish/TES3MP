@@ -1,4 +1,5 @@
 #include <tes3mp/server_authentication.hpp>
+#include <tes3mp/test_support/test_runner.hpp>
 
 #include <algorithm>
 #include <array>
@@ -66,7 +67,7 @@ namespace
     }
 }
 
-int main()
+TES3MP_TEST_CASE("server_core.credential_crypto")
 {
-    return production_crypto_matches_contract() ? 0 : 1;
+    TES3MP_REQUIRE(production_crypto_matches_contract());
 }

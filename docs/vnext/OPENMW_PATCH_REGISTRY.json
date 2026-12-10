@@ -3,6 +3,40 @@
   "baseline_commit": "f4bec41444214a7903bebd178389ca22ca13f646",
   "patches": [
     {
+      "id": "M6-001",
+      "slice": "open-world deterministic interior cell-space addressing",
+      "owner": "shared OpenMW world addressing and TES3MP native runtime",
+      "purpose": "Derive deterministic interior CellSpaceId values (0x8000000000000000..0xbfffffffffffffff) and default exterior worldspace (1) identically on server and desktop client from the loaded ESM without static cell allowlists.",
+      "paths": [
+        "apps/openmw/mwworld/cellspaceid.hpp"
+      ],
+      "tests": [
+        "tes3mp_native_integration_tests --filter native.integration.exploration.open_world"
+      ],
+      "disposition": "Shared deterministic open-world addressing header used by server native runtime and client desktop providers.",
+      "removal_condition": "OpenMW supplies an equivalent stable deterministic interior cell-space identifier across server and client processes"
+    },
+    {
+      "id": "M6-002",
+      "slice": "desktop client multiplayer HUD, movement, quick-keys and state-manager seams",
+      "owner": "OpenMW desktop client multiplayer integration",
+      "purpose": "Match authoritative server strafe speed rules for multiplayer-owned player movement, display enemy HUD health ratio for replicated actors lacking ESM RefNums, intercept quick-key Hand-to-Hand unequip through multiplayer authority, expose character draw-state helpers, and reset failed multiplayer state before starting or loading a single-player game.",
+      "paths": [
+        "apps/openmw/mwclass/actor.cpp",
+        "apps/openmw/mwgui/hud.cpp",
+        "apps/openmw/mwgui/hud.hpp",
+        "apps/openmw/mwgui/quickkeysmenu.cpp",
+        "apps/openmw/mwmechanics/character.hpp",
+        "apps/openmw/mwstate/statemanagerimp.cpp"
+      ],
+      "tests": [
+        "openmw_tes3mp_adapter_tests",
+        "tes3mp_native_integration_tests --filter native.integration.exploration.combat_swings"
+      ],
+      "disposition": "Minimal presentation/control seams connecting OpenMW desktop client UI and state transitions to the multiplayer coordinator.",
+      "removal_condition": "OpenMW exposes equivalent client-side multiplayer HUD, quick-key interception, movement-policy, and state-reset extension points"
+    },
+    {
       "id": "M5-005",
       "slice": "authored and scoped NPC wander with detached authoritative physics",
       "owner": "OpenMW AiWander policy and native actor authority",
@@ -16,11 +50,10 @@
         "components/esm3/aipackage.hpp"
       ],
       "tests": [
-        "tes3mp_native_actor_region_tests NEW_SCRATCH CONFIG SETTINGS routines",
+        "tes3mp_native_integration_tests --filter native.integration.actor_regions.",
         "scripts/capture_native_town_desktop.py complete/restart",
-        "tes3mp_native_actor_region_tests NEW_SCRATCH CONFIG SETTINGS scripted-routines",
-        "tes3mp_native_loadout_tests story-wander NEW_SCRATCH CONFIG SETTINGS",
-        "tes3mp_native_world_script_tests quest-content CONFIG",
+        "tes3mp_native_integration_tests --filter native.integration.loadout.",
+        "tes3mp_native_unit_tests --filter native.unit.world_script.",
         "scripts/capture_native_connected_interiors_desktop.py complete/restart"
       ],
       "disposition": "Shared stock policy; focused multi-actor rejection/retry, inactive regions, queued travel, repeated wander origins and exact recovery checks, plus stock two-desktop movement evidence. Scoped checks cover zero/finite/repeating wander, private/public separation, replacement, rejected and uncertain writes, offline suspension, independent A/B admission and exact recovery.",
@@ -50,9 +83,7 @@
         "components/lua/storage.hpp"
       ],
       "tests": [
-        "tes3mp_native_script_context_tests lua-context",
-        "tes3mp_native_script_context_tests lua-rollback",
-        "tes3mp_native_script_context_tests lua-stock"
+        "tes3mp_native_unit_tests --filter native.unit.script_context."
       ],
       "disposition": "Scoped Lua context, isolated character/story/shared storage, local/global events, serializable timers, wait propagation across pcall/xpcall, atomic rollback/retry and LUAM/storage recovery proven in native script-context tests; unscoped stock Lua behavior preserved.",
       "removal_condition": "OpenMW supplies equivalent explicit transactional Lua execution context, storage, event and timer rollback interfaces"
@@ -90,28 +121,12 @@
         "apps/openmw/mwgui/journalwindow.cpp"
       ],
       "tests": [
-        "tes3mp_native_dialogue_tests isolation",
-        "tes3mp_native_dialogue_tests rollback",
-        "tes3mp_native_dialogue_tests recovery",
-        "tes3mp_native_dialogue_tests stock",
-        "tes3mp_native_dialogue_tests encounter",
-        "tes3mp_native_loadout_tests dialogue NEW_SCRATCH CONFIG_DIRECTORY NAV_SETTINGS",
-        "tes3mp_native_dialogue_tests intents",
-        "tes3mp_native_dialogue_tests client",
-        "tes3mp_native_dialogue_tests player-stats",
-        "tes3mp_native_dialogue_tests substitutions",
+        "tes3mp_native_unit_tests --filter native.unit.dialogue.",
+        "tes3mp_native_integration_tests --filter native.integration.loadout.",
         "openmw_tes3mp_adapter_tests chargen-installation",
-        "tes3mp_native_loadout_tests dialogue-intents NEW_SCRATCH CONFIG_DIRECTORY NAV_SETTINGS",
         "openmw_tes3mp_adapter_tests personal-dialogue",
         "tes3mp_server_app_tests personal-dialogue-ingress",
-        "tes3mp_combat_interest_projection_tests personal-dialogue",
-        "tes3mp_native_dialogue_tests disposition",
-        "tes3mp_native_loadout_tests dialogue-disposition NEW_SCRATCH CONFIG_DIRECTORY NAV_SETTINGS",
-        "tes3mp_native_dialogue_tests journal",
-        "tes3mp_native_loadout_tests dialogue-journal NEW_SCRATCH CONFIG_DIRECTORY NAV_SETTINGS",
-        "tes3mp_native_dialogue_tests npc-state",
-        "tes3mp_native_loadout_tests dialogue-npc-state NEW_SCRATCH CONFIG_DIRECTORY NAV_SETTINGS",
-        "tes3mp_native_dialogue_tests town",
+        "tes3mp_server_app_tests",
         "scripts/capture_native_town_dialogue_desktop.py complete/restart"
       ],
       "disposition": "V85 authenticated personal dialogue and presentation through gameplay durability; V84 trusted migration preserved. Stock filters read detached character attributes, skills and resources without admitting result stat writes. Early baselines survive character installation; other-story pending choices restore silently. Two rendered clients prove private divergent progression and reconnect/restart without transient replay using semantic input. Source-NPC disposition restoration is synthetic, including isolated additive results, late/durability rollback and exact/uncertain restart. Scene-changing results and broader NPC restoration remain closed; journal desktop visual acceptance requires fresh V85 campaigns.",
@@ -143,44 +158,17 @@
         "apps/openmw/mwmechanics/aitravel.cpp",
         "apps/openmw/mwmechanics/aitravel.hpp",
         "apps/openmw/mwmechanics/aiescort.cpp",
-        "apps/openmw/mwmechanics/aiescort.hpp"
+        "apps/openmw/mwmechanics/aiescort.hpp",
+        "apps/openmw/mwscript/controlextensions.cpp",
+        "apps/openmw/mwscript/controlextensions.hpp"
       ],
       "tests": [
-        "tes3mp_native_script_context_tests lookup",
-        "tes3mp_native_script_context_tests rollback",
-        "tes3mp_native_script_context_tests stock",
-        "tes3mp_native_script_context_tests cross-script",
-        "tes3mp_native_script_context_tests cross-script-rollback",
-        "tes3mp_native_script_context_tests cross-script-stock",
-        "tes3mp_native_script_context_tests reference-effects",
-        "tes3mp_native_script_context_tests lua-context",
-        "tes3mp_native_script_context_tests lua-rollback",
-        "tes3mp_native_script_context_tests lua-stock",
-        "tes3mp_native_world_script_tests script-banks",
-        "tes3mp_native_dialogue_tests encounter",
-        "tes3mp_native_dialogue_tests stock",
-        "tes3mp_native_loadout_tests story-encounter NEW_SCRATCH CONFIG_DIRECTORY NAV_SETTINGS",
-        "tes3mp_native_dialogue_tests enable",
-        "tes3mp_native_loadout_tests story-enable NEW_SCRATCH CONFIG_DIRECTORY NAV_SETTINGS",
-        "tes3mp_native_dialogue_tests relocation",
-        "tes3mp_native_loadout_tests story-relocation NEW_SCRATCH CONFIG_DIRECTORY NAV_SETTINGS",
-        "tes3mp_native_dialogue_tests relocation-return",
-        "tes3mp_native_loadout_tests story-relocation-return NEW_SCRATCH CONFIG_DIRECTORY NAV_SETTINGS",
-        "tes3mp_native_dialogue_tests source-waits",
-        "tes3mp_native_loadout_tests story-source-waits NEW_SCRATCH CONFIG_DIRECTORY NAV_SETTINGS",
-        "tes3mp_native_dialogue_tests life-events",
-        "tes3mp_native_dialogue_tests opportunities",
-        "tes3mp_native_loadout_tests story-life-events NEW_SCRATCH CONFIG_DIRECTORY NAV_SETTINGS",
-        "tes3mp_native_loadout_tests story-opportunities NEW_SCRATCH CONFIG_DIRECTORY NAV_SETTINGS",
-        "tes3mp_native_dialogue_tests health",
-        "tes3mp_native_loadout_tests story-health NEW_SCRATCH CONFIG_DIRECTORY NAV_SETTINGS",
+        "tes3mp_native_unit_tests --filter native.unit.script_context.",
+        "tes3mp_native_unit_tests --filter native.unit.world_script.",
+        "tes3mp_native_unit_tests --filter native.unit.dialogue.",
+        "tes3mp_native_integration_tests --filter native.integration.loadout.",
         "scripts/capture_native_dialogue_desktop.py --life-events --recover-from PRIOR_RESULT",
-        "scripts/capture_native_dialogue_desktop.py --fair-opportunities --recover-from PRIOR_RESULT",
-        "tes3mp_native_dialogue_tests activities",
-        "tes3mp_native_loadout_tests story-activities NEW_SCRATCH CONFIG_DIRECTORY NAV_SETTINGS",
-        "tes3mp_native_loadout_tests story-departure NEW_SCRATCH CONFIG_DIRECTORY NAV_SETTINGS",
-        "tes3mp_native_dialogue_tests npc-banks",
-        "tes3mp_native_world_script_tests quest-audit"
+        "scripts/capture_native_dialogue_desktop.py --fair-opportunities --recover-from PRIOR_RESULT"
       ],
       "disposition": "Explicit scoped context/banks plus V86 terminal source-only Disable/GetDisabled; coherent native lookup, visibility, collision, combat and durable origins. Broader NPC restoration remains closed. V88 additionally admits stock source Enable at safe return; general scene restoration remains closed. V89 admits terminal inert source relocation within the already admitted interior and stays occupied. Fresh V90 images admit grounded quiescent return clear of original/destination NPC and shared peer hulls, requiring living original source life; occupancy commits with gameplay while destination/origin/banks/progression/receipts stay dormant. No Enable, public source move or renewed inventory/life. Rejected and uncertain writes preserve atomicity; reconnect/restart is silent. Escorts and mutable NPC simulation remain closed; M5 stays open.",
       "removal_condition": "OpenMW supplies equivalent explicit transactional script context and scoped reference resolution"
@@ -195,29 +183,12 @@
         "apps/openmw/mwscript/worldscript.hpp"
       ],
       "tests": [
-        "tes3mp_native_world_script_tests shared",
-        "tes3mp_native_world_script_tests rollback",
-        "tes3mp_native_world_script_tests recovery",
-        "tes3mp_native_world_script_tests admission",
-        "tes3mp_native_world_script_tests content CONFIG_DIRECTORY",
-        "tes3mp_native_world_script_tests quest-content CONFIG_DIRECTORY",
-        "tes3mp_native_world_script_tests tr-quest-content CONFIG_DIRECTORY",
-        "tes3mp_native_loadout_tests shared-script NEW_SCRATCH CONFIG_DIRECTORY NAV_SETTINGS",
+        "tes3mp_native_unit_tests --filter native.unit.world_script.",
+        "tes3mp_native_integration_tests --filter native.integration.loadout.",
         "openmw_tes3mp_adapter_tests ambient",
-        "tes3mp_combat_interest_projection_tests ambient",
-        "scripts/capture_native_ambient_desktop.py --runtime RUNTIME --output NEW_OUTPUT --binary DESKTOP_BINARY --server-binary SERVER_BINARY --start CELL [--profiles PROFILES] [--recover-from RESULT]",
-        "tes3mp_native_world_script_tests personal",
-        "tes3mp_native_loadout_tests personal-state NEW_SCRATCH CONFIG_DIRECTORY NAV_SETTINGS",
-        "tes3mp_native_world_script_tests personal-scheduling",
-        "tes3mp_native_loadout_tests personal-scheduling NEW_SCRATCH CONFIG_DIRECTORY NAV_SETTINGS",
-        "tes3mp_native_world_script_tests script-banks",
-        "tes3mp_native_loadout_tests script-banks NEW_SCRATCH CONFIG_DIRECTORY NAV_SETTINGS",
-        "tes3mp_native_dialogue_tests source-waits",
-        "tes3mp_native_loadout_tests story-source-waits NEW_SCRATCH CONFIG_DIRECTORY NAV_SETTINGS",
-        "tes3mp_native_dialogue_tests life-events",
-        "tes3mp_native_dialogue_tests opportunities",
-        "tes3mp_native_loadout_tests story-life-events NEW_SCRATCH CONFIG_DIRECTORY NAV_SETTINGS",
-        "tes3mp_native_loadout_tests story-opportunities NEW_SCRATCH CONFIG_DIRECTORY NAV_SETTINGS"
+        "tes3mp_server_app_tests",
+        "tes3mp_native_integration_tests --filter native.integration.exploration.",
+        "tes3mp_native_unit_tests --filter native.unit.dialogue."
       ],
       "disposition": "Shared execution/delivery, V81 trusted calls, V82 personal scheduling and V83 bounded script banks compose with host durability. Dialogue, physical effects and NPC restoration remain closed.",
       "removal_condition": "OpenMW supplies equivalent transactional context-free script execution with explicit ownership and bounded presentation"
@@ -232,12 +203,9 @@
         "apps/openmw/mwmechanics/playerconstruction.hpp"
       ],
       "tests": [
-        "tes3mp_native_character_tests construction",
-        "tes3mp_native_character_tests completion NEW_IDENTITY_FILE",
-        "tes3mp_native_character_tests completion-native NEW_IDENTITY_FILE",
-        "tes3mp_native_loadout_tests chargen-installer",
-        "tes3mp_character_profile_tests catalog-bounds",
-        "tes3mp_native_loadout_tests character-appearances CONFIG_DIRECTORY",
+        "tes3mp_native_unit_tests --filter native.unit.character.",
+        "tes3mp_native_integration_tests --filter native.integration.loadout.",
+        "tes3mp_protocol_tests --filter protocol.character_profile.",
         "scripts/capture_native_character_desktop.py complete|restart --runtime RUNTIME --output NEW_OUTPUT --binary BINARIES --profiles PROFILES --cell CELL [--steps STEPS]"
       ],
       "disposition": "shared stock construction/native installation and remote body mapping; synthetic completion/recovery plus rendered fixture completion, outfits, ground, door reentry, movement and restart evidence; broader rendered mod coverage remains pending",
@@ -253,8 +221,8 @@
         "apps/openmw/mwworld/scene.hpp"
       ],
       "tests": [
-        "scripts/run_native_navigation_capture.py --target-collision --descriptor-version 76",
-        "tes3mp_native_loadout_tests world-collision"
+        "tes3mp_native_integration_tests --filter native.integration.exploration.",
+        "tes3mp_native_integration_tests --filter native.integration.loadout."
       ],
       "disposition": "shared scene consumers for committed inventory membership",
       "removal_condition": "OpenMW supplies equivalent scene registration for authoritative ground collision"
@@ -268,10 +236,8 @@
         "apps/openmw/mwmechanics/powercooldown.hpp"
       ],
       "tests": [
-        "tes3mp_native_loadout_tests spell-completeness",
-        "tes3mp_native_loadout_tests object-spells",
-        "tes3mp_native_ai_magic_tests launch",
-        "tes3mp_native_ai_magic_tests mixed-passive-rules"
+        "tes3mp_native_integration_tests --filter native.integration.loadout.",
+        "tes3mp_native_unit_tests --filter native.unit.ai_magic."
       ],
       "disposition": "shared stock rule and bounded authoritative sources; desktop acceptance grouped in CURRENT",
       "removal_condition": "OpenMW supplies equivalent explicit transactional spell source and power eligibility interfaces"
@@ -285,17 +251,12 @@
         "apps/openmw/mwmechanics/deathanimation.hpp"
       ],
       "tests": [
-        "tes3mp_native_loadout_tests actor-bodies",
-        "tes3mp_native_loadout_tests movement-fall",
-        "tes3mp_native_loadout_tests npc-ranged-recoverable-used-bow",
-        "tes3mp_native_loadout_tests npc-ranged-recoverable-once-crossbow",
-        "tes3mp_native_loadout_tests npc-ranged-recoverable-constant-thrown",
+        "tes3mp_native_integration_tests --filter native.integration.loadout.",
         "openmw_tes3mp_adapter_tests body-timeline",
         "openmw_tes3mp_adapter_tests native-capabilities",
-        "scripts/run_native_navigation_capture.py --combat-families",
-        "tes3mp_native_ai_magic_tests mixed-passive-rules",
-        "scripts/run_grouped_combat_acceptance.py",
-        "scripts/run_native_navigation_capture.py --ranged --neighbor-many --neighbor-creature-damage --descriptor-version 73"
+        "tes3mp_native_integration_tests --filter native.integration.exploration.",
+        "tes3mp_native_unit_tests --filter native.unit.ai_magic.",
+        "tes3mp_native_integration_tests --filter native.integration.exploration.combat_swings"
       ],
       "disposition": "shared stock selection and bounded authoritative clocks; desktop acceptance recorded in CURRENT",
       "removal_condition": "OpenMW supplies equivalent explicit body clocks and transactional projectile sources"
@@ -309,10 +270,9 @@
         "apps/openmw/mwmechanics/jump.hpp"
       ],
       "tests": [
-        "tes3mp_native_actor_tests jump-fall",
-        "tes3mp_native_loadout_tests movement-jumps",
-        "tes3mp_native_ai_magic_tests mixed-passive-rules",
-        "tes3mp_native_loadout_tests mixed-passives"
+        "tes3mp_native_unit_tests --filter native.unit.actor_physics.",
+        "tes3mp_native_integration_tests --filter native.integration.loadout.",
+        "tes3mp_native_unit_tests --filter native.unit.ai_magic."
       ],
       "disposition": "shared stock rules with bounded authoritative consumers; grouped desktop acceptance pending",
       "removal_condition": "OpenMW supplies equivalent explicit actor control, launch and landing interfaces"
@@ -329,20 +289,9 @@
         "apps/openmw/mwmechanics/aifollow.hpp"
       ],
       "tests": [
-        "tes3mp_native_dynamic_actor_tests stock-seams",
-        "tes3mp_native_dynamic_actor_tests ownership",
-        "tes3mp_native_dynamic_actor_tests capacity",
-        "tes3mp_native_dynamic_actor_tests recovery",
-        "tes3mp_native_loadout_tests summons-integrated",
-        "tes3mp_native_loadout_tests summons-integrated-resources",
-        "tes3mp_native_loadout_tests summons-integrated-quadruped",
-        "tes3mp_native_loadout_tests summons-integrated-flying",
-        "tes3mp_native_loadout_tests summons-integrated-caster",
-        "tes3mp_native_loadout_tests summons-integrated-ranged",
-        "tes3mp_native_loadout_tests summons-integrated-disease",
-        "tes3mp_native_melee_tests creature-scheduling",
-        "tes3mp_native_melee_tests knockout-timing",
-        "tes3mp_native_loadout_tests summons-integrated-scheduling"
+        "tes3mp_native_unit_tests --filter native.unit.dynamic_actor.",
+        "tes3mp_native_integration_tests --filter native.integration.loadout.",
+        "tes3mp_native_unit_tests --filter native.unit.melee."
       ],
       "disposition": "shared stock mechanics with authoritative actor-transaction integration",
       "removal_condition": "OpenMW provides equivalent explicit-store summon lifecycle, follow distance and detached actor-membership interfaces"
@@ -356,8 +305,7 @@
         "apps/openmw/mwmechanics/boundequipment.hpp"
       ],
       "tests": [
-        "tes3mp_native_loadout_tests bound-equipment",
-        "tes3mp_native_loadout_tests bound-equipment-lifecycle"
+        "tes3mp_native_integration_tests --filter native.integration.loadout."
       ],
       "disposition": "shared stock rules; full bounded equipment family headlessly; desktop acceptance deferred",
       "removal_condition": "OpenMW supplies equivalent explicit actor equipment-effect ownership and detached lifecycle interfaces"
@@ -372,10 +320,8 @@
         "apps/openmw/mwworld/intervention.hpp"
       ],
       "tests": [
-        "tes3mp_native_loadout_tests object-travel",
-        "tes3mp_native_loadout_tests object-spells",
-        "tes3mp_native_loadout_tests object-soul",
-        "tes3mp_combat_replication_tests object-reach"
+        "tes3mp_native_integration_tests --filter native.integration.loadout.",
+        "tes3mp_protocol_tests --filter protocol.combat_replication."
       ],
       "disposition": "shared stock rules; bounded authoritative object/travel family; desktop acceptance pending",
       "removal_condition": "OpenMW supplies equivalent explicit intervention and detached object/inventory magic interfaces"
@@ -398,21 +344,9 @@
         "apps/openmw/mwmechanics/disease.hpp"
       ],
       "tests": [
-        "tes3mp_native_ai_magic_tests weapons",
-        "tes3mp_native_loadout_tests npc-weapon-selection",
-        "tes3mp_native_ai_magic_tests selection",
-        "tes3mp_native_ai_magic_tests rejection",
-        "tes3mp_native_ai_magic_tests items",
-        "tes3mp_native_ai_magic_tests launch",
-        "tes3mp_native_ai_magic_tests records",
-        "tes3mp_native_loadout_tests npc-full-selection",
-        "tes3mp_native_loadout_tests npc-cast-lifecycle",
-        "scripts/native_cast_encounter.py",
-        "tes3mp_native_ai_magic_tests stat-drains",
-        "tes3mp_native_ai_magic_tests expanded-effects",
-        "tes3mp_native_ai_magic_tests interference",
-        "tes3mp_native_loadout_tests casting-interference",
-        "tes3mp_native_ai_magic_tests condition-rules"
+        "tes3mp_native_unit_tests --filter native.unit.ai_magic.",
+        "tes3mp_native_integration_tests --filter native.integration.loadout.",
+        "tes3mp_native_integration_tests --filter native.integration.presentation.cast"
       ],
       "disposition": "shared engine extraction; bounded automatic casting lifecycle and atomic concurrent outcomes",
       "removal_condition": "OpenMW supplies equivalent explicit AI rating and source selection interfaces"
@@ -430,26 +364,9 @@
         "apps/openmw/mwworld/projectilemanager.cpp"
       ],
       "tests": [
-        "tes3mp_native_melee_tests melee-context",
-        "tes3mp_native_melee_tests melee-timing",
-        "tes3mp_native_melee_tests melee-scheduling",
-        "tes3mp_native_melee_tests attack-modes",
-        "tes3mp_native_loadout_tests npc-attack-modes",
-        "tes3mp_native_loadout_tests crossbow-release",
-        "tes3mp_native_loadout_tests thrown-release",
-        "tes3mp_native_melee_tests projectile-mechanics",
-        "tes3mp_native_loadout_tests bow-flight",
-        "tes3mp_native_loadout_tests crossbow-flight",
-        "tes3mp_native_loadout_tests thrown-flight",
-        "tes3mp_native_melee_tests knockout-timing",
-        "tes3mp_native_melee_tests hit-knockdown",
-        "tes3mp_native_loadout_tests knockout-getup",
-        "tes3mp_native_loadout_tests zero-base-fatigue",
-        "tes3mp_native_loadout_tests bow-combined-flight",
-        "tes3mp_native_loadout_tests crossbow-combined-flight",
-        "tes3mp_native_loadout_tests thrown-combined-flight",
-        "tes3mp_native_ai_magic_tests awareness-rules",
-        "tes3mp_native_loadout_tests sneak-detection"
+        "tes3mp_native_unit_tests --filter native.unit.melee.",
+        "tes3mp_native_integration_tests --filter native.integration.loadout.",
+        "tes3mp_native_unit_tests --filter native.unit.ai_magic."
       ],
       "disposition": "shared engine extraction; authoritative NPC directional execution",
       "removal_condition": "OpenMW supplies equivalent explicit actor/content/clock and gameplay text-key interfaces"
@@ -467,9 +384,9 @@
         "apps/openmw/mwmechanics/steering.hpp"
       ],
       "tests": [
-        "tes3mp_native_actor_tests door-avoidance",
-        "tes3mp_native_loadout_tests npc-door-avoidance",
-        "scripts/run_native_navigation_capture.py"
+        "tes3mp_native_unit_tests --filter native.unit.actor_physics.",
+        "tes3mp_native_integration_tests --filter native.integration.loadout.",
+        "tes3mp_native_integration_tests --filter native.integration.exploration."
       ],
       "disposition": "shared engine behavior with isolated native state and derived rotating geometry",
       "removal_condition": "OpenMW supplies equivalent explicit avoidance, steering and navigation context for authoritative simulation"
@@ -483,8 +400,8 @@
         "apps/openmw/mwphysics/doorcontact.hpp"
       ],
       "tests": [
-        "tes3mp_native_actor_tests door-contact",
-        "tes3mp_native_loadout_tests npc-doors"
+        "tes3mp_native_unit_tests --filter native.unit.actor_physics.",
+        "tes3mp_native_integration_tests --filter native.integration.loadout."
       ],
       "disposition": "shared contact direction and isolated native collision transactions",
       "removal_condition": "OpenMW supplies equivalent identity-independent door contact queries and detached actor/door simulation"
@@ -502,12 +419,11 @@
         "apps/openmw/mwmechanics/pathfinding.hpp"
       ],
       "tests": [
-        "tes3mp_native_loadout_tests native-navigation",
+        "tes3mp_native_integration_tests --filter native.integration.loadout.",
         "tes3mp_headless_client_tests early-native-snapshot",
-        "scripts/run_native_navigation_capture.py",
-        "tes3mp_native_actor_tests movement-rules",
-        "tes3mp_native_dynamic_actor_tests stock-seams",
-        "tes3mp_native_loadout_tests player-physics",
+        "tes3mp_native_integration_tests --filter native.integration.exploration.",
+        "tes3mp_native_unit_tests --filter native.unit.actor_physics.",
+        "tes3mp_native_unit_tests --filter native.unit.dynamic_actor.",
         "openmw_tes3mp_adapter_tests player-physics"
       ],
       "disposition": "shared engine navigation context; composed native tick and interpolated desktop presentation",
@@ -537,10 +453,9 @@
         "apps/openmw/mwphysics/actor.hpp"
       ],
       "tests": [
-        "tes3mp_native_actor_tests collision-effects",
-        "tes3mp_native_actor_tests movement-collision",
+        "tes3mp_native_unit_tests --filter native.unit.actor_physics.",
         "tes3mp_native_actor_probe native-interior-npc (Raflod, Arrille's Tradehouse; retained TR loadout)",
-        "tes3mp_native_loadout_tests player-physics",
+        "tes3mp_native_integration_tests --filter native.integration.loadout.",
         "openmw_tes3mp_adapter_tests player-physics"
       ],
       "disposition": "shared engine collision extraction; detached real-content NPC physics proof",
@@ -558,9 +473,8 @@
         "apps/openmw/mwphysics/mtphysics.hpp"
       ],
       "tests": [
-        "tes3mp_native_actor_tests movement-collision",
-        "tes3mp_native_actor_tests movement-environment",
-        "tes3mp_native_loadout_tests player-physics",
+        "tes3mp_native_unit_tests --filter native.unit.actor_physics.",
+        "tes3mp_native_integration_tests --filter native.integration.loadout.",
         "openmw_tes3mp_adapter_tests player-physics"
       ],
       "disposition": "shared engine input extraction; synthetic headless collision proof",
@@ -579,9 +493,7 @@
         "apps/openmw/mwmechanics/werewolfstats.hpp"
       ],
       "tests": [
-        "tes3mp_native_loadout_tests leveled-actors",
-        "tes3mp_native_loadout_tests leveled-actor-persistence",
-        "tes3mp_native_loadout_tests player-area-discovery",
+        "tes3mp_native_integration_tests --filter native.integration.loadout.",
         "tes3mp_inventory_replication_tests neighborhoods",
         "openmw-m3-v15.exe RelWithDebInfo link",
         "Varyon native-traversal live samples: local_ai_active=false, player_health=35, player_dead=false, ground_matches=true"
@@ -605,13 +517,8 @@
         "apps/openmw/mwworld/globals.cpp"
       ],
       "tests": [
-        "tes3mp_native_loadout_tests environment-clock",
-        "tes3mp_native_loadout_tests environment-weather",
-        "tes3mp_native_loadout_tests environment-durability",
-        "tes3mp_native_loadout_tests environment-application",
-        "tes3mp_native_loadout_tests environment-loadout",
-        "openmw RelWithDebInfo link",
-        "tes3mp_native_loadout_tests environment-host"
+        "tes3mp_native_integration_tests --filter native.integration.loadout.",
+        "openmw RelWithDebInfo link"
       ],
       "disposition": "local shared engine extraction; no upstream contact authorized",
       "removal_condition": "OpenMW supplies equivalent independent calendar and regional weather simulation services"
@@ -632,8 +539,7 @@
         "apps/openmw/mwclass/misc.hpp"
       ],
       "tests": [
-        "tes3mp_native_loadout_tests item-placement",
-        "tes3mp_native_loadout_tests world-item-placement-host",
+        "tes3mp_native_integration_tests --filter native.integration.loadout.",
         "tes3mp_inventory_replication_tests",
         "openmw RelWithDebInfo link"
       ],
@@ -656,18 +562,8 @@
         "apps/openmw/mwworld/plainequipment.hpp"
       ],
       "tests": [
-        "tes3mp_native_loadout_tests world-items",
-        "tes3mp_native_loadout_tests world-items-canonical",
-        "tes3mp_native_loadout_tests bulk-take-all",
-        "tes3mp_native_loadout_tests world-actor-inventories",
-        "tes3mp_native_loadout_tests placed-actors",
-        "tes3mp_native_loadout_tests world-actor-host",
-        "tes3mp_native_loadout_tests equipment-slots",
-        "tes3mp_inventory_replication_tests",
-        "tes3mp_native_loadout_tests item-placement",
-        "tes3mp_native_loadout_tests world-item-placement-host",
-        "tes3mp_native_loadout_tests creature-timeline",
-        "tes3mp_native_loadout_tests bound-equipment-lifecycle"
+        "tes3mp_native_integration_tests --filter native.integration.loadout.",
+        "tes3mp_inventory_replication_tests"
       ],
       "disposition": "local shared engine extraction; no upstream contact authorized",
       "removal_condition": "OpenMW supplies equivalent explicit actor inventory preparation and authoritative presentation interfaces"
@@ -684,11 +580,7 @@
         "apps/openmw/mwmechanics/npcstats.hpp"
       ],
       "tests": [
-        "tes3mp_native_loadout_tests starting-equipment",
-        "tes3mp_native_loadout_tests equipment-slots",
-        "tes3mp_native_loadout_tests player-inventories",
-        "tes3mp_native_loadout_tests player-inventory-host",
-        "tes3mp_native_loadout_tests inventory-equipment-npc-initialization"
+        "tes3mp_native_integration_tests --filter native.integration.loadout."
       ],
       "disposition": "local shared engine extraction; no upstream contact authorized",
       "removal_condition": "OpenMW supplies equivalent explicit starting-equipment selection and initial-skill interfaces"
@@ -707,14 +599,7 @@
         "apps/openmw/mwmechanics/activespells.cpp"
       ],
       "tests": [
-        "tes3mp_native_loadout_tests equipment-slots",
-        "tes3mp_native_loadout_tests equipment-canonical",
-        "tes3mp_native_loadout_tests player-inventory-host",
-        "tes3mp_native_loadout_tests inventory-equipment-scripted",
-        "tes3mp_native_loadout_tests inventory-equipment-codec-guards",
-        "tes3mp_native_loadout_tests npc-general-constants",
-        "tes3mp_native_loadout_tests npc-full-selection",
-        "tes3mp_native_loadout_tests npc-ranged-recoverable-once-crossbow"
+        "tes3mp_native_integration_tests --filter native.integration.loadout."
       ],
       "disposition": "local shared engine extraction; no upstream contact authorized",
       "removal_condition": "OpenMW supplies equivalent explicit actor equipment checks and transactional slot-state interfaces"
@@ -732,11 +617,8 @@
         "apps/openmw/mwgui/containeritemmodel.cpp"
       ],
       "tests": [
-        "tes3mp_native_loadout_tests stocked-inventory",
-        "scripts/capture_native_inventory_desktop.py",
-        "tes3mp_native_loadout_tests leveled-actors",
-        "tes3mp_native_loadout_tests leveled-actor-persistence",
-        "tes3mp_native_loadout_tests player-area-discovery",
+        "tes3mp_native_integration_tests --filter native.integration.loadout.",
+        "tes3mp_native_integration_tests --filter native.integration.exploration.open_world",
         "tes3mp_inventory_replication_tests neighborhoods",
         "openmw-m3-v15.exe RelWithDebInfo link"
       ],
@@ -752,9 +634,8 @@
         "apps/openmw/mwworld/placedrefid.hpp"
       ],
       "tests": [
-        "tes3mp_native_loadout_tests placed-containers",
-        "tes3mp_native_loadout_tests inventory-host",
-        "scripts/capture_native_inventory_desktop.py"
+        "tes3mp_native_integration_tests --filter native.integration.loadout.",
+        "tes3mp_native_integration_tests --filter native.integration.exploration.open_world"
       ],
       "disposition": "local shared placement identity helper",
       "removal_condition": "OpenMW supplies an equivalent stable reference identity independent of local script-list reader slots"
@@ -778,34 +659,10 @@
         "apps/openmw/mwmechanics/spells.hpp"
       ],
       "tests": [
-        "tes3mp_native_loadout_tests inventory-equipment-npc-initialization",
-        "tes3mp_native_loadout_tests inventory-equipment-enchanted",
-        "tes3mp_native_loadout_tests inventory-equipment-enchanted-guards",
-        "tes3mp_native_loadout_tests inventory-equipment-enchanted-durability",
-        "tes3mp_native_loadout_tests inventory-equipment-enchanted-allocations",
-        "tes3mp_native_loadout_tests inventory-equipment-scripted",
-        "tes3mp_native_melee_tests melee-context",
-        "tes3mp_native_melee_tests melee-timing",
-        "tes3mp_native_loadout_tests npc-general-constants",
-        "tes3mp_native_loadout_tests npc-caster-identity",
-        "tes3mp_native_ai_magic_tests stat-drains",
-        "tes3mp_native_loadout_tests stat-drains",
-        "tes3mp_native_ai_magic_tests expanded-effects",
-        "tes3mp_native_loadout_tests expanded-effects",
-        "tes3mp_native_loadout_tests creature-timeline",
-        "tes3mp_native_loadout_tests permanent-stats",
-        "tes3mp_native_loadout_tests fortify-resources",
-        "tes3mp_native_loadout_tests condition-cures",
-        "tes3mp_native_loadout_tests persistent-conditions",
-        "tes3mp_native_ai_magic_tests ai-disposition-rules",
-        "tes3mp_native_loadout_tests ai-disposition",
-        "tes3mp_native_loadout_tests ai-creature",
-        "tes3mp_native_loadout_tests bound-equipment",
-        "tes3mp_native_dynamic_actor_tests stock-seams",
-        "tes3mp_native_ai_magic_tests passive-stat-rules",
-        "tes3mp_native_loadout_tests passive-stats",
-        "tes3mp_native_ai_magic_tests passive-self-rules",
-        "tes3mp_native_loadout_tests passive-self"
+        "tes3mp_native_integration_tests --filter native.integration.loadout.",
+        "tes3mp_native_unit_tests --filter native.unit.melee.",
+        "tes3mp_native_unit_tests --filter native.unit.ai_magic.",
+        "tes3mp_native_unit_tests --filter native.unit.dynamic_actor."
       ],
       "disposition": "local shared engine extraction; no upstream contact authorized",
       "removal_condition": "OpenMW supplies equivalent actor-context equipment-effect preparation interfaces"
@@ -820,8 +677,7 @@
         "apps/openmw/mwmechanics/spellutil.hpp"
       ],
       "tests": [
-        "tes3mp_native_loadout_tests enchantment-cost",
-        "tes3mp_native_loadout_tests enchantment-rejection"
+        "tes3mp_native_integration_tests --filter native.integration.loadout."
       ],
       "disposition": "local shared engine extraction; no upstream contact authorized",
       "removal_condition": "OpenMW supplies equivalent explicit content/settings interfaces for these calculations"
@@ -845,22 +701,8 @@
         "apps/openmw/mwscript/statsextensions.cpp"
       ],
       "tests": [
-        "tes3mp_native_loadout_tests inventory-transfer-restart-scripts",
-        "tes3mp_native_loadout_tests inventory-scripted",
-        "tes3mp_native_loadout_tests inventory-rejection",
-        "tes3mp_native_loadout_tests inventory-transfer-preparation",
-        "tes3mp_native_loadout_tests inventory-transfer-rehearsal",
-        "tes3mp_native_loadout_tests inventory-transfer-rehearsal-allocations",
-        "tes3mp_native_loadout_tests inventory-transfer-preparation-allocations",
-        "tes3mp_native_loadout_tests inventory-transfer-serialization",
-        "tes3mp_native_loadout_tests inventory-transfer-object-state",
-        "tes3mp_native_loadout_tests inventory-transfer-locals-restore",
-        "tes3mp_native_loadout_tests inventory-transfer-restore",
-        "tes3mp_native_loadout_tests inventory-transfer-commit",
-        "tes3mp_native_loadout_tests inventory-transfer-codec",
-        "tes3mp_native_loadout_tests inventory-equipment-script-locals",
-        "tes3mp_native_dialogue_tests life-events",
-        "tes3mp_native_dialogue_tests stock"
+        "tes3mp_native_integration_tests --filter native.integration.loadout.",
+        "tes3mp_native_unit_tests --filter native.unit.dialogue."
       ],
       "disposition": "local shared engine extraction; no upstream contact authorized",
       "removal_condition": "OpenMW supplies equivalent explicit script service interfaces for locals and registration"
@@ -881,54 +723,7 @@
         "apps/openmw/mwworld/worldmodel.hpp"
       ],
       "tests": [
-        "tes3mp_native_loadout_tests inventory-equipment-container",
-        "tes3mp_native_loadout_tests inventory-equipment-container-recovery",
-        "tes3mp_native_loadout_tests inventory-equipment-container-state",
-        "tes3mp_native_loadout_tests inventory-equipment-container-allocations",
-        "tes3mp_native_loadout_tests inventory-equipment-runtime",
-        "tes3mp_native_loadout_tests inventory-equipment-restart-staging",
-        "tes3mp_native_loadout_tests inventory-equipment-restart",
-        "tes3mp_native_loadout_tests inventory-equipment-restart-guards",
-        "tes3mp_native_loadout_tests inventory-equipment-restart-read",
-        "tes3mp_native_loadout_tests inventory-equipment-restart-allocations",
-        "tes3mp_native_loadout_tests inventory-plain",
-        "tes3mp_native_loadout_tests inventory-scripted",
-        "tes3mp_native_loadout_tests inventory-rejection",
-        "tes3mp_native_loadout_tests inventory-two-owners",
-        "tes3mp_native_loadout_tests inventory-transfer-preparation",
-        "tes3mp_native_loadout_tests inventory-transfer-rehearsal",
-        "tes3mp_native_loadout_tests inventory-transfer-rehearsal-allocations",
-        "tes3mp_native_loadout_tests inventory-transfer-preparation-allocations",
-        "tes3mp_native_loadout_tests inventory-transfer-serialization",
-        "tes3mp_native_loadout_tests inventory-transfer-object-state",
-        "tes3mp_native_loadout_tests inventory-transfer-restore",
-        "tes3mp_native_loadout_tests inventory-transfer-commit",
-        "tes3mp_native_loadout_tests inventory-transfer-codec",
-        "tes3mp_native_loadout_tests inventory-equipment-seam",
-        "tes3mp_native_loadout_tests inventory-equipment-preparation",
-        "tes3mp_native_loadout_tests inventory-equipment-guards",
-        "tes3mp_native_loadout_tests inventory-equipment-allocations",
-        "tes3mp_native_loadout_tests inventory-equipment-export",
-        "tes3mp_native_loadout_tests inventory-equipment-restore",
-        "tes3mp_native_loadout_tests inventory-equipment-value-guards",
-        "tes3mp_native_loadout_tests inventory-equipment-value-allocations",
-        "tes3mp_native_loadout_tests inventory-equipment-codec-encode",
-        "tes3mp_native_loadout_tests inventory-equipment-codec",
-        "tes3mp_native_loadout_tests inventory-equipment-codec-guards",
-        "tes3mp_native_loadout_tests inventory-equipment-codec-bounds",
-        "tes3mp_native_loadout_tests inventory-equipment-codec-allocations",
-        "tes3mp_native_loadout_tests inventory-equipment-installation",
-        "tes3mp_native_loadout_tests inventory-equipment-commit",
-        "tes3mp_native_loadout_tests inventory-equipment-commit-guards",
-        "tes3mp_native_loadout_tests inventory-equipment-commit-persistence",
-        "tes3mp_native_loadout_tests inventory-equipment-commit-allocations",
-        "tes3mp_native_loadout_tests inventory-equipment-scripted",
-        "tes3mp_native_loadout_tests inventory-equipment-scripted-guards",
-        "tes3mp_native_loadout_tests inventory-equipment-scripted-durability",
-        "tes3mp_native_loadout_tests inventory-equipment-scripted-allocations",
-        "tes3mp_native_loadout_tests leveled-actors",
-        "tes3mp_native_loadout_tests leveled-actor-persistence",
-        "tes3mp_native_loadout_tests player-area-discovery",
+        "tes3mp_native_integration_tests --filter native.integration.loadout.",
         "tes3mp_inventory_replication_tests neighborhoods",
         "openmw-m3-v15.exe RelWithDebInfo link"
       ],
@@ -947,7 +742,7 @@
       "tests": [
         "scripts/tests/test_openmw_patch_registry.py",
         "openmw_tes3mp_adapter_tests",
-        "scripts/run_native_navigation_capture.py --combat-families"
+        "tes3mp_native_integration_tests --filter native.integration.exploration."
       ],
       "disposition": "local; possible general-purpose upstream candidate; no upstream contact authorized",
       "removal_condition": "OpenMW supplies an equivalent reviewed lifecycle and frame seam"
@@ -963,9 +758,8 @@
       ],
       "tests": [
         "scripts/tests/test_openmw_patch_registry.py",
-        "scripts/tests/test_phase8_desktop_harness.py",
-        "scripts/capture_native_inventory_desktop.py",
-        "openmw_tes3mp_adapter_tests"
+        "openmw_tes3mp_adapter_tests",
+        "tes3mp_native_integration_tests --filter native.integration.exploration.open_world"
       ],
       "disposition": "local product composition",
       "removal_condition": "A supported OpenMW plugin or composition facility fully owns multiplayer startup"
@@ -981,8 +775,7 @@
       "tests": [
         "scripts/tests/test_tes3mp_target_boundaries.py",
         "scripts/tests/test_openmw_patch_registry.py",
-        "tes3mp_native_loadout_tests item-placement",
-        "tes3mp_native_loadout_tests world-item-placement-host"
+        "tes3mp_native_integration_tests --filter native.integration.loadout."
       ],
       "disposition": "local product build wiring",
       "removal_condition": "The adapter becomes an independently loaded supported module without this build edge"
@@ -991,7 +784,7 @@
       "id": "P8-004",
       "slice": "8.4",
       "owner": "OpenMW adapter",
-      "purpose": "Provide the owner-approved C-R1 first-class ephemeral replicated-actor rendering role: immutable NPC appearance projection, passive renderer-local idle, typed fail-closed lifecycle, a distinct non-interactive visibility mask, and no gameplay/world registration. Share stock upright actor root rotation with replicated actor creation and motion so look pitch does not tilt the body. Rendering queries share their masks, intersection traversal and camera ray calculation with the headless placement scene. M3 V15 also uses this boundary for server-selected leveled actor appearance or offline area discovery; see M3-008. M4 Animation::reset delegates section selection to components/sceneutil/animationkeys.hpp, shared with detached native directional melee scheduling; reverse group selection, loop-start fallback and stop suffix tolerance are preserved. V42 projects committed spellcast range and elapsed animation stage onto both native placements and replicated actors without client gameplay execution. V46 player swing snapshots sample committed directional KF sections for self and peers; paused clocks and terminal cancellation recover without gameplay-key or Lua animation-ended callbacks. V47 also samples bow shoot-release and unweighted follow sections through the same callback-free presentation path. V48 samples crossbow and thrown shoot sections through the same committed pose path; desktop ranged input and projectile rendering remain pending. V50 knockout and hit-knockdown snapshots sample committed 30 Hz frames for self, peers and NPCs, including loop rewinds and get-up tails. Client wall time and callbacks do not advance them; upright/death and disconnect clear the sampled clip. Retain the committed knockout frame across local POV/skeleton rebuilds; newly created remote player bodies and equipment replacements immediately apply retained combat state. Reliable native-placement and legacy NPC melee events use stock named chop sections, restart repeated actions and release animation priority on completion. Replica text-key listeners cannot replay gameplay callbacks. This cosmetic event fallback still lacks the authoritative NPC direction/strength/clock recipe. V52 samples a shared actor presentation timeline every render frame, including committed NPC swings and body reactions; replica animation access preserves callback suppression. Custom NPC bodies use the same layered melee/body resources, including the final Argonian swim layer on replicated actors. V52 casting joins the fractional actor timeline using existing committed cast identity/range/timing; release and recovery sample frozen KF sections with callback suppression and body interruption. V53 binds each player’s cast resources and samples committed wind-up, release, recovery and interruption through this timeline; payment remains in the authoritative actor transaction. The map exposes detection marker counts to desktop capture. Death poses use the same sampled body clock, suppress local death clocks and stop without callbacks; animation rebuilds restore the exact sampled pose. V78/capability 36 builds remote player replicas from public established race/sex/head/hair selections using owned NPC bases; equipment replacement and cell reentry retain the selection. Fresh characters have no remote body. Desktop evidence samples the actual replica base after rendering. Public equipment delivery is independent of private inventory readiness; player equipment rebuilds retain locomotion loop phase and committed action timelines. Engine/network angle conversion is shared by desktop and native motion, preserving world-space interpolation.",
+      "purpose": "Provide the owner-approved C-R1 first-class ephemeral replicated-actor rendering role: immutable NPC appearance projection, passive renderer-local idle, typed fail-closed lifecycle, a distinct non-interactive visibility mask, and no gameplay/world registration. Share stock upright actor root rotation with replicated actor creation and motion so look pitch does not tilt the body. Rendering queries share their masks, intersection traversal and camera ray calculation with the headless placement scene. M3 V15 also uses this boundary for server-selected leveled actor appearance or offline area discovery; see M3-008. M4 Animation::reset delegates section selection to components/sceneutil/animationkeys.hpp, shared with detached native directional melee scheduling; reverse group selection, loop-start fallback and stop suffix tolerance are preserved. V42 projects committed spellcast range and elapsed animation stage onto both native placements and replicated actors without client gameplay execution. V46 player swing snapshots sample committed directional KF sections for self and peers; paused clocks and terminal cancellation recover without gameplay-key or Lua animation-ended callbacks. V47 also samples bow shoot-release and unweighted follow sections through the same callback-free presentation path. V48 samples crossbow and thrown shoot sections through the same committed pose path; desktop ranged input and projectile rendering remain pending. V50 knockout and hit-knockdown snapshots sample committed 30 Hz frames for self, peers and NPCs, including loop rewinds and get-up tails. Client wall time and callbacks do not advance them; upright/death and disconnect clear the sampled clip. Retain the committed knockout frame across local POV/skeleton rebuilds; newly created remote player bodies and equipment replacements immediately apply retained combat state. Reliable native-placement and legacy NPC melee events use stock named chop sections, restart repeated actions and release animation priority on completion. Replica text-key listeners cannot replay gameplay callbacks. This cosmetic event fallback still lacks the authoritative NPC direction/strength/clock recipe. V52 samples a shared actor presentation timeline every render frame, including committed NPC swings and body reactions; replica animation access preserves callback suppression. Custom NPC bodies use the same layered melee/body resources, including the final Argonian swim layer on replicated actors. V52 casting joins the fractional actor timeline using existing committed cast identity/range/timing; release and recovery sample frozen KF sections with callback suppression and body interruption. V53 binds each player\u2019s cast resources and samples committed wind-up, release, recovery and interruption through this timeline; payment remains in the authoritative actor transaction. The map exposes detection marker counts to desktop capture. Death poses use the same sampled body clock, suppress local death clocks and stop without callbacks; animation rebuilds restore the exact sampled pose. V78/capability 36 builds remote player replicas from public established race/sex/head/hair selections using owned NPC bases; equipment replacement and cell reentry retain the selection. Fresh characters have no remote body. Desktop evidence samples the actual replica base after rendering. Public equipment delivery is independent of private inventory readiness; player equipment rebuilds retain locomotion loop phase and committed action timelines. Engine/network angle conversion is shared by desktop and native motion, preserving world-space interpolation.",
       "paths": [
         "apps/openmw/mwgui/mapwindow.cpp",
         "apps/openmw/mwgui/mapwindow.hpp",
@@ -1019,40 +812,23 @@
         "openmw_tes3mp_adapter_tests",
         "content-backed two-client desktop flow/reconnect/soak",
         "openmw RelWithDebInfo link",
-        "tes3mp_native_loadout_tests item-placement",
-        "tes3mp_native_loadout_tests world-item-placement-host",
-        "tes3mp_native_loadout_tests leveled-actors",
-        "tes3mp_native_loadout_tests leveled-actor-persistence",
-        "tes3mp_native_loadout_tests player-area-discovery",
+        "tes3mp_native_integration_tests --filter native.integration.loadout.",
         "tes3mp_inventory_replication_tests neighborhoods",
         "openmw-m3-v15.exe RelWithDebInfo link",
-        "tes3mp_native_melee_tests melee-scheduling",
-        "scripts/native_cast_encounter.py",
-        "tes3mp_native_loadout_tests melee-presentation",
-        "tes3mp_native_loadout_tests player-swings",
-        "tes3mp_native_loadout_tests knockout-presentation",
-        "scripts/run_native_navigation_capture.py --knockout --knockout-target npc",
-        "tes3mp_native_loadout_tests knockout-getup",
-        "tes3mp_combat_replication_tests",
-        "scripts/run_native_navigation_capture.py --knockout --physical-knockdown (player self/remote, reconnect/restart)",
-        "tes3mp_native_loadout_tests npc-action-presentation",
-        "scripts/run_native_navigation_capture.py --knockout --physical-knockdown --retarget-getup",
+        "tes3mp_native_unit_tests --filter native.unit.melee.",
+        "tes3mp_native_integration_tests --filter native.integration.presentation.cast",
+        "tes3mp_native_integration_tests --filter native.integration.exploration.",
+        "tes3mp_protocol_tests --filter protocol.combat_replication.",
         "openmw_tes3mp_adapter_tests actor-presentation",
         "scripts/verify_actor_presentation.py",
-        "tes3mp_native_loadout_tests custom-body-timeline",
-        "tes3mp_native_loadout_tests custom-body-resources",
         "openmw_tes3mp_adapter_tests cast-presentation",
-        "tes3mp_native_loadout_tests cast-presentation",
         "scripts/verify_actor_presentation.py --casting",
-        "tes3mp_native_loadout_tests player-cast-lifecycle",
-        "tes3mp_combat_replication_tests player-casts",
         "scripts/verify_actor_presentation.py --casting --player-casting",
-        "tes3mp_native_actor_tests knockout-presentation",
+        "tes3mp_native_unit_tests --filter native.unit.actor_physics.",
         "openmw_tes3mp_adapter_tests body-timeline",
         "tes3mp_inventory_replication_tests appearances",
         "openmw_tes3mp_adapter_tests player-appearances",
         "openmw_tes3mp_adapter_tests native-capabilities",
-        "tes3mp_native_loadout_tests chargen-installer",
         "openmw_tes3mp_adapter_tests chargen-installation",
         "openmw_tes3mp_adapter_tests remote-locomotion-coordinates"
       ],
@@ -1096,7 +872,7 @@
         "scripts/tests/test_openmw_patch_registry.py",
         "scripts/tests/test_inventory_contract.py",
         "openmw_tes3mp_adapter_tests",
-        "tes3mp_native_loadout_tests bulk-take-all"
+        "tes3mp_native_integration_tests --filter native.integration.loadout."
       ],
       "disposition": "local; possible general-purpose upstream candidate; no upstream contact authorized",
       "removal_condition": "OpenMW supplies equivalent reviewed pre-mutation inventory transfer and item-use hooks"
@@ -1116,16 +892,10 @@
         "openmw_tes3mp_adapter_tests",
         "tes3mp_melee_combat_tests",
         "tes3mp_combat_command_reducer_tests",
-        "tes3mp_native_melee_tests melee-context",
-        "tes3mp_native_melee_tests melee-timing",
-        "tes3mp_native_loadout_tests melee-presentation",
-        "tes3mp_native_ai_magic_tests effect-family-rules",
-        "tes3mp_native_loadout_tests elemental-shields",
-        "tes3mp_native_actor_tests jump-fall",
-        "tes3mp_native_loadout_tests movement-jumps",
-        "tes3mp_native_loadout_tests actor-bodies",
-        "tes3mp_native_loadout_tests movement-fall",
-        "tes3mp_native_loadout_tests player-physics",
+        "tes3mp_native_unit_tests --filter native.unit.melee.",
+        "tes3mp_native_integration_tests --filter native.integration.loadout.",
+        "tes3mp_native_unit_tests --filter native.unit.ai_magic.",
+        "tes3mp_native_unit_tests --filter native.unit.actor_physics.",
         "openmw_tes3mp_adapter_tests player-physics"
       ],
       "disposition": "local; possible general-purpose upstream candidate; no upstream contact authorized",
@@ -1143,9 +913,9 @@
       "tests": [
         "scripts/tests/test_openmw_patch_registry.py",
         "openmw_tes3mp_adapter_tests",
-        "tes3mp_character_profile_tests",
+        "tes3mp_protocol_tests --filter protocol.character_profile.",
         "tes3mp_character_creation_protocol_tests",
-        "scripts/capture_native_chargen_ui.py --route pick|generate|create --runtime FRESH_RUNTIME --binary BINARIES --server SERVER --output NEW_OUTPUT --cell CELL"
+        "tes3mp_native_integration_tests --filter native.integration.loadout.character_appearances"
       ],
       "disposition": "local product adapter",
       "removal_condition": "OpenMW supplies an equivalent supported pre-mutation and confirmed-projection character-generation seam"
@@ -1161,7 +931,7 @@
       ],
       "tests": [
         "scripts/tests/test_openmw_patch_registry.py",
-        "scripts/tests/test_dialogue_choice_contract.py",
+        "tes3mp_native_unit_tests --filter native.unit.dialogue.",
         "openmw_tes3mp_adapter_tests",
         "tes3mp_dialogue_choice_protocol_tests"
       ],
@@ -1188,7 +958,7 @@
         "openmw_tes3mp_adapter_tests",
         "openmw RelWithDebInfo link",
         "openmw_tes3mp_adapter_tests player-respawn",
-        "tes3mp_native_loadout_tests player-respawn"
+        "tes3mp_native_integration_tests --filter native.integration.loadout."
       ],
       "disposition": "local product composition",
       "removal_condition": "OpenMW supplies an equivalent supported multiplayer menu and deferred game-start lifecycle"
@@ -1210,15 +980,10 @@
         "openmw_tes3mp_adapter_tests",
         "openmw RelWithDebInfo link",
         "authoritative enchanted-item desktop capture",
-        "tes3mp_native_loadout_tests item-placement",
-        "tes3mp_native_loadout_tests world-item-placement-host",
-        "tes3mp_native_loadout_tests leveled-actors",
-        "tes3mp_native_loadout_tests leveled-actor-persistence",
-        "tes3mp_native_loadout_tests player-area-discovery",
+        "tes3mp_native_integration_tests --filter native.integration.loadout.",
         "tes3mp_inventory_replication_tests neighborhoods",
         "openmw-m3-v15.exe RelWithDebInfo link",
-        "tes3mp_native_dynamic_actor_tests stock-seams",
-        "tes3mp_native_loadout_tests player-physics",
+        "tes3mp_native_unit_tests --filter native.unit.dynamic_actor.",
         "openmw_tes3mp_adapter_tests player-physics"
       ],
       "disposition": "local product adapter",
@@ -1234,7 +999,7 @@
       ],
       "tests": [
         "scripts/tests/test_openmw_patch_registry.py",
-        "scripts/tests/test_wait_rest_capture.py",
+        "scripts/tests/test_wait_rest_contract.py",
         "openmw_tes3mp_adapter_tests",
         "content-backed two-client wait/rest rollover, reconnect, and slow-peer capture"
       ],
@@ -1271,12 +1036,9 @@
         "apps/openmw/mwphysics/physicssystem.hpp"
       ],
       "tests": [
-        "tes3mp_native_loadout_tests door-service",
-        "tes3mp_native_loadout_tests door-session-host",
-        "tes3mp_native_loadout_tests ordinary-door",
+        "tes3mp_native_integration_tests --filter native.integration.loadout.",
         "scripts/tests/test_openmw_patch_registry.py",
         "openmw RelWithDebInfo link",
-        "tes3mp_native_loadout_tests player-physics",
         "openmw_tes3mp_adapter_tests player-physics"
       ],
       "disposition": "shared engine gameplay extraction",
@@ -1286,17 +1048,16 @@
       "id": "M4-SPELL-PRESENTATION",
       "slice": "M4 authoritative spell application presentation",
       "owner": "shared OpenMW mechanics",
-      "purpose": "Share stock cast, hit, protection, object, area and failure presentation with committed native application outcomes; authoritative snapshots own persistent loop lifetime. Bounded test-build traces compare stock and connected resource dispatch.",
+      "purpose": "Share stock cast, hit, protection, object, area and failure presentation with committed native application outcomes; authoritative snapshots own persistent loop lifetime.",
       "paths": [
         "apps/openmw/mwmechanics/spellcasting.cpp",
         "apps/openmw/mwmechanics/spellcasting.hpp",
-        "apps/openmw/mwmechanics/spellpresentationtrace.hpp",
         "apps/openmw/mwsound/soundmanagerimp.cpp"
       ],
       "tests": [
-        "scripts/native_spell_presentation_capture.py",
-        "tes3mp_combat_replication_tests spell-applications",
-        "tes3mp_combat_interest_projection_tests spell-cues",
+        "tes3mp_native_integration_tests --filter native.integration.presentation.cast",
+        "tes3mp_protocol_tests --filter protocol.combat_replication.",
+        "tes3mp_server_app_tests",
         "openmw RelWithDebInfo link"
       ],
       "disposition": "shared engine presentation extraction",

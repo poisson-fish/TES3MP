@@ -1,4 +1,5 @@
 #include <tes3mp/melee_combat.hpp>
+#include <tes3mp/test_support/test_runner.hpp>
 
 #include <cmath>
 #include <limits>
@@ -184,13 +185,13 @@ namespace
     }
 }
 
-int main()
+TES3MP_TEST_CASE("protocol.melee_combat")
 {
-    return weapon_attack_matches_openmw_ordering() && miss_wears_weapon_and_empty_swing_only_spends_fatigue()
-            && unarmed_fatigue_and_health_paths_match_openmw() && invalid_external_values_fail_without_results()
-            && fatigue_term_and_recovery_match_openmw_formulas()
-            && difficulty_and_block_helpers_match_openmw_formulas()
-            && armor_helpers_match_openmw_formulas_and_bounds()
-        ? 0
-        : 1;
+    TES3MP_REQUIRE(weapon_attack_matches_openmw_ordering());
+    TES3MP_REQUIRE(miss_wears_weapon_and_empty_swing_only_spends_fatigue());
+    TES3MP_REQUIRE(unarmed_fatigue_and_health_paths_match_openmw());
+    TES3MP_REQUIRE(invalid_external_values_fail_without_results());
+    TES3MP_REQUIRE(fatigue_term_and_recovery_match_openmw_formulas());
+    TES3MP_REQUIRE(difficulty_and_block_helpers_match_openmw_formulas());
+    TES3MP_REQUIRE(armor_helpers_match_openmw_formulas_and_bounds());
 }

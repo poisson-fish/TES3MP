@@ -1,4 +1,5 @@
 #include <tes3mp/canonical_state.hpp>
+#include <tes3mp/test_support/test_runner.hpp>
 
 #include <algorithm>
 #include <array>
@@ -237,20 +238,18 @@ namespace
     }
 }
 
-int main()
+TES3MP_TEST_CASE("server_core.canonical_state")
 {
-    return player_entity_and_active_session_state_have_distinct_scope_and_lifetime()
-            && player_may_exist_without_session_but_session_requires_matching_player_entity()
-            && two_sessions_bind_explicitly_to_two_distinct_player_entity_pairs()
-            && player_and_session_inputs_require_strict_stable_identity_order()
-            && duplicate_player_entity_session_or_active_binding_fails_without_partial_state()
-            && player_and_session_limits_accept_256_and_reject_257_before_owned_copy()
-            && spatial_advance_atomically_replaces_cell_root_velocity_and_increments_revision_once()
-            && two_spatial_advances_in_one_tick_produce_two_monotonic_revisions()
-            && tick_regression_and_revision_exhaustion_preserve_the_original_value()
-            && spatial_advance_cannot_change_identity_or_authority_epoch()
-            && session_ack_is_optional_disposition_progress_not_success_or_entity_revision()
-            && state_exposes_const_ordered_values_without_wire_engine_or_bypass_mutation_surface()
-        ? 0
-        : 1;
+    TES3MP_REQUIRE(player_entity_and_active_session_state_have_distinct_scope_and_lifetime());
+    TES3MP_REQUIRE(player_may_exist_without_session_but_session_requires_matching_player_entity());
+    TES3MP_REQUIRE(two_sessions_bind_explicitly_to_two_distinct_player_entity_pairs());
+    TES3MP_REQUIRE(player_and_session_inputs_require_strict_stable_identity_order());
+    TES3MP_REQUIRE(duplicate_player_entity_session_or_active_binding_fails_without_partial_state());
+    TES3MP_REQUIRE(player_and_session_limits_accept_256_and_reject_257_before_owned_copy());
+    TES3MP_REQUIRE(spatial_advance_atomically_replaces_cell_root_velocity_and_increments_revision_once());
+    TES3MP_REQUIRE(two_spatial_advances_in_one_tick_produce_two_monotonic_revisions());
+    TES3MP_REQUIRE(tick_regression_and_revision_exhaustion_preserve_the_original_value());
+    TES3MP_REQUIRE(spatial_advance_cannot_change_identity_or_authority_epoch());
+    TES3MP_REQUIRE(session_ack_is_optional_disposition_progress_not_success_or_entity_revision());
+    TES3MP_REQUIRE(state_exposes_const_ordered_values_without_wire_engine_or_bypass_mutation_surface());
 }

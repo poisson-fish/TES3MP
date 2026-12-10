@@ -1,4 +1,5 @@
 #include <tes3mp/protocol_frame.hpp>
+#include <tes3mp/test_support/test_runner.hpp>
 
 #include <algorithm>
 #include <array>
@@ -357,22 +358,21 @@ namespace
         return stored && *stored == expected
             && std::holds_alternative<TES3MP::DecodedFrame>(TES3MP::decodeProtocolFrame(*stored));
     }
+    int writeCorpusHandler(const std::filesystem::path& directory) { return writeCorpus(directory) ? 0 : 1; }
+    int verifyCorpusHandler(const std::filesystem::path& directory) { return verifyCorpus(directory) ? 0 : 1; }
 }
 
-int main(int argc, char** argv)
-{
-    if (argc == 3 && std::string_view(argv[1]) == "--write-corpus")
-        return writeCorpus(argv[2]) ? 0 : 1;
-    if (argc == 3 && std::string_view(argv[1]) == "--verify-corpus")
-        return verifyCorpus(argv[2]) ? 0 : 1;
+TES3MP_REGISTER_CORPUS("protocol_frame", writeCorpusHandler, verifyCorpusHandler);
 
-    return golden_frame_v1_is_exact_and_little_endian() && all_initial_kinds_round_trip_with_their_compiled_class()
-            && deterministic_payload_properties_round_trip() && every_truncation_is_rejected()
-            && malformed_headers_and_lengths_are_structured_failures()
-            && exact_class_limits_pass_and_limit_plus_one_fails_before_copy()
-            && failed_decode_allocates_nothing_and_returns_no_partial_frame()
-            && decoded_payload_owns_bytes_after_source_overwrite()
-            && every_single_bit_mutation_is_rejected_or_canonical()
-        ? 0
-        : 1;
+TES3MP_TEST_CASE("protocol.frame")
+{
+    TES3MP_REQUIRE(golden_frame_v1_is_exact_and_little_endian());
+    TES3MP_REQUIRE(all_initial_kinds_round_trip_with_their_compiled_class());
+    TES3MP_REQUIRE(deterministic_payload_properties_round_trip());
+    TES3MP_REQUIRE(every_truncation_is_rejected());
+    TES3MP_REQUIRE(malformed_headers_and_lengths_are_structured_failures());
+    TES3MP_REQUIRE(exact_class_limits_pass_and_limit_plus_one_fails_before_copy());
+    TES3MP_REQUIRE(failed_decode_allocates_nothing_and_returns_no_partial_frame());
+    TES3MP_REQUIRE(decoded_payload_owns_bytes_after_source_overwrite());
+    TES3MP_REQUIRE(every_single_bit_mutation_is_rejected_or_canonical());
 }

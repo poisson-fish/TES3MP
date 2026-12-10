@@ -1,5 +1,6 @@
 #include <tes3mp/command_primitives.hpp>
 #include <tes3mp/test_support/spatial_round_trip.hpp>
+#include <tes3mp/test_support/test_runner.hpp>
 
 #include <array>
 #include <compare>
@@ -263,23 +264,21 @@ namespace
     }
 }
 
-int main()
+TES3MP_TEST_CASE("protocol.spatial_primitives")
 {
-    return interior_and_exterior_cell_ids_are_distinct_and_totally_ordered()
-            && cell_id_has_no_openmw_string_path_or_transport_dependency()
-            && same_cell_space_value_in_different_content_contexts_is_not_interchangeable()
-            && position_uses_signed_i64_one_over_1024_unit_components()
-            && exterior_boundary_crossing_does_not_renormalize_world_position()
-            && turn32_covers_exactly_one_modular_turn()
-            && orientation_composition_and_axis_sign_match_canonical_vectors()
-            && transform_contains_only_cell_position_and_orientation_values()
-            && linear_velocity_uses_signed_position_quanta_per_server_tick()
-            && spatial_values_round_trip_through_owned_test_encoding()
-            && client_command_header_contains_no_canonical_snapshot_payload()
-            && writer_admission_stamp_is_separate_from_client_observation()
-            && entity_precondition_is_explicit_and_optional_at_the_command_boundary()
-            && spatial_entity_snapshot_is_value_only_and_fully_initialized()
-            && primitives_compile_without_openmw_osg_bullet_flatbuffers_transport_or_vr_headers()
-        ? 0
-        : 1;
+    TES3MP_REQUIRE(interior_and_exterior_cell_ids_are_distinct_and_totally_ordered());
+    TES3MP_REQUIRE(cell_id_has_no_openmw_string_path_or_transport_dependency());
+    TES3MP_REQUIRE(same_cell_space_value_in_different_content_contexts_is_not_interchangeable());
+    TES3MP_REQUIRE(position_uses_signed_i64_one_over_1024_unit_components());
+    TES3MP_REQUIRE(exterior_boundary_crossing_does_not_renormalize_world_position());
+    TES3MP_REQUIRE(turn32_covers_exactly_one_modular_turn());
+    TES3MP_REQUIRE(orientation_composition_and_axis_sign_match_canonical_vectors());
+    TES3MP_REQUIRE(transform_contains_only_cell_position_and_orientation_values());
+    TES3MP_REQUIRE(linear_velocity_uses_signed_position_quanta_per_server_tick());
+    TES3MP_REQUIRE(spatial_values_round_trip_through_owned_test_encoding());
+    TES3MP_REQUIRE(client_command_header_contains_no_canonical_snapshot_payload());
+    TES3MP_REQUIRE(writer_admission_stamp_is_separate_from_client_observation());
+    TES3MP_REQUIRE(entity_precondition_is_explicit_and_optional_at_the_command_boundary());
+    TES3MP_REQUIRE(spatial_entity_snapshot_is_value_only_and_fully_initialized());
+    TES3MP_REQUIRE(primitives_compile_without_openmw_osg_bullet_flatbuffers_transport_or_vr_headers());
 }

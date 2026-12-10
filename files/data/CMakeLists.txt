@@ -5,15 +5,6 @@ endif()
 set(BUILTIN_DATA_FILES
     tes3mp/server.cfg
     tes3mp/join-password.txt
-    tes3mp/vanilla-collision.txt
-    tes3mp/vanilla-actors.txt
-    tes3mp/vanilla-characters.txt
-    tes3mp/vanilla-inventory.txt
-    tes3mp/vanilla-combat.txt
-    tes3mp/vanilla-world.txt
-    tes3mp/vanilla-scripts.txt
-    tes3mp/vanilla-script-module.t3sm
-    tes3mp/vanilla-derived-pack.json
     textures/omw_map_color_palette.dds
     textures/omw_menu_scroll_down.dds
     textures/omw_menu_scroll_up.dds

@@ -2,7 +2,6 @@
 #define TES3MP_NATIVE_EQUIPMENT_SESSION_H
 
 #include "equipment_codec.hpp"
-#include "door_codec.hpp"
 #include <map>
 #include <vector>
 
@@ -23,9 +22,6 @@ namespace TES3MP::Native
         // Complete active world membership; absent placed references stay removed.
         // Uses the first actor solely as the field-codec envelope anchor.
         std::optional<PlainEquipmentValues> mWorldItems;
-        // Immutable detached stock state; the runtime installs it with the
-        // other owners. No independently durable door file or live engine Ptr.
-        std::shared_ptr<const ESM::DoorState> mDoor;
         // Multi-cell world item membership keyed by reference identity,
         // never object order or a live CellStore pointer.
         using WorldCells = std::map<ESM::RefNum, uint32_t>;
@@ -36,17 +32,16 @@ namespace TES3MP::Native
             std::swap(mRevision, other.mRevision);
             mContainers.swap(other.mContainers);
             mWorldItems.swap(other.mWorldItems);
-            mDoor.swap(other.mDoor);
             mWorldCells.swap(other.mWorldCells);
         }
     };
     void encodeEquipmentSession(const EquipmentSessionValues& values,
         std::span<const EquipmentBindings> bindings, EquipmentBytes& output,
         std::span<const EquipmentBindings> containers = {}, const EquipmentBindings* world = nullptr,
-        const DoorBinding* door = nullptr, bool cells = false, size_t cellCount = 2);
+        bool cells = false, size_t cellCount = 2);
     void decodeEquipmentSession(std::span<const char> bytes,
         std::span<const EquipmentBindings> bindings, EquipmentSessionValues& output,
         std::span<const EquipmentBindings> containers = {}, const EquipmentBindings* world = nullptr,
-        const DoorBinding* door = nullptr, bool cells = false, size_t cellCount = 2);
+        bool cells = false, size_t cellCount = 2);
 }
 #endif

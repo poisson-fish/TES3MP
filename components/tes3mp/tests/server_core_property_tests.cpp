@@ -2,6 +2,7 @@
 #include <tes3mp/deterministic_random.hpp>
 #include <tes3mp/server_command_reducer.hpp>
 #include <tes3mp/test_support/manual_clock.hpp>
+#include <tes3mp/test_support/test_runner.hpp>
 
 #include <algorithm>
 #include <array>
@@ -22,7 +23,7 @@ namespace
     constexpr std::size_t ClientCount = 8;
     constexpr std::size_t BatchesPerSimulation = 48;
     constexpr std::size_t MaximumGeneratedCommandsPerBatch = 6;
-    constexpr std::size_t DispositionCount = 11;
+    constexpr std::size_t DispositionCount = 18;
     constexpr std::uint64_t FirstTickDeadline = 33'333'334;
 
     PlayerId playerId(std::size_t index)
@@ -168,11 +169,13 @@ namespace
                 break;
         }
 
-        const auto velocityComponent = [&random] { return static_cast<std::int64_t>(drawBelow(random, 2001)) - 1000; };
+        const auto axis = [&random] { return static_cast<std::int16_t>(static_cast<std::int64_t>(drawBelow(random, 2049)) - 1024); };
+        const PlayerMovementControls controls{ axis(), axis(), 0, Turn32::fromValue(0), false };
         return ServerCommandProposal(proposalSession, generation, sequence, commandId,
             CanonicalRevision::fromValue(drawBelow(random, 64)).value(), EntityPrecondition(proposalEntity, revision, epoch),
-            PlayerMotionCommandProposal(
-                LinearVelocity3(velocityComponent(), velocityComponent(), velocityComponent())));
+            PlayerLocomotionCommandProposal(*LocomotionInputTick::fromValue(sequence.value()),
+                *LocomotionInputSequence::fromValue(sequence.value()),
+                LocomotionIntent(LocomotionMode::Run, Turn32::fromValue(static_cast<std::uint32_t>(drawBelow(random, 65536))), controls)));
     }
 
     bool verifyBatch(const CanonicalServerState& before, CanonicalStateVersion versionBefore,
@@ -209,19 +212,7 @@ namespace
             const std::size_t sessionIndex = static_cast<std::size_t>(session - before.activeSessions().data());
             ++sessionAdvances[sessionIndex];
             if (disposition.playerStateChanged())
-            {
-                if (disposition.disposition() != CommandDisposition::Applied)
-                    return failure("player_change_is_applied");
-                const std::size_t playerIndex
-                    = static_cast<std::size_t>(before.findPlayer(session->playerId()) - before.players().data());
-                auto advanced
-                    = advanceCanonicalSpatialState(expectedPlayers[playerIndex], batch.scheduledTick().value(),
-                        expectedPlayers[playerIndex].transform(),
-                        std::get<PlayerMotionCommandProposal>(command.proposal().payload()).desiredVelocity());
-                if (!std::holds_alternative<CanonicalPlayerEntityState>(advanced))
-                    return failure("expected_spatial_advance");
-                expectedPlayers[playerIndex] = std::get<CanonicalPlayerEntityState>(advanced);
-            }
+                return failure("locomotion_prepare_defers_spatial_to_native_tick");
             ++committed;
         }
 
@@ -316,10 +307,10 @@ namespace
                 appendU64(simulation.trace, proposal.entityPrecondition().entityId().value());
                 appendU64(simulation.trace, proposal.entityPrecondition().expectedRevision().value());
                 appendU64(simulation.trace, proposal.entityPrecondition().expectedAuthorityEpoch().value());
-                const auto& motion = std::get<PlayerMotionCommandProposal>(proposal.payload());
-                appendU64(simulation.trace, static_cast<std::uint64_t>(motion.desiredVelocity().x()));
-                appendU64(simulation.trace, static_cast<std::uint64_t>(motion.desiredVelocity().y()));
-                appendU64(simulation.trace, static_cast<std::uint64_t>(motion.desiredVelocity().z()));
+                const auto& motion = std::get<PlayerLocomotionCommandProposal>(proposal.payload());
+                appendU64(simulation.trace, static_cast<std::uint64_t>(motion.intent().rootFacing().value()));
+                appendU64(simulation.trace, static_cast<std::uint64_t>(motion.intent().controls().right));
+                appendU64(simulation.trace, static_cast<std::uint64_t>(motion.intent().controls().forward));
                 if (intake.submit(proposal) != CommandSubmissionResult::Accepted)
                 {
                     simulation.passed = false;
@@ -424,25 +415,10 @@ namespace
     }
 }
 
-int main()
+TES3MP_TEST_CASE("server_core.property")
 {
-    const std::array tests{
-        std::pair{ "randomized_multi_client_streams_preserve_canonical_invariants",
-            &randomized_multi_client_streams_preserve_canonical_invariants },
-        std::pair{ "same_seed_reproduces_exact_commands_dispositions_bytes_and_checksum",
-            &same_seed_reproduces_exact_commands_dispositions_bytes_and_checksum },
-        std::pair{ "different_seed_changes_the_replayable_command_trace",
-            &different_seed_changes_the_replayable_command_trace },
-        std::pair{ "randomized_matrix_covers_multi_client_finalizing_and_rejection_paths",
-            &randomized_matrix_covers_multi_client_finalizing_and_rejection_paths },
-    };
-    for (const auto& [name, test] : tests)
-    {
-        if (!test())
-        {
-            std::cerr << "failed: " << name << '\n';
-            return 1;
-        }
-    }
-    return 0;
+    TES3MP_REQUIRE(randomized_multi_client_streams_preserve_canonical_invariants());
+    TES3MP_REQUIRE(same_seed_reproduces_exact_commands_dispositions_bytes_and_checksum());
+    TES3MP_REQUIRE(different_seed_changes_the_replayable_command_trace());
+    TES3MP_REQUIRE(randomized_matrix_covers_multi_client_finalizing_and_rejection_paths());
 }

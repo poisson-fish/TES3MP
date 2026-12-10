@@ -39,23 +39,24 @@ class ReplicatedActorContractTests(unittest.TestCase):
                 "registerPtr", "getInventoryStore", "getContainerStore", "getCreatureStats",
                 "getNpcStats", "getMechanicsManager", "getPhysics", "getNavigator", "getLuaManager",
                 "getPrng", "PtrHolder"):
-            self.assertNotIn(forbidden, source)
-        self.assertIn("insertBegin(ptr, false)", source)
-        self.assertIn("Context::ReplicatedActor", source)
+            self.assertFalse(forbidden in source, f"replicatedactor.cpp must not reference {forbidden}")
+        self.assertTrue("setNodeMask(Mask_ReplicatedActor)" in source, "replica must use Mask_ReplicatedActor")
+        self.assertTrue("Context::ReplicatedActor" in source, "replica must use Context::ReplicatedActor")
 
     def test_canonical_root_motion_is_not_reapplied_by_animation(self):
         source = (ROOT / "apps/openmw/mwrender/replicatedactor.cpp").read_text(encoding="utf-8")
-        self.assertIn("setAccumulation(osg::Vec3f(1.f, 1.f, 0.f))", source)
-        self.assertNotIn("setAccumulation(osg::Vec3f(0.f, 0.f, 0.f))", source)
+        self.assertTrue("setAccumulation(osg::Vec3f(1.f, 1.f, 0.f))" in source, "missing root motion mask")
+        self.assertFalse("setAccumulation(osg::Vec3f(0.f, 0.f, 0.f))" in source, "unexpected zero accumulation")
 
     def test_visibility_role_is_rendered_but_not_intersected(self):
         vismask = (ROOT / "apps/openmw/mwrender/vismask.hpp").read_text(encoding="utf-8")
         rendering = (ROOT / "apps/openmw/mwrender/renderingmanager.cpp").read_text(encoding="utf-8")
         water = (ROOT / "apps/openmw/mwrender/water.cpp").read_text(encoding="utf-8")
-        self.assertIn("Mask_ReplicatedActor", vismask)
-        self.assertIn("Mask_Actor | Mask_ReplicatedActor", rendering)
-        self.assertIn("Mask_Groundcover | Mask_ReplicatedActor", rendering)
-        self.assertIn("Mask_Player | Mask_Actor | Mask_ReplicatedActor", water)
+        scenequery = (ROOT / "apps/openmw/mwrender/scenequery.cpp").read_text(encoding="utf-8")
+        self.assertTrue("Mask_ReplicatedActor" in vismask, "missing Mask_ReplicatedActor in vismask.hpp")
+        self.assertTrue("Mask_Actor | Mask_ReplicatedActor" in rendering, "missing shadow mask in renderingmanager.cpp")
+        self.assertTrue("Mask_Player | Mask_Actor | Mask_ReplicatedActor" in water, "missing water mask")
+        self.assertTrue("mask &= ~Mask_ReplicatedActor" in scenequery, "scenequery must exclude Mask_ReplicatedActor")
 
     def test_adapter_owns_opaque_handles_and_maps_typed_results(self):
         source = (ROOT / "apps/openmw/tes3mp/desktop_providers.cpp").read_text(encoding="utf-8")

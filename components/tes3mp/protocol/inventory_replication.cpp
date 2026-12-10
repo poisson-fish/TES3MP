@@ -307,7 +307,8 @@ namespace TES3MP
     std::variant<ReliableGroundItemBaseline, InventoryReplicationDecodeError> ReliableGroundItemBaseline::create(
         InventoryBaselineHeader header, CellId cell, std::span<const GroundItemInterestMember> items,
         std::span<const uint64_t> nativePlacements, std::span<const GroundItemPresentation> presentation, bool nativeWorld,
-        std::optional<NativeDoorSnapshot> door, std::span<const uint64_t> teleportDoors, std::span<const NativeDoorSnapshot> doors, std::span<const ReliableGroundItemBaseline> neighbors, std::span<const NativeActorSpawn> actorSpawns)
+        std::span<const uint64_t> teleportDoors, std::span<const NativeDoorSnapshot> doors,
+        std::span<const ReliableGroundItemBaseline> neighbors, std::span<const NativeActorSpawn> actorSpawns)
     {
         if (const auto failure = validateHeader(header))
             return *failure;
@@ -333,19 +334,13 @@ namespace TES3MP
                 || presentation[i].scale <= 0 || std::ranges::any_of(presentation[i].rotation,
                     [](float value) { return !std::isfinite(value); }))
                 return error(Code::InvalidCommandShape);
-        if (door && (!nativeWorld || !(door->placement >> 63) || !door->motion || !std::isfinite(door->angle)
-                || !std::isfinite(door->stepSeconds) || door->stepSeconds <= 0 || door->stepSeconds > 1
-                || door->direction > 2 || (door->direction == 0 && door->blocked)
-                || door->lockLevel > 1000 || !door->contactRevision))
-            return error(Code::InvalidCommandShape);
         if (teleportDoors.size() > 32 || (!teleportDoors.empty() && !nativeWorld))
             return error(Code::InvalidCommandShape);
         for (size_t i = 0; i < teleportDoors.size(); ++i)
             if (!(teleportDoors[i] >> 63) || (i && teleportDoors[i - 1] >= teleportDoors[i])
-                || (door && door->placement == teleportDoors[i])
                 || std::ranges::find(nativePlacements, teleportDoors[i]) != nativePlacements.end())
                 return error(Code::InvalidCommandShape);
-        if (doors.size() > 128 || (!doors.empty() && (!nativeWorld || door))) return error(Code::InvalidCommandShape);
+        if (doors.size() > 128 || (!doors.empty() && !nativeWorld)) return error(Code::InvalidCommandShape);
         for (size_t i = 0; i < doors.size(); ++i)
         {
             const auto& value = doors[i];
@@ -366,7 +361,6 @@ namespace TES3MP
                 || (i && actorSpawns[i - 1].placement >= value.placement)
                 || std::ranges::binary_search(nativePlacements, value.placement)
                 || std::ranges::binary_search(teleportDoors, value.placement)
-                || (door && door->placement == value.placement)
                 || std::ranges::find(doors, value.placement, &NativeDoorSnapshot::placement) != doors.end())
                 return error(Code::InvalidCommandShape);
         }
@@ -383,30 +377,29 @@ namespace TES3MP
                 || std::abs(int64_t(exterior->gridY()) - cell.asExterior()->gridY()) > 1)
                 return error(Code::InvalidCommandShape);
             auto leaf = create(neighbor.header, neighbor.cell, neighbor.items, neighbor.nativePlacements,
-                neighbor.presentation, true, neighbor.door, neighbor.teleportDoors, neighbor.doors, {}, neighbor.actorSpawns);
+                neighbor.presentation, true, neighbor.teleportDoors, neighbor.doors, {}, neighbor.actorSpawns);
             if (const auto* failure = std::get_if<InventoryReplicationDecodeError>(&leaf)) return *failure;
         }
         // A reference belongs to one cell in a coherent neighborhood. Reject
         // aliases before a client can delete/materialize the same identity twice.
         std::set<uint64_t> seenPlacements, seenItems;
         size_t spawnCount = 0;
-        const auto uniqueDomain = [&](auto placed, auto loot, auto teleports, auto movingDoors, auto singleDoor, auto spawns) {
+        const auto uniqueDomain = [&](auto placed, auto loot, auto teleports, auto movingDoors, auto spawns) {
             spawnCount += spawns.size();
             if (spawnCount > MaximumEquipmentSnapshotActors) return false;
             for (const auto id : placed) if (!seenPlacements.insert(id).second) return false;
             for (const auto& item : loot) if (!seenItems.insert(item.stack.stackId.value()).second) return false;
             for (const auto id : teleports) if (!seenPlacements.insert(id).second) return false;
             for (const auto& value : movingDoors) if (!seenPlacements.insert(value.placement).second) return false;
-            if (singleDoor && !seenPlacements.insert(singleDoor->placement).second) return false;
             for (const auto& value : spawns) if (!seenPlacements.insert(value.placement).second) return false;
             return true;
         };
-        if (!uniqueDomain(nativePlacements, items, teleportDoors, doors, door, actorSpawns)) return error(Code::InvalidCommandShape);
+        if (!uniqueDomain(nativePlacements, items, teleportDoors, doors, actorSpawns)) return error(Code::InvalidCommandShape);
         for (const auto& neighbor : neighbors)
             if (!uniqueDomain(std::span(neighbor.nativePlacements), std::span(neighbor.items), std::span(neighbor.teleportDoors),
-                    std::span(neighbor.doors), neighbor.door, std::span(neighbor.actorSpawns))) return error(Code::InvalidCommandShape);
+                    std::span(neighbor.doors), std::span(neighbor.actorSpawns))) return error(Code::InvalidCommandShape);
         return ReliableGroundItemBaseline{ header, std::move(cell), { items.begin(), items.end() },
-            {nativePlacements.begin(), nativePlacements.end()}, {presentation.begin(), presentation.end()}, nativeWorld, door,
+            {nativePlacements.begin(), nativePlacements.end()}, {presentation.begin(), presentation.end()}, nativeWorld,
             {teleportDoors.begin(), teleportDoors.end()}, {doors.begin(), doors.end()}, {neighbors.begin(), neighbors.end()},
             {actorSpawns.begin(), actorSpawns.end()} };
     }
@@ -542,10 +535,6 @@ namespace TES3MP
         std::vector<GroundSchema::ItemPresentation> presentation;
         for (const auto& item : input.presentation)
             presentation.emplace_back(item.stack.value(), item.rotation[0], item.rotation[1], item.rotation[2], item.scale);
-        std::optional<GroundSchema::NativeDoor> door;
-        if (input.door) door.emplace(input.door->placement, input.door->motion, input.door->angle,
-            input.door->stepSeconds, input.door->direction, uint8_t(input.door->blocked),
-            input.door->lockLevel, input.door->contactRevision);
         std::vector<GroundSchema::NativeDoor> doors;
         for (const auto& value : input.doors) doors.emplace_back(value.placement, value.motion, value.angle,
             value.stepSeconds, value.direction, uint8_t(value.blocked), value.lockLevel,
@@ -562,9 +551,9 @@ namespace TES3MP
         std::vector<GroundSchema::ActorSpawn> actorSpawns;
         for (const auto& spawn : input.actorSpawns) actorSpawns.emplace_back(spawn.placement, spawn.record);
         const auto root = GroundSchema::CreateReliableGroundItemBaselineDirect(builder, header, &cell, &items,
-            &input.nativePlacements, &presentation, input.nativeWorld, door ? &*door : nullptr,
-            input.teleportDoors.empty() ? nullptr : &input.teleportDoors, doors.empty() ? nullptr : &doors, neighbors.empty() ? nullptr : &neighbors,
-            actorSpawns.empty() ? nullptr : &actorSpawns);
+            &input.nativePlacements, &presentation, input.nativeWorld,
+            input.teleportDoors.empty() ? nullptr : &input.teleportDoors, doors.empty() ? nullptr : &doors,
+            neighbors.empty() ? nullptr : &neighbors, actorSpawns.empty() ? nullptr : &actorSpawns);
         GroundSchema::FinishSizePrefixedReliableGroundItemBaselineBuffer(builder, root);
         return take(builder);
     }
@@ -779,21 +768,8 @@ namespace TES3MP
             return *failure;
         if (const auto* failure = std::get_if<Error>(&cell))
             return *failure;
-        std::optional<NativeDoorSnapshot> door;
-        if (const auto* value = root->door())
-        {
-            if (value->blocked() > 1) return error(Code::InvalidCommandShape);
-            door = NativeDoorSnapshot{value->placement(), value->motion(), value->angle(),
-                value->step_seconds(), value->direction(), value->blocked() != 0,
-                value->lock_level(), value->contact_revision()};
-            // Validate this fixed-size extension before allocating any item vectors.
-            if (!root->native_world() || !(door->placement >> 63) || !door->motion || !std::isfinite(door->angle)
-                || !std::isfinite(door->stepSeconds) || door->stepSeconds <= 0 || door->stepSeconds > 1
-                || door->direction > 2 || (!door->direction && door->blocked)
-                || door->lockLevel > 1000 || !door->contactRevision) return error(Code::InvalidCommandShape);
-        }
         const auto* encodedDoors = root->doors();
-        if (encodedDoors && (encodedDoors->size() > 128 || (encodedDoors->size() && (!root->native_world() || door))))
+        if (encodedDoors && (encodedDoors->size() > 128 || (encodedDoors->size() && !root->native_world())))
             return error(Code::InvalidCommandShape);
         std::vector<NativeDoorSnapshot> doors;
         if (encodedDoors)
@@ -810,8 +786,7 @@ namespace TES3MP
         if (encodedTeleports)
             for (size_t i = 0; i < encodedTeleports->size(); ++i)
                 if (!(encodedTeleports->Get(i) >> 63)
-                    || (i && encodedTeleports->Get(i - 1) >= encodedTeleports->Get(i))
-                    || (door && door->placement == encodedTeleports->Get(i))) return error(Code::InvalidCommandShape);
+                    || (i && encodedTeleports->Get(i - 1) >= encodedTeleports->Get(i))) return error(Code::InvalidCommandShape);
         std::vector<GroundItemInterestMember> items;
         if (const auto* encoded = root->items())
         {
@@ -867,6 +842,8 @@ namespace TES3MP
         if (encodedNeighbors)
             for (const auto* entry : *encodedNeighbors)
             {
+                if (!entry || !entry->baseline())
+                    return error(Code::MissingRequiredField);
                 const auto* bytes = entry->baseline();
                 auto decoded = decodeGround(std::as_bytes(std::span(bytes->data(), bytes->size())), false);
                 auto* child = std::get_if<ReliableGroundItemBaseline>(&decoded);
@@ -874,7 +851,7 @@ namespace TES3MP
                 neighbors.push_back(std::move(*child));
             }
         return ReliableGroundItemBaseline::create(
-            std::get<InventoryBaselineHeader>(header), std::get<CellId>(cell), items, placements, presentation, root->native_world(), door, teleports, doors, neighbors, actorSpawns);
+            std::get<InventoryBaselineHeader>(header), std::get<CellId>(cell), items, placements, presentation, root->native_world(), teleports, doors, neighbors, actorSpawns);
     }
 
     GroundItemBaselineDecodeResult decodeReliableGroundItemBaseline(std::span<const std::byte> payload)

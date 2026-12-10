@@ -273,8 +273,7 @@ namespace TES3MP
             && (v.encounter->partyId || v.encounter->partyRevision || v.encounter->controller
                 || v.encounter->controllerRevision || v.encounter->physicalScope > 1 || v.encounter->helper
                 || v.encounter->separated);
-        const unsigned version = v.speakerTopics.has_value() ? 6u : v.goodbye ? 5u : partyStatus ? 4u : v.encounter ? 3u : 2u;
-        Writer w(version);
+        Writer w(1u);
         for (auto n : { v.targetSessionId.value(), v.targetSessionGeneration.value(), v.serverTick.value(),
                  v.canonicalRevision.value(), v.story, v.revision, v.speaker, v.life, v.command })
             w.word(n);
@@ -309,46 +308,31 @@ namespace TES3MP
         w.word(v.messages.size());
         for (const auto& m : v.messages)
             w.string(m);
-        if (version >= 5u)
-        {
-            w.word(v.encounter.has_value());
-            if (v.encounter)
-            {
-                const auto& e = *v.encounter;
-                for (auto n : {e.reference, e.life, e.waitSince, e.respawnTick, e.reservedLife}) w.word(n);
-                w.string(e.sourceName);
-                w.word(partyStatus);
-                if (partyStatus)
-                {
-                    for (auto n : {e.partyId, e.partyRevision, e.controller, e.controllerRevision, e.physicalScope})
-                        w.word(n);
-                    w.word(e.helper);
-                    w.word(e.separated);
-                }
-            }
-            w.word(v.goodbye);
-            if (version == 6u)
-            {
-                w.word(v.speakerTopics->size());
-                for (const auto& entry : *v.speakerTopics)
-                {
-                    w.string(entry.topic);
-                    w.word(entry.story);
-                    w.word(entry.flags);
-                }
-            }
-        }
-        else if (v.encounter)
+        w.word(v.encounter.has_value());
+        if (v.encounter)
         {
             const auto& e = *v.encounter;
-            for (auto n : {e.reference, e.life, e.waitSince, e.respawnTick, e.reservedLife}) w.word(n);
+            for (auto n : { e.reference, e.life, e.waitSince, e.respawnTick, e.reservedLife }) w.word(n);
             w.string(e.sourceName);
+            w.word(partyStatus);
             if (partyStatus)
             {
-                for (auto n : {e.partyId, e.partyRevision, e.controller, e.controllerRevision, e.physicalScope})
+                for (auto n : { e.partyId, e.partyRevision, e.controller, e.controllerRevision, e.physicalScope })
                     w.word(n);
                 w.word(e.helper);
                 w.word(e.separated);
+            }
+        }
+        w.word(v.goodbye);
+        w.word(v.speakerTopics.has_value());
+        if (v.speakerTopics)
+        {
+            w.word(v.speakerTopics->size());
+            for (const auto& entry : *v.speakerTopics)
+            {
+                w.string(entry.topic);
+                w.word(entry.story);
+                w.word(entry.flags);
             }
         }
         if (w.bytes.size() > MaximumPersonalDialogueBytes)
@@ -358,10 +342,7 @@ namespace TES3MP
     std::optional<ReliablePersonalDialogue> decodeReliablePersonalDialogue(std::span<const std::byte> bytes)
     try
     {
-        const unsigned version = bytes.empty() ? 0u : std::to_integer<unsigned>(bytes[0]);
-        if (version < 2 || version > 6)
-            return {};
-        Reader r(bytes, MaximumPersonalDialogueBytes, version);
+        Reader r(bytes, MaximumPersonalDialogueBytes, 1u);
         ReliablePersonalDialogue v{ r.strong<SessionId>(), r.strong<SessionGeneration>(), r.strong<ServerTick>(),
             r.strong<CanonicalRevision>() };
         v.story = r.word();
@@ -386,48 +367,10 @@ namespace TES3MP
             v.topics.push_back(r.string(128));
         for (size_t n = r.count(8); n--;)
             v.messages.push_back(r.string(256));
-        if (version >= 5)
+        if (r.count(1))
         {
+            DialogueEncounterStatus e{ r.word(), r.word(), r.word(), r.word(), r.word(), r.string(128) };
             if (r.count(1))
-            {
-                DialogueEncounterStatus e{r.word(), r.word(), r.word(), r.word(), r.word(), r.string(128)};
-                if (r.count(1))
-                {
-                    e.partyId = r.word();
-                    e.partyRevision = r.word();
-                    e.controller = r.word();
-                    e.controllerRevision = r.word();
-                    e.physicalScope = r.word();
-                    e.helper = bool(r.count(1));
-                    e.separated = bool(r.count(1));
-                    if (!(e.partyId || e.partyRevision || e.controller || e.controllerRevision || e.physicalScope > 1
-                            || e.helper || e.separated))
-                        return {};
-                }
-                v.encounter = std::move(e);
-            }
-            v.goodbye = bool(r.count(1));
-            if (version == 5 && !v.goodbye)
-                return {};
-            if (version == 6)
-            {
-                std::vector<DialogueAvailableTopic> topics;
-                const size_t n = r.count(MaximumSpeakerTopics);
-                topics.reserve(n);
-                for (size_t i = 0; i < n; ++i)
-                {
-                    auto topicName = r.string(128);
-                    const uint64_t storyId = r.word();
-                    const uint8_t flags = static_cast<uint8_t>(r.count(3));
-                    topics.push_back({ std::move(topicName), storyId, flags });
-                }
-                v.speakerTopics = std::move(topics);
-            }
-        }
-        else if (version >= 3)
-        {
-            DialogueEncounterStatus e{r.word(), r.word(), r.word(), r.word(), r.word(), r.string(128)};
-            if (version == 4)
             {
                 e.partyId = r.word();
                 e.partyRevision = r.word();
@@ -441,6 +384,21 @@ namespace TES3MP
                     return {};
             }
             v.encounter = std::move(e);
+        }
+        v.goodbye = bool(r.count(1));
+        if (r.count(1))
+        {
+            std::vector<DialogueAvailableTopic> topics;
+            const size_t n = r.count(MaximumSpeakerTopics);
+            topics.reserve(n);
+            for (size_t i = 0; i < n; ++i)
+            {
+                auto topicName = r.string(128);
+                const uint64_t storyId = r.word();
+                const uint8_t flags = static_cast<uint8_t>(r.count(3));
+                topics.push_back({ std::move(topicName), storyId, flags });
+            }
+            v.speakerTopics = std::move(topics);
         }
         if (!r.bytes.empty() || !validPersonalDialogue(v))
             return {};

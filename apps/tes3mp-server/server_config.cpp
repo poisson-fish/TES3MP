@@ -86,6 +86,39 @@ namespace TES3MP::ServerApp
             return result;
         }
 
+        std::optional<CellId> parseCellId(std::string_view value)
+        {
+            if (value.starts_with("interior:"))
+            {
+                const auto spaceRaw
+                    = unsignedValue(value.substr(9), std::numeric_limits<std::uint64_t>::max());
+                const auto space = spaceRaw ? CellSpaceId::fromValue(*spaceRaw) : std::nullopt;
+                return space ? std::optional(CellId::interior(*space)) : std::nullopt;
+            }
+            if (value.starts_with("exterior:"))
+            {
+                const auto rest = value.substr(9);
+                const auto first = rest.find(':');
+                const auto second
+                    = first == std::string_view::npos ? std::string_view::npos : rest.find(':', first + 1);
+                if (first == std::string_view::npos || second == std::string_view::npos
+                    || rest.find(':', second + 1) != std::string_view::npos)
+                    return std::nullopt;
+                const auto spaceRaw
+                    = unsignedValue(rest.substr(0, first), std::numeric_limits<std::uint64_t>::max());
+                const auto gridX = signedValue(rest.substr(first + 1, second - first - 1));
+                const auto gridY = signedValue(rest.substr(second + 1));
+                const auto space = spaceRaw ? CellSpaceId::fromValue(*spaceRaw) : std::nullopt;
+                if (!space || !gridX || !gridY || *gridX < std::numeric_limits<std::int32_t>::min()
+                    || *gridX > std::numeric_limits<std::int32_t>::max()
+                    || *gridY < std::numeric_limits<std::int32_t>::min()
+                    || *gridY > std::numeric_limits<std::int32_t>::max())
+                    return std::nullopt;
+                return CellId::exterior(*space, static_cast<std::int32_t>(*gridX), static_cast<std::int32_t>(*gridY));
+            }
+            return std::nullopt;
+        }
+
         std::optional<std::vector<Position3>> spawnPositions(std::string_view value)
         {
             std::vector<Position3> result;
@@ -128,35 +161,24 @@ namespace TES3MP::ServerApp
         if (!validUtf8(text))
             return error(ConfigErrorCode::InvalidUtf8);
 
-        std::array<bool, 26> seen{};
+        std::array<bool, 14> seen{};
         std::string bindAddress;
         std::uint16_t port = 0;
         std::uint64_t tick = 0;
         std::uint64_t grace = 0;
         std::filesystem::path passwordPath;
         std::optional<ContentManifestId> contentManifestId;
-        std::optional<std::vector<CellSpaceDeclaration>> cellSpaces;
-        std::optional<std::vector<CellId>> allowedCells;
-        bool openWorld = false;
         std::optional<CellId> spawnCell;
         std::vector<Position3> configuredSpawnPositions{ Position3(10, 20, 30) };
         std::optional<AppearanceId> defaultAppearanceId;
         std::optional<MovementProfile> movementProfile;
-        std::filesystem::path collisionContentPath;
-        std::filesystem::path actorContentPath;
-        std::filesystem::path interactiveObjectContentPath;
-        std::filesystem::path inventoryContentPath;
-        std::filesystem::path nativeInventoryPath;
-        std::filesystem::path combatContentPath;
-        std::filesystem::path characterContentPath;
-        std::filesystem::path worldContentPath;
-        std::filesystem::path scriptPackageContentPath;
         std::filesystem::path playerIdentityPath;
-        std::int16_t combatDifficulty = 0;
+        std::filesystem::path nativeInventoryPath;
         std::uint64_t saveIntervalMilliseconds = 600'000;
         std::size_t maxConnections = 64;
         std::size_t lineNumber = 0;
         std::size_t begin = 0;
+
         while (begin <= text.size())
         {
             ++lineNumber;
@@ -185,46 +207,22 @@ namespace TES3MP::ServerApp
                     slot = 4;
                 else if (key == "content_manifest_id")
                     slot = 5;
-                else if (key == "cell_spaces")
-                    slot = 6;
-                else if (key == "allowed_cells")
-                    slot = 7;
                 else if (key == "spawn_cell")
-                    slot = 8;
+                    slot = 6;
                 else if (key == "default_appearance_id")
-                    slot = 9;
+                    slot = 7;
                 else if (key == "movement_profile")
-                    slot = 10;
-                else if (key == "collision_content_file")
-                    slot = 11;
-                else if (key == "actor_content_file")
-                    slot = 12;
+                    slot = 8;
                 else if (key == "player_identity_file")
-                    slot = 13;
-                else if (key == "spawn_positions")
-                    slot = 14;
-                else if (key == "interactive_object_content_file")
-                    slot = 15;
-                else if (key == "inventory_content_file")
-                    slot = 16;
-                else if (key == "combat_content_file")
-                    slot = 17;
-                else if (key == "character_content_file")
-                    slot = 18;
-                else if (key == "combat_difficulty")
-                    slot = 19;
-                else if (key == "world_content_file")
-                    slot = 20;
-                else if (key == "script_package_file")
-                    slot = 21;
+                    slot = 9;
                 else if (key == "native_inventory_file")
-                    slot = 22;
+                    slot = 10;
+                else if (key == "spawn_positions")
+                    slot = 11;
                 else if (key == "save_interval_ms")
-                    slot = 23;
-                else if (key == "world_mode")
-                    slot = 24;
+                    slot = 12;
                 else if (key == "max_connections")
-                    slot = 25;
+                    slot = 13;
                 else
                     return error(ConfigErrorCode::UnknownKey, lineNumber, key);
                 if (seen[slot])
@@ -233,6 +231,7 @@ namespace TES3MP::ServerApp
                     || value.find("${") != std::string_view::npos)
                     return error(ConfigErrorCode::InvalidValue, lineNumber, key);
                 seen[slot] = true;
+
                 if (slot == 0)
                     bindAddress.assign(value);
                 else if (slot == 1)
@@ -258,7 +257,7 @@ namespace TES3MP::ServerApp
                 }
                 else if (slot == 4)
                 {
-                    if (value.size() > MaximumPasswordPathBytes)
+                    if (value.size() > MaximumPathBytes)
                         return error(ConfigErrorCode::InvalidValue, lineNumber, key);
                     passwordPath = std::filesystem::u8path(value);
                 }
@@ -270,135 +269,50 @@ namespace TES3MP::ServerApp
                 }
                 else if (slot == 6)
                 {
-                    if (value == "auto")
-                        openWorld = true;
-                    else
-                    {
-                        cellSpaces = parseCellSpaceDeclarations(value);
-                        if (!cellSpaces)
-                            return error(ConfigErrorCode::InvalidValue, lineNumber, key);
-                    }
+                    spawnCell = parseCellId(value);
+                    if (!spawnCell)
+                        return error(ConfigErrorCode::InvalidValue, lineNumber, key);
                 }
                 else if (slot == 7)
-                {
-                    if (value == "auto")
-                        openWorld = true;
-                    else
-                    {
-                        allowedCells = parseContentCells(value);
-                        if (!allowedCells)
-                            return error(ConfigErrorCode::InvalidValue, lineNumber, key);
-                    }
-                }
-                else if (slot == 8)
-                {
-                    auto parsed = parseContentCells(value);
-                    if (!parsed || parsed->size() != 1)
-                        return error(ConfigErrorCode::InvalidValue, lineNumber, key);
-                    spawnCell = parsed->front();
-                }
-                else if (slot == 9)
                 {
                     const auto parsed = unsignedValue(value, std::numeric_limits<std::uint64_t>::max());
                     if (!parsed || *parsed == 0)
                         return error(ConfigErrorCode::InvalidValue, lineNumber, key);
                     defaultAppearanceId = AppearanceId::fromValue(*parsed);
                 }
-                else if (slot == 10)
+                else if (slot == 8)
                 {
                     movementProfile = parseMovementProfile(value);
                     if (!movementProfile)
                         return error(ConfigErrorCode::InvalidValue, lineNumber, key);
                 }
-                else if (slot == 11)
+                else if (slot == 9)
                 {
-                    if (value.size() > MaximumCollisionContentPathBytes)
-                        return error(ConfigErrorCode::InvalidValue, lineNumber, key);
-                    collisionContentPath = std::filesystem::u8path(value);
-                }
-                else if (slot == 12)
-                {
-                    if (value.size() > MaximumActorContentPathBytes)
-                        return error(ConfigErrorCode::InvalidValue, lineNumber, key);
-                    actorContentPath = std::filesystem::u8path(value);
-                }
-                else if (slot == 13)
-                {
-                    if (value.size() > MaximumIdentityPathBytes)
+                    if (value.size() > MaximumPathBytes)
                         return error(ConfigErrorCode::InvalidValue, lineNumber, key);
                     playerIdentityPath = std::filesystem::u8path(value);
                 }
-                else if (slot == 14)
+                else if (slot == 10)
+                {
+                    if (value.size() > MaximumPathBytes)
+                        return error(ConfigErrorCode::InvalidValue, lineNumber, key);
+                    nativeInventoryPath = std::filesystem::u8path(value);
+                }
+                else if (slot == 11)
                 {
                     auto parsed = spawnPositions(value);
                     if (!parsed)
                         return error(ConfigErrorCode::InvalidValue, lineNumber, key);
                     configuredSpawnPositions = std::move(*parsed);
                 }
-                else if (slot == 15)
-                {
-                    if (value.size() > MaximumInteractiveObjectContentPathBytes)
-                        return error(ConfigErrorCode::InvalidValue, lineNumber, key);
-                    interactiveObjectContentPath = std::filesystem::u8path(value);
-                }
-                else if (slot == 16)
-                {
-                    if (value.size() > MaximumInventoryContentPathBytes)
-                        return error(ConfigErrorCode::InvalidValue, lineNumber, key);
-                    inventoryContentPath = std::filesystem::u8path(value);
-                }
-                else if (slot == 17)
-                {
-                    if (value.size() > MaximumCombatContentPathBytes)
-                        return error(ConfigErrorCode::InvalidValue, lineNumber, key);
-                    combatContentPath = std::filesystem::u8path(value);
-                }
-                else if (slot == 18)
-                {
-                    if (value.size() > MaximumCharacterContentPathBytes)
-                        return error(ConfigErrorCode::InvalidValue, lineNumber, key);
-                    characterContentPath = std::filesystem::u8path(value);
-                }
-                else if (slot == 19)
-                {
-                    const auto parsed = signedValue(value);
-                    if (!parsed || *parsed < -100 || *parsed > 100)
-                        return error(ConfigErrorCode::InvalidValue, lineNumber, key);
-                    combatDifficulty = static_cast<std::int16_t>(*parsed);
-                }
-                else if (slot == 20)
-                {
-                    if (value.size() > MaximumWorldContentPathBytes)
-                        return error(ConfigErrorCode::InvalidValue, lineNumber, key);
-                    worldContentPath = std::filesystem::u8path(value);
-                }
-                else if (slot == 21)
-                {
-                    if (value.size() > MaximumScriptPackageContentPathBytes)
-                        return error(ConfigErrorCode::InvalidValue, lineNumber, key);
-                    scriptPackageContentPath = std::filesystem::u8path(value);
-                }
-                else if (slot == 22)
-                {
-                    if (value.size() > MaximumInventoryContentPathBytes)
-                        return error(ConfigErrorCode::InvalidValue, lineNumber, key);
-                    nativeInventoryPath = std::filesystem::u8path(value);
-                }
-                else if (slot == 23)
+                else if (slot == 12)
                 {
                     const auto parsed = unsignedValue(value, 86'400'000);
                     if (!parsed)
                         return error(ConfigErrorCode::InvalidValue, lineNumber, key);
                     saveIntervalMilliseconds = *parsed;
                 }
-                else if (slot == 24)
-                {
-                    if (value == "open")
-                        openWorld = true;
-                    else if (value != "closed")
-                        return error(ConfigErrorCode::InvalidValue, lineNumber, key);
-                }
-                else if (slot == 25)
+                else if (slot == 13)
                 {
                     const auto parsed = unsignedValue(value, TransportLimits::MaxConnections);
                     if (!parsed || *parsed == 0)
@@ -410,33 +324,23 @@ namespace TES3MP::ServerApp
                 break;
             begin = end + 1;
         }
-        if (openWorld && (cellSpaces || allowedCells))
-            return error(ConfigErrorCode::InvalidValue, 0, "world_mode");
-        for (std::size_t slot = 0; slot < 14; ++slot)
-            if (!seen[slot] && (nativeInventoryPath.empty() || (slot != 11 && slot != 12))
-                && (!openWorld || (slot != 6 && slot != 7)))
-                return error(ConfigErrorCode::MissingKey, 0,
-                    std::array<std::string_view, 14>{ "bind_address", "port", "tick_interval_ms", "disconnect_grace_ms",
-                        "join_password_file", "content_manifest_id", "cell_spaces", "allowed_cells", "spawn_cell",
-                        "default_appearance_id", "movement_profile", "collision_content_file", "actor_content_file",
-                        "player_identity_file" }[slot]);
-        if (!seen[20] && nativeInventoryPath.empty())
-            return error(ConfigErrorCode::MissingKey, 0, "world_content_file");
+
+        static constexpr std::array<std::string_view, 11> RequiredKeys{ "bind_address", "port", "tick_interval_ms",
+            "disconnect_grace_ms", "join_password_file", "content_manifest_id", "spawn_cell", "default_appearance_id",
+            "movement_profile", "player_identity_file", "native_inventory_file" };
+        for (std::size_t slot = 0; slot < RequiredKeys.size(); ++slot)
+            if (!seen[slot])
+                return error(ConfigErrorCode::MissingKey, 0, RequiredKeys[slot]);
+
         auto endpoint = ListenerEndpoint::create(bindAddress, port);
         if (!endpoint)
             return error(ConfigErrorCode::InvalidValue, 0, "bind_address");
-        auto manifest = openWorld
-            ? ContentManifest::createOpenWorld(
-                  *contentManifestId, CellSpaceId::fromValue(1).value(), *defaultAppearanceId, *movementProfile)
-            : ContentManifest::create(
-                  *contentManifestId, *cellSpaces, *allowedCells, *defaultAppearanceId, *movementProfile);
+        auto manifest = ContentManifest::createOpenWorld(
+            *contentManifestId, CellSpaceId::fromValue(1).value(), *defaultAppearanceId, *movementProfile);
         if (!manifest || !manifest->contains(*spawnCell))
             return error(ConfigErrorCode::InvalidValue, 0, "content_manifest_id");
         return ServerConfig{ std::move(*endpoint), tick, grace, std::move(passwordPath), *manifest, *spawnCell,
-            std::move(configuredSpawnPositions), std::move(collisionContentPath), std::move(actorContentPath),
-            std::move(interactiveObjectContentPath), std::move(inventoryContentPath), std::move(combatContentPath),
-            std::move(playerIdentityPath), std::move(characterContentPath), std::move(worldContentPath),
-            std::move(scriptPackageContentPath), combatDifficulty, std::move(nativeInventoryPath),
+            std::move(configuredSpawnPositions), std::move(playerIdentityPath), std::move(nativeInventoryPath),
             saveIntervalMilliseconds, maxConnections };
     }
 

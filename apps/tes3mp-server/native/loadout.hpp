@@ -1,7 +1,6 @@
 #ifndef TES3MP_NATIVE_LOADOUT_H
 #define TES3MP_NATIVE_LOADOUT_H
 
-#include "diagnostic.hpp"
 #include "cell_selection.hpp"
 #include "actor_spawns.hpp"
 #include <components/misc/rng.hpp>
@@ -27,14 +26,6 @@ namespace TES3MP::Native
         std::vector<std::string> mArchives;
         std::string mEncoding;
         std::map<std::string, std::string> mFallbacks;
-        bool mSample = false;
-        std::string mInventoryItem;
-        std::string mEnchantment;
-        std::string mEquipment;
-        std::string mEquipmentContainer;
-        std::vector<std::string> mEquipmentActors;
-        std::filesystem::path mEquipmentSaveDirectory;
-        std::string mContainerCell;
     };
 
     LoadoutOptions readLoadoutOptions(int argc, const char* const argv[]);
@@ -111,20 +102,6 @@ namespace TES3MP::Native
         std::vector<PlacedDoor> ordinaryDoors(ESM::RefId cell, size_t limit, bool allowAdmittedLua = false);
         std::vector<PlacedDoor> teleportDoors(std::string_view cell, std::string_view destination)
         { return teleportDoors(interiorCell(cell), interiorCell(destination)); }
-        void writeContainers(std::ostream& output, std::string_view cell);
-        void enumerate(std::ostream& output) const;
-        DiagnosticSample sample(const DiagnosticLimits& limits = {}) const;
-        // Prepare completely before touching output. Stream/device write failure
-        // itself cannot be rolled back; this is not a durable publication API.
-        void writeSample(std::ostream& output, const DiagnosticLimits& limits = {}) const;
-        // Disposable base ContainerStore operation, including script local initialization.
-        // Does not initialize a live player InventoryStore or execute scripts.
-        void writeInventoryProbe(std::ostream& output, std::string_view itemId);
-        // Bounded, staged cost/charge diagnostics using the retained engine store.
-        void writeEnchantmentProbe(std::ostream& output, std::string_view enchantmentId) const;
-        // Durable equipment command, fresh owner recovery and continuation.
-        // Retains bounded per-actor saves in a new private directory.
-        void writeEquipmentProbe(std::ostream& output);
 
     private:
         LoadoutOptions mOptions;
@@ -135,9 +112,6 @@ namespace TES3MP::Native
         std::vector<std::filesystem::path> mFiles;
         mutable std::string mContentFingerprint;
     };
-
-    // No record report is written until loading and engine normalization finish.
-    void probe(int argc, const char* const argv[], std::ostream& output);
 }
 
 #endif

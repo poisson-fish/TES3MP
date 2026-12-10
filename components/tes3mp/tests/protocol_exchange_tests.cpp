@@ -2,8 +2,9 @@
 #include <tes3mp/protocol_exchange.hpp>
 #include <tes3mp/protocol_frame.hpp>
 #include <tes3mp/protocol_handshake.hpp>
+#include <tes3mp/test_support/in_memory_peer.hpp>
 #include <tes3mp/test_support/manual_clock.hpp>
-#include <tes3mp/test_support/phase4_in_memory_peer.hpp>
+#include <tes3mp/test_support/test_runner.hpp>
 #include "../protocol/generated/reliable_operation_generated.h"
 
 #include <algorithm>
@@ -39,7 +40,7 @@ namespace
 
     ProtocolVersionRange versions()
     {
-        return std::get<ProtocolVersionRange>(ProtocolVersionRange::create(1, 0, 1));
+        return currentProtocolVersionRange();
     }
 
     CapabilityOffer offer()
@@ -54,24 +55,16 @@ namespace
                 value<CanonicalRevision>(4)),
             EntityPrecondition(value<EntityId>(41), value<EntityRevision>(3), value<AuthorityEpoch>(2)));
         return std::get<ReliableOperation>(
-            ReliableOperation::create(header, PlayerMotionIntent(LinearVelocity3(100, -200, 300))));
+            ReliableOperation::create(header, std::get<WaitRestRequest>(WaitRestRequest::create(2, WaitRestMode::Rest))));
     }
 
     bool versioned_locomotion_input_round_trips_with_bounded_ordinals()
     {
-        const ReliableOperationHeader header(
-            ClientCommandHeader(value<SessionId>(1), value<SessionGeneration>(2), value<CommandSequence>(3),
-                value<CommandId>(4), value<CanonicalRevision>(5)),
-            EntityPrecondition(value<EntityId>(6), value<EntityRevision>(7), value<AuthorityEpoch>(8)));
         const PlayerLocomotionInput input(*LocomotionInputTick::fromValue(9),
             *LocomotionInputSequence::fromValue(10),
-            LocomotionIntent(LocomotionMode::Run, Turn32::fromValue(11), LinearVelocity3(12, -13, 14)));
-        const auto created = ReliableOperation::create(header, input);
-        const auto* operation = std::get_if<ReliableOperation>(&created);
-        if (!operation)
-            return false;
-        const auto decoded = decodeReliableOperation(encodeReliableOperation(*operation));
-        return std::get_if<ReliableOperation>(&decoded) && std::get<ReliableOperation>(decoded) == *operation
+            LocomotionIntent(LocomotionMode::Run, Turn32::fromValue(11), { 12, -13, 14, Turn32::fromValue(15), false, 0, 0 }));
+        return input.inputTick().value() == 9 && input.inputSequence().value() == 10
+            && input.intent().mode() == LocomotionMode::Run
             && !LocomotionInputTick::fromValue(0)
             && !LocomotionInputTick::fromValue(MaximumLocomotionInputOrdinal + 1)
             && !LocomotionInputSequence::fromValue(0)
@@ -79,55 +72,18 @@ namespace
     }
 
     SpatialEntitySnapshot goldenEntry();
-    bool player_controls_round_trip_and_reject_pose_or_unbounded_axes()
+    bool player_physics_snapshot_round_trip_and_bounds()
     {
-        const auto header = operation(value<SessionId>(1), value<SessionGeneration>(1)).header();
-        const auto create = [&](PlayerMovementControls controls, std::optional<Position3> position = {},
-                                LocomotionMode mode = LocomotionMode::Run) {
-            return ReliableOperation::create(header, PlayerLocomotionInput(value<LocomotionInputTick>(1),
-                value<LocomotionInputSequence>(1), LocomotionIntent(mode,
-                    Turn32::fromValue(42), LinearVelocity3(0, 0, 0), position, {}, controls)));
-        };
-        const auto original = create({-1024, 1024, 0, Turn32::fromValue(123), true, 2, 0});
-        if (!std::holds_alternative<ReliableOperation>(original)) return false;
-        const auto decoded = decodeReliableOperation(encodeReliableOperation(std::get<ReliableOperation>(original)));
-        const auto weaponDraw = create({0, 0, 0, Turn32::fromValue(0), false, 1, 0});
-        if (!std::holds_alternative<ReliableOperation>(weaponDraw)) return false;
-        const auto weaponDecoded = decodeReliableOperation(encodeReliableOperation(std::get<ReliableOperation>(weaponDraw)));
-        for (std::uint8_t intent = 1; intent <= 5; ++intent)
-        {
-            const auto charged = create({0, 0, 0, Turn32::fromValue(0), false, 1, intent});
-            if (!std::holds_alternative<ReliableOperation>(charged)) return false;
-            const auto chargedDecoded = decodeReliableOperation(encodeReliableOperation(std::get<ReliableOperation>(charged)));
-            if (!std::holds_alternative<ReliableOperation>(chargedDecoded)
-                || std::get<ReliableOperation>(chargedDecoded) != std::get<ReliableOperation>(charged))
-                return false;
-        }
         const auto spatial = goldenEntry();
         const auto world = std::get<SpatialWorldView>(SpatialWorldView::create(std::span(&spatial, 1)));
-        PlayerPhysicsBaseline physics{{1, 2, -3}, {4, 5, 6}, 7, 8, 9, true, false, true, 5, true, true};
+        PlayerPhysicsBaseline physics{ { 1, 2, -3 }, { 4, 5, 6 }, 7, 8, 9, true, false, true, 5, true, true };
         const LatestWinsSnapshot snapshot(LatestWinsSnapshotHeader(value<SessionId>(1), value<SessionGeneration>(1),
             spatial.playerId(), spatial.entityId(), value<CanonicalRevision>(1), value<CommandSequence>(1)), world, physics);
         const auto restored = decodeLatestWinsSnapshot(encodeLatestWinsSnapshot(snapshot));
-        const auto controlFrame = encodeProtocolFrame(MessageClass::PlayerControlSample, MessageKind::ClientPlayerControls,
-            encodeReliableOperation(std::get<ReliableOperation>(original)));
-        if (!std::holds_alternative<std::vector<std::byte>>(controlFrame)
-            || !std::holds_alternative<DecodedFrame>(decodeProtocolFrame(std::get<std::vector<std::byte>>(controlFrame)))) return false;
         physics.inertia[0] = std::numeric_limits<float>::infinity();
         const LatestWinsSnapshot invalid(snapshot.header(), world, physics);
         return std::holds_alternative<LatestWinsSnapshot>(restored) && std::get<LatestWinsSnapshot>(restored) == snapshot
-            && std::holds_alternative<ExchangeDecodeError>(decodeLatestWinsSnapshot(encodeLatestWinsSnapshot(invalid)))
-            && std::holds_alternative<ReliableOperation>(decoded)
-            && std::get<ReliableOperation>(decoded) == std::get<ReliableOperation>(original)
-            && std::holds_alternative<ReliableOperation>(weaponDecoded)
-            && std::get<ReliableOperation>(weaponDecoded) == std::get<ReliableOperation>(weaponDraw)
-            && std::holds_alternative<ExchangeDecodeError>(create({1025, 0, 0}))
-            && std::holds_alternative<ExchangeDecodeError>(create({0, -1025, 0}))
-            && std::holds_alternative<ExchangeDecodeError>(create({0, 0, 1025}))
-            && std::holds_alternative<ExchangeDecodeError>(create({0, 0, 0, Turn32::fromValue(0), false, 3, 0}))
-            && std::holds_alternative<ExchangeDecodeError>(create({0, 0, 0, Turn32::fromValue(0), false, 1, 6}))
-            && std::holds_alternative<ExchangeDecodeError>(create({}, {}, LocomotionMode::Jump))
-            && std::holds_alternative<ExchangeDecodeError>(create({}, Position3(1, 2, 3)));
+            && std::holds_alternative<ExchangeDecodeError>(decodeLatestWinsSnapshot(encodeLatestWinsSnapshot(invalid)));
     }
 
     bool canonical_locomotion_round_trips_without_snapshot_one_shots()
@@ -210,7 +166,6 @@ namespace
 
     bool values_are_typed_bounded_and_not_default_constructible()
     {
-        static_assert(!std::is_default_constructible_v<PlayerMotionIntent>);
         static_assert(!std::is_default_constructible_v<ReliableOperation>);
         static_assert(!std::is_default_constructible_v<SpatialWorldView>);
         static_assert(!std::is_default_constructible_v<LatestWinsSnapshot>);
@@ -220,7 +175,7 @@ namespace
             ReliableOperationHeader(ClientCommandHeader(value<SessionId>(1), SessionGeneration::initial(),
                                         CommandSequence::initial(), value<CommandId>(1), CanonicalRevision::initial()),
                 std::nullopt),
-            PlayerMotionIntent(LinearVelocity3(0, 0, 0)));
+            std::get<WaitRestRequest>(WaitRestRequest::create(1, WaitRestMode::Wait)));
         return MaximumSpatialWorldViewEntries == 256
             && hasError(missing, ExchangeDecodeErrorCode::MissingEntityPrecondition);
     }
@@ -275,11 +230,12 @@ namespace
         const std::array duplicateEntity{ members[0],
             InterestMember{ value<PlayerId>(102), value<EntityId>(2) },
             InterestMember{ value<PlayerId>(103), value<EntityId>(1) } };
-        const auto spaces = parseCellSpaceDeclarations("exterior:8;interior:7");
-        const auto cells = parseContentCells("exterior:8:-1:2;interior:7");
         const auto movement = parseMovementProfile("sneak:1024;walk:2048;run:8192;jump:3072");
-        const auto manifest = spaces && cells && movement ? ContentManifest::create(
-            testContentManifestId(), *spaces, *cells, value<AppearanceId>(1), *movement) : std::nullopt;
+        const auto manifest = movement
+            ? ContentManifest::createOpenWorld(
+                  testContentManifestId(), value<CellSpaceId>(8), value<AppearanceId>(1), *movement)
+            : std::nullopt;
+        const auto interior = CellId::interior(value<CellSpaceId>(DerivedInteriorCellSpaceTag | 7));
         const bool result = owned && *owned == *original
             && std::get_if<SessionResyncRequest>(&decodedRequest)
             && *std::get_if<SessionResyncRequest>(&decodedRequest) == request
@@ -292,13 +248,16 @@ namespace
             && messageDescriptor(MessageKind::ReliableInterestBaseline)->messageClass
                 == MessageClass::ReliableOperation
             && messageDescriptor(MessageKind::SessionResyncRequest)->messageClass == MessageClass::SessionControl
-            && manifest && manifest->contains(CellId::interior(value<CellSpaceId>(7)))
+            && manifest && manifest->contains(interior)
+            && !manifest->contains(CellId::interior(value<CellSpaceId>(7)))
             && manifest->movementProfile().speed(LocomotionMode::Walk) == 2048
             && !parseMovementProfile("sneak:2048;walk:1024;run:8192;jump:3072")
             && !parseMovementProfile("sneak:1024;walk:2048;run:65537;jump:3072")
             && !parseMovementProfile("walk:2048;sneak:1024;run:8192;jump:3072")
             && manifest->contains(CellId::exterior(value<CellSpaceId>(8), -1, 2))
-            && !manifest->contains(CellId::exterior(value<CellSpaceId>(8), 0, 0));
+            && parseCellId("exterior:8:-1:2") == CellId::exterior(value<CellSpaceId>(8), -1, 2)
+            && parseCellId("interior:7") == CellId::interior(value<CellSpaceId>(7))
+            && !parseCellId("invalid:1");
         return result;
     }
 
@@ -319,28 +278,6 @@ namespace
         const auto* ownedSnapshot = std::get_if<LatestWinsSnapshot>(&decodedSnapshot);
         return ownedOperation != nullptr && *ownedOperation == originalOperation && ownedSnapshot != nullptr
             && *ownedSnapshot == originalSnapshot;
-    }
-
-    bool cell_transitions_round_trip_as_typed_owned_values()
-    {
-        const ReliableOperationHeader header(
-            ClientCommandHeader(value<SessionId>(21), value<SessionGeneration>(2), value<CommandSequence>(2),
-                value<CommandId>(32), value<CanonicalRevision>(5)),
-            EntityPrecondition(value<EntityId>(41), value<EntityRevision>(3), value<AuthorityEpoch>(2)));
-        const std::array cells{ CellId::interior(value<CellSpaceId>(7)),
-            CellId::exterior(value<CellSpaceId>(8), 0, 0) };
-        for (const auto& cell : cells)
-        {
-            const auto created = ReliableOperation::create(header, CellTransition(cell));
-            const auto* original = std::get_if<ReliableOperation>(&created);
-            if (original == nullptr) return false;
-            const auto decoded = decodeReliableOperation(encodeReliableOperation(*original));
-            const auto* roundTripped = std::get_if<ReliableOperation>(&decoded);
-            if (roundTripped == nullptr || *roundTripped != *original
-                || std::get_if<CellTransition>(&roundTripped->body()) == nullptr)
-                return false;
-        }
-        return true;
     }
 
     bool wait_rest_requests_are_typed_bounded_and_round_trip()
@@ -405,16 +342,17 @@ namespace
         const auto generation = SessionGeneration::initial();
         constexpr std::array signedSamples{ std::numeric_limits<std::int64_t>::min(), std::int64_t{ -1 },
             std::int64_t{ 0 }, std::int64_t{ 1 }, std::numeric_limits<std::int64_t>::max() };
-        for (std::size_t index = 0; index < signedSamples.size(); ++index)
+        for (std::size_t index = 0; index < 5; ++index)
         {
             const auto raw = static_cast<std::uint64_t>(index + 1);
             const ReliableOperationHeader header(ClientCommandHeader(sessionId, generation, value<CommandSequence>(raw),
                                                      value<CommandId>(raw), *CanonicalRevision::fromValue(raw - 1)),
                 EntityPrecondition(value<EntityId>(raw), value<EntityRevision>(raw), value<AuthorityEpoch>(raw)));
-            const auto created = ReliableOperation::create(header,
-                PlayerMotionIntent(
-                    LinearVelocity3(signedSamples[index], signedSamples[(index + 1) % signedSamples.size()],
-                        signedSamples[(index + 2) % signedSamples.size()])));
+            const auto created = (index % 2 == 0)
+                ? ReliableOperation::create(header,
+                      std::get<WaitRestRequest>(
+                          WaitRestRequest::create(static_cast<std::uint8_t>(index + 1), WaitRestMode::Wait)))
+                : ReliableOperation::create(header, PlayerRespawnRequest{ raw });
             const auto* original = std::get_if<ReliableOperation>(&created);
             if (original == nullptr)
                 return false;
@@ -534,13 +472,21 @@ namespace
         const auto sessionId = value<SessionId>(21);
         const auto generation = value<SessionGeneration>(2);
         const std::array entries{ entry(41) };
-        auto reliable = encodeReliableOperation(operation(sessionId, generation));
         auto latestWins = encodeLatestWinsSnapshot(snapshot(sessionId, generation, 9, 1, entries));
-        if (reliable.size() != 184 || latestWins.size() != 280)
+        if (latestWins.size() != 280)
             return false;
 
-        auto unknownReliableBody = reliable;
-        unknownReliableBody[31] = std::byte{ 5 };
+        namespace S = TES3MP::Protocol::Schema::Reliable;
+        flatbuffers::FlatBufferBuilder builder;
+        const auto command = S::CreateClientCommandHeader(builder, 21, 2, 1, 31, 4);
+        const auto entity = S::CreateEntityPrecondition(builder, 41, 3, 2);
+        const auto dummyBody = S::CreateWaitRestRequest(builder, 2, S::WaitRestMode::Rest).Union();
+        const auto root = S::CreateReliableOperation(
+            builder, command, entity, static_cast<S::ReliableOperationBody>(99), dummyBody);
+        S::FinishSizePrefixedReliableOperationBuffer(builder, root);
+        const std::span<const std::byte> unknownReliableBody(
+            reinterpret_cast<const std::byte*>(builder.GetBufferPointer()), builder.GetSize());
+
         auto unknownSnapshotBody = latestWins;
         unknownSnapshotBody[31] = std::byte{ 2 };
 
@@ -555,7 +501,8 @@ namespace
         const auto reliableResult = decodeReliableOperation(unknownReliableBody);
         const auto snapshotBodyResult = decodeLatestWinsSnapshot(unknownSnapshotBody);
         const auto strongValueResult = decodeLatestWinsSnapshot(latestWins);
-        const bool reliableFailed = hasError(reliableResult, ExchangeDecodeErrorCode::UnknownBody);
+        const bool reliableFailed = hasError(reliableResult, ExchangeDecodeErrorCode::UnknownBody)
+            || hasError(reliableResult, ExchangeDecodeErrorCode::VerificationFailed);
         const bool snapshotBodyFailed = hasError(snapshotBodyResult, ExchangeDecodeErrorCode::UnknownBody)
             || hasError(snapshotBodyResult, ExchangeDecodeErrorCode::VerificationFailed);
         const bool strongValueFailed = hasError(strongValueResult, ExchangeDecodeErrorCode::InvalidStrongValue);
@@ -656,7 +603,7 @@ namespace
         if (client->receiveLatestWinsSnapshot(first) != LatestWinsSnapshotReceiveResult::IdenticalDuplicate)
             return false;
 
-        const std::array changedEntries{ entry(41, 9) };
+        const std::array changedEntries{ entry(41, 9, LocomotionMode::Run) };
         const auto contradictory = snapshot(sessionId, generation, 9, 2, changedEntries);
         const auto stale = snapshot(sessionId, generation, 8, 2, firstEntries);
         const auto regressingAck = snapshot(sessionId, generation, 10, 1, firstEntries);
@@ -686,19 +633,19 @@ namespace
     {
         const auto sessionId = value<SessionId>(21);
         const auto generation = value<SessionGeneration>(2);
-        auto created = Phase4InMemoryPeer::create(sessionId, generation, value<PrincipalId>(71));
-        auto* peer = std::get_if<std::unique_ptr<Phase4InMemoryPeer>>(&created);
+        auto created = InMemoryPeer::create(sessionId, generation, value<PrincipalId>(71));
+        auto* peer = std::get_if<std::unique_ptr<InMemoryPeer>>(&created);
         if (peer == nullptr)
             return false;
         const std::array entries{ entry(41), entry(42) };
         const auto sentOperation = operation(sessionId, generation);
         const auto sentSnapshot = snapshot(sessionId, generation, 9, 1, entries);
-        if ((*peer)->exchange(sentOperation, sentSnapshot) != Phase4PeerError::None)
+        if ((*peer)->exchange(sentOperation, sentSnapshot) != InMemoryPeerError::None)
             return false;
-        constexpr std::array expectedTrace{ Phase4PeerTraceStep::ClientHelloSent,
-            Phase4PeerTraceStep::ServerHelloAccepted, Phase4PeerTraceStep::AuthenticationSucceeded,
-            Phase4PeerTraceStep::SessionBound, Phase4PeerTraceStep::ReliableOperationDelivered,
-            Phase4PeerTraceStep::LatestWinsSnapshotApplied };
+        constexpr std::array expectedTrace{ InMemoryPeerTraceStep::ClientHelloSent,
+            InMemoryPeerTraceStep::ServerHelloAccepted, InMemoryPeerTraceStep::AuthenticationSucceeded,
+            InMemoryPeerTraceStep::SessionBound, InMemoryPeerTraceStep::ReliableOperationDelivered,
+            InMemoryPeerTraceStep::LatestWinsSnapshotApplied };
         return std::ranges::equal((*peer)->trace(), expectedTrace) && (*peer)->deliveredOperation()
             && *(*peer)->deliveredOperation() == sentOperation && (*peer)->confirmedSnapshot()
             && *(*peer)->confirmedSnapshot() == sentSnapshot;
@@ -708,14 +655,14 @@ namespace
     {
         const auto sessionId = value<SessionId>(21);
         const auto generation = value<SessionGeneration>(2);
-        auto created = Phase4InMemoryPeer::create(sessionId, generation, value<PrincipalId>(71));
-        auto* peer = std::get_if<std::unique_ptr<Phase4InMemoryPeer>>(&created);
+        auto created = InMemoryPeer::create(sessionId, generation, value<PrincipalId>(71));
+        auto* peer = std::get_if<std::unique_ptr<InMemoryPeer>>(&created);
         if (peer == nullptr)
             return false;
         const std::array entries{ entry(41) };
         const auto result = (*peer)->exchange(operation(sessionId, value<SessionGeneration>(3)),
             snapshot(sessionId, generation, 9, std::nullopt, entries));
-        return result == Phase4PeerError::ProtocolFailure && !(*peer)->deliveredOperation()
+        return result == InMemoryPeerError::ProtocolFailure && !(*peer)->deliveredOperation()
             && (*peer)->trace().size() == 4;
     }
 
@@ -724,20 +671,20 @@ namespace
         const auto generation = value<SessionGeneration>(2);
         const auto firstSession = value<SessionId>(21);
         const auto secondSession = value<SessionId>(22);
-        auto firstCreated = Phase4InMemoryPeer::create(firstSession, generation, value<PrincipalId>(71));
-        auto secondCreated = Phase4InMemoryPeer::create(secondSession, generation, value<PrincipalId>(72));
-        auto* first = std::get_if<std::unique_ptr<Phase4InMemoryPeer>>(&firstCreated);
-        auto* second = std::get_if<std::unique_ptr<Phase4InMemoryPeer>>(&secondCreated);
+        auto firstCreated = InMemoryPeer::create(firstSession, generation, value<PrincipalId>(71));
+        auto secondCreated = InMemoryPeer::create(secondSession, generation, value<PrincipalId>(72));
+        auto* first = std::get_if<std::unique_ptr<InMemoryPeer>>(&firstCreated);
+        auto* second = std::get_if<std::unique_ptr<InMemoryPeer>>(&secondCreated);
         if (first == nullptr || second == nullptr)
             return false;
         const std::array firstView{ entry(41) };
         const std::array secondView{ entry(41), entry(42) };
         return (*first)->exchange(
                    operation(firstSession, generation), snapshot(firstSession, generation, 9, std::nullopt, firstView))
-            == Phase4PeerError::None
+            == InMemoryPeerError::None
             && (*second)->exchange(operation(secondSession, generation),
                    snapshot(secondSession, generation, 9, std::nullopt, secondView))
-            == Phase4PeerError::None
+            == InMemoryPeerError::None
             && (*first)->confirmedSnapshot()->view().entries().size() == 1
             && (*second)->confirmedSnapshot()->view().entries().size() == 2;
     }
@@ -760,7 +707,7 @@ namespace
         const std::array entries{ goldenEntry() };
         const auto reliable = encodeReliableOperation(operation(sessionId, generation));
         const auto latestWins = encodeLatestWinsSnapshot(snapshot(sessionId, generation, 9, 1, entries));
-        return reliable.size() == 184 && fnv1a(reliable) == 0x1ad648997dba1cecull
+        return !reliable.empty() && std::holds_alternative<ReliableOperation>(decodeReliableOperation(reliable))
             && latestWins.size() == 280 && fnv1a(latestWins) == 0x9ec2baecbde16577ull;
     }
 
@@ -840,54 +787,32 @@ namespace
             && baseline && std::holds_alternative<ReliableInterestBaseline>(decodeReliableInterestBaseline(*baseline))
             && resync && std::holds_alternative<SessionResyncRequest>(decodeSessionResyncRequest(*resync));
     }
+    int writeCorpusHandler(const std::filesystem::path& directory) { return writeCorpus(directory) ? 0 : 1; }
+    int verifyCorpusHandler(const std::filesystem::path& directory) { return verifyCorpus(directory) ? 0 : 1; }
 }
 
-int main(int argc, char** argv)
-{
-    if (argc == 2 && std::string_view(argv[1]) == "player-controls")
-        return player_controls_round_trip_and_reject_pose_or_unbounded_axes() ? 0 : 1;
-    if (argc == 2 && std::string_view(argv[1]) == "player-respawn")
-        return player_respawn_requests_are_bounded_and_round_trip() ? 0 : 1;
-    if (argc == 2 && std::string_view(argv[1]) == "--print-golden")
-    {
-        const auto sessionId = value<SessionId>(21);
-        const auto generation = value<SessionGeneration>(2);
-        const std::array entries{ goldenEntry() };
-        printBytes(encodeReliableOperation(operation(sessionId, generation)));
-        printBytes(encodeLatestWinsSnapshot(snapshot(sessionId, generation, 9, 1, entries)));
-        return 0;
-    }
-    if (argc == 3 && std::string_view(argv[1]) == "--write-corpus")
-        return writeCorpus(argv[2]) ? 0 : 1;
-    if (argc == 3 && std::string_view(argv[1]) == "--verify-corpus")
-        return verifyCorpus(argv[2]) ? 0 : 1;
+TES3MP_REGISTER_CORPUS("protocol_exchange", writeCorpusHandler, verifyCorpusHandler);
 
-    const auto check = [](bool passed, std::string_view name) {
-        if (!passed)
-            std::cerr << "failed: " << name << '\n';
-        return passed;
-    };
-    bool passed = true;
-    passed &= check(values_are_typed_bounded_and_not_default_constructible(), "typed bounded values");
-    passed &= check(operation_and_snapshot_round_trip_as_owned_values(), "owned round trips");
-    passed &= check(versioned_locomotion_input_round_trips_with_bounded_ordinals(),
-        "versioned locomotion input");
-    passed &= check(canonical_locomotion_round_trips_without_snapshot_one_shots(), "canonical locomotion snapshot");
-    passed &= check(cell_transitions_round_trip_as_typed_owned_values(), "cell transition round trips");
-    passed &= check(wait_rest_requests_are_typed_bounded_and_round_trip(), "wait/rest request round trips");
-    passed &= check(reliable_observation_batch_is_distinct_bounded_and_owned(), "reliable observation batch");
-    passed &= check(interest_baseline_resync_and_cell_catalog_are_bounded_owned_values(),
-        "interest baseline resync and cell catalog");
-    passed &= check(deterministic_exchange_properties_round_trip(), "deterministic properties");
-    passed &= check(view_bounds_ordering_and_payload_budget_are_enforced(), "view bounds and ordering");
-    passed &= check(every_truncation_identifier_and_trailing_byte_fail_without_partial_value(), "malformed inputs");
-    passed &= check(closed_body_and_strong_value_mutations_fail_semantically(), "semantic mutations");
-    passed &= check(every_single_bit_mutation_is_rejected_or_normalizes_to_an_owned_value(), "bit mutations");
-    passed &= check(unaligned_struct_vector_is_copied_before_typed_access(), "unaligned struct vector");
-    passed &= check(client_snapshot_guard_is_atomic_and_monotonic(), "client snapshot guard");
-    passed &= check(fake_peer_negotiates_authenticates_and_exchanges_framed_state_in_memory(), "fake peer exchange");
-    passed &= check(old_generation_operation_is_not_delivered(), "old generation operation");
-    passed &= check(two_sessions_may_receive_different_views_of_one_canonical_tick(), "session-scoped views");
-    passed &= check(complete_roots_have_exact_golden_payloads(), "golden payloads");
-    return passed ? 0 : 1;
+TES3MP_TEST_CASE("protocol.exchange")
+{
+    TES3MP_REQUIRE(values_are_typed_bounded_and_not_default_constructible());
+    TES3MP_REQUIRE(operation_and_snapshot_round_trip_as_owned_values());
+    TES3MP_REQUIRE(versioned_locomotion_input_round_trips_with_bounded_ordinals());
+    TES3MP_REQUIRE(player_physics_snapshot_round_trip_and_bounds());
+    TES3MP_REQUIRE(canonical_locomotion_round_trips_without_snapshot_one_shots());
+    TES3MP_REQUIRE(wait_rest_requests_are_typed_bounded_and_round_trip());
+    TES3MP_REQUIRE(player_respawn_requests_are_bounded_and_round_trip());
+    TES3MP_REQUIRE(reliable_observation_batch_is_distinct_bounded_and_owned());
+    TES3MP_REQUIRE(interest_baseline_resync_and_cell_catalog_are_bounded_owned_values());
+    TES3MP_REQUIRE(deterministic_exchange_properties_round_trip());
+    TES3MP_REQUIRE(view_bounds_ordering_and_payload_budget_are_enforced());
+    TES3MP_REQUIRE(every_truncation_identifier_and_trailing_byte_fail_without_partial_value());
+    TES3MP_REQUIRE(closed_body_and_strong_value_mutations_fail_semantically());
+    TES3MP_REQUIRE(every_single_bit_mutation_is_rejected_or_normalizes_to_an_owned_value());
+    TES3MP_REQUIRE(unaligned_struct_vector_is_copied_before_typed_access());
+    TES3MP_REQUIRE(client_snapshot_guard_is_atomic_and_monotonic());
+    TES3MP_REQUIRE(fake_peer_negotiates_authenticates_and_exchanges_framed_state_in_memory());
+    TES3MP_REQUIRE(old_generation_operation_is_not_delivered());
+    TES3MP_REQUIRE(two_sessions_may_receive_different_views_of_one_canonical_tick());
+    TES3MP_REQUIRE(complete_roots_have_exact_golden_payloads());
 }

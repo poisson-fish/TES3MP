@@ -1,5 +1,6 @@
 #include <tes3mp/client_session.hpp>
 #include <tes3mp/protocol_frame.hpp>
+#include <tes3mp/test_support/test_runner.hpp>
 #include <tes3mp/world_time_replication.hpp>
 
 #include <array>
@@ -37,10 +38,9 @@ namespace
     std::unique_ptr<ClientSessionStateMachine> client()
     {
         static FixedClock clock;
-        const auto versions = std::get<ProtocolVersionRange>(ProtocolVersionRange::create(1, 7, 7));
-        const std::array capabilities{ worldTimeReplicationCapability() };
-        auto clientOffer = std::get<CapabilityOffer>(CapabilityOffer::create(versions, capabilities, {}));
-        auto serverOffer = std::get<CapabilityOffer>(CapabilityOffer::create(versions, capabilities, {}));
+        const auto versions = currentProtocolVersionRange();
+        auto clientOffer = std::get<CapabilityOffer>(CapabilityOffer::create(versions, {}, {}));
+        auto serverOffer = std::get<CapabilityOffer>(CapabilityOffer::create(versions, {}, {}));
         auto hello = std::get<ServerHello>(
             negotiateClientHello(ClientHello::fromOffer(std::move(clientOffer)), serverOffer));
         auto created = ClientSessionStateMachine::create(clock,
@@ -116,7 +116,8 @@ namespace
     }
 }
 
-int main()
+TES3MP_TEST_CASE("protocol.world_time_replication")
 {
-    return codecIsBoundedAndValidated() && baselineAndRevisionRulesConverge() ? 0 : 1;
+    TES3MP_REQUIRE(codecIsBoundedAndValidated());
+    TES3MP_REQUIRE(baselineAndRevisionRulesConverge());
 }

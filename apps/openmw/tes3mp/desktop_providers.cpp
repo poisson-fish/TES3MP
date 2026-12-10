@@ -224,18 +224,6 @@ namespace TES3MP::OpenMWAdapter
         }
         constexpr double PositionScale = 1024.0;
 
-        std::int64_t roundTiesToEven(double value) noexcept
-        {
-            const double lower = std::floor(value);
-            const double fraction = value - lower;
-            if (fraction < 0.5)
-                return static_cast<std::int64_t>(lower);
-            if (fraction > 0.5)
-                return static_cast<std::int64_t>(lower + 1.0);
-            const auto lowerInteger = static_cast<std::int64_t>(lower);
-            return lowerInteger % 2 == 0 ? lowerInteger : lowerInteger + 1;
-        }
-
         Turn32 turnFromOpenMW(float rad) noexcept
         {
             return networkTurnFromOpenMW(rad);
@@ -244,14 +232,6 @@ namespace TES3MP::OpenMWAdapter
         ESM::RefId refId(std::string_view value)
         {
             return ESM::RefId::stringRefId(value);
-        }
-
-        const DesktopCellSpaceMapping* mappingFor(
-            const DesktopContentMapping& mapping, CellSpaceId id, CellSpaceKind kind)
-        {
-            const auto found = std::ranges::find_if(
-                mapping.cellSpaces, [&](const auto& value) { return value.id == id && value.kind == kind; });
-            return found == mapping.cellSpaces.end() ? nullptr : &*found;
         }
 
         const MWWorld::InteriorCellSpaceMap& cachedInteriorCellSpaces(const MWWorld::ESMStore& store)
@@ -266,41 +246,20 @@ namespace TES3MP::OpenMWAdapter
             return sSpaces;
         }
 
-        std::optional<CellId> toCanonical(const MWWorld::Cell& cell, const DesktopContentMapping& mapping)
+        std::optional<CellId> toCanonical(const MWWorld::Cell& cell, const DesktopContentMapping&)
         {
-            if (mapping.manifest.openWorld())
-            {
-                if (!cell.isExterior())
-                {
-                    if (!cell.getId().is<ESM::StringRefId>() || cell.getId().empty())
-                        return std::nullopt;
-                    const auto id = CellSpaceId::fromValue(MWWorld::interiorCellSpaceId(cell.getId()));
-                    return id ? std::optional<CellId>(CellId::interior(*id)) : std::nullopt;
-                }
-                if (cell.getWorldSpace() != ESM::Cell::sDefaultWorldspaceId)
-                    return std::nullopt;
-                const auto worldspace = CellSpaceId::fromValue(MWWorld::DefaultExteriorCellSpaceId);
-                return worldspace ? std::optional<CellId>(CellId::exterior(*worldspace, cell.getGridX(), cell.getGridY()))
-                                  : std::nullopt;
-            }
-            // Local input may briefly enter a known cell space outside the server's exact-cell catalog while
-            // OpenMW finishes new-game startup. Preserve that request for authoritative server rejection and
-            // correction; only genuinely unmapped local records are content-mapping failures.
             if (!cell.isExterior())
             {
-                const auto found = std::ranges::find_if(mapping.cellSpaces, [&](const auto& value) {
-                    return value.kind == CellSpaceKind::Interior && cell.getId() == refId(value.record);
-                });
-                if (found == mapping.cellSpaces.end())
+                if (!cell.getId().is<ESM::StringRefId>() || cell.getId().empty())
                     return std::nullopt;
-                return CellId::interior(found->id);
+                const auto id = CellSpaceId::fromValue(MWWorld::interiorCellSpaceId(cell.getId()));
+                return id ? std::optional<CellId>(CellId::interior(*id)) : std::nullopt;
             }
-            const auto found = std::ranges::find_if(mapping.cellSpaces, [&](const auto& value) {
-                return value.kind == CellSpaceKind::Exterior && cell.getWorldSpace() == refId(value.record);
-            });
-            if (found == mapping.cellSpaces.end())
+            if (cell.getWorldSpace() != ESM::Cell::sDefaultWorldspaceId)
                 return std::nullopt;
-            return CellId::exterior(found->id, cell.getGridX(), cell.getGridY());
+            const auto worldspace = CellSpaceId::fromValue(MWWorld::DefaultExteriorCellSpaceId);
+            return worldspace ? std::optional<CellId>(CellId::exterior(*worldspace, cell.getGridX(), cell.getGridY()))
+                              : std::nullopt;
         }
 
         ESM::Position toOpenMW(const Transform& transform)
@@ -342,33 +301,18 @@ namespace TES3MP::OpenMWAdapter
             auto worldModel = MWBase::Environment::get().getWorldModel();
             if (!worldModel)
                 return nullptr;
-            if (mapping.manifest.openWorld())
-            {
-                if (const auto* interior = cell.asInterior())
-                {
-                    const auto store = MWBase::Environment::get().getESMStore();
-                    const auto& interiors = cachedInteriorCellSpaces(*store);
-                    const auto found = interiors.find(interior->cellSpace().value());
-                    return found != interiors.end() ? worldModel->findCell(found->second) : nullptr;
-                }
-                const auto* exterior = cell.asExterior();
-                if (!exterior || exterior->worldspace().value() != MWWorld::DefaultExteriorCellSpaceId)
-                    return nullptr;
-                return &worldModel->getExterior(
-                    ESM::ExteriorCellLocation(exterior->gridX(), exterior->gridY(), ESM::Cell::sDefaultWorldspaceId));
-            }
             if (const auto* interior = cell.asInterior())
             {
-                const auto* local = mappingFor(mapping, interior->cellSpace(), CellSpaceKind::Interior);
-                return local ? worldModel->findCell(refId(local->record)) : nullptr;
+                const auto store = MWBase::Environment::get().getESMStore();
+                const auto& interiors = cachedInteriorCellSpaces(*store);
+                const auto found = interiors.find(interior->cellSpace().value());
+                return found != interiors.end() ? worldModel->findCell(found->second) : nullptr;
             }
             const auto* exterior = cell.asExterior();
-            const auto* local
-                = exterior ? mappingFor(mapping, exterior->worldspace(), CellSpaceKind::Exterior) : nullptr;
-            if (!local)
+            if (!exterior || exterior->worldspace().value() != MWWorld::DefaultExteriorCellSpaceId)
                 return nullptr;
             return &worldModel->getExterior(
-                ESM::ExteriorCellLocation(exterior->gridX(), exterior->gridY(), refId(local->record)));
+                ESM::ExteriorCellLocation(exterior->gridX(), exterior->gridY(), ESM::Cell::sDefaultWorldspaceId));
         }
 
         ProviderResult mapReplicatedActorResult(MWRender::ReplicatedActorResult result)
@@ -463,167 +407,15 @@ namespace TES3MP::OpenMWAdapter
                 && left.transform() == right.transform() && left.linearVelocity() == right.linearVelocity()
                 && left.locomotionMode() == right.locomotionMode();
         }
-
-        bool sameReplicatedState(const ActorSpatialSnapshot& left, const ActorSpatialSnapshot& right) noexcept
-        {
-            return left.actorId() == right.actorId() && left.entityId() == right.entityId()
-                && left.prototypeId() == right.prototypeId() && left.entityRevision() == right.entityRevision()
-                && left.authorityEpoch() == right.authorityEpoch() && left.transform() == right.transform()
-                && left.linearVelocity() == right.linearVelocity() && left.activity() == right.activity();
-        }
     }
 
-    std::optional<DesktopContentMapping> DesktopContentMapping::create(ContentManifest manifest,
-        std::span<const DesktopCellSpaceMapping> cellSpaces, AppearanceId appearanceId, std::string avatarNpc,
-        std::span<const DesktopActorPrototypeMapping> actorPrototypes,
-        std::span<const DesktopInteractiveObjectMapping> interactiveObjects,
-        std::span<const DesktopItemPrototypeMapping> itemPrototypes,
-        std::span<const DesktopContainerMapping> containers, std::span<const DesktopQuestMapping> quests,
-        std::span<const DesktopDialogueChoiceMapping> dialogueChoices,
-        std::span<const DesktopWeatherRegionMapping> weatherRegions, std::span<const DesktopWeatherMapping> weather,
-        std::span<const DesktopSpellMapping> spells)
+    std::optional<DesktopContentMapping> DesktopContentMapping::create(
+        ContentManifest manifest, AppearanceId appearanceId, std::string avatarNpc)
     try
     {
-        if (appearanceId != manifest.defaultAppearance() || avatarNpc.empty()
-            || (!manifest.openWorld() && cellSpaces.size() != manifest.cellSpaces().size())
-            || (manifest.openWorld() && !cellSpaces.empty()))
+        if (appearanceId != manifest.defaultAppearance() || avatarNpc.empty())
             return std::nullopt;
-        std::vector<DesktopCellSpaceMapping> mappings(cellSpaces.begin(), cellSpaces.end());
-        std::ranges::sort(mappings, {}, &DesktopCellSpaceMapping::id);
-        for (std::size_t index = 0; index < mappings.size(); ++index)
-        {
-            const auto& mapping = mappings[index];
-            const auto declaration
-                = std::ranges::lower_bound(manifest.cellSpaces(), mapping.id, {}, &CellSpaceDeclaration::id);
-            if (mapping.record.empty() || declaration == manifest.cellSpaces().end() || declaration->id != mapping.id
-                || declaration->kind != mapping.kind || (index != 0 && mappings[index - 1].id == mapping.id))
-                return std::nullopt;
-            const auto local = refId(mapping.record);
-            if (local == refId(avatarNpc))
-                return std::nullopt;
-            for (std::size_t prior = 0; prior < index; ++prior)
-                if (local == refId(mappings[prior].record))
-                    return std::nullopt;
-        }
-        std::vector<DesktopActorPrototypeMapping> prototypes(actorPrototypes.begin(), actorPrototypes.end());
-        std::ranges::sort(prototypes, {}, &DesktopActorPrototypeMapping::id);
-        for (std::size_t index = 0; index < prototypes.size(); ++index)
-        {
-            if (prototypes[index].record.empty() || (index != 0 && prototypes[index - 1].id == prototypes[index].id))
-                return std::nullopt;
-            const auto local = refId(prototypes[index].record);
-            if (local == refId(avatarNpc))
-                return std::nullopt;
-            for (const auto& mapping : mappings)
-                if (local == refId(mapping.record))
-                    return std::nullopt;
-            for (std::size_t prior = 0; prior < index; ++prior)
-                if (local == refId(prototypes[prior].record))
-                    return std::nullopt;
-        }
-        std::vector<DesktopInteractiveObjectMapping> objects(interactiveObjects.begin(), interactiveObjects.end());
-        std::ranges::sort(objects, {}, &DesktopInteractiveObjectMapping::id);
-        std::vector<std::pair<std::uint32_t, std::int32_t>> objectRefs;
-        objectRefs.reserve(objects.size());
-        for (std::size_t index = 0; index < objects.size(); ++index)
-        {
-            if (objects[index].refNumContentFile < -1 || (index != 0 && objects[index - 1].id == objects[index].id))
-                return std::nullopt;
-            objectRefs.emplace_back(objects[index].refNumIndex, objects[index].refNumContentFile);
-        }
-        std::ranges::sort(objectRefs);
-        for (std::size_t index = 1; index < objectRefs.size(); ++index)
-        {
-            if (objectRefs[index - 1].first == objectRefs[index].first
-                && (objectRefs[index - 1].second == -1 || objectRefs[index].second == -1
-                    || objectRefs[index - 1].second == objectRefs[index].second))
-                return std::nullopt;
-        }
-        std::vector<DesktopItemPrototypeMapping> items(itemPrototypes.begin(), itemPrototypes.end());
-        std::ranges::sort(items, {}, &DesktopItemPrototypeMapping::id);
-        for (std::size_t index = 0; index < items.size(); ++index)
-        {
-            if (items[index].record.empty() || (index != 0 && items[index - 1].id == items[index].id))
-                return std::nullopt;
-            for (std::size_t prior = 0; prior < index; ++prior)
-                if (refId(items[prior].record) == refId(items[index].record))
-                    return std::nullopt;
-        }
-        std::vector<DesktopContainerMapping> containerMappings(containers.begin(), containers.end());
-        std::ranges::sort(containerMappings, {}, &DesktopContainerMapping::id);
-        std::vector<std::pair<std::uint32_t, std::int32_t>> containerRefs;
-        for (std::size_t index = 0; index < containerMappings.size(); ++index)
-        {
-            if (containerMappings[index].refNumContentFile < -1
-                || (index != 0 && containerMappings[index - 1].id == containerMappings[index].id))
-                return std::nullopt;
-            containerRefs.emplace_back(
-                containerMappings[index].refNumIndex, containerMappings[index].refNumContentFile);
-        }
-        std::ranges::sort(containerRefs);
-        for (std::size_t index = 1; index < containerRefs.size(); ++index)
-            if (containerRefs[index - 1].first == containerRefs[index].first
-                && (containerRefs[index - 1].second == -1 || containerRefs[index].second == -1
-                    || containerRefs[index - 1].second == containerRefs[index].second))
-                return std::nullopt;
-        std::vector<DesktopQuestMapping> questMappings(quests.begin(), quests.end());
-        std::ranges::sort(questMappings, {}, &DesktopQuestMapping::id);
-        for (std::size_t index = 0; index < questMappings.size(); ++index)
-        {
-            if (questMappings[index].record.empty()
-                || (index != 0 && questMappings[index - 1].id == questMappings[index].id))
-                return std::nullopt;
-            for (std::size_t prior = 0; prior < index; ++prior)
-                if (refId(questMappings[prior].record) == refId(questMappings[index].record))
-                    return std::nullopt;
-        }
-        std::vector<DesktopDialogueChoiceMapping> choiceMappings(dialogueChoices.begin(), dialogueChoices.end());
-        std::ranges::sort(choiceMappings, {}, &DesktopDialogueChoiceMapping::id);
-        for (std::size_t index = 0; index < choiceMappings.size(); ++index)
-        {
-            if (index != 0 && choiceMappings[index - 1].id == choiceMappings[index].id)
-                return std::nullopt;
-            for (std::size_t prior = 0; prior < index; ++prior)
-                if (choiceMappings[prior].localChoice == choiceMappings[index].localChoice)
-                    return std::nullopt;
-        }
-        std::vector<DesktopWeatherRegionMapping> regionMappings(weatherRegions.begin(), weatherRegions.end());
-        std::ranges::sort(regionMappings, {}, &DesktopWeatherRegionMapping::id);
-        for (std::size_t index = 0; index < regionMappings.size(); ++index)
-        {
-            if (regionMappings[index].record.empty()
-                || (index != 0 && regionMappings[index - 1].id == regionMappings[index].id))
-                return std::nullopt;
-            for (std::size_t prior = 0; prior < index; ++prior)
-                if (refId(regionMappings[prior].record) == refId(regionMappings[index].record))
-                    return std::nullopt;
-        }
-        std::vector<DesktopWeatherMapping> weatherMappings(weather.begin(), weather.end());
-        std::ranges::sort(weatherMappings, {}, &DesktopWeatherMapping::id);
-        for (std::size_t index = 0; index < weatherMappings.size(); ++index)
-        {
-            if (weatherMappings[index].record.empty()
-                || (index != 0 && weatherMappings[index - 1].id == weatherMappings[index].id))
-                return std::nullopt;
-            for (std::size_t prior = 0; prior < index; ++prior)
-                if (refId(weatherMappings[prior].record) == refId(weatherMappings[index].record))
-                    return std::nullopt;
-        }
-        std::vector<DesktopSpellMapping> spellMappings(spells.begin(), spells.end());
-        std::ranges::sort(spellMappings, {}, &DesktopSpellMapping::id);
-        for (std::size_t index = 0; index < spellMappings.size(); ++index)
-        {
-            if (spellMappings[index].record.empty()
-                || (index != 0 && spellMappings[index - 1].id == spellMappings[index].id))
-                return std::nullopt;
-            for (std::size_t prior = 0; prior < index; ++prior)
-                if (refId(spellMappings[prior].record) == refId(spellMappings[index].record))
-                    return std::nullopt;
-        }
-        return DesktopContentMapping{ std::move(manifest), std::move(mappings), appearanceId, std::move(avatarNpc),
-            std::move(prototypes), std::move(objects), std::move(items), std::move(containerMappings),
-            std::move(questMappings), std::move(choiceMappings), std::move(regionMappings), std::move(weatherMappings),
-            std::move(spellMappings) };
+        return DesktopContentMapping{ std::move(manifest), appearanceId, std::move(avatarNpc) };
     }
     catch (...)
     {
@@ -640,9 +432,6 @@ namespace TES3MP::OpenMWAdapter
         std::optional<MeleeAttackCapture> pendingMeleeAttack;
         std::optional<MagicUseCapture> pendingMagicUse;
         bool interceptorInstalled = false;
-        std::optional<osg::Vec3f> lastPosition;
-        std::optional<std::chrono::steady_clock::time_point> lastSampleTime;
-        LinearVelocity3 lastVelocity{ 0, 0, 0 };
 
         void ensureInterceptor(DesktopSemanticInput* self)
         {
@@ -799,9 +588,6 @@ namespace TES3MP::OpenMWAdapter
         mImpl->pendingInventoryTransaction.reset();
         mImpl->pendingMeleeAttack.reset();
         mImpl->pendingMagicUse.reset();
-        mImpl->lastPosition.reset();
-        mImpl->lastSampleTime.reset();
-        mImpl->lastVelocity = LinearVelocity3(0, 0, 0);
     }
 
     bool DesktopSemanticInput::handleActivation(const MWWorld::Ptr& toActivate, const MWWorld::Ptr& player) noexcept
@@ -868,22 +654,10 @@ namespace TES3MP::OpenMWAdapter
                 objectId = InteractiveObjectId::fromValue(*placed);
                 explicitlyMapped = true;
             }
-            if (!objectId && scriptedContainer && placed && mImpl->mapping->manifest.openWorld())
+            if (!objectId && scriptedContainer && placed)
             {
                 objectId = InteractiveObjectId::fromValue(*placed);
                 explicitlyMapped = true;
-            }
-            for (const auto& objMap : mImpl->mapping->interactiveObjects)
-            {
-                if (objectId) break;
-                if (objMap.refNumIndex == refNum.mIndex
-                    && (!scriptedContainer || objMap.id.value() == placed)
-                    && (objMap.refNumContentFile == -1 || objMap.refNumContentFile == refNum.mContentFile))
-                {
-                    objectId = objMap.id;
-                    explicitlyMapped = true;
-                    break;
-                }
             }
             if (scriptedContainer && !objectId)
                 return false;
@@ -986,42 +760,6 @@ namespace TES3MP::OpenMWAdapter
         return presentation ? presentation->dialogueSpeaker(actor) : std::nullopt;
     }
 
-    std::optional<DialogueChoiceId> DesktopSemanticInput::mapDialogueChoice(int localChoice) const noexcept
-    {
-        if (!mImpl->mapping)
-            return std::nullopt;
-        const auto found = std::ranges::find(
-            mImpl->mapping->dialogueChoices, localChoice, &DesktopDialogueChoiceMapping::localChoice);
-        return found == mImpl->mapping->dialogueChoices.end() ? std::nullopt : std::optional(found->id);
-    }
-
-    CellTransitionCapture DesktopSemanticInput::captureCellTransition() noexcept
-    {
-        try
-        {
-            auto scene = MWBase::Environment::get().getWorldScene();
-            auto* current = scene->getCurrentCell();
-            if (!scene->hasCellChanged())
-                return {};
-            mImpl->pendingInteraction.reset();
-            mImpl->pendingInventoryTransaction.reset();
-            mImpl->pendingMeleeAttack.reset();
-            mImpl->pendingMagicUse.reset();
-            if (!current)
-                return {};
-            if (!mImpl->mapping)
-                return { ProviderResult::ContentMappingFailed, std::nullopt };
-            auto cell = toCanonical(*current->getCell(), *mImpl->mapping);
-            if (!cell)
-                return { ProviderResult::ContentMappingFailed, std::nullopt };
-            return { ProviderResult::Accepted, CellTransition(*cell) };
-        }
-        catch (...)
-        {
-            return { ProviderResult::ContentMappingFailed, std::nullopt };
-        }
-    }
-
     std::optional<LocomotionIntent> DesktopSemanticInput::samplePlayerControls() noexcept
     {
         try
@@ -1066,80 +804,9 @@ namespace TES3MP::OpenMWAdapter
             const bool flying = world->isFlying(player), swimming = world->isSwimming(player);
             const auto stance = raw ? (raw->mSneak && !flying && !swimming ? LocomotionMode::Sneak
                 : raw->mRun && !flying ? LocomotionMode::Run : LocomotionMode::Walk) : mode;
-            return LocomotionIntent(stance, turnFromOpenMW(yaw), LinearVelocity3(0, 0, 0), {}, {}, controls);
+            return LocomotionIntent(stance, turnFromOpenMW(yaw), controls);
         }
         catch (...) { return {}; }
-    }
-
-    std::optional<LocomotionIntent> DesktopSemanticInput::sampleCurrentIntent() noexcept
-    {
-        try
-        {
-            auto input = MWBase::Environment::get().getInputManager();
-            if (input->controlsDisabled() || !input->getControlSwitch("playercontrols"))
-                return LocomotionIntent(LocomotionMode::Walk, Turn32::fromValue(0), LinearVelocity3(0, 0, 0));
-            auto world = MWBase::Environment::get().getWorld();
-            const auto player = world->getPlayerPtr();
-            const auto& pos = player.getRefData().getPosition();
-            if (!std::isfinite(pos.pos[0]) || !std::isfinite(pos.pos[1]) || !std::isfinite(pos.pos[2])
-                || !std::isfinite(pos.rot[0]) || !std::isfinite(pos.rot[1]) || !std::isfinite(pos.rot[2]))
-                return LocomotionIntent(LocomotionMode::Walk, Turn32::fromValue(0), LinearVelocity3(0, 0, 0));
-
-            const auto position = Position3(static_cast<std::int64_t>(std::round(pos.pos[0] * PositionScale)),
-                static_cast<std::int64_t>(std::round(pos.pos[1] * PositionScale)),
-                static_cast<std::int64_t>(std::round(pos.pos[2] * PositionScale)));
-
-            const auto orientation
-                = Orientation3(turnFromOpenMW(pos.rot[0]), turnFromOpenMW(pos.rot[1]), turnFromOpenMW(pos.rot[2]));
-            const auto rootFacing = orientation.z();
-
-            auto mechanics = MWBase::Environment::get().getMechanicsManager();
-            LocomotionMode mode = LocomotionMode::Walk;
-            if (!world->isOnGround(player))
-                mode = LocomotionMode::Jump;
-            else if (mechanics->isSneaking(player))
-                mode = LocomotionMode::Sneak;
-            else if (mechanics->isRunning(player))
-                mode = LocomotionMode::Run;
-
-            const auto now = std::chrono::steady_clock::now();
-            if (mImpl->lastPosition && mImpl->lastSampleTime)
-            {
-                const double dt = std::chrono::duration<double>(now - *mImpl->lastSampleTime).count();
-                if (dt > 0.5)
-                {
-                    mImpl->lastVelocity = LinearVelocity3(0, 0, 0);
-                    mImpl->lastPosition = osg::Vec3f(pos.pos[0], pos.pos[1], pos.pos[2]);
-                    mImpl->lastSampleTime = now;
-                }
-                else if (dt >= 0.01)
-                {
-                    const double dx = static_cast<double>(pos.pos[0]) - mImpl->lastPosition->x();
-                    const double dy = static_cast<double>(pos.pos[1]) - mImpl->lastPosition->y();
-                    const double dz = static_cast<double>(pos.pos[2]) - mImpl->lastPosition->z();
-                    constexpr double ServerTickRate = 30.0;
-                    const double vx = (dx / dt) / ServerTickRate * PositionScale;
-                    const double vy = (dy / dt) / ServerTickRate * PositionScale;
-                    const double vz = (dz / dt) / ServerTickRate * PositionScale;
-                    mImpl->lastVelocity
-                        = LinearVelocity3(roundTiesToEven(vx), roundTiesToEven(vy), roundTiesToEven(vz));
-                    mImpl->lastPosition = osg::Vec3f(pos.pos[0], pos.pos[1], pos.pos[2]);
-                    mImpl->lastSampleTime = now;
-                }
-            }
-            else
-            {
-                mImpl->lastPosition = osg::Vec3f(pos.pos[0], pos.pos[1], pos.pos[2]);
-                mImpl->lastSampleTime = now;
-                mImpl->lastVelocity = LinearVelocity3(0, 0, 0);
-            }
-
-            return LocomotionIntent(mode, rootFacing, mImpl->lastVelocity, position, orientation);
-        }
-        catch (...)
-        {
-            return LocomotionIntent(LocomotionMode::Walk, Turn32::fromValue(0), LinearVelocity3(0, 0, 0));
-        }
     }
 
     class DesktopPresentation::Impl
@@ -1166,31 +833,6 @@ namespace TES3MP::OpenMWAdapter
             }
         };
 
-        struct ActorRemote
-        {
-            MWWorld::CellStore* cell = nullptr;
-            std::unique_ptr<MWRender::ReplicatedActor> actor;
-            RemoteMotionBuffer motion;
-            std::optional<ActorSpatialSnapshot> lastObserved;
-            std::optional<MonotonicInstant> lastAdvance;
-
-            ActorRemote(MWWorld::CellStore* targetCell, std::unique_ptr<MWRender::ReplicatedActor> targetActor,
-                RemoteMotionMetricSink& metrics)
-                : cell(targetCell)
-                , actor(std::move(targetActor))
-                , motion(metrics)
-            {
-            }
-        };
-
-        struct ObservedDoorPresentation
-        {
-            TES3MP::DoorState lastDoorState = TES3MP::DoorState::Closed;
-            TES3MP::LockState lastLockState = TES3MP::LockState::Unlocked;
-            TES3MP::TrapState lastTrapState = TES3MP::TrapState::Disarmed;
-            ObjectRevision lastRevision = ObjectRevision::initial();
-        };
-
         struct ObservedInventoryStack
         {
             CanonicalItemStack stack;
@@ -1212,7 +854,6 @@ namespace TES3MP::OpenMWAdapter
         bool characterBodies = false;
         std::vector<PublicPlayerAppearance> playerAppearances;
         std::map<PlayerId, ESM::NPC> playerBodies;
-        std::map<EntityId, ActorRemote> actorRemotes;
         struct LeveledPresentation
         {
             MWWorld::CellStore* cell;
@@ -1222,18 +863,28 @@ namespace TES3MP::OpenMWAdapter
             std::optional<MonotonicInstant> lastAdvance;
         };
         std::map<uint64_t, LeveledPresentation> leveledActors;
-        struct NativeRemote : ActorRemote
+        struct NativeRemote
         {
-            using ActorRemote::ActorRemote;
+            MWWorld::CellStore* cell = nullptr;
+            std::unique_ptr<MWRender::ReplicatedActor> actor;
+            RemoteMotionBuffer motion;
+            std::optional<MonotonicInstant> lastAdvance;
             MWWorld::Ptr source;
             std::vector<ESM::RefId> equipment;
             uint64_t tick = 0;
             std::optional<NativeActorMotion> physicalMotion;
+
+            NativeRemote(MWWorld::CellStore* targetCell, std::unique_ptr<MWRender::ReplicatedActor> targetActor,
+                RemoteMotionMetricSink& metrics)
+                : cell(targetCell)
+                , actor(std::move(targetActor))
+                , motion(metrics)
+            {
+            }
         };
         std::map<uint64_t, NativeRemote> nativeRemotes;
         std::map<uint64_t, MWWorld::Ptr> hiddenNativeActors;
         MWWorld::InventoryRecordMap nativeActorRecords;
-        std::map<InteractiveObjectId, ObservedDoorPresentation> observedDoors;
         std::map<uint64_t, NativeDoorSnapshot> nativeDoors;
         std::optional<ReliableGroundItemBaseline> presentedGroundBaseline;
         std::map<ItemStackId, ObservedInventoryStack> observedInventoryStacks;
@@ -1282,12 +933,6 @@ namespace TES3MP::OpenMWAdapter
                 remote.motion.clear();
             }
             remotes.clear();
-            for (auto& [entity, remote] : actorRemotes)
-            {
-                (void)entity;
-                remote.motion.clear();
-            }
-            actorRemotes.clear();
             for (auto& [id, remote] : nativeRemotes)
                 try { if (!remote.source.isEmpty()) MWBase::Environment::get().getWorld()->enable(remote.source); } catch (...) {}
             nativeRemotes.clear();
@@ -1296,7 +941,6 @@ namespace TES3MP::OpenMWAdapter
             hiddenNativeActors.clear();
             leveledActors.clear();
             nativeActorRecords.clear();
-            observedDoors.clear();
             nativeDoors.clear();
             presentedGroundBaseline.reset();
             try
@@ -1400,12 +1044,6 @@ namespace TES3MP::OpenMWAdapter
             magicBoltAppearance.clear();
         }
 
-        void erase(std::map<EntityId, ActorRemote>::iterator iter) noexcept
-        {
-            iter->second.motion.clear();
-            actorRemotes.erase(iter);
-        }
-
         void erase(std::map<EntityId, Remote>::iterator iter) noexcept
         {
             iter->second.motion.clear();
@@ -1472,8 +1110,7 @@ namespace TES3MP::OpenMWAdapter
             // Public equipment can arrive before the private inventory baseline.
             // Resolve native record identities from the manifest-bound loadout
             // on either path, rather than requiring their arrival order.
-            if (nativeItemRecords.empty() && std::ranges::any_of(slots,
-                    [&](const auto& item) { return item && !itemMapping(*item); }))
+            if (nativeItemRecords.empty())
             {
                 const auto& store = *MWBase::Environment::get().getESMStore();
                 nativeItemRecords = MWWorld::inventoryRecords(store);
@@ -1484,11 +1121,10 @@ namespace TES3MP::OpenMWAdapter
                 const auto& prototype = slots[index];
                 if (!prototype)
                     continue;
-                const auto* local = itemMapping(*prototype);
                 const auto native = nativeItemRecords.find(prototype->value());
-                if (!local && native == nativeItemRecords.end())
+                if (native == nativeItemRecords.end())
                     return false;
-                records.push_back(native != nativeItemRecords.end() ? native->second : refId(local->record));
+                records.push_back(native->second);
             }
             return true;
         }
@@ -1871,7 +1507,7 @@ namespace TES3MP::OpenMWAdapter
                 for (const auto& input : localReconciliation->physicsReplay)
                 {
                     const auto& intent = input.intent();
-                    const auto& controls = *intent.controls();
+                    const auto& controls = intent.controls();
                     const bool jumpRequested = controls.jump && (!jumpLatched || controls.vertical > 0);
                     jumpLatched = controls.jump;
                     const bool running = intent.mode() == LocomotionMode::Run, sneaking = intent.mode() == LocomotionMode::Sneak;
@@ -2003,93 +1639,9 @@ namespace TES3MP::OpenMWAdapter
             return ProviderResult::Accepted;
         }
 
-        ProviderResult applyActors(const LatestWinsActorSnapshot& snapshot,
-            std::span<const ActorInterestMember> observedActors, MonotonicInstant receivedAt)
-        {
-            if (!mapping)
-                return ProviderResult::ContentMappingFailed;
-            const auto& content = *mapping;
-            std::array<std::optional<EntityId>, MaximumActorInterestMembers> desired;
-            std::size_t desiredCount = 0;
-            for (const auto& observed : observedActors)
-            {
-                const auto entry = std::ranges::find_if(snapshot.view().entries(), [&](const auto& candidate) {
-                    return candidate.actorId() == observed.actorId && candidate.entityId() == observed.entityId
-                        && candidate.prototypeId() == observed.prototypeId;
-                });
-                if (entry == snapshot.view().entries().end())
-                    return ProviderResult::PresentationFailed;
-                const auto prototype = std::ranges::lower_bound(
-                    content.actorPrototypes, observed.prototypeId, {}, &DesktopActorPrototypeMapping::id);
-                if (prototype == content.actorPrototypes.end() || prototype->id != observed.prototypeId)
-                    return ProviderResult::ContentMappingFailed;
-                auto* targetCell = resolveCell(entry->transform().cell(), content);
-                if (!targetCell)
-                    return ProviderResult::ContentMappingFailed;
-                if (desiredCount == desired.size())
-                    return ProviderResult::PresentationFailed;
-                desired[desiredCount++].emplace(observed.entityId);
-                auto found = actorRemotes.find(observed.entityId);
-                const auto position = toOpenMW(entry->transform());
-                if (found == actorRemotes.end() || found->second.cell != targetCell)
-                {
-                    if (found != actorRemotes.end())
-                        erase(found);
-                    if (remotes.size() + actorRemotes.size() >= MWRender::MaximumReplicatedActors)
-                        continue;
-                    auto [actorResult, actor] = MWRender::ReplicatedActor::create(
-                        *MWBase::Environment::get().getWorld()->getRenderingManager(),
-                        *MWBase::Environment::get().getESMStore(), refId(prototype->record), *targetCell, position);
-                    const auto mapped = mapReplicatedActorResult(actorResult);
-                    if (mapped != ProviderResult::Accepted || !actor)
-                        return mapped;
-                    found = actorRemotes.try_emplace(observed.entityId, targetCell, std::move(actor), metrics).first;
-                }
-                if (found == actorRemotes.end())
-                    continue;
-                if (found->second.lastObserved
-                    && entry->entityRevision() == found->second.lastObserved->entityRevision())
-                {
-                    if (!sameReplicatedState(*entry, *found->second.lastObserved))
-                        return ProviderResult::PresentationFailed;
-                    continue;
-                }
-                if (!found->second.motion.observe(*entry, receivedAt))
-                    return ProviderResult::PresentationFailed;
-                found->second.lastObserved = *entry;
-                if (combatSnapshot)
-                {
-                    const auto combat = std::ranges::lower_bound(
-                        combatSnapshot->actors(), observed.actorId, {}, &ActorCombatSnapshot::actorId);
-                    if (combat != combatSnapshot->actors().end() && combat->actorId == observed.actorId
-                        && !replicatedActorResultAccepted(found->second.actor->setDead(combat->dead)))
-                        return ProviderResult::PresentationFailed;
-                }
-            }
-            if (snapshot.view().entries().size() != observedActors.size())
-                return ProviderResult::PresentationFailed;
-            for (auto iter = actorRemotes.begin(); iter != actorRemotes.end();)
-                if (std::find_if(desired.begin(), desired.begin() + desiredCount,
-                        [&](const auto& value) { return value && *value == iter->first; })
-                    == desired.begin() + desiredCount)
-                {
-                    iter->second.motion.clear();
-                    iter = actorRemotes.erase(iter);
-                }
-                else
-                    ++iter;
-            return ProviderResult::Accepted;
-        }
-
         void appendMeleeTargets(std::vector<MWWorld::Ptr>& targets) const
         {
             for (const auto& [entity, remote] : remotes)
-            {
-                (void)entity;
-                if (remote.actor)
-                    targets.push_back(remote.actor->ptr());
-            }
-            for (const auto& [entity, remote] : actorRemotes)
             {
                 (void)entity;
                 if (remote.actor)
@@ -2105,8 +1657,6 @@ namespace TES3MP::OpenMWAdapter
         bool activateReplicatedNpc(const MWWorld::Ptr& target, const MWWorld::Ptr& player) const
         {
             if (std::ranges::any_of(remotes, [&](const auto& entry) {
-                    return entry.second.actor && entry.second.actor->ptr() == target;
-                }) || std::ranges::any_of(actorRemotes, [&](const auto& entry) {
                     return entry.second.actor && entry.second.actor->ptr() == target;
                 })) return true;
             const auto remote = std::ranges::find_if(nativeRemotes, [&](const auto& entry) {
@@ -2174,18 +1724,11 @@ namespace TES3MP::OpenMWAdapter
                 }
                 else
                 {
-                    const auto remote = std::ranges::find_if(actorRemotes,
+                    const auto native = std::ranges::find_if(nativeRemotes,
                         [&](const auto& entry) { return entry.second.actor && entry.second.actor->ptr() == victim; });
-                    if (remote != actorRemotes.end() && remote->second.lastObserved)
-                        target = remote->second.lastObserved->actorId();
-                    else
-                    {
-                        const auto native = std::ranges::find_if(nativeRemotes,
-                            [&](const auto& entry) { return entry.second.actor && entry.second.actor->ptr() == victim; });
-                        if (native == nativeRemotes.end()) return std::nullopt;
-                        target = ActorId::fromValue(native->first);
-                        if (!target) return std::nullopt;
-                    }
+                    if (native == nativeRemotes.end()) return std::nullopt;
+                    target = ActorId::fromValue(native->first);
+                    if (!target) return std::nullopt;
                     const auto combat
                         = std::ranges::lower_bound(combatSnapshot->actors(), *target, {}, &ActorCombatSnapshot::actorId);
                     if (combat == combatSnapshot->actors().end() || combat->actorId != *target || combat->dead)
@@ -2230,33 +1773,21 @@ namespace TES3MP::OpenMWAdapter
             const auto& store = MWBase::Environment::get().getWorld()->getStore();
             if (!spell.empty())
             {
-                const auto source = std::ranges::find_if(
-                    mapping->spells, [&](const auto& value) { return refId(value.record) == spell; });
-                if (source != mapping->spells.end())
-                {
-                    result.sourceKind = MagicUseSourceKind::Spell;
-                    result.sourceId = source->id.value();
-                }
-                else if (mapping->manifest.openWorld() || !nativeItemRecords.empty())
-                {
-                    const auto* record = store.get<ESM::Spell>().search(spell);
-                    if (!record || !record->mId.is<ESM::StringRefId>()
-                        || (record->mData.mType != ESM::Spell::ST_Spell
-                            && record->mData.mType != ESM::Spell::ST_Power))
-                        return std::nullopt;
-                    std::uint64_t hash = 14695981039346656037ull;
-                    for (unsigned char c : record->mId.getRefIdString())
-                    {
-                        if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
-                        if (c >= 128) return std::nullopt;
-                        hash = (hash ^ c) * 1099511628211ull;
-                    }
-                    if (!hash) return std::nullopt;
-                    result.sourceKind = MagicUseSourceKind::Spell;
-                    result.sourceId = hash;
-                }
-                else
+                const auto* record = store.get<ESM::Spell>().search(spell);
+                if (!record || !record->mId.is<ESM::StringRefId>()
+                    || (record->mData.mType != ESM::Spell::ST_Spell
+                        && record->mData.mType != ESM::Spell::ST_Power))
                     return std::nullopt;
+                std::uint64_t hash = 14695981039346656037ull;
+                for (unsigned char c : record->mId.getRefIdString())
+                {
+                    if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+                    if (c >= 128) return std::nullopt;
+                    hash = (hash ^ c) * 1099511628211ull;
+                }
+                if (!hash) return std::nullopt;
+                result.sourceKind = MagicUseSourceKind::Spell;
+                result.sourceId = hash;
             }
             else
             {
@@ -2313,17 +1844,11 @@ namespace TES3MP::OpenMWAdapter
                 return result;
             }
 
-            const auto actor = std::ranges::find_if(actorRemotes,
-                [&](const auto& entry) { return entry.second.actor && entry.second.actor->ptr() == target; });
             std::optional<ActorId> actorId;
-            if (actor != actorRemotes.end() && actor->second.lastObserved)
-                actorId = actor->second.lastObserved->actorId();
-            else
-            {
-                const auto native = std::ranges::find_if(nativeRemotes,
+            if (const auto native = std::ranges::find_if(nativeRemotes,
                     [&](const auto& entry) { return entry.second.actor && entry.second.actor->ptr() == target; });
-                if (native != nativeRemotes.end()) actorId = ActorId::fromValue(native->first);
-            }
+                native != nativeRemotes.end())
+                actorId = ActorId::fromValue(native->first);
             if (actorId)
             {
                 const auto id = *actorId;
@@ -2360,21 +1885,11 @@ namespace TES3MP::OpenMWAdapter
                 return std::nullopt;
             const auto refNum = target.getCellRef().getRefNum();
             std::optional<InteractiveObjectId> objectId;
-            if (mapping->manifest.openWorld())
-            {
-                if (const auto placed = MWWorld::placedRefId(refNum, MWBase::Environment::get().getWorld()->getContentFiles()))
-                    objectId = InteractiveObjectId::fromValue(*placed);
-            }
-            for (const auto& candidate : mapping->interactiveObjects)
-                if (!objectId && candidate.refNumIndex == refNum.mIndex
-                    && (candidate.refNumContentFile == -1 || candidate.refNumContentFile == refNum.mContentFile))
-                {
-                    objectId = candidate.id;
-                    break;
-                }
-            const auto observedObject = objectId ? observedDoors.find(*objectId) : observedDoors.end();
+            if (const auto placed = MWWorld::placedRefId(refNum, MWBase::Environment::get().getWorld()->getContentFiles()))
+                objectId = InteractiveObjectId::fromValue(*placed);
+            const auto expectedRev = objectId ? observedObjectRevision(*objectId) : std::nullopt;
             const auto* observedTool = observedStack(tool);
-            if (!objectId || observedObject == observedDoors.end() || !observedTool || observedTool->ground
+            if (!objectId || !expectedRev || !observedTool || observedTool->ground
                 || observedTool->container)
                 return std::nullopt;
             auto* cell = target.getCell();
@@ -2386,64 +1901,11 @@ namespace TES3MP::OpenMWAdapter
             return ObjectInteractionCapture{ .objectId = *objectId,
                 .targetCell = *canonicalCell,
                 .interactionOrigin = playerOrigin(),
-                .expectedRevision = observedObject->second.lastRevision,
+                .expectedRevision = *expectedRev,
                 .kind = disarm ? ObjectInteractionKind::DisarmTrap : ObjectInteractionKind::PickLock,
                 .requestedTool = observedTool->stack.stackId,
                 .expectedInventoryRevision = *observedPlayerInventoryRevision,
                 .expectedCombatRevision = combatSnapshot->selfCombatRevision() };
-        }
-
-        ProviderResult applyQuestJournal(
-            const QuestJournalCatalog& catalog, const CanonicalPlayerQuestJournalState& state)
-        {
-            if (!mapping || mapping->manifest.id() != catalog.manifest()
-                || mapping->quests.size() != catalog.quests().size())
-                return ProviderResult::ContentMappingFailed;
-            const auto questMapping = [&](QuestId id) -> const DesktopQuestMapping* {
-                const auto found = std::ranges::lower_bound(mapping->quests, id, {}, &DesktopQuestMapping::id);
-                return found == mapping->quests.end() || found->id != id ? nullptr : &*found;
-            };
-            const auto journalDeclaration = [&](JournalEntryId id) -> const JournalCatalogEntry* {
-                const auto journal = catalog.journal();
-                const auto found = std::ranges::find(journal, id, &JournalCatalogEntry::id);
-                return found == journal.end() ? nullptr : &*found;
-            };
-            for (const auto& quest : catalog.quests())
-                if (!questMapping(quest.id))
-                    return ProviderResult::ContentMappingFailed;
-            for (const auto& quest : state.quests)
-                if (!questMapping(quest.id) || quest.stage.value() > std::numeric_limits<int>::max())
-                    return ProviderResult::ContentMappingFailed;
-            for (const auto& entry : state.journal)
-            {
-                const auto* declaration = journalDeclaration(entry.id);
-                if (!declaration || !questMapping(declaration->quest)
-                    || declaration->stage.value() > std::numeric_limits<int>::max())
-                    return ProviderResult::ContentMappingFailed;
-            }
-            for (const auto& quest : catalog.quests())
-                if (quest.initialStage.value() > std::numeric_limits<int>::max())
-                    return ProviderResult::ContentMappingFailed;
-
-            auto world = MWBase::Environment::get().getWorld();
-            if (!world)
-                return ProviderResult::PresentationFailed;
-            auto journal = MWBase::Environment::get().getJournal();
-            journal->clear();
-            const auto player = world->getPlayerPtr();
-            for (const auto& entry : state.journal)
-            {
-                const auto* declaration = journalDeclaration(entry.id);
-                const auto* local = questMapping(declaration->quest);
-                journal->addEntry(refId(local->record), static_cast<int>(declaration->stage.value()), player);
-            }
-            for (const auto& quest : catalog.quests())
-            {
-                const auto current = std::ranges::find(state.quests, quest.id, &CanonicalQuestState::id);
-                const auto stage = current == state.quests.end() ? quest.initialStage : current->stage;
-                journal->setJournalIndex(refId(questMapping(quest.id)->record), static_cast<int>(stage.value()));
-            }
-            return ProviderResult::Accepted;
         }
 
         ProviderResult applyWeather(std::span<const WeatherRegionSnapshot> regions, ServerTick serverTick)
@@ -2458,42 +1920,35 @@ namespace TES3MP::OpenMWAdapter
                 float transitionFactor;
                 float transitionDelta;
             };
+            struct RegionEntry { WeatherRegionId id; std::string record; };
+            struct WeatherEntry { WeatherId id; std::string record; };
             std::vector<Mapped> mapped;
             mapped.reserve(regions.size());
             auto world = MWBase::Environment::get().getWorld();
             auto store = MWBase::Environment::get().getESMStore();
             if (!world)
                 return ProviderResult::PresentationFailed;
-            std::vector<DesktopWeatherRegionMapping> nativeRegions;
-            std::vector<DesktopWeatherMapping> nativeWeather;
-            const bool native = (regions.front().region.value() & 0xc000000000000000ull) == 0xc000000000000000ull;
-            if (native)
+            std::vector<RegionEntry> regionMappings;
+            std::vector<WeatherEntry> weatherMappings;
+            for (const auto& region : store->get<ESM::Region>())
             {
-                for (const auto& region : store->get<ESM::Region>())
-                {
-                    if (nativeRegions.size() == MaximumWeatherRegions) return ProviderResult::ContentMappingFailed;
-                    nativeRegions.push_back({*WeatherRegionId::fromValue(MWWorld::environmentRecordId(region.mId)),
-                        std::string(region.mId.getRefIdString())});
-                }
-                for (const auto name : MWWorld::WeatherNames)
-                    nativeWeather.push_back({*WeatherId::fromValue(MWWorld::environmentRecordId(ESM::RefId::stringRefId(name))),
-                        std::string(name)});
-                std::ranges::sort(nativeRegions, {}, &DesktopWeatherRegionMapping::id);
-                std::ranges::sort(nativeWeather, {}, &DesktopWeatherMapping::id);
-                for (size_t i = 1; i < nativeRegions.size(); ++i)
-                    if (nativeRegions[i - 1].id == nativeRegions[i].id) return ProviderResult::ContentMappingFailed;
+                if (regionMappings.size() == MaximumWeatherRegions) return ProviderResult::ContentMappingFailed;
+                regionMappings.push_back({*WeatherRegionId::fromValue(MWWorld::environmentRecordId(region.mId)),
+                    std::string(region.mId.getRefIdString())});
             }
-            const auto& regionMappings = native ? nativeRegions : mapping->weatherRegions;
-            const auto& weatherMappings = native ? nativeWeather : mapping->weather;
+            for (const auto name : MWWorld::WeatherNames)
+                weatherMappings.push_back({*WeatherId::fromValue(MWWorld::environmentRecordId(ESM::RefId::stringRefId(name))),
+                    std::string(name)});
+            std::ranges::sort(regionMappings, {}, &RegionEntry::id);
+            std::ranges::sort(weatherMappings, {}, &WeatherEntry::id);
+            for (size_t i = 1; i < regionMappings.size(); ++i)
+                if (regionMappings[i - 1].id == regionMappings[i].id) return ProviderResult::ContentMappingFailed;
             if (regionMappings.size() != regions.size()) return ProviderResult::ContentMappingFailed;
             for (const auto& state : regions)
             {
-                const auto region = std::ranges::lower_bound(
-                    regionMappings, state.region, {}, &DesktopWeatherRegionMapping::id);
-                const auto current
-                    = std::ranges::lower_bound(weatherMappings, state.currentWeather, {}, &DesktopWeatherMapping::id);
-                const auto target
-                    = std::ranges::lower_bound(weatherMappings, state.targetWeather, {}, &DesktopWeatherMapping::id);
+                const auto region = std::ranges::lower_bound(regionMappings, state.region, {}, &RegionEntry::id);
+                const auto current = std::ranges::lower_bound(weatherMappings, state.currentWeather, {}, &WeatherEntry::id);
+                const auto target = std::ranges::lower_bound(weatherMappings, state.targetWeather, {}, &WeatherEntry::id);
                 if (region == regionMappings.end() || region->id != state.region
                     || current == weatherMappings.end() || current->id != state.currentWeather
                     || target == weatherMappings.end() || target->id != state.targetWeather)
@@ -2693,46 +2148,6 @@ namespace TES3MP::OpenMWAdapter
                 npcStats.setSkill(skillIds[index], skill);
             }
 
-            for (auto& [entity, remote] : actorRemotes)
-            {
-                (void)entity;
-                if (!remote.actor || !remote.lastObserved)
-                    continue;
-                const auto combat = std::ranges::lower_bound(
-                    snapshot.actors(), remote.lastObserved->actorId(), {}, &ActorCombatSnapshot::actorId);
-                if (combat == snapshot.actors().end() || combat->actorId != remote.lastObserved->actorId())
-                    continue;
-                auto& stats = remote.actor->ptr().getClass().getCreatureStats(remote.actor->ptr());
-                if (!combat->dead && stats.isDead())
-                    stats.resurrect();
-                auto health = stats.getHealth();
-                health.setBase(combat->maximumHealth);
-                health.setCurrent(combat->health);
-                stats.setHealth(health);
-                auto actorFatigue = stats.getFatigue();
-                actorFatigue.setBase(combat->maximumFatigue);
-                actorFatigue.setCurrent(combat->fatigue, true, true);
-                stats.setFatigue(actorFatigue);
-                auto actorMagicka = stats.getMagicka();
-                actorMagicka.setBase(combat->maximumMagicka);
-                actorMagicka.setCurrent(combat->magicka, true, true);
-                stats.setMagicka(actorMagicka);
-                if (combat->knockout.state) stats.setKnockedDown(combat->knockout.state >= 2);
-                setParalyzed(stats, combat->knockout.paralyzed);
-                if (actorTimeline.empty() && !replicatedActorResultAccepted(remote.actor->setKnockout(
-                        combat->knockout.state, combat->knockout.frame)))
-                    return ProviderResult::PresentationFailed;
-                if (actorTimeline.empty() && !replicatedActorResultAccepted(remote.actor->setCast(combat->castPhase >= 3 && !combat->dead,
-                        combat->castRange, combat->castStop ? float(combat->castElapsed) / combat->castStop : 0.f)))
-                    return ProviderResult::PresentationFailed;
-                const auto deathResult = remote.actor->setDead(combat->dead);
-                if (!replicatedActorResultAccepted(deathResult))
-                {
-                    Log(Debug::Error) << "TES3MP combat actor death presentation: "
-                                      << replicatedActorResultName(deathResult);
-                    return ProviderResult::PresentationFailed;
-                }
-            }
             for (auto& [placement, remote] : nativeRemotes)
             {
                 if (!remote.actor) continue;
@@ -2756,11 +2171,7 @@ namespace TES3MP::OpenMWAdapter
             const auto meleeActor = [&](ActorId id) -> MWRender::ReplicatedActor* {
                 if (const auto native = nativeRemotes.find(id.value()); native != nativeRemotes.end())
                     return native->second.actor.get();
-                const auto remote = std::ranges::find_if(actorRemotes, [&](const auto& entry) {
-                    return entry.second.actor && entry.second.lastObserved
-                        && entry.second.lastObserved->actorId() == id;
-                });
-                return remote == actorRemotes.end() ? nullptr : remote->second.actor.get();
+                return nullptr;
             };
             const auto peerReplica = [&](PlayerId id) -> MWRender::ReplicatedActor* {
                 const auto found = std::ranges::find_if(remotes, [&](const auto& entry) {
@@ -2995,9 +2406,6 @@ namespace TES3MP::OpenMWAdapter
                 {
                     if (const auto found = nativeRemotes.find(id); found != nativeRemotes.end() && found->second.actor)
                         return found->second.actor->ptr();
-                    for (const auto& [entity, remote] : actorRemotes)
-                        if (remote.actor && remote.lastObserved && remote.lastObserved->actorId().value() == id)
-                            return remote.actor->ptr();
                 }
                 return {};
             }
@@ -3254,12 +2662,9 @@ namespace TES3MP::OpenMWAdapter
                             for (const auto& prototype : remote.equipment)
                             {
                                 if (!prototype) continue;
-                                const auto* local = itemMapping(*prototype);
                                 const auto native = nativeItemRecords.find(prototype->value());
                                 if (native != nativeItemRecords.end())
                                     records.push_back(native->second);
-                                else if (local)
-                                    records.push_back(refId(local->record));
                             }
                         }
                         const ESM::NPC* peerBody = characterBodies && playerBodies.contains(peerId)
@@ -3282,9 +2687,6 @@ namespace TES3MP::OpenMWAdapter
                     if (!apply(remote.actor->ptr(), remote.actor->animation(), remote.actor.get(), 1, peerId.value()))
                     { Log(Debug::Error) << "TES3MP peer combat presentation rejected"; return ProviderResult::PresentationFailed; }
                 }
-                for (auto& [id, remote] : actorRemotes)
-                    if (remote.actor && remote.lastObserved && !apply(remote.actor->ptr(), remote.actor->animation(), remote.actor.get(), 2, remote.lastObserved->actorId().value()))
-                    { Log(Debug::Error) << "TES3MP actor combat presentation rejected"; return ProviderResult::PresentationFailed; }
             }
             else
                 world->getPlayer().setServerMeleeBusy(false);
@@ -3359,10 +2761,6 @@ namespace TES3MP::OpenMWAdapter
                         const auto native = nativeRemotes.find(pose.id);
                         if (native != nativeRemotes.end() && native->second.actor)
                             found = apply(pose, native->second.actor->ptr(), native->second.actor->animation());
-                        for (auto& [id, remote] : actorRemotes)
-                            if (!found && remote.actor && remote.lastObserved
-                                && remote.lastObserved->actorId().value() == pose.id)
-                                found = apply(pose, remote.actor->ptr(), remote.actor->animation());
                     }
                     else for (auto& [id, remote] : remotes)
                         if (!found && remote.actor && remote.lastObserved
@@ -3390,9 +2788,6 @@ namespace TES3MP::OpenMWAdapter
                         const auto native = nativeRemotes.find(id);
                         if (native != nativeRemotes.end() && native->second.actor)
                             animation = native->second.actor->animation();
-                        for (auto& [entity, remote] : actorRemotes)
-                            if (remote.actor && remote.lastObserved && remote.lastObserved->actorId().value() == id)
-                                animation = remote.actor->animation();
                     }
                     if (animation)
                         for (const auto effect : it->second.second)
@@ -3463,27 +2858,6 @@ namespace TES3MP::OpenMWAdapter
                 (void)remote.actor->setSwimming(replicaSwimming(remote.actor->ptr(), openmwPos));
                 const auto result=remote.actor->update(openmwPos,toOpenMW(remoteLocomotionAnimation(*pose)),seconds);
                 if (!MWRender::replicatedActorResultAccepted(result)) return mapReplicatedActorResult(result);
-            }
-            for (auto& [entity, remote] : actorRemotes)
-            {
-                auto pose = remote.motion.advance(now, presentationTick);
-                if (!pose)
-                    return ProviderResult::PresentationFailed;
-                float animationSeconds = 0.f;
-                if (remote.lastAdvance && now >= *remote.lastAdvance)
-                    animationSeconds = static_cast<float>(now.nanoseconds() - remote.lastAdvance->nanoseconds()) / 1e9f;
-                remote.lastAdvance = now;
-                const auto openmwPos = toOpenMW(*pose);
-                (void)remote.actor->setSwimming(replicaSwimming(remote.actor->ptr(), openmwPos));
-                const auto actorResult = remote.actor->update(
-                    openmwPos, toOpenMW(remoteLocomotionAnimation(*pose)), animationSeconds);
-                const auto result = mapReplicatedActorResult(actorResult);
-                if (result != ProviderResult::Accepted)
-                {
-                    Log(Debug::Error) << "TES3MP replicated content actor update failed: entity=" << entity.value()
-                                      << " result=" << replicatedActorResultName(actorResult);
-                    return result;
-                }
             }
             return ProviderResult::Accepted;
         }
@@ -3567,22 +2941,10 @@ namespace TES3MP::OpenMWAdapter
             return {};
         }
 
-        const DesktopItemPrototypeMapping* itemMapping(ItemPrototypeId id) const noexcept
-        {
-            if (!mapping)
-                return nullptr;
-            const auto found
-                = std::ranges::lower_bound(mapping->itemPrototypes, id, {}, &DesktopItemPrototypeMapping::id);
-            return found != mapping->itemPrototypes.end() && found->id == id ? &*found : nullptr;
-        }
-
         std::optional<ItemPrototypeId> itemPrototype(const MWWorld::Ptr& ptr) const noexcept
         {
             if (!mapping || ptr.isEmpty())
                 return std::nullopt;
-            const auto found = std::ranges::find_if(mapping->itemPrototypes,
-                [&](const auto& item) { return refId(item.record) == ptr.getCellRef().getRefId(); });
-            if (found != mapping->itemPrototypes.end()) return found->id;
             const auto id = MWWorld::inventoryRecordId(ptr.getCellRef().getRefId());
             return nativeItemRecords.contains(id) ? ItemPrototypeId::fromValue(id) : std::nullopt;
         }
@@ -3596,15 +2958,11 @@ namespace TES3MP::OpenMWAdapter
                     if (const auto id = ContainerId::fromValue(placement); id && observedContainerRevisions.contains(*id))
                         return id;
             const auto refNum = ptr.getCellRef().getRefNum();
-            const auto found = std::ranges::find_if(mapping->containers, [&](const auto& container) {
-                return container.refNumIndex == refNum.mIndex
-                    && (container.refNumContentFile < 0 || container.refNumContentFile == refNum.mContentFile);
-            });
             const auto placed = MWWorld::placedRefId(refNum, MWBase::Environment::get().getWorld()->getContentFiles());
             if (placed)
                 if (const auto id = ContainerId::fromValue(*placed); id && observedContainerRevisions.contains(*id))
                     return id;
-            return found == mapping->containers.end() ? std::nullopt : std::optional(found->id);
+            return std::nullopt;
         }
 
         const ObservedInventoryStack* observedStack(const MWWorld::Ptr& ptr) const noexcept
@@ -3625,54 +2983,32 @@ namespace TES3MP::OpenMWAdapter
         template <class Sink>
         std::optional<MWWorld::Ptr> materializeItem(const CanonicalItemStack& stack, Sink&& sink) const
         {
-            const auto* local = itemMapping(stack.prototypeId);
             const auto native = nativeItemRecords.find(stack.prototypeId.value());
-            const bool isNative = native != nativeItemRecords.end();
-            if ((!local && !isNative) || stack.count > static_cast<std::uint32_t>(std::numeric_limits<int>::max())
-                || (!isNative && stack.condition > static_cast<std::uint32_t>(std::numeric_limits<int>::max())))
+            if (native == nativeItemRecords.end()
+                || stack.count > static_cast<std::uint32_t>(std::numeric_limits<int>::max()))
                 return std::nullopt;
             MWWorld::ManualRef reference(
-                *MWBase::Environment::get().getESMStore(), isNative ? native->second : refId(local->record), static_cast<int>(stack.count));
+                *MWBase::Environment::get().getESMStore(), native->second, static_cast<int>(stack.count));
             auto ptr = reference.getPtr();
             ptr.getCellRef().setCount(static_cast<int>(stack.count));
-            if (isNative)
-            {
-                const auto record = MWWorld::inventoryItemRecord(
-                    *MWBase::Environment::get().getESMStore(), ptr.getCellRef().getRefId());
-                if (!ptr.getClass().getScript(ptr).empty()
-                    && !MWWorld::scriptedRangedItem(record) && !MWWorld::passiveScriptedItem(record))
-                    return std::nullopt;
-                const auto charge = std::bit_cast<float>(stack.enchantmentCharge);
-                const auto condition = std::bit_cast<int32_t>(stack.condition);
-                if (!std::isfinite(charge) || charge < -1
-                    || (condition < -1 && !(record.mType == ESM::Light::sRecordId
-                        && std::isfinite(std::bit_cast<float>(condition)) && std::bit_cast<float>(condition) >= -1.f)))
-                    return std::nullopt;
-                ptr.getCellRef().setCharge(condition);
-                ptr.getCellRef().setEnchantmentCharge(charge);
-            }
-            else if (ptr.getClass().hasItemHealth(ptr))
-                ptr.getCellRef().setCharge(static_cast<int>(stack.condition));
-            if (!isNative && !ptr.getClass().getEnchantment(ptr).empty())
-                ptr.getCellRef().setEnchantmentCharge(static_cast<float>(stack.enchantmentCharge));
+            const auto record = MWWorld::inventoryItemRecord(
+                *MWBase::Environment::get().getESMStore(), ptr.getCellRef().getRefId());
+            if (!ptr.getClass().getScript(ptr).empty()
+                && !MWWorld::scriptedRangedItem(record) && !MWWorld::passiveScriptedItem(record))
+                return std::nullopt;
+            const auto charge = std::bit_cast<float>(stack.enchantmentCharge);
+            const auto condition = std::bit_cast<int32_t>(stack.condition);
+            if (!std::isfinite(charge) || charge < -1
+                || (condition < -1 && !(record.mType == ESM::Light::sRecordId
+                    && std::isfinite(std::bit_cast<float>(condition)) && std::bit_cast<float>(condition) >= -1.f)))
+                return std::nullopt;
+            ptr.getCellRef().setCharge(condition);
+            ptr.getCellRef().setEnchantmentCharge(charge);
             if (stack.soulPrototype)
             {
-                if (isNative)
-                {
-                    const auto soul = nativeSoulRecords.find(stack.soulPrototype->value());
-                    if (soul == nativeSoulRecords.end()) return std::nullopt;
-                    ptr.getCellRef().setSoul(soul->second);
-                }
-                else
-                {
-                    if (!mapping)
-                        return std::nullopt;
-                    const auto soul = std::ranges::lower_bound(
-                        mapping->actorPrototypes, *stack.soulPrototype, {}, &DesktopActorPrototypeMapping::id);
-                    if (soul == mapping->actorPrototypes.end() || soul->id != *stack.soulPrototype)
-                        return std::nullopt;
-                    ptr.getCellRef().setSoul(refId(soul->record));
-                }
+                const auto soul = nativeSoulRecords.find(stack.soulPrototype->value());
+                if (soul == nativeSoulRecords.end()) return std::nullopt;
+                ptr.getCellRef().setSoul(soul->second);
             }
             return std::forward<Sink>(sink)(ptr);
         }
@@ -3759,8 +3095,7 @@ namespace TES3MP::OpenMWAdapter
             if (!world)
                 return ProviderResult::PresentationFailed;
 
-            if (nativeItemRecords.empty() && (groundItems.nativeWorld || std::ranges::any_of(containers,
-                    [](const auto& container) { return (container.container.value() & MWWorld::PlacedRefTag) != 0; })))
+            if (nativeItemRecords.empty())
             {
                 nativeItemRecords = MWWorld::inventoryRecords(*MWBase::Environment::get().getESMStore());
                 nativeSoulRecords = MWWorld::inventorySoulRecords(*MWBase::Environment::get().getESMStore());
@@ -3770,7 +3105,6 @@ namespace TES3MP::OpenMWAdapter
             {
                 auto playerPtr = world->getPlayerPtr();
                 auto& inventory = playerPtr.getClass().getInventoryStore(playerPtr);
-                const bool native = !nativeItemRecords.empty();
                 std::optional<ItemStackId> preservedSelectedEnchant;
                 if (const auto selectedEnchant = inventory.getSelectedEnchantItem(); selectedEnchant != inventory.end())
                     if (const auto* observed = observedStack(*selectedEnchant))
@@ -3781,22 +3115,14 @@ namespace TES3MP::OpenMWAdapter
                 // Stock add merges an equipped copy with a newly received copy
                 // while the slots are temporarily empty. A native baseline owns
                 // both stack identities and slots; install it without restacking.
-                if (native)
-                    inventory.clearAuthoritative(world->getLocalScripts());
-                else
-                {
-                    inventory.unequipAll();
-                    inventory.clear();
-                }
+                inventory.clearAuthoritative(world->getLocalScripts());
                 std::erase_if(observedInventoryStacks,
                     [](const auto& value) { return !value.second.container && !value.second.ground; });
                 for (const auto& stack : player.stacks)
                 {
                     auto local = materializeItem(stack, [&](const MWWorld::Ptr& ptr) {
-                        if (native)
-                            return *inventory.addAuthoritative(ptr, static_cast<int>(stack.count),
-                                *MWBase::Environment::get().getWorldModel());
-                        return *inventory.add(ptr, static_cast<int>(stack.count), false);
+                        return *inventory.addAuthoritative(ptr, static_cast<int>(stack.count),
+                            *MWBase::Environment::get().getWorldModel());
                     });
                     if (!local)
                         return ProviderResult::ContentMappingFailed;
@@ -3825,21 +3151,9 @@ namespace TES3MP::OpenMWAdapter
                         return ProviderResult::PresentationFailed;
                     if (static_cast<int>(binding.slot) == MWWorld::InventoryStore::Slot_CarriedRight)
                         newCarriedRightStack = binding.stackId;
-                    if (native)
-                    {
-                        slots.emplace_back(static_cast<int>(binding.slot), stored->second.ptr);
-                        continue;
-                    }
-                    auto iter = inventory.begin();
-                    for (; iter != inventory.end() && *iter != stored->second.ptr; ++iter)
-                    {
-                    }
-                    if (iter == inventory.end())
-                        return ProviderResult::PresentationFailed;
-                    inventory.equip(static_cast<int>(binding.slot), iter);
+                    slots.emplace_back(static_cast<int>(binding.slot), stored->second.ptr);
                 }
-                if (native)
-                    inventory.applyAuthoritativeEquipment(slots, MWBase::Environment::get().getESMStore());
+                inventory.applyAuthoritativeEquipment(slots, MWBase::Environment::get().getESMStore());
                 if (observedPlayerInventoryRevision && newCarriedRightStack
                     && newCarriedRightStack != observedPlayerCarriedRightStack)
                 {
@@ -3913,12 +3227,8 @@ namespace TES3MP::OpenMWAdapter
                     && priorContact != observedContainerContacts.end()
                     && priorContact->second == baseline.contactRevision)
                     continue;
-                const auto localMapping = std::ranges::lower_bound(
-                    mapping->containers, baseline.container, {}, &DesktopContainerMapping::id);
                 MWWorld::Ptr ptr;
-                if (localMapping != mapping->containers.end() && localMapping->id == baseline.container)
-                    ptr = findActiveContainer(localMapping->refNumIndex, localMapping->refNumContentFile);
-                else if (baseline.container.value() & MWWorld::PlacedRefTag)
+                if (baseline.container.value() & MWWorld::PlacedRefTag)
                 {
                     const auto ref = MWWorld::localPlacedRef(baseline.container.value(), world->getContentFiles());
                     if (!ref) return ProviderResult::ContentMappingFailed;
@@ -4106,7 +3416,6 @@ namespace TES3MP::OpenMWAdapter
             auto world = MWBase::Environment::get().getWorld();
             auto nextDoors = groundItems.doors;
             for (const auto& neighbor : groundItems.neighbors) nextDoors.insert(nextDoors.end(), neighbor.doors.begin(), neighbor.doors.end());
-            if (groundItems.door) nextDoors.push_back(*groundItems.door);
             if (std::ranges::any_of(nativeDoors, [&](const auto& entry) {
                     return std::ranges::none_of(nextDoors, [&](const auto& next) { return next.placement == entry.first; });
                 })) world->clearDoorAuthority();
@@ -4274,109 +3583,6 @@ namespace TES3MP::OpenMWAdapter
                 .expectedWorldItemRevision = stack->worldItemRevision };
         }
 
-        ProviderResult applyInteractiveObjects(
-            const ReliableInteractiveObjectInterestBaseline& baseline, MonotonicInstant receivedAt)
-        {
-            (void)receivedAt;
-            if (!mapping)
-                return ProviderResult::ContentMappingFailed;
-            const auto& content = *mapping;
-            auto world = MWBase::Environment::get().getWorld();
-            auto soundManager = MWBase::Environment::get().getSoundManager();
-
-            for (const auto& member : baseline.members())
-            {
-                std::uint32_t refNumIndex = 0;
-                std::int32_t refNumContentFile = -1;
-                const auto it = std::ranges::lower_bound(
-                    content.interactiveObjects, member.objectId, {}, &DesktopInteractiveObjectMapping::id);
-                if (it != content.interactiveObjects.end() && it->id == member.objectId)
-                {
-                    refNumIndex = it->refNumIndex;
-                    refNumContentFile = it->refNumContentFile;
-                }
-                else
-                {
-                    if (member.objectId.value() > std::numeric_limits<std::uint32_t>::max())
-                        return ProviderResult::ContentMappingFailed;
-                    refNumIndex = static_cast<std::uint32_t>(member.objectId.value());
-                }
-
-                auto doorPtr = findActiveDoor(refNumIndex, refNumContentFile);
-                if (doorPtr.isEmpty())
-                    continue;
-                if (const auto placed = MWWorld::placedRefId(doorPtr.getCellRef().getRefNum(), world->getContentFiles());
-                    placed && nativeDoors.contains(*placed))
-                    continue;
-                const bool teleportDoor = doorPtr.getCellRef().getTeleport();
-                if (teleportDoor && member.doorState != TES3MP::DoorState::Closed)
-                    return ProviderResult::ContentMappingFailed;
-
-                auto found = observedDoors.find(member.objectId);
-                if (found != observedDoors.end())
-                {
-                    if (member.revision < found->second.lastRevision)
-                        return ProviderResult::PresentationFailed;
-                    if (member.revision == found->second.lastRevision
-                        && (member.doorState != found->second.lastDoorState
-                            || member.lockState != found->second.lastLockState
-                            || member.trapState != found->second.lastTrapState))
-                        return ProviderResult::PresentationFailed;
-                }
-
-                if (member.lockState == TES3MP::LockState::Locked)
-                    doorPtr.getCellRef().lock(100);
-                else
-                    doorPtr.getCellRef().unlock();
-
-                if (member.trapState == TES3MP::TrapState::Disarmed)
-                    doorPtr.getCellRef().setTrap(ESM::RefId());
-
-                const float minRot = doorPtr.getCellRef().getPosition().rot[2];
-                const float maxRot = minRot + static_cast<float>(std::numbers::pi / 2.0);
-
-                if (found == observedDoors.end())
-                {
-                    if (!teleportDoor)
-                    {
-                        auto newRot = doorPtr.getRefData().getPosition().asRotationVec3();
-                        newRot.z() = (member.doorState == TES3MP::DoorState::Open) ? maxRot : minRot;
-                        world->activateDoor(doorPtr, MWWorld::DoorState::Idle);
-                        world->rotateObject(doorPtr, newRot, MWBase::RotationFlag_none);
-                        doorPtr.getClass().setDoorState(doorPtr, MWWorld::DoorState::Idle);
-                    }
-
-                    observedDoors.emplace(member.objectId,
-                        ObservedDoorPresentation{
-                            member.doorState, member.lockState, member.trapState, member.revision });
-                }
-                else
-                {
-                    if (!teleportDoor && member.doorState != found->second.lastDoorState)
-                    {
-                        const auto* ref = doorPtr.get<ESM::Door>()->mBase;
-                        if (member.doorState == TES3MP::DoorState::Open)
-                        {
-                            world->activateDoor(doorPtr, MWWorld::DoorState::Opening);
-                            if (ref && !ref->mOpenSound.empty() && soundManager)
-                                soundManager->playSound3D(doorPtr, ref->mOpenSound, 1.0f, 1.0f);
-                        }
-                        else
-                        {
-                            world->activateDoor(doorPtr, MWWorld::DoorState::Closing);
-                            if (ref && !ref->mCloseSound.empty() && soundManager)
-                                soundManager->playSound3D(doorPtr, ref->mCloseSound, 1.0f, 1.0f);
-                        }
-                    }
-                    found->second.lastDoorState = member.doorState;
-                    found->second.lastLockState = member.lockState;
-                    found->second.lastTrapState = member.trapState;
-                    found->second.lastRevision = member.revision;
-                }
-            }
-            return ProviderResult::Accepted;
-        }
-
         std::optional<ObjectRevision> observedObjectRevision(InteractiveObjectId id) const noexcept
         {
             if (const auto door = nativeDoors.find(id.value()); door != nativeDoors.end()) return ObjectRevision::fromValue(door->second.motion);
@@ -4389,8 +3595,7 @@ namespace TES3MP::OpenMWAdapter
                     if (std::ranges::find(neighbor.teleportDoors, id.value()) != neighbor.teleportDoors.end())
                         return ObjectRevision::initial();
             }
-            const auto found = observedDoors.find(id);
-            return found != observedDoors.end() ? std::optional(found->second.lastRevision) : std::nullopt;
+            return std::nullopt;
         }
     };
 
@@ -4513,49 +3718,6 @@ namespace TES3MP::OpenMWAdapter
             Log(Debug::Error) << "TES3MP presentation advance exception: " << error.what();
             mImpl->clear();
             return ProviderResult::PresentationFailed;
-        }
-        catch (...)
-        {
-            mImpl->clear();
-            return ProviderResult::PresentationFailed;
-        }
-    }
-
-    ProviderResult DesktopPresentation::applyActors(const LatestWinsActorSnapshot& snapshot,
-        std::span<const ActorInterestMember> observedActors, MonotonicInstant receivedAt) noexcept
-    {
-        try
-        {
-            const auto result = mImpl->applyActors(snapshot, observedActors, receivedAt);
-            if (result != ProviderResult::Accepted)
-            {
-                Log(Debug::Error) << "TES3MP actor presentation rejected: " << int(result);
-                mImpl->clear();
-            }
-            return result;
-        }
-        catch (const std::exception& error)
-        {
-            Log(Debug::Error) << "TES3MP actor presentation exception: " << error.what();
-            mImpl->clear();
-            return ProviderResult::PresentationFailed;
-        }
-        catch (...)
-        {
-            mImpl->clear();
-            return ProviderResult::PresentationFailed;
-        }
-    }
-
-    ProviderResult DesktopPresentation::applyInteractiveObjects(
-        const ReliableInteractiveObjectInterestBaseline& baseline, MonotonicInstant receivedAt) noexcept
-    {
-        try
-        {
-            const auto result = mImpl->applyInteractiveObjects(baseline, receivedAt);
-            if (result != ProviderResult::Accepted)
-                mImpl->clear();
-            return result;
         }
         catch (...)
         {
@@ -4691,20 +3853,6 @@ namespace TES3MP::OpenMWAdapter
         }
     }
 
-    ProviderResult DesktopPresentation::applyQuestJournal(const QuestJournalCatalog& catalog,
-        const CanonicalPlayerQuestJournalState& state, MonotonicInstant receivedAt) noexcept
-    {
-        (void)receivedAt;
-        try
-        {
-            return mImpl->applyQuestJournal(catalog, state);
-        }
-        catch (...)
-        {
-            return ProviderResult::PresentationFailed;
-        }
-    }
-
     ProviderResult DesktopPresentation::applyWeather(
         std::span<const WeatherRegionSnapshot> regions, ServerTick serverTick, MonotonicInstant receivedAt) noexcept
     {
@@ -4814,9 +3962,6 @@ namespace TES3MP::OpenMWAdapter
         {
             if (const auto native = mImpl->nativeRemotes.find(id); native != mImpl->nativeRemotes.end() && native->second.actor)
                 return native->second.actor->ptr();
-            for (const auto& [entity, remote] : mImpl->actorRemotes)
-                if (remote.actor && remote.lastObserved && remote.lastObserved->actorId().value() == id)
-                    return remote.actor->ptr();
         }
         return {};
     }

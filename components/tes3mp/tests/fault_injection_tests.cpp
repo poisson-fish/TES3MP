@@ -1,6 +1,7 @@
 #include <tes3mp/test_support/deterministic_harness.hpp>
 #include <tes3mp/test_support/fault_injecting_link.hpp>
-#include <tes3mp/test_support/phase7_adverse_profiles.hpp>
+#include <tes3mp/test_support/adverse_profiles.hpp>
+#include <tes3mp/test_support/test_runner.hpp>
 #include <tes3mp/test_support/manual_clock.hpp>
 
 #include <array>
@@ -227,11 +228,11 @@ namespace
         std::vector<std::uint64_t> delivered;
     };
 
-    Phase7MatrixResult runPhase7Matrix(Phase7AdverseProfile namedProfile, std::uint64_t seed)
+    Phase7MatrixResult runPhase7Matrix(AdverseNetworkProfile namedProfile, std::uint64_t seed)
     {
         ManualClock clock(MonotonicInstant::fromNanoseconds(0));
         const FaultPath path{ LinkDirection::AtoB, channel(11) };
-        const auto selected = makePhase7AdverseProfile(namedProfile).value();
+        const auto selected = makeAdverseNetworkProfile(namedProfile).value();
         const std::array configurations{ FaultPathConfiguration{ path, selected } };
         auto link = makeLink(clock, seed, configurations,
             { selected.maximumPendingMessages(), selected.maximumPendingBytes() });
@@ -250,22 +251,22 @@ namespace
             result.maximumPendingBytes = std::max(result.maximumPendingBytes, link->pendingBytes(path));
         };
 
-        for (std::uint64_t tick = 1; tick <= Phase7DeterministicSoakTicks; ++tick)
+        for (std::uint64_t tick = 1; tick <= AdverseDeterministicSoakTicks; ++tick)
         {
-            if (tick == Phase7DeterministicSoakTicks / 2)
+            if (tick == AdverseDeterministicSoakTicks / 2)
                 link->setStalled(path, true);
             const auto bytes = sequenceBytes(tick);
             result.trace.push_back(static_cast<std::byte>(link->send(path, bytes)));
-            if (tick == Phase7DeterministicSoakTicks / 2 + Phase7StallNanoseconds / 10'000'000)
+            if (tick == AdverseDeterministicSoakTicks / 2 + AdverseStallNanoseconds / 10'000'000)
                 link->setStalled(path, false);
             clock.advance(10'000'000);
             pumpAndRecord();
         }
 
         // Latest-wins convergence must not depend on the last sampled update escaping loss.
-        if (namedProfile == Phase7AdverseProfile::SampledStateLossDuplication)
+        if (namedProfile == AdverseNetworkProfile::SampledStateLossDuplication)
         {
-            const auto final = sequenceBytes(Phase7DeterministicSoakTicks);
+            const auto final = sequenceBytes(AdverseDeterministicSoakTicks);
             for (std::size_t attempt = 0; attempt < 32; ++attempt)
             {
                 result.trace.push_back(static_cast<std::byte>(link->send(path, final)));
@@ -273,7 +274,7 @@ namespace
                 pumpAndRecord();
             }
         }
-        clock.advance(Phase7LatencyNanoseconds + Phase7JitterNanoseconds + Phase7ReorderNanoseconds);
+        clock.advance(AdverseLatencyNanoseconds + AdverseJitterNanoseconds + AdverseReorderNanoseconds);
         pumpAndRecord();
         result.remainingPendingMessages = link->pendingMessages(path);
         result.remainingPendingBytes = link->pendingBytes(path);
@@ -282,28 +283,28 @@ namespace
 
     bool phase7_deterministic_adverse_matrix_is_reproducible_bounded_and_convergent()
     {
-        for (const auto namedProfile : { Phase7AdverseProfile::LatencyJitterReorder,
-                 Phase7AdverseProfile::SampledStateLossDuplication,
-                 Phase7AdverseProfile::ReliableDuplicationReorder })
+        for (const auto namedProfile : { AdverseNetworkProfile::LatencyJitterReorder,
+                 AdverseNetworkProfile::SampledStateLossDuplication,
+                 AdverseNetworkProfile::ReliableDuplicationReorder })
         {
-            const auto first = runPhase7Matrix(namedProfile, Phase7AdverseSeed);
-            const auto replay = runPhase7Matrix(namedProfile, Phase7AdverseSeed);
-            const auto changedSeed = runPhase7Matrix(namedProfile, Phase7AdverseSeed + 1);
-            const auto selected = makePhase7AdverseProfile(namedProfile).value();
+            const auto first = runPhase7Matrix(namedProfile, AdverseNetworkSeed);
+            const auto replay = runPhase7Matrix(namedProfile, AdverseNetworkSeed);
+            const auto changedSeed = runPhase7Matrix(namedProfile, AdverseNetworkSeed + 1);
+            const auto selected = makeAdverseNetworkProfile(namedProfile).value();
             if (first.trace != replay.trace || first.trace == changedSeed.trace
                 || first.maximumPendingMessages > selected.maximumPendingMessages()
                 || first.maximumPendingBytes > selected.maximumPendingBytes()
                 || first.remainingPendingMessages != 0 || first.remainingPendingBytes != 0 || first.delivered.empty()
-                || *std::max_element(first.delivered.begin(), first.delivered.end()) != Phase7DeterministicSoakTicks)
+                || *std::max_element(first.delivered.begin(), first.delivered.end()) != AdverseDeterministicSoakTicks)
                 return false;
 
-            if (namedProfile != Phase7AdverseProfile::SampledStateLossDuplication)
+            if (namedProfile != AdverseNetworkProfile::SampledStateLossDuplication)
             {
                 auto applied = first.delivered;
                 std::sort(applied.begin(), applied.end());
                 applied.erase(std::unique(applied.begin(), applied.end()), applied.end());
-                if (applied.size() != Phase7DeterministicSoakTicks || applied.front() != 1
-                    || applied.back() != Phase7DeterministicSoakTicks)
+                if (applied.size() != AdverseDeterministicSoakTicks || applied.front() != 1
+                    || applied.back() != AdverseDeterministicSoakTicks)
                     return false;
             }
         }
@@ -419,16 +420,15 @@ namespace
             && link->pendingBytes(path) == 0;
     }
 
-    bool phase7_named_profiles_match_approved_thresholds()
+    bool adverse_named_profiles_match_approved_thresholds()
     {
-        const auto sampled = makePhase7AdverseProfile(Phase7AdverseProfile::SampledStateLossDuplication);
-        const auto reliable = makePhase7AdverseProfile(Phase7AdverseProfile::ReliableDuplicationReorder);
-        const auto latency = makePhase7AdverseProfile(Phase7AdverseProfile::LatencyJitterReorder);
-        return sampled && reliable && latency && Phase7AdverseSeed == 0x745345334d505f37ULL
-            && Phase7LatencyNanoseconds == 50'000'000 && Phase7JitterNanoseconds == 20'000'000
-            && Phase7ReorderNanoseconds == 30'000'000 && Phase7StallNanoseconds == 500'000'000
-            && Phase7ReconnectCycles == 32 && Phase7DeterministicSoakTicks == 10'000
-            && Phase7RealProcessSoakSeconds == 60
+        const auto sampled = makeAdverseNetworkProfile(AdverseNetworkProfile::SampledStateLossDuplication);
+        const auto reliable = makeAdverseNetworkProfile(AdverseNetworkProfile::ReliableDuplicationReorder);
+        const auto latency = makeAdverseNetworkProfile(AdverseNetworkProfile::LatencyJitterReorder);
+        return sampled && reliable && latency && AdverseNetworkSeed == 0x745345334d505f37ULL
+            && AdverseLatencyNanoseconds == 50'000'000 && AdverseJitterNanoseconds == 20'000'000
+            && AdverseReorderNanoseconds == 30'000'000 && AdverseStallNanoseconds == 500'000'000
+            && AdverseReconnectCycles == 32 && AdverseDeterministicSoakTicks == 10'000
             && sampled->lossPartsPerMillion() == 50'000
             && sampled->duplicationPartsPerMillion() == 50'000
             && reliable->lossPartsPerMillion() == 0
@@ -440,34 +440,16 @@ namespace
     }
 }
 
-int main()
+TES3MP_TEST_CASE("transport.fault_injection.contracts")
 {
-    const std::array tests{
-        std::pair{ "profiles_and_paths_reject_invalid_configuration", &profiles_and_paths_reject_invalid_configuration },
-        std::pair{ "latency_and_direction_channel_state_are_independent",
-            &latency_and_direction_channel_state_are_independent },
-        std::pair{ "loss_duplication_and_pending_budgets_are_atomic", &loss_duplication_and_pending_budgets_are_atomic },
-        std::pair{ "stall_resume_and_disconnect_affect_only_the_selected_path",
-            &stall_resume_and_disconnect_affect_only_the_selected_path },
-        std::pair{ "base_backpressure_is_bounded_without_blocking_the_reverse_direction",
-            &base_backpressure_is_bounded_without_blocking_the_reverse_direction },
-        std::pair{ "same_seed_profile_and_script_reproduce_exact_fault_trace",
-            &same_seed_profile_and_script_reproduce_exact_fault_trace },
-        std::pair{ "jitter_and_reorder_are_bounded_and_can_change_delivery_order",
-            &jitter_and_reorder_are_bounded_and_can_change_delivery_order },
-        std::pair{ "time_overflow_is_explicit_and_atomic", &time_overflow_is_explicit_and_atomic },
-        std::pair{ "phase7_named_profiles_match_approved_thresholds",
-            &phase7_named_profiles_match_approved_thresholds },
-        std::pair{ "phase7_deterministic_adverse_matrix_is_reproducible_bounded_and_convergent",
-            &phase7_deterministic_adverse_matrix_is_reproducible_bounded_and_convergent },
-    };
-    for (const auto& [name, test] : tests)
-    {
-        if (!test())
-        {
-            std::cerr << "failed: " << name << '\n';
-            return 1;
-        }
-    }
-    return 0;
+    TES3MP_REQUIRE(profiles_and_paths_reject_invalid_configuration());
+    TES3MP_REQUIRE(latency_and_direction_channel_state_are_independent());
+    TES3MP_REQUIRE(loss_duplication_and_pending_budgets_are_atomic());
+    TES3MP_REQUIRE(stall_resume_and_disconnect_affect_only_the_selected_path());
+    TES3MP_REQUIRE(base_backpressure_is_bounded_without_blocking_the_reverse_direction());
+    TES3MP_REQUIRE(same_seed_profile_and_script_reproduce_exact_fault_trace());
+    TES3MP_REQUIRE(jitter_and_reorder_are_bounded_and_can_change_delivery_order());
+    TES3MP_REQUIRE(time_overflow_is_explicit_and_atomic());
+    TES3MP_REQUIRE(adverse_named_profiles_match_approved_thresholds());
+    TES3MP_REQUIRE(phase7_deterministic_adverse_matrix_is_reproducible_bounded_and_convergent());
 }

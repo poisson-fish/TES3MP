@@ -1,6 +1,6 @@
 """Rendered Darvame dialogue, Nuccius purchase and private town departure."""
 
-from native_combat_families_capture import record_id
+from desktop_capture_support import record_id
 from native_town_ring_capture import TownNavigation
 
 

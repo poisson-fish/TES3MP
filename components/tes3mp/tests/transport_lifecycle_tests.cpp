@@ -1,3 +1,4 @@
+#include <tes3mp/test_support/test_runner.hpp>
 #include <tes3mp/transport.hpp>
 
 #include <array>
@@ -144,10 +145,11 @@ namespace
     }
 }
 
-int main()
+TES3MP_TEST_CASE("transport.lifecycle.contracts")
 {
-    return endpointContract() && listenerContract() && limitAndIdentityContract() && channelContract()
-            && telemetryAndStableReasonContract()
-        ? 0
-        : 1;
+    TES3MP_REQUIRE(endpointContract());
+    TES3MP_REQUIRE(listenerContract());
+    TES3MP_REQUIRE(limitAndIdentityContract());
+    TES3MP_REQUIRE(channelContract());
+    TES3MP_REQUIRE(telemetryAndStableReasonContract());
 }
