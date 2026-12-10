@@ -31,6 +31,11 @@ namespace TES3MP::Native
     {
         if (image.empty() || image.size() > MaximumNativeInventoryImageBytes)
             throw std::invalid_argument("Native inventory recovery image bound invalid");
+        if (isSparseWorldSave(image))
+        {
+            recoverSparseWorld(image, references);
+            return;
+        }
         if (mBinding.mNavigatingActor)
         {
             auto decoded = readActorCampaign({reinterpret_cast<const char*>(image.data()), image.size()});
@@ -1331,8 +1336,15 @@ namespace TES3MP::Native
         std::span<const ActorCampaignTimedEffect> timedEffects,
         const std::optional<ActorCampaignCast>& casting, const DynamicActorSet* dynamicActors,
         const InventoryServiceBinding* characterBinding, std::span<const char> sharedScript,
-        std::span<const char> personalScripts, std::span<const char> luaRuntime) const
+        std::span<const char> personalScripts, std::span<const char> luaRuntime,
+        const PersonalScripts::State* stagedPersonalState) const
     {
+        if (mBinding.mDynamicCells && combat && life)
+        {
+            return sealSparseFromActor(core, actor, tick, velocity, melee, target, contact, *combat, *life,
+                neighborLives, projectiles, timedEffects, casting, dynamicActors, characterBinding,
+                sharedScript, personalScripts, luaRuntime, stagedPersonalState);
+        }
         const auto& resources = characterBinding ? *characterBinding : mBinding;
         if (!melee || !combat || !life || !mBinding.mNavigatingActor || !mBinding.mBoundCasts
             || core.empty() || actor.empty() || actor.size() > MaximumActorSceneImageBytes

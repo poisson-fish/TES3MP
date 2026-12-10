@@ -397,7 +397,16 @@ namespace TES3MP::Native
         const auto engineCell = mBinding.mEngineCells.find(player->transform().cell());
         if (engineCell == mBinding.mEngineCells.end())
             return reject("speaker cell content");
-        const MWWorld::Cell cell(*mRuntime.mStore.get<ESM::Cell>().find(engineCell->second));
+        ESM::Cell fallbackExteriorCell;
+        fallbackExteriorCell.blank();
+        if (const auto* ext = engineCell->second.getIf<ESM::ESM3ExteriorCellRefId>())
+        {
+            fallbackExteriorCell.mData.mX = ext->getX();
+            fallbackExteriorCell.mData.mY = ext->getY();
+            fallbackExteriorCell.mId = engineCell->second;
+        }
+        const auto* cellRecord = mRuntime.mStore.get<ESM::Cell>().search(engineCell->second);
+        const MWWorld::Cell cell(cellRecord ? *cellRecord : fallbackExteriorCell);
         std::optional<std::string_view> customClassName;
         if (const auto* custom = std::get_if<CustomClassDefinition>(&*mBinding.mCharacters[self]->characterClass()))
             customClassName = custom->name;
@@ -1112,7 +1121,7 @@ namespace TES3MP::Native
         const auto prepared = mBinding.mPersonalScripts->preparePartyEnroll(
             *mPersonalScriptState, story, partyId, controller.value(), character.value(), helper);
         const bool committed = commitPersonalPartyChange(prepared, mBinding, mPersonalScriptState, mPersonalScriptImage, mActorImage,
-            mRuntime.mFailedClosed, persist);
+            mRuntime.mFailedClosed, persist, [this](const PersonalScripts::State& s) { return collectPersonalStories(&s); });
         if (committed) ++mActorImageGeneration;
         return committed;
     }
@@ -1126,7 +1135,7 @@ namespace TES3MP::Native
         const auto prepared = mBinding.mPersonalScripts->preparePartyLeave(
             *mPersonalScriptState, story, actorPlayer.value(), targetPlayer.value(), dissolve);
         const bool committed = commitPersonalPartyChange(prepared, mBinding, mPersonalScriptState, mPersonalScriptImage, mActorImage,
-            mRuntime.mFailedClosed, persist);
+            mRuntime.mFailedClosed, persist, [this](const PersonalScripts::State& s) { return collectPersonalStories(&s); });
         if (committed) ++mActorImageGeneration;
         return committed;
     }
@@ -1139,7 +1148,7 @@ namespace TES3MP::Native
         const auto prepared
             = mBinding.mPersonalScripts->preparePartyDisconnect(*mPersonalScriptState, story, player.value());
         const bool committed = commitPersonalPartyChange(prepared, mBinding, mPersonalScriptState, mPersonalScriptImage, mActorImage,
-            mRuntime.mFailedClosed, persist);
+            mRuntime.mFailedClosed, persist, [this](const PersonalScripts::State& s) { return collectPersonalStories(&s); });
         if (committed) ++mActorImageGeneration;
         return committed;
     }
@@ -1153,7 +1162,7 @@ namespace TES3MP::Native
         const auto prepared
             = mBinding.mPersonalScripts->preparePartyResume(*mPersonalScriptState, story, player.value(), asHelper);
         const bool committed = commitPersonalPartyChange(prepared, mBinding, mPersonalScriptState, mPersonalScriptImage, mActorImage,
-            mRuntime.mFailedClosed, persist);
+            mRuntime.mFailedClosed, persist, [this](const PersonalScripts::State& s) { return collectPersonalStories(&s); });
         if (committed) ++mActorImageGeneration;
         return committed;
     }
@@ -1167,7 +1176,7 @@ namespace TES3MP::Native
         const auto prepared
             = mBinding.mPersonalScripts->preparePartyController(*mPersonalScriptState, story, newController.value());
         const bool committed = commitPersonalPartyChange(prepared, mBinding, mPersonalScriptState, mPersonalScriptImage, mActorImage,
-            mRuntime.mFailedClosed, persist);
+            mRuntime.mFailedClosed, persist, [this](const PersonalScripts::State& s) { return collectPersonalStories(&s); });
         if (committed) ++mActorImageGeneration;
         return committed;
     }

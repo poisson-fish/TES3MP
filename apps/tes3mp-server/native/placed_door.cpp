@@ -180,11 +180,13 @@ namespace TES3MP::Native
             const auto destinationId = ref.getDestCell();
             if (destinationId == loaded.getCell()->getId()
                 || (!destinations.empty() && std::ranges::find(destinations, destinationId) == destinations.end())) return true;
+            if (!destinationId.is<ESM::ESM3ExteriorCellRefId>() && !mStore.get<ESM::Cell>().search(destinationId))
+                return true;
             if (world.getCell(ref.getDestCell()).getCell()->getId() != destinationId)
                 throw std::invalid_argument("Native teleport destination resolution changed");
             const auto refNum = ref.getRefNum();
             const auto id = MWWorld::placedRefId(refNum, mOptions.mContent);
-            if (!id || result.size() == 32)
+            if (!id || result.size() == 128)
                 throw std::invalid_argument("Native teleport identity or count outside bounds in "
                     + cell.toDebugString() + " after " + std::to_string(result.size()) + " doors");
             if (state.mRef.mCount != 1 || state.mRef.mReferenceBlocked > 0)

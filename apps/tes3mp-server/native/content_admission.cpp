@@ -348,11 +348,22 @@ namespace TES3MP::Native
         AdmittedContentStories result;
         std::set<uint64_t> usedStoryIds(reservedStoryIds.begin(), reservedStoryIds.end());
         usedStoryIds.insert(StockDialogueStory);
-        uint64_t nextStoryId = storyIdBase;
-        const auto allocateStoryId = [&]() {
-            while (!nextStoryId || usedStoryIds.contains(nextStoryId)) ++nextStoryId;
-            usedStoryIds.insert(nextStoryId);
-            return nextStoryId++;
+        const auto allocateStoryId = [&](uint64_t placement, const ESM::RefId& scriptId) {
+            uint64_t hash = 14695981039346656037ull;
+            uint64_t p = placement;
+            for (int b = 0; b < 8; ++b, p >>= 8)
+                hash = (hash ^ (p & 0xffu)) * 1099511628211ull;
+            for (unsigned char c : scriptId.serializeText())
+            {
+                if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+                hash = (hash ^ c) * 1099511628211ull;
+            }
+            uint64_t candidate = (hash & 0x3fffffffffffffffull) | 0x4000000000000000ull;
+            if (candidate < storyIdBase) candidate = storyIdBase;
+            while (!candidate || candidate == StockDialogueStory || usedStoryIds.contains(candidate))
+                ++candidate;
+            usedStoryIds.insert(candidate);
+            return candidate;
         };
 
         // Pre-index authored non-currency container & authored-corpse stacks across bound cells.
@@ -815,7 +826,7 @@ namespace TES3MP::Native
                 continue;
             }
 
-            const uint64_t storyId = allocateStoryId();
+            const uint64_t storyId = allocateStoryId(placed.placement, primaryProgram->initial().runtime.script.mId);
             for (const auto& j : ownedJournals) claimedJournals.insert(j);
             for (const auto& la : linkedActivations)
             {
@@ -935,7 +946,7 @@ namespace TES3MP::Native
                 continue;
             }
 
-            const uint64_t storyId = allocateStoryId();
+            const uint64_t storyId = allocateStoryId(placed.placement, primaryProgram->initial().runtime.script.mId);
             for (const auto& j : ownedJournals) claimedJournals.insert(j);
             recordAcquisitions(storyId, discoveredItems);
             result.stories.push_back(AdmittedStory{
@@ -1026,7 +1037,7 @@ namespace TES3MP::Native
                 continue;
             }
 
-            const uint64_t storyId = allocateStoryId();
+            const uint64_t storyId = allocateStoryId(placed.placement, program->initial().runtime.script.mId);
             for (const auto& j : ownedJournals) claimedJournals.insert(j);
             recordAcquisitions(storyId, discoveredItems);
             result.scriptedContainerPlacements.push_back(placed.placement);

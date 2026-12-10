@@ -128,7 +128,7 @@ namespace TES3MP::ServerApp
         if (!validUtf8(text))
             return error(ConfigErrorCode::InvalidUtf8);
 
-        std::array<bool, 24> seen{};
+        std::array<bool, 25> seen{};
         std::string bindAddress;
         std::uint16_t port = 0;
         std::uint64_t tick = 0;
@@ -137,6 +137,7 @@ namespace TES3MP::ServerApp
         std::optional<ContentManifestId> contentManifestId;
         std::optional<std::vector<CellSpaceDeclaration>> cellSpaces;
         std::optional<std::vector<CellId>> allowedCells;
+        bool openWorld = false;
         std::optional<CellId> spawnCell;
         std::vector<Position3> configuredSpawnPositions{ Position3(10, 20, 30) };
         std::optional<AppearanceId> defaultAppearanceId;
@@ -219,6 +220,8 @@ namespace TES3MP::ServerApp
                     slot = 22;
                 else if (key == "save_interval_ms")
                     slot = 23;
+                else if (key == "world_mode")
+                    slot = 24;
                 else
                     return error(ConfigErrorCode::UnknownKey, lineNumber, key);
                 if (seen[slot])
@@ -264,15 +267,25 @@ namespace TES3MP::ServerApp
                 }
                 else if (slot == 6)
                 {
-                    cellSpaces = parseCellSpaceDeclarations(value);
-                    if (!cellSpaces)
-                        return error(ConfigErrorCode::InvalidValue, lineNumber, key);
+                    if (value == "auto")
+                        openWorld = true;
+                    else
+                    {
+                        cellSpaces = parseCellSpaceDeclarations(value);
+                        if (!cellSpaces)
+                            return error(ConfigErrorCode::InvalidValue, lineNumber, key);
+                    }
                 }
                 else if (slot == 7)
                 {
-                    allowedCells = parseContentCells(value);
-                    if (!allowedCells)
-                        return error(ConfigErrorCode::InvalidValue, lineNumber, key);
+                    if (value == "auto")
+                        openWorld = true;
+                    else
+                    {
+                        allowedCells = parseContentCells(value);
+                        if (!allowedCells)
+                            return error(ConfigErrorCode::InvalidValue, lineNumber, key);
+                    }
                 }
                 else if (slot == 8)
                 {
@@ -375,13 +388,23 @@ namespace TES3MP::ServerApp
                         return error(ConfigErrorCode::InvalidValue, lineNumber, key);
                     saveIntervalMilliseconds = *parsed;
                 }
+                else if (slot == 24)
+                {
+                    if (value == "open")
+                        openWorld = true;
+                    else if (value != "closed")
+                        return error(ConfigErrorCode::InvalidValue, lineNumber, key);
+                }
             }
             if (end == std::string_view::npos)
                 break;
             begin = end + 1;
         }
+        if (openWorld && (cellSpaces || allowedCells))
+            return error(ConfigErrorCode::InvalidValue, 0, "world_mode");
         for (std::size_t slot = 0; slot < 14; ++slot)
-            if (!seen[slot] && (nativeInventoryPath.empty() || (slot != 11 && slot != 12)))
+            if (!seen[slot] && (nativeInventoryPath.empty() || (slot != 11 && slot != 12))
+                && (!openWorld || (slot != 6 && slot != 7)))
                 return error(ConfigErrorCode::MissingKey, 0,
                     std::array<std::string_view, 14>{ "bind_address", "port", "tick_interval_ms", "disconnect_grace_ms",
                         "join_password_file", "content_manifest_id", "cell_spaces", "allowed_cells", "spawn_cell",
@@ -392,8 +415,11 @@ namespace TES3MP::ServerApp
         auto endpoint = ListenerEndpoint::create(bindAddress, port);
         if (!endpoint)
             return error(ConfigErrorCode::InvalidValue, 0, "bind_address");
-        auto manifest = ContentManifest::create(
-            *contentManifestId, *cellSpaces, *allowedCells, *defaultAppearanceId, *movementProfile);
+        auto manifest = openWorld
+            ? ContentManifest::createOpenWorld(
+                  *contentManifestId, CellSpaceId::fromValue(1).value(), *defaultAppearanceId, *movementProfile)
+            : ContentManifest::create(
+                  *contentManifestId, *cellSpaces, *allowedCells, *defaultAppearanceId, *movementProfile);
         if (!manifest || !manifest->contains(*spawnCell))
             return error(ConfigErrorCode::InvalidValue, 0, "content_manifest_id");
         return ServerConfig{ std::move(*endpoint), tick, grace, std::move(passwordPath), *manifest, *spawnCell,

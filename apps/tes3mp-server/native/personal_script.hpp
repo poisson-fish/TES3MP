@@ -298,6 +298,8 @@ namespace TES3MP::Native
         State initial() const;
         std::vector<char> encode(const State&) const;
         State restore(std::span<const char>) const;
+        std::vector<char> encodeInstance(const Instance&, size_t definitionIndex) const;
+        Instance restoreInstance(std::span<const char>, size_t definitionIndex) const;
         static ReliablePersonalDialogue view(const Instance&, SessionId, SessionGeneration, ServerTick, CanonicalRevision);
         Prepared prepare(const State&, const MWScript::ExecutionContext&, const MWWorld::ESMStore&,
             const MWScript::ReferenceResolver&, size_t budget = MaximumInvocationsPerTransaction,

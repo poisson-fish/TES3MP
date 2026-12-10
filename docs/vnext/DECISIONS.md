@@ -185,6 +185,15 @@ personal-script tables with dynamic cell loading, N-player support and content-d
 script/dialogue admission so M6 generalized OpenMW-native persistence does not cement
 two-player test limits.
 
+**Open-world addressing and sparse `TS3WLD01` persistence.** Open-world campaigns derive
+interior cell-space IDs deterministically from the loaded ESM (`apps/openmw/mwworld/cellspaceid.hpp`)
+while `components/tes3mp` validates `ContentManifest::createOpenWorld(...)` without OpenMW
+dependencies. Cells, actors, containers, doors, stories (FNV-1a IDs independent of visit
+order) and stock dialogue catalogues admit on demand. `TS3WLD01` binds saves to a visit-independent `contentPolicyHash` and persists only
+visited/mutated cells keyed by `CellId` + `placedRefId`. Unpinned cold cells evict live
+into `mDormantSavedCells` + `mDormantSavedStories` under LRU soft watermarks or capacity
+pressure (and stay dormant across restarts) until lazy hydration on revisit.
+
 **Runtime integrity invariants:**
 - Borrowed references retain destruction witnesses; validate lifetime and ownership before installation.
 - Commit session, ordered intent, actor tick and wear together; recover inventories without rerolls or re-equipping.

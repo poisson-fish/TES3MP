@@ -4,10 +4,12 @@
 #include <tes3mp/content_identity.hpp>
 #include <tes3mp/movement_kernel.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <variant>
 #include <vector>
 
@@ -51,14 +53,21 @@ namespace TES3MP::ServerApp
         };
 
         ContentCollisionProvider(ContentManifestId manifest, std::vector<CellId> cells,
-            std::vector<CollisionBox> boxes) noexcept
-            : mManifest(manifest), mCells(std::move(cells)), mBoxes(std::move(boxes))
+            std::vector<CollisionBox> boxes, std::optional<ContentManifest> openManifest = std::nullopt) noexcept
+            : mManifest(manifest), mCells(std::move(cells)), mBoxes(std::move(boxes)),
+              mOpenManifest(std::move(openManifest))
         {
+        }
+
+        bool containsCell(const CellId& cell) const noexcept
+        {
+            return mOpenManifest ? mOpenManifest->contains(cell) : std::ranges::binary_search(mCells, cell);
         }
 
         ContentManifestId mManifest;
         std::vector<CellId> mCells;
         std::vector<CollisionBox> mBoxes;
+        std::optional<ContentManifest> mOpenManifest;
     };
 }
 

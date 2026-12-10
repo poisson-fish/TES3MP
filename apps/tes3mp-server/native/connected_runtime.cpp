@@ -1272,4 +1272,438 @@ namespace TES3MP::Native
         registry.mRevision = staged.revision;
         registry.mLastGenerated = staged.counter;
     }
+
+    void EquipmentRuntime::admitStaticCells(size_t insertAt, std::span<const AdmittedCellInventory> cells,
+        MWBase::ScriptManager* declarations)
+    {
+        if (!mConnected || mRestartActor || mFailedClosed || insertAt > mContainers.size() || !mWorldItems || !mWorldCells)
+            throw std::invalid_argument("Dynamic cell admission requires live connected streaming runtime");
+        if (cells.empty())
+            return;
+
+        size_t totalNewContainers = 0;
+        size_t maxCellIndex = mCellCount;
+        for (const auto& cell : cells)
+        {
+            if (cell.cellIndex < mCellCount || cell.cellIndex >= MaxEquipmentCells)
+                throw std::invalid_argument("Dynamic cell index outside bounds");
+            if (!cell.restoredContainers.empty() && cell.restoredContainers.size() != cell.containers.size())
+                throw std::invalid_argument("Restored cell container count mismatch");
+            totalNewContainers += cell.containers.size();
+            maxCellIndex = std::max(maxCellIndex, size_t(cell.cellIndex) + 1);
+        }
+        if (mContainers.size() + totalNewContainers > MaxEquipmentContainers || maxCellIndex > MaxEquipmentCells)
+            throw std::invalid_argument("Dynamic cell container or area capacity exceeded");
+
+        auto stagedRegistry = mWorld.mPtrRegistry.mIndex;
+        auto stagedCounter = mWorld.getLastGeneratedRefNum();
+        auto stagedWorldItems = *mWorldItems;
+        auto stagedWorldCells = *mWorldCells;
+        auto stagedPlacedItems = mPlacedItems;
+        auto stagedPlacedItemCells = mPlacedItemCells;
+
+        auto detachedWorld = std::make_unique<WorldModel>(mWorld.mStore, mWorld.mReaders, 1);
+        detachedWorld->setLastGeneratedRefNum(stagedCounter);
+
+        std::vector<std::unique_ptr<SharedInventory>> stagedContainers;
+        stagedContainers.reserve(totalNewContainers);
+        std::vector<std::unique_ptr<RestoredPlainEquipment>> stagedRestorations;
+        struct InstalledRestore
+        {
+            size_t containerIdx = 0;
+            ContainerStore* candidate = nullptr;
+            std::vector<ContainerStoreIterator> slots;
+            std::optional<ContainerStoreIterator> selected;
+        };
+        std::vector<InstalledRestore> installedRestores;
+
+        const auto bindRangedLocals = [&](ContainerStore& inventory) {
+            inventory.forEachStored([&](auto& ref, auto) {
+                const auto record = inventoryItemRecord(mStore, ref.mRef.getRefId());
+                if (!scriptedRangedItem(record) && !passiveScriptedItem(record)) return;
+                if (!mScriptLocals || !declarations)
+                    throw std::invalid_argument("Scripted ranged source requires declaration services");
+                mScriptLocals->declarations(mStore, record.mScript);
+                ref.mData.setLocals(*mStore.get<ESM::Script>().find(record.mScript), *declarations);
+            });
+        };
+
+        std::set<ESM::RefNum> existingWorldRefs;
+        for (const auto& obj : stagedWorldItems.mObjects)
+            existingWorldRefs.insert(obj.mRef.mRefNum);
+
+        for (const auto& cell : cells)
+        {
+            for (size_t cIdx = 0; cIdx < cell.containers.size(); ++cIdx)
+            {
+                const auto& binding = cell.containers[cIdx];
+                if (!binding.mPlacement || !binding.mPlacement->mRefNum.hasContentFile()
+                    || binding.mPlacement->mRefID != binding.mBase || !binding.mPlacement->mTrap.empty())
+                    throw std::invalid_argument("Dynamic cell container binding invalid");
+                auto shared = std::make_unique<SharedInventory>();
+                shared->mReference = std::make_unique<ManualRef>(mStore, binding.mBase);
+                auto ptr = shared->mReference->getPtr();
+                if ((!actorInventory(ptr) && ptr.getType() != ESM::Container::sRecordId)
+                    || (!ptr.getClass().getScript(ptr).empty()
+                        && !passiveScriptedContainer(ptr.getClass().getScript(ptr))
+                        && !(ptr.getType() == ESM::NPC::sRecordId
+                            && mStore.get<ESM::Script>().search(ptr.getClass().getScript(ptr)))))
+                    throw std::invalid_argument("Dynamic cell shared inventory requires supported container or actor");
+                ptr.getCellRef() = CellRef(*binding.mPlacement);
+                ptr.getRefData().setPosition(binding.mPlacement->mPos);
+                detachedWorld->registerPtr(ptr);
+                shared->mStore = ptr.getClass().hasInventoryStore(ptr)
+                    ? std::make_unique<InventoryStore>() : std::make_unique<ContainerStore>();
+                shared->mStore->setPtr(ptr, *detachedWorld);
+                if (!stagedRegistry.emplace(ptr.getCellRef().getRefNum(), ptr).second)
+                    throw std::invalid_argument("Dynamic cell owner identity collision");
+
+                const bool hasRestored = cIdx < cell.restoredContainers.size() && cell.restoredContainers[cIdx].has_value();
+                if (hasRestored)
+                {
+                    const auto& saved = *cell.restoredContainers[cIdx];
+                    const auto ownerRef = ptr.getCellRef().getRefNum();
+                    saved.validate(mStore, ownerRef, mScriptLocals.get());
+                    if (saved.mLastGenerated.mContentFile == -1
+                        && saved.mLastGenerated.mIndex > stagedCounter.mIndex)
+                    {
+                        stagedCounter = saved.mLastGenerated;
+                        detachedWorld->setLastGeneratedRefNum(stagedCounter);
+                    }
+                    Misc::Rng::Generator emptyRng{ 0 };
+                    shared->mStore->fill({}, {}, emptyRng);
+                    auto restored = std::make_unique<RestoredPlainEquipment>(
+                        RestoredPlainEquipment::restore(saved, mStore, ownerRef, mScriptLocals,
+                            !ptr.getClass().hasInventoryStore(ptr)));
+                    auto& candidate = restored->installationStorage(mStore, ownerRef, stagedCounter);
+                    detachedWorld->setLastGeneratedRefNum(stagedCounter);
+                    InstalledRestore entry;
+                    entry.containerIdx = stagedContainers.size();
+                    entry.candidate = &candidate;
+                    auto& liveStore = *shared->mStore;
+                    entry.slots.assign(InventoryStore::Slots, liveStore.end());
+                    entry.selected = liveStore.end();
+                    candidate.forEachStored([&](auto& node, auto iterator) {
+                        iterator.mContainer = &liveStore;
+                        Ptr itemPtr(&node, nullptr);
+                        itemPtr.mContainerStore = &liveStore;
+                        const auto id = node.mRef.getRefNum();
+                        if (id.mContentFile == -1 && id.mIndex > stagedCounter.mIndex)
+                            stagedCounter = id;
+                        for (int slot = 0; slot < InventoryStore::Slots; ++slot)
+                            if (id == saved.mSlots[slot]) entry.slots[slot] = iterator;
+                        if (id == saved.mSelected) entry.selected = iterator;
+                        if (!stagedRegistry.emplace(id, itemPtr).second)
+                            throw std::invalid_argument("Dynamic cell restored item identity collision");
+                    });
+                    stagedRestorations.push_back(std::move(restored));
+                    installedRestores.push_back(entry);
+                }
+                else
+                {
+                    const uint32_t placementSeed = cell.lootSeed
+                        ^ (binding.mPlacement->mRefNum.mIndex * 2654435761u)
+                        ^ uint32_t(binding.mPlacement->mRefNum.mContentFile * 40503);
+                    Misc::Rng::Generator rng{ placementSeed };
+                    const auto& items = ptr.getType() == ESM::NPC::sRecordId ? ptr.get<ESM::NPC>()->mBase->mInventory
+                        : ptr.getType() == ESM::Creature::sRecordId ? ptr.get<ESM::Creature>()->mBase->mInventory
+                        : ptr.get<ESM::Container>()->mBase->mInventory;
+                    shared->mStore->fill(items, actorInventory(ptr) ? binding.mBase : ESM::RefId{}, rng,
+                        { mStore, *detachedWorld, cell.lootLevel });
+                    bindRangedLocals(*shared->mStore);
+                    if (auto* inv = dynamic_cast<InventoryStore*>(shared->mStore.get()))
+                        initializeStartingEquipment(ptr, *inv, *detachedWorld, shared->mEffects);
+                    stagedCounter = detachedWorld->getLastGeneratedRefNum();
+                    shared->mStore->forEachStored([&](auto& node, auto) {
+                        Ptr itemPtr(&node, nullptr);
+                        itemPtr.mContainerStore = shared->mStore.get();
+                        if (!stagedRegistry.emplace(node.mRef.getRefNum(), itemPtr).second)
+                            throw std::invalid_argument("Dynamic cell generated item identity collision");
+                    });
+                }
+                shared->mStore->setContListener(&shared->mEffects.mListener);
+                if (auto* inv = dynamic_cast<InventoryStore*>(shared->mStore.get()))
+                    inv->setInvListener(&shared->mEffects.mListener);
+                stagedContainers.push_back(std::move(shared));
+            }
+
+            for (const auto& placed : cell.placedWorldItems)
+            {
+                if (!placed.mRefNum.hasContentFile() || placed.mCount <= 0
+                    || !inventoryItemRecord(mStore, placed.mRefID).mScript.empty()
+                    || !stagedPlacedItemCells.emplace(placed.mRefNum, cell.cellIndex).second)
+                    throw std::invalid_argument("Dynamic cell world item placement invalid or duplicate");
+                stagedPlacedItems.push_back(placed);
+            }
+            if (cell.restoredWorldItems)
+            {
+                const auto& restoredWorld = *cell.restoredWorldItems;
+                if (restoredWorld.mLastGenerated.mContentFile == -1
+                    && restoredWorld.mLastGenerated.mIndex > stagedCounter.mIndex)
+                    stagedCounter = restoredWorld.mLastGenerated;
+                for (const auto& obj : restoredWorld.mObjects)
+                {
+                    if (obj.mRef.mRefNum.mContentFile == -1 && obj.mRef.mRefNum.mIndex > stagedCounter.mIndex)
+                        stagedCounter = obj.mRef.mRefNum;
+                    if (!existingWorldRefs.insert(obj.mRef.mRefNum).second
+                        || stagedRegistry.contains(obj.mRef.mRefNum))
+                        throw std::invalid_argument("Dynamic cell restored world item identity collision");
+                    stagedWorldItems.mObjects.push_back(obj);
+                    stagedWorldCells.emplace(obj.mRef.mRefNum, cell.cellIndex);
+                }
+            }
+            else
+            {
+                for (const auto& placed : cell.placedWorldItems)
+                {
+                    if (!existingWorldRefs.insert(placed.mRefNum).second
+                        || stagedRegistry.contains(placed.mRefNum))
+                        throw std::invalid_argument("Dynamic cell world item identity collision");
+                    ESM::ObjectState object;
+                    object.blank();
+                    object.mRef = placed;
+                    object.mPosition = placed.mPos;
+                    object.mHasCustomState = false;
+                    stagedWorldItems.mObjects.push_back(std::move(object));
+                    stagedWorldCells.emplace(placed.mRefNum, cell.cellIndex);
+                }
+            }
+        }
+
+        if (stagedWorldItems.mObjects.size() > mWorldCapacity)
+            throw std::invalid_argument("Dynamic cell world item capacity exceeded");
+        stagedWorldItems.mLastGenerated = stagedCounter;
+        stagedWorldItems.validate(mStore, stagedWorldItems.mActor, nullptr, mWorldCapacity);
+
+        const size_t newOwnerCount = playerCount() + mContainers.size() + stagedContainers.size();
+        if (stagedRegistry.size() > newOwnerCount * (PlainEquipmentValues::MaxItems + 1))
+            throw std::invalid_argument("Dynamic cell registry capacity exceeded");
+
+        // Non-throwing installation into live runtime.
+        for (const auto& entry : installedRestores)
+        {
+            auto& live = *stagedContainers[entry.containerIdx]->mStore;
+            installStorage(live, *entry.candidate, true);
+            if (auto* equipped = dynamic_cast<InventoryStore*>(&live))
+            {
+                std::copy(entry.slots.begin(), entry.slots.end(), equipped->mSlots.begin());
+                equipped->mSelectedEnchantItem = *entry.selected;
+            }
+        }
+        for (auto& shared : stagedContainers)
+        {
+            shared->mReference->getPtr().mRef->mWorldModel = &mWorld;
+            shared->mStore->forEachStored([&](auto& node, auto) {
+                node.mWorldModel = &mWorld;
+            });
+            shared->mEffects.mListener.mCalls = 0;
+            shared->mEffects.mListener.mRemovals.clear();
+            shared->mEffects.mInventoryUpdates = 0;
+            shared->mEffects.mNotifications.clear();
+        }
+        std::vector<std::unique_ptr<SharedInventory>> merged;
+        merged.reserve(mContainers.size() + stagedContainers.size());
+        for (size_t i = 0; i < insertAt; ++i)
+            merged.push_back(std::move(mContainers[i]));
+        for (auto& added : stagedContainers)
+            merged.push_back(std::move(added));
+        for (size_t i = insertAt; i < mContainers.size(); ++i)
+            merged.push_back(std::move(mContainers[i]));
+        mContainers.swap(merged);
+
+        mPlacedItems.swap(stagedPlacedItems);
+        mPlacedItemCells.swap(stagedPlacedItemCells);
+        mWorldItems->swap(stagedWorldItems);
+        mWorldCells->swap(stagedWorldCells);
+        mCellCount = maxCellIndex;
+        auto& registry = mWorld.mPtrRegistry;
+        registry.mIndex.swap(stagedRegistry);
+        registry.mLastGenerated = stagedCounter;
+        ++registry.mRevision;
+    }
+
+    void EquipmentRuntime::evictStaticCells(std::span<const uint32_t> areaRemap, size_t newCellCount,
+        std::span<const uint8_t> evictStaticContainerMask)
+    {
+        if (!mWorldItems || !mWorldCells || areaRemap.size() != mCellCount
+            || newCellCount == 0 || newCellCount > mCellCount || evictStaticContainerMask.size() > mContainers.size()
+            || areaRemap[0] != 0)
+            throw std::invalid_argument("Invalid cold-cell eviction domain");
+        for (uint32_t mapped : areaRemap)
+            if (mapped != UINT32_MAX && mapped >= newCellCount)
+                throw std::invalid_argument("Cold-cell eviction area remap out of range");
+
+        auto stagedRegistry = mWorld.mPtrRegistry.mIndex;
+        size_t survivingStatic = 0;
+        for (size_t c = 0; c < evictStaticContainerMask.size(); ++c)
+        {
+            if (evictStaticContainerMask[c])
+            {
+                const auto& shared = *mContainers[c];
+                stagedRegistry.erase(shared.mReference->getPtr().getCellRef().getRefNum());
+                shared.mStore->forEachStored([&](auto& node, auto) {
+                    stagedRegistry.erase(node.mRef.getRefNum());
+                });
+            }
+            else
+                ++survivingStatic;
+        }
+
+        PlainEquipmentValues stagedWorldItems;
+        stagedWorldItems.mActor = mWorldItems->mActor;
+        stagedWorldItems.mLastGenerated = mWorldItems->mLastGenerated;
+        EquipmentSessionValues::WorldCells stagedWorldCells;
+        stagedWorldItems.mObjects.reserve(mWorldItems->mObjects.size());
+        for (const auto& obj : mWorldItems->mObjects)
+        {
+            const auto it = mWorldCells->find(obj.mRef.mRefNum);
+            if (it == mWorldCells->end() || it->second >= areaRemap.size())
+                throw std::invalid_argument("World item cell index out of range during eviction");
+            const uint32_t mapped = areaRemap[it->second];
+            if (mapped != UINT32_MAX)
+            {
+                stagedWorldItems.mObjects.push_back(obj);
+                stagedWorldCells.emplace(obj.mRef.mRefNum, mapped);
+            }
+            else
+                stagedRegistry.erase(obj.mRef.mRefNum);
+        }
+
+        std::vector<ESM::CellRef> stagedPlacedItems;
+        EquipmentSessionValues::WorldCells stagedPlacedItemCells;
+        stagedPlacedItems.reserve(mPlacedItems.size());
+        for (const auto& placed : mPlacedItems)
+        {
+            const auto it = mPlacedItemCells.find(placed.mRefNum);
+            if (it == mPlacedItemCells.end() || it->second >= areaRemap.size())
+                throw std::invalid_argument("Placed world item cell index out of range during eviction");
+            const uint32_t mapped = areaRemap[it->second];
+            if (mapped != UINT32_MAX)
+            {
+                stagedPlacedItems.push_back(placed);
+                stagedPlacedItemCells.emplace(placed.mRefNum, mapped);
+            }
+        }
+
+        stagedWorldItems.validate(mStore, stagedWorldItems.mActor, nullptr, mWorldCapacity);
+
+        const size_t dynamicCount = mContainers.size() - evictStaticContainerMask.size();
+        std::vector<std::unique_ptr<SharedInventory>> merged;
+        merged.reserve(survivingStatic + dynamicCount);
+        std::vector<std::unique_ptr<SharedInventory>> discarded;
+        discarded.reserve(evictStaticContainerMask.size() - survivingStatic);
+
+        // Non-throwing installation into live runtime (surviving ContainerStore* addresses preserved).
+        for (size_t c = 0; c < evictStaticContainerMask.size(); ++c)
+        {
+            if (evictStaticContainerMask[c])
+                discarded.push_back(std::move(mContainers[c]));
+            else
+                merged.push_back(std::move(mContainers[c]));
+        }
+        for (size_t c = evictStaticContainerMask.size(); c < mContainers.size(); ++c)
+            merged.push_back(std::move(mContainers[c]));
+        mContainers.swap(merged);
+
+        mPlacedItems.swap(stagedPlacedItems);
+        mPlacedItemCells.swap(stagedPlacedItemCells);
+        mWorldItems->swap(stagedWorldItems);
+        mWorldCells->swap(stagedWorldCells);
+        mCellCount = newCellCount;
+        auto& registry = mWorld.mPtrRegistry;
+        registry.mIndex.swap(stagedRegistry);
+        ++registry.mRevision;
+    }
+
+    void EquipmentRuntime::restoreSparseSession(const EquipmentSessionValues& values,
+        const std::function<void(const EquipmentSessionValues&)>& validate)
+    {
+        if (!mConnected || !mRestartActor || *mRestartActor != playerCount() || mFailedClosed)
+            throw std::invalid_argument("Sparse session recovery requires fresh connected restart runtime");
+        const size_t players = playerCount();
+        if (values.mActors.size() != players || values.mContainers.size() != mContainers.size()
+            || !values.mWorldItems || !values.mWorldCells || values.mRevision == 0)
+            throw std::invalid_argument("Sparse session values do not match admitted domain");
+
+        const auto savedCounter = values.mActors[0].mLastGenerated;
+        auto fresh = restartBindings(savedCounter);
+        const size_t count = players + mContainers.size();
+        std::vector<std::unique_ptr<RestoredPlainEquipment>> restored(count);
+        std::vector<ContainerStore*> candidates(count, nullptr);
+        std::vector<std::vector<ContainerStoreIterator>> slots(count);
+        std::vector<std::optional<ContainerStoreIterator>> selected(count);
+        std::vector<Ptr> playerItems(players);
+        std::vector<std::shared_ptr<EquipmentNpcStats>> stats(players);
+        auto stagedRegistry = fresh.mRegistry;
+
+        for (size_t i = 0; i < count; ++i)
+        {
+            const auto& saved = i < players ? values.mActors[i] : values.mContainers[i - players];
+            const auto ownerRef = ownerPtr(i).getCellRef().getRefNum();
+            saved.validate(mStore, ownerRef, mScriptLocals.get());
+            auto& live = storage(i);
+            slots[i].assign(InventoryStore::Slots, live.end());
+            selected[i] = live.end();
+            restored[i] = std::make_unique<RestoredPlainEquipment>(
+                RestoredPlainEquipment::restore(saved, mStore, ownerRef, mScriptLocals, !inventoryStorage(i)));
+            auto& candidate = restored[i]->installationStorage(mStore, ownerRef, savedCounter);
+            candidates[i] = &candidate;
+            candidate.forEachStored([&](auto& node, auto it) {
+                it.mContainer = &live;
+                Ptr ptr(&node, nullptr);
+                ptr.mContainerStore = &live;
+                const auto id = node.mRef.getRefNum();
+                for (int slot = 0; slot < InventoryStore::Slots; ++slot)
+                    if (id == saved.mSlots[slot]) slots[i][slot] = it;
+                if (id == saved.mSelected) selected[i] = it;
+                if (i < players && playerItems[i].isEmpty()) playerItems[i] = ptr;
+                if (!stagedRegistry.emplace(id, ptr).second)
+                    throw std::invalid_argument("Sparse session recovery item identity collision");
+            });
+            if (i < players && saved.mNpcStats)
+            {
+                stats[i] = std::make_shared<EquipmentNpcStats>(ownerPtr(i), mStore);
+                stats[i]->restore(*saved.mNpcStats, static_cast<const InventoryStore&>(candidate));
+            }
+        }
+        auto restoredWorld = *values.mWorldItems;
+        restoredWorld.validate(mStore, restoredWorld.mActor, nullptr, mWorldCapacity);
+        for (const auto& obj : restoredWorld.mObjects)
+            if (stagedRegistry.contains(obj.mRef.mRefNum))
+                throw std::invalid_argument("Sparse session recovery world item identity collision");
+        auto restoredCells = *values.mWorldCells;
+        if (restoredCells.size() != restoredWorld.mObjects.size())
+            throw std::invalid_argument("Sparse session recovery world cell membership mismatch");
+        for (const auto& obj : restoredWorld.mObjects)
+        {
+            const auto it = restoredCells.find(obj.mRef.mRefNum);
+            if (it == restoredCells.end() || it->second >= mCellCount)
+                throw std::invalid_argument("Sparse session recovery world cell index invalid");
+        }
+        if (validate) validate(values);
+
+        // Non-throwing installation.
+        for (size_t i = 0; i < count; ++i)
+        {
+            auto& live = storage(i);
+            installStorage(live, *candidates[i], true);
+            if (auto* equipped = inventoryStorage(i))
+            {
+                std::copy(slots[i].begin(), slots[i].end(), equipped->mSlots.begin());
+                equipped->mSelectedEnchantItem = *selected[i];
+            }
+            if (i < players)
+            {
+                mItems[i] = playerItems[i];
+                if (stats[i]) mNpcStats[i] = stats[i];
+            }
+        }
+        mWorldItems->swap(restoredWorld);
+        mWorldCells->swap(restoredCells);
+        auto& registry = mWorld.mPtrRegistry;
+        registry.mIndex.swap(stagedRegistry);
+        registry.mRevision = values.mRevision;
+        registry.mLastGenerated = savedCounter;
+        mRestartActor.reset();
+    }
 }

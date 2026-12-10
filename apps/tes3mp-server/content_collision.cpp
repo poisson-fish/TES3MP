@@ -12,6 +12,9 @@ namespace TES3MP::ServerApp
 {
     std::unique_ptr<ContentCollisionProvider> ContentCollisionProvider::nativeMovement(const ContentManifest& manifest)
     {
+        if (manifest.openWorld())
+            return std::unique_ptr<ContentCollisionProvider>(
+                new ContentCollisionProvider(manifest.id(), {}, {}, manifest));
         return std::unique_ptr<ContentCollisionProvider>(new ContentCollisionProvider(manifest.id(),
             std::vector<CellId>(manifest.cells().begin(), manifest.cells().end()), {}));
     }
@@ -281,7 +284,7 @@ namespace TES3MP::ServerApp
     {
         const auto current = request.currentRoot.position();
         if (request.contentManifest != mManifest
-            || !std::ranges::binary_search(mCells, request.currentRoot.cell())
+            || !containsCell(request.currentRoot.cell())
             || !bounded(current) || !attemptedStepMatchesVelocity(request))
             return std::nullopt;
         if (!bounded(request.attemptedPosition))
@@ -297,7 +300,7 @@ namespace TES3MP::ServerApp
 
     bool ContentCollisionProvider::canOccupy(const CellId& cell, Position3 position) const noexcept
     {
-        if (!bounded(position) || !std::ranges::binary_search(mCells, cell))
+        if (!bounded(position) || !containsCell(cell))
             return false;
         const auto first = std::ranges::lower_bound(mBoxes, cell, {}, &CollisionBox::cell);
         const auto last = std::ranges::upper_bound(mBoxes, cell, {}, &CollisionBox::cell);
@@ -308,7 +311,7 @@ namespace TES3MP::ServerApp
 
     bool ContentCollisionProvider::segmentClear(const CellId& cell, Position3 start, Position3 end) const noexcept
     {
-        if (!bounded(start) || !bounded(end) || !std::ranges::binary_search(mCells, cell))
+        if (!bounded(start) || !bounded(end) || !containsCell(cell))
             return false;
         const auto first = std::ranges::lower_bound(mBoxes, cell, {}, &CollisionBox::cell);
         const auto last = std::ranges::upper_bound(mBoxes, cell, {}, &CollisionBox::cell);

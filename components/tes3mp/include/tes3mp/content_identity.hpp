@@ -17,6 +17,15 @@ namespace TES3MP
     inline constexpr std::size_t ContentManifestIdBytes = 32;
     inline constexpr std::size_t MaximumContentCellSpaces = 16384;
     inline constexpr std::size_t MaximumContentCells = 65536;
+    inline constexpr std::uint64_t DerivedInteriorCellSpaceMask = 0xc000000000000000ull;
+    inline constexpr std::uint64_t DerivedInteriorCellSpaceTag = 0x8000000000000000ull;
+    inline constexpr std::int32_t MinimumOpenWorldExteriorGrid = -32768;
+    inline constexpr std::int32_t MaximumOpenWorldExteriorGrid = 32767;
+
+    constexpr bool isDerivedInteriorCellSpace(CellSpaceId id) noexcept
+    {
+        return (id.value() & DerivedInteriorCellSpaceMask) == DerivedInteriorCellSpaceTag;
+    }
 
     enum class CellSpaceKind : std::uint8_t
     {
@@ -56,10 +65,17 @@ namespace TES3MP
         static std::optional<ContentManifest> create(ContentManifestId id,
             std::span<const CellSpaceDeclaration> cellSpaces, std::span<const CellId> cells,
             AppearanceId defaultAppearance, MovementProfile movementProfile) noexcept;
+        // Open-world manifest bound to a matched ESM loadout: accepts any exterior
+        // coordinate in exteriorWorldspace (-32768..32767) and any loadout-derived
+        // interior CellSpaceId (high-bit tagged 0b10...), avoiding static cell allowlists.
+        static std::optional<ContentManifest> createOpenWorld(ContentManifestId id,
+            CellSpaceId exteriorWorldspace, AppearanceId defaultAppearance,
+            MovementProfile movementProfile) noexcept;
 
         constexpr ContentManifestId id() const noexcept { return mId; }
         constexpr AppearanceId defaultAppearance() const noexcept { return mDefaultAppearance; }
         constexpr MovementProfile movementProfile() const noexcept { return mMovementProfile; }
+        constexpr bool openWorld() const noexcept { return mOpenWorld; }
         std::span<const CellSpaceDeclaration> cellSpaces() const noexcept { return mCellSpaces; }
         std::span<const CellId> cells() const noexcept { return mCells; }
         bool contains(const CellId& cell) const noexcept;
@@ -69,15 +85,17 @@ namespace TES3MP
 
     private:
         ContentManifest(ContentManifestId id, std::vector<CellSpaceDeclaration> cellSpaces,
-            std::vector<CellId> cells, AppearanceId defaultAppearance, MovementProfile movementProfile) noexcept
+            std::vector<CellId> cells, AppearanceId defaultAppearance, MovementProfile movementProfile,
+            bool openWorld = false) noexcept
             : mId(id), mDefaultAppearance(defaultAppearance), mCellSpaces(std::move(cellSpaces)),
-              mCells(std::move(cells)), mMovementProfile(movementProfile) {}
+              mCells(std::move(cells)), mMovementProfile(movementProfile), mOpenWorld(openWorld) {}
 
         ContentManifestId mId;
         AppearanceId mDefaultAppearance;
         std::vector<CellSpaceDeclaration> mCellSpaces;
         std::vector<CellId> mCells;
         MovementProfile mMovementProfile;
+        bool mOpenWorld = false;
     };
 
     // Deterministic identity for engine-independent tests and proof fixtures only.

@@ -39,6 +39,7 @@
 #include "../mwsound/sound.hpp"
 #include "../mwworld/actiontalk.hpp"
 #include "../mwworld/cell.hpp"
+#include "../mwworld/cellspaceid.hpp"
 #include "../mwworld/cellstore.hpp"
 #include "../mwworld/class.hpp"
 #include "../mwworld/containerstore.hpp"
@@ -244,8 +245,35 @@ namespace TES3MP::OpenMWAdapter
             return found == mapping.cellSpaces.end() ? nullptr : &*found;
         }
 
+        const MWWorld::InteriorCellSpaceMap& cachedInteriorCellSpaces(const MWWorld::ESMStore& store)
+        {
+            static const MWWorld::ESMStore* sStore = nullptr;
+            static MWWorld::InteriorCellSpaceMap sSpaces;
+            if (sStore != &store)
+            {
+                sSpaces = MWWorld::interiorCellSpaces(store);
+                sStore = &store;
+            }
+            return sSpaces;
+        }
+
         std::optional<CellId> toCanonical(const MWWorld::Cell& cell, const DesktopContentMapping& mapping)
         {
+            if (mapping.manifest.openWorld())
+            {
+                if (!cell.isExterior())
+                {
+                    if (!cell.getId().is<ESM::StringRefId>() || cell.getId().empty())
+                        return std::nullopt;
+                    const auto id = CellSpaceId::fromValue(MWWorld::interiorCellSpaceId(cell.getId()));
+                    return id ? std::optional<CellId>(CellId::interior(*id)) : std::nullopt;
+                }
+                if (cell.getWorldSpace() != ESM::Cell::sDefaultWorldspaceId)
+                    return std::nullopt;
+                const auto worldspace = CellSpaceId::fromValue(MWWorld::DefaultExteriorCellSpaceId);
+                return worldspace ? std::optional<CellId>(CellId::exterior(*worldspace, cell.getGridX(), cell.getGridY()))
+                                  : std::nullopt;
+            }
             // Local input may briefly enter a known cell space outside the server's exact-cell catalog while
             // OpenMW finishes new-game startup. Preserve that request for authoritative server rejection and
             // correction; only genuinely unmapped local records are content-mapping failures.
@@ -303,6 +331,23 @@ namespace TES3MP::OpenMWAdapter
             if (!mapping.manifest.contains(cell))
                 return nullptr;
             auto worldModel = MWBase::Environment::get().getWorldModel();
+            if (!worldModel)
+                return nullptr;
+            if (mapping.manifest.openWorld())
+            {
+                if (const auto* interior = cell.asInterior())
+                {
+                    const auto store = MWBase::Environment::get().getESMStore();
+                    const auto& interiors = cachedInteriorCellSpaces(*store);
+                    const auto found = interiors.find(interior->cellSpace().value());
+                    return found != interiors.end() ? worldModel->findCell(found->second) : nullptr;
+                }
+                const auto* exterior = cell.asExterior();
+                if (!exterior || exterior->worldspace().value() != MWWorld::DefaultExteriorCellSpaceId)
+                    return nullptr;
+                return &worldModel->getExterior(
+                    ESM::ExteriorCellLocation(exterior->gridX(), exterior->gridY(), ESM::Cell::sDefaultWorldspaceId));
+            }
             if (const auto* interior = cell.asInterior())
             {
                 const auto* local = mappingFor(mapping, interior->cellSpace(), CellSpaceKind::Interior);
@@ -431,7 +476,8 @@ namespace TES3MP::OpenMWAdapter
     try
     {
         if (appearanceId != manifest.defaultAppearance() || avatarNpc.empty()
-            || cellSpaces.size() != manifest.cellSpaces().size())
+            || (!manifest.openWorld() && cellSpaces.size() != manifest.cellSpaces().size())
+            || (manifest.openWorld() && !cellSpaces.empty()))
             return std::nullopt;
         std::vector<DesktopCellSpaceMapping> mappings(cellSpaces.begin(), cellSpaces.end());
         std::ranges::sort(mappings, {}, &DesktopCellSpaceMapping::id);
@@ -802,6 +848,11 @@ namespace TES3MP::OpenMWAdapter
             const auto placed = MWWorld::placedRefId(refNum, MWBase::Environment::get().getWorld()->getContentFiles());
             if (!scriptedContainer && placed && mImpl->presentation
                 && mImpl->presentation->observedObjectRevision(*InteractiveObjectId::fromValue(*placed)))
+            {
+                objectId = InteractiveObjectId::fromValue(*placed);
+                explicitlyMapped = true;
+            }
+            if (!objectId && scriptedContainer && placed && mImpl->mapping->manifest.openWorld())
             {
                 objectId = InteractiveObjectId::fromValue(*placed);
                 explicitlyMapped = true;
@@ -2218,8 +2269,13 @@ namespace TES3MP::OpenMWAdapter
                 return std::nullopt;
             const auto refNum = target.getCellRef().getRefNum();
             std::optional<InteractiveObjectId> objectId;
+            if (mapping->manifest.openWorld())
+            {
+                if (const auto placed = MWWorld::placedRefId(refNum, MWBase::Environment::get().getWorld()->getContentFiles()))
+                    objectId = InteractiveObjectId::fromValue(*placed);
+            }
             for (const auto& candidate : mapping->interactiveObjects)
-                if (candidate.refNumIndex == refNum.mIndex
+                if (!objectId && candidate.refNumIndex == refNum.mIndex
                     && (candidate.refNumContentFile == -1 || candidate.refNumContentFile == refNum.mContentFile))
                 {
                     objectId = candidate.id;

@@ -1,111 +1,86 @@
 # Current state and next action
 
-**Active: M6 ([PLAN.md](PLAN.md#m6---restore-the-world-and-personal-progression)). M5 closed, 2026-12-08 (Slices 1–8 verified); M4 closed, 2026-10-06.**
+**Active: M6 ([PLAN.md](PLAN.md#m6---restore-the-world-and-personal-progression)). M5 closed, 2026-12-08; M4 closed, 2026-10-06.**
 Route in [DECISIONS.md](DECISIONS.md): **pragmatic co-op scope model (Option B)**
-(shared non-destructive town/world state; personal dialogue, journals, acquisition rights
-and rewards; physical scoping reserved for genuinely destructive/conflicting outcomes) and
-**architectural consolidation** on `native-runtime-1`.
+and **architectural consolidation** on open-world `native-runtime-1` with sparse
+cell-keyed persistence (`TS3WLD01`).
 
-## M5 consolidated runtime, content & live party proof (closed)
+## Open-world dynamic cell loading & M6 sparse persistence (in progress)
 
-`native-runtime-1` carries dynamic N-player state (`1..256`), on-demand cell residency
-(65,536 cells / 2,048 actors / 4,096 personal-script instances across 7 decomposed
-`inventory_service_*.cpp` files), content-driven story/acquisition admission
-(`stories auto` in [content_admission.hpp](../../apps/tes3mp-server/native/content_admission.hpp)),
-Option B foreign NPC/container routing via `MWScript::ReferenceStateRouter`, live
-capability-gated `MWLua` ([lua_runtime.hpp](../../apps/tes3mp-server/native/lua_runtime.hpp),
-`TS3LUA01`), and live opt-in party protocol commands (`MessageKind::ClientPartyCommand = 0x0118`
-in [personal_dialogue.hpp](../../components/tes3mp/include/tes3mp/personal_dialogue.hpp)),
-while keeping `components/tes3mp` independent of OpenMW, rendering, OpenXR, OS and public
-transport types.
+`native-runtime-1` supports full open-world exploration across the loaded ESM without
+static cell allowlists or interior pre-binding, while keeping `components/tes3mp`
+independent of OpenMW, rendering, OpenXR, OS and public transport types:
 
-**Slice 7 (content & Lua proof) and Slice 8 (party integration) completed:**
-
-- **Unchanged Seyda Neen & Tamriel Rebuilt quests with `stories auto`:** proved
-  `MS_FargothRing`, `MS_Nuccius`, full `MS_Lookout` (nighttime `lookoutScript` +
-  `ReferenceStateRouter` + foreign stump stash/loot) and `MV_DeadTaxman` (`seyda-auto`),
-  plus Tamriel Rebuilt `Duel of Riddles` (`TR_M1_GS_MQ_4`, `tr-auto`) and live rendered
-  `.omwscripts` server Lua (`complete` + `restart`) with zero manual quest tables.
-- **Live party protocol & client/server wiring (Slice 8):** added `ClientPartyCommand`
-  (`Enroll`, `Leave`, `Dissolve`, `Resume`, `TransferController`) across
-  [protocol_frame.hpp](../../components/tes3mp/include/tes3mp/protocol_frame.hpp),
-  [personal_dialogue.cpp](../../components/tes3mp/protocol/personal_dialogue.cpp),
-  [server_command_reducer.cpp](../../components/tes3mp/server_core/server_command_reducer.cpp),
-  [connection_session_coordinator.cpp](../../apps/tes3mp-server/connection_session_coordinator.cpp),
-  [server_application.cpp](../../apps/tes3mp-server/server_application.cpp),
-  [client_session_runtime.cpp](../../components/tes3mp/client_session/client_session_runtime.cpp)
-  (raising client story projection cap to 64), and
-  [adapter.cpp](../../apps/openmw/tes3mp/adapter.cpp) /
-  [client_connection.cpp](../../apps/openmw/tes3mp/client_connection.cpp).
-- **Live `stories auto` party mechanics & fixes:** wired mutual opt-in `appendPartyCommand`
-  in [inventory_service_stories.cpp](../../apps/tes3mp-server/native/inventory_service_stories.cpp),
-  enabled multi-NPC guest speakers in parties and Option B `ownsSharedScope` (keeping
-  helpers in shared town scope across terminal town departures) in
-  [personal_script.cpp](../../apps/tes3mp-server/native/personal_script.cpp), added
-  per-character `%PCName`/tier peer dialogue outputs, synced party member positions/stats/
-  clothing/foreign activities, auto-suspended offline party members (clearing controller on
-  leader disconnect) in [inventory_service_player.cpp](../../apps/tes3mp-server/native/inventory_service_player.cpp),
-  honored `hasTownDeparture` + `isDepartedActorFor` in shared melee/magic/projection and
-  multi-story shared kill XP in [inventory_service.cpp](../../apps/tes3mp-server/native/inventory_service.cpp).
-- **End-to-end 3-player party proofs (`seyda-party`, `tr-party`):** proved mutual opt-in,
-  rollback, controller delegation, late-join incompatibility & helper exclusion, guest NPCs,
-  per-character costs/stock rewards & durable `RewardReceipt`s, dissent split (TR
-  `Duel of Riddles`), `CellChanged` physical split (`MS_Nuccius`), kick, leader disconnect /
-  auto-suspend / controller handoff without retroactive rewards (`MV_DeadTaxman`), dissolve
-  (`MS_Lookout`), shared kill XP, and exact restart recovery without duplicate items/rewards.
-- **Server, transport, doorway & movement-parity hardening:** profiled 9-area Seyda Neen
-  down to **4.99 ms** avg steady ticks (max **5.62 ms**, budget 33.33 ms), **1.01 s** startup,
-  **50.7 ms** cold / **5.6 ms** warm Tradehouse entry, and **4.9 ms** exterior exit
-  (`build/logs/profile-seyda-v5.log`). Removed GNS 256 KiB/s localhost pacing, enabled
-  `ReliableNoNagle` + lane priorities, high-res Windows server wait timer (`main.cpp`),
-  touched-only outbound staging (`transport.cpp`), pre-receive client callback pumping
-  (`client_session_runtime.cpp`), targeted door-only replication (`server_application.cpp`),
-  cached `Loadout::contentFingerprint()` + mesh hashes + nav settings, lazy `DetourNavigator`
-  + per-region incremental `applyGeometryDemand` + 4-slot warm interior LRU + in-place
-  `StagedPlayers` + shared parent `identities()` (`actor_scene.cpp`, `inventory_service*.cpp`),
-  and O(1) actor-image generation + constant/passive effect caches. Eliminated join/movement
-  rubberbanding and doorway stalls via initial join `playerPhysics` snapshot, seamless
-  same-worldspace exterior borders (`spatial_types.hpp`, `server_command_reducer.cpp`,
-  `client_locomotion.cpp`, `remote_motion.cpp`), cylinder/strafe/stance/root-motion/swim/jump
-  client-server physics parity (`physicssystem.cpp`, `mtphysics.cpp`, `character.cpp`,
-  `npc.cpp`, `actor.cpp`, `desktop_providers.cpp`), and revision-checked doorway readiness +
-  250 ms resync grace + deduplicated `applyInventory` (`adapter.cpp`).
-- **Authoritative per-speaker dialogue topics (wire v6):** replaced client-side static topic
-  guesses and `(story N)` UI labels with server-computed `speakerTopics`
-  (`PersonalScripts::computeSpeakerTopics`, canonical `ESM::Dialogue::mInfo` priority,
-  `TopicType::Specific` flags, `fullPlayerContext` for `Function_PcLevel` etc. on town
-  quest stories, post-result `choice = -1` discovery, case-insensitive choice follow-ups,
-  multi-update live delivery in `adapter.cpp`, clean close/greeting-wait isolation in
-  `dialoguemanagerimp.cpp` / `dialogue.cpp`, and non-locking dialogue route pause + smooth
-  facing (`ActorMovement::faceYaw`, `StockDialogueOpen`/`StockDialogueClose` lifecycle,
-  atomic `mActiveDialogues` staging/pruning on disconnect/range/combat across shared and
-  scoped routes).
+- **Loadout-derived cell addressing (Slice 1):** shared
+  [cellspaceid.hpp](../../apps/openmw/mwworld/cellspaceid.hpp) derives deterministic
+  interior cell-space IDs (`0x8000000000000000..0xbfffffffffffffff`) and default
+  exterior worldspace (`1`) identically on server and client.
+  [content_identity.hpp](../../components/tes3mp/include/tes3mp/content_identity.hpp)
+  adds `ContentManifest::createOpenWorld(...)`; `server_config.cpp`, `main.cpp`,
+  `desktop_providers.cpp`, `bootstrap.cpp` (`RADIUS=auto`) and
+  [setup_fresh_seyda_playtest.py](../../scripts/setup_fresh_seyda_playtest.py) emit and
+  consume `world_mode=open` / `cell_spaces=auto` / `allowed_cells=auto` / `areas auto`
+  without `tes3mp-content-cell-space-map` or `tes3mp-content-interactive-object-map`.
+- **On-demand cell discovery & admission (Slice 2):** removed exterior border blocking
+  (`boundaryBlocked`) in open-world mode; players walk across exterior cell seams,
+  enter any ESM teleport door, or relocate via Recall/Intervention while
+  [inventory_service_cells.cpp](../../apps/tes3mp-server/native/inventory_service_cells.cpp)
+  and [inventory_host.cpp](../../apps/tes3mp-server/native/inventory_host.cpp) admit
+  cells and 3x3 exterior neighborhoods on demand and safely handle empty ocean cells.
+- **Growable & evictable cell-keyed runtime state (Slice 3 + cold-cell eviction):**
+  `EquipmentRuntime::admitStaticCells` and `evictStaticCells`
+  ([connected_runtime.cpp](../../apps/tes3mp-server/native/connected_runtime.cpp))
+  admit and evict static containers/actors/world items with pointer stability and strong
+  exception safety. `InventoryService::evictColdCells` folds unpinned cold cells back into
+  `mDormantSavedCells` + `mDormantSavedStories` live during uptime (default soft watermark
+  36→24 cells / 2,048 containers / 512 actors with 30 s LRU cooldown, plus urgent pressure
+  eviction before admission), while `InteriorActorScene` rebuilds O(N) joined actor images,
+  `content_admission.cpp` hashes deterministic story IDs, and `mExtendPersonalScripts` /
+  `mPrunePersonalScripts` grow and prune stories cleanly.
+- **Sparse cell-keyed M6 persistence (`TS3WLD01`, Slice 4):**
+  [sparse_world_save.hpp](../../apps/tes3mp-server/native/sparse_world_save.hpp) /
+  [sparse_world_save.cpp](../../apps/tes3mp-server/native/sparse_world_save.cpp)
+  bind saves to `contentPolicyHash` (loadout + policy + Lua + runtime version,
+  independent of visited cells) and persist visited cells individually by `CellId` +
+  `placedRefId` alongside players, global state, dynamic actors, scripts and Lua
+  (64 MiB native image budget in
+  [canonical_persistence.hpp](../../components/tes3mp/include/tes3mp/canonical_persistence.hpp)).
+  Unoccupied previously visited cells stay dormant on restart and hydrate lazily with
+  exact post-mutation inventories, locks, doors, ground items and NPC state on revisit.
+  `StockDialogueStory` preserves talked-to speaker bases across restarts.
 
 ## Verified evidence
 
-- **Builds (`EXIT=0`):** `tes3mp_server`, `openmw`, `openmw_tes3mp_adapter_tests`,
-  `tes3mp_native_actor_region_tests`, `tes3mp_native_dialogue_tests`,
-  `tes3mp_native_exploration_tests`, `tes3mp_server_app_tests`
-  (`build/logs/build-dialogue-pause.log`, `build/logs/build-seyda-fix.log`).
-- **Focused regressions (all `EXIT=0`):** `openmw_tes3mp_adapter_tests` (`personal-dialogue`),
-  `tes3mp_native_actor_region_tests` (`routines`), `tes3mp_native_dialogue_tests` (`client`),
-  `tes3mp_native_exploration_tests` (`seyda-greetings`, `seyda-auto`),
-  `tes3mp_server_app_tests`, plus retained M5/transport/physics checks
-  (`tes3mp_transport_queue_tests`, `tes3mp_transport_gns_tests`,
-  `tes3mp_client_locomotion_tests`, `tes3mp_server_command_reducer_tests`,
-  `tes3mp_canonical_persistence_file_tests`, `tes3mp_native_actor_region_tests`).
-- **Retained M5 / Slice 7–8 proofs (all `EXIT=0`):** `seyda-auto`, `tr-auto`,
-  `seyda-party`, `tr-party`, `lua`, `save-interval`, `player-controls`,
-  `player-appearances`, `story-parties`, `story-departure`, `content-admission`,
-  `foreign-router`, live desktop `complete` + `restart`.
+- **Builds (`EXIT=0`):** `tes3mp_server`, `openmw`, `tes3mp_native_bootstrap`,
+  `tes3mp_native_exploration_tests`, `tes3mp_server_app_tests`,
+  `openmw_tes3mp_adapter_tests`, `tes3mp_canonical_persistence_file_tests`,
+  `tes3mp_native_world_script_tests` (`build/logs/final-targets-build.log`,
+  `build/logs/persist-fix-build.log`).
+- **Open-world & M6 proofs (`EXIT=0`):**
+  - `tes3mp_native_exploration_tests ... open-world` (`build/logs/exploration-eviction.log`):
+    open-world manifest + `areas auto` boot (only 9 spawn cells), seamless exterior
+    crossing `(-2,-9)->(-2,-8)->(-2,-7)` with zero `boundaryBlocked`, dynamic interior
+    teleport doors (`Arrille's Tradehouse` + `Terurise Girvayne's House`), incremental
+    `StockDialogueStory` greeting & auto-story admission, container loot, live runtime
+    cold-cell eviction + live re-hydration + automatic `synchronizeCells` soft-budget
+    eviction, durable `CanonicalPersistenceFile` commit/reload of `TS3WLD01`,
+    truncated/corrupted/policy-mismatch rejection, server restart preserving
+    inventory/dialogue without duplication, dormant interior retention & lazy hydration
+    on revisit, and stale replay rejection.
+  - Open-world playtest bootstrap + live `tes3mp_server.exe` UDP port smoke boot
+    (`build/logs/playtest-bootstrap.log`, `build/logs/live-openworld-server.out.log`).
+- **Focused regressions (`EXIT=0`):** `tes3mp_server_app_tests`,
+  `tes3mp_canonical_persistence_file_tests`, `tes3mp_native_world_script_tests`
+  (`content-admission`), `tes3mp_native_exploration_tests` (`seyda-auto`,
+  `seyda-party`).
 - **Doc gates:** `test_active_document_set_stays_small_and_unambiguous`
   (`build/logs/docs-budget.log`) and `test_active_local_links_resolve`
   (`build/logs/docs-links.log`).
 
 ## Next concrete action
 
-1. Begin **M6 ([PLAN.md](PLAN.md#m6---restore-the-world-and-personal-progression))**:
-   consolidate durable persistence on `native-runtime-1` across combined M4 combat + M5
-   quests/parties/Lua state, bind saves to content/policy/runtime versions, prove
-   interrupted-write, content-mismatch rejection and duplicate-reconnect safety without
-   duplicated items/rewards, and retire replaced ad-hoc binary codecs / parallel persistence.
+1. Close **M6 ([PLAN.md](PLAN.md#m6---restore-the-world-and-personal-progression))**:
+   extend `open-world` / live multi-client soak coverage to combined M4 combat +
+   M5 parties + server Lua + Recall/Intervention restart on `TS3WLD01`, verify two-client
+   live playtest across cell seams and restarts, and retire the superseded static
+   `T3AREAS1` codec once remaining legacy static-area fixtures migrate.

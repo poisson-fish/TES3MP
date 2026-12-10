@@ -423,6 +423,29 @@ namespace TES3MP::Native
         FileReadResult restart(size_t actor, const std::filesystem::path& path,
             std::span<const ESM::RefId> referenceIds, std::unique_ptr<const PlainEquipmentValues>& output,
             EquipmentBytes& bytes, FileFaults& faults);
+        struct AdmittedCellInventory
+        {
+            uint32_t cellIndex = 0;
+            std::vector<EquipmentContainerBinding> containers;
+            std::vector<std::optional<PlainEquipmentValues>> restoredContainers;
+            std::vector<ESM::CellRef> placedWorldItems;
+            std::optional<PlainEquipmentValues> restoredWorldItems;
+            int lootLevel = 1;
+            uint32_t lootSeed = 0;
+        };
+        // Atomically admits new static placed actors/containers and ground world items for newly
+        // discovered cells. Inserts static containers at `insertAt` (static boundary) without
+        // invalidating existing ContainerStore* addresses or live Ptrs.
+        void admitStaticCells(size_t insertAt, std::span<const AdmittedCellInventory> cells,
+            MWBase::ScriptManager* declarations);
+        // Atomically evicts cold static cells (containers, placed ground items, and dropped
+        // ground items) while keeping surviving ContainerStore* addresses and live Ptrs valid.
+        void evictStaticCells(std::span<const uint32_t> areaRemap, size_t newCellCount,
+            std::span<const uint8_t> evictStaticContainerMask);
+        // Atomically installs decoded sparse-save inventories (players, admitted containers/actors,
+        // and admitted cell world items) into a freshly constructed recovery runtime.
+        void restoreSparseSession(const EquipmentSessionValues& values,
+            const std::function<void(const EquipmentSessionValues&)>& validate = {});
     private:
         PlainEquipmentValues preparedValues(const PreparedWorldTransfer& prepared, size_t owner) const;
         std::optional<EquipmentSessionValues::WorldCells> preparedWorldCells(const PreparedWorldTransfer& prepared) const;

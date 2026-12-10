@@ -3,6 +3,10 @@
 #include "actor_campaign.hpp"
 #include "content_admission.hpp"
 #include "loadout.hpp"
+#include "sparse_world_save.hpp"
+#include "canonical_persistence_file.hpp"
+#include <tes3mp/server_command_reducer.hpp>
+#include <apps/openmw/mwworld/cellspaceid.hpp>
 #include <apps/openmw/mwworld/esmstore.hpp>
 #include <apps/openmw/mwworld/inventoryrecordid.hpp>
 #include <components/esm3/esmwriter.hpp>
@@ -1171,8 +1175,9 @@ namespace
         };
         uint64_t tick = 2, cmdSeq = 1;
         const auto syncPos = [&](uint64_t player, Transform tr) {
-            entities[player - 1] = std::get<CanonicalPlayerEntityState>(advanceCanonicalSpatialState(
-                entities[player - 1], id<ServerTick>(tick), tr, LinearVelocity3(0, 0, 0)));
+            entities[player - 1] = CanonicalPlayerEntityState(entities[player - 1].playerId(),
+                entities[player - 1].entityId(), entities[player - 1].appearanceId(), tr, LinearVelocity3(0, 0, 0),
+                entities[player - 1].entityRevision(), *entities[player - 1].authorityEpoch().next(), id<ServerTick>(tick));
             authority = std::get<CanonicalServerState>(createCanonicalServerState(entities, sessions));
             host->service().synchronizeCells(authority);
         };
@@ -2224,8 +2229,9 @@ namespace
             host->service().synchronizeCells(authority);
         };
         const auto syncPos = [&](uint64_t player, Transform tr) {
-            entities[player - 1] = std::get<CanonicalPlayerEntityState>(advanceCanonicalSpatialState(
-                entities[player - 1], id<ServerTick>(tick), tr, LinearVelocity3(0, 0, 0)));
+            entities[player - 1] = CanonicalPlayerEntityState(entities[player - 1].playerId(),
+                entities[player - 1].entityId(), entities[player - 1].appearanceId(), tr, LinearVelocity3(0, 0, 0),
+                entities[player - 1].entityRevision(), *entities[player - 1].authorityEpoch().next(), id<ServerTick>(tick));
             authority = std::get<CanonicalServerState>(createCanonicalServerState(entities, sessions));
             host->service().synchronizeCells(authority);
         };
@@ -2969,13 +2975,548 @@ namespace
         std::cout << "PASS exploration-tr-party: 3-player stories auto TR Duel of Riddles (TR_M1_GS_MQ_4) verified via "
                   << "ClientPartyCommand: guest Ultern co-op, late-join helper, controller choice delegation, dissent split & restart\n";
     }
+
+    void checkOpenWorldSparsePersistence(const std::filesystem::path& scratch, const std::filesystem::path& config,
+        const std::filesystem::path& settings)
+    {
+        require(std::filesystem::create_directories(scratch), "Open-world scratch creation failed");
+        const auto configArg = config.string();
+        const char* loadoutArgs[]{"open-world", "--config", configArg.c_str()};
+        Loadout content(readLoadoutOptions(3, loadoutArgs));
+        const auto& store = content.store();
+        const auto refId = [](std::string_view s) { return ESM::RefId::stringRefId(s); };
+        const auto extCell = [](int32_t x, int32_t y) {
+            return CellId::exterior(id<CellSpaceId>(MWWorld::DefaultExteriorCellSpaceId), x, y);
+        };
+        const auto intCell = [&](std::string_view name) {
+            const uint64_t spaceId = MWWorld::interiorCellSpaceId(refId(name));
+            return CellId::interior(id<CellSpaceId>(spaceId));
+        };
+
+        // 1. Open-world ContentManifest: NO static cell list or pre-bound interiors!
+        const auto manifest = ContentManifest::createOpenWorld(testContentManifestId(),
+            id<CellSpaceId>(MWWorld::DefaultExteriorCellSpaceId), id<AppearanceId>(4), testMovementProfile()).value();
+        require(manifest.openWorld() && manifest.cells().empty(), "Expected open-world manifest");
+        const auto manifestId = manifest.id();
+        const auto seydaExt = extCell(-2, -9);
+        const auto arrilleWire = intCell("Seyda Neen, Arrille's Tradehouse");
+        const auto eldafireWire = intCell("Seyda Neen, Terurise Girvayne's House");
+        require(manifest.contains(seydaExt) && manifest.contains(extCell(-2, -8))
+            && manifest.contains(extCell(-2, -6)) && manifest.contains(arrilleWire)
+            && manifest.contains(eldafireWire),
+            "Open-world manifest failed to admit Morrowind exterior and derived interior cells");
+
+        const auto writeDescriptor = [&](const std::filesystem::path& path, uint64_t respawnTicks) {
+            std::ofstream out(path);
+            out << "native-runtime-1\nmanifest ";
+            for (auto byte : manifestId.bytes())
+                out << std::hex << std::setw(2) << std::setfill('0') << std::to_integer<unsigned>(byte);
+            out << std::dec << "\nconfig " << std::quoted(config.string())
+                << "\nplayers auto\nactors \"player\"\nloot 1 0\n"
+                << "exterior -2 -9\ndoors auto\ncell exterior:1:-2:-9\nareas auto\n"
+                << "actors auto " << std::quoted(settings.string()) << "\nrespawn " << respawnTicks << "\n"
+                << "authored_ai 1\nstories auto\nstarting_items 1\n\"iron shortsword\" 1 16\n";
+        };
+        const auto descriptor = scratch / "native.txt";
+        writeDescriptor(descriptor, 27000);
+
+        const auto toTransform = [](CellId cell, float x, float y, float z, float yaw = 0.f) {
+            double turns = -double(yaw) / (2.0 * 3.141592653589793);
+            turns -= std::floor(turns);
+            const auto zero = Turn32::fromValue(0);
+            return Transform(cell,
+                Position3(std::llround(double(x) * 1024), std::llround(double(y) * 1024), std::llround(double(z) * 1024)),
+                Orientation3(zero, zero, Turn32::fromValue(uint32_t(uint64_t(std::llround(turns * 4294967296.0))))));
+        };
+        const auto spawnTransform = toTransform(seydaExt, -11450.f, -71000.f, 300.f);
+
+        std::vector<CanonicalPlayerEntityState> entities;
+        std::vector<CanonicalSessionProgress> sessions;
+        for (uint64_t i : {1, 2})
+        {
+            entities.emplace_back(id<PlayerId>(i), id<EntityId>(i), id<AppearanceId>(4),
+                toTransform(seydaExt, -11450.f + float(i * 48), -71000.f, 300.f),
+                LinearVelocity3(0, 0, 0), EntityRevision::initial(), AuthorityEpoch::initial(), ServerTick::initial());
+            sessions.emplace_back(id<SessionId>(i), SessionGeneration::initial(), id<PlayerId>(i), id<EntityId>(i), std::nullopt);
+        }
+        auto authority = std::get<CanonicalServerState>(createCanonicalServerState(entities, sessions));
+        auto crypto = makeProductionCredentialCrypto(); require(bool(crypto), "Crypto unavailable");
+        struct Storage : PlayerIdentityPersistence
+        { bool replace(std::span<const PersistedPlayerIdentity>) noexcept override { return true; } } storage;
+        std::vector<PersistedPlayerIdentity> records;
+        for (uint64_t i : {1, 2})
+        {
+            CredentialDigest digest; digest.bytes.fill(std::byte(i + 20));
+            records.push_back({{id<PlayerId>(i), id<EntityId>(i), id<AppearanceId>(4), manifestId}, digest,
+                std::nullopt, CharacterProfile::fresh()});
+        }
+        auto freshRegistry = std::get<std::unique_ptr<PlayerIdentityRegistry>>(
+            PlayerIdentityRegistry::create(*crypto, storage, records));
+        auto host = std::make_unique<InventoryHost>(descriptor, manifest, *freshRegistry, *crypto, std::span<const std::byte>{});
+        auto* nativePtr = &dynamic_cast<InventoryService&>(host->service());
+
+        // Verify boot ONLY admitted the spawn 3x3 exterior ring — neither Arrille's Tradehouse nor Eldafire's House!
+        require(nativePtr->admittedCellCount() == 9
+            && !nativePtr->hasAdmittedCell(arrilleWire)
+            && !nativePtr->hasAdmittedCell(eldafireWire)
+            && !nativePtr->hasAdmittedCell(extCell(-2, -7)),
+            "Open-world boot unexpectedly pre-admitted interiors or distant exteriors");
+
+        // Complete character creation for both players using open-world characterContent.
+        const auto catalog = host->characterContent(manifestId, spawnTransform, spawnTransform);
+        require(bool(catalog), "Open-world character catalog unavailable");
+        const CharacterRaceDefinition* race = nullptr;
+        for (const auto& value : store.get<ESM::Race>())
+            if (auto rid = characterRecordId(value.mId.getRefIdString()))
+                if (auto found = catalog->find(id<RaceRecordId>(*rid)); found && !found->appearances.empty())
+                { race = found; break; }
+        const CharacterClassDefinition* cls = nullptr;
+        for (const auto& value : store.get<ESM::Class>())
+            if (auto cid = characterRecordId(value.mId.getRefIdString()))
+                if (auto found = catalog->find(id<ClassRecordId>(*cid))) { cls = found; break; }
+        std::optional<BirthsignRecordId> sign;
+        for (const auto& value : store.get<ESM::BirthSign>())
+            if (auto bid = characterRecordId(value.mId.getRefIdString()))
+                if (catalog->find(id<BirthsignRecordId>(*bid))) { sign = id<BirthsignRecordId>(*bid); break; }
+        require(race && cls && sign, "Open-world character choices unavailable");
+        for (size_t i = 0; i < 2; ++i)
+        {
+            auto profile = CharacterProfile::fresh();
+            const std::array<CharacterCreationChoice, 5> choices{
+                SetCharacterName{i ? "OpenExplorerB" : "OpenExplorerA"},
+                SetCharacterAppearance{race->appearances.front()},
+                SetCharacterClass{CharacterClass{cls->id}},
+                SetCharacterBirthsign{*sign},
+                CompleteCharacterCreation{}
+            };
+            for (const auto& choice : choices)
+            {
+                auto next = applyCharacterCreation(profile, *catalog, {profile.revision(), choice});
+                require(std::holds_alternative<CharacterProfile>(next), "Open-world chargen failed");
+                profile = std::get<CharacterProfile>(std::move(next));
+            }
+            auto done = host->service().prepareCharacterCompletion(authority, id<PlayerId>(i + 1), profile, id<ServerTick>(1));
+            require(done && done->commit([](auto) { return CanonicalDurabilityResult::Committed; })
+                == CanonicalDurabilityResult::Committed, "Open-world character commit failed");
+            records[i].characterProfile = std::move(profile);
+            records[i].savedPlayer = entities[i];
+        }
+        auto registry = std::get<std::unique_ptr<PlayerIdentityRegistry>>(
+            PlayerIdentityRegistry::create(*crypto, storage, records));
+
+        CanonicalWorldTimeState time;
+        time.daysPassed = 1; time.day = 16; time.month = 7; time.year = 427;
+        time.millisecondsSinceMidnight = 12 * 3600 * 1000;
+        const auto makeWorld = [&]() {
+            return CanonicalWorldState::initial(time, GlobalVariableCatalog::create({}).value(),
+                QuestJournalCatalog::create(manifestId, {}, {}).value(),
+                FactionDialogueCatalog::create(manifestId, {}, {}).value()).value();
+        };
+        uint64_t tick = 2, cmdSeq = 1;
+        const auto syncPos = [&](uint64_t player, Transform tr) {
+            entities[player - 1] = CanonicalPlayerEntityState(entities[player - 1].playerId(),
+                entities[player - 1].entityId(), entities[player - 1].appearanceId(), tr, LinearVelocity3(0, 0, 0),
+                entities[player - 1].entityRevision(), *entities[player - 1].authorityEpoch().next(), id<ServerTick>(tick));
+            authority = std::get<CanonicalServerState>(createCanonicalServerState(entities, sessions));
+            host->service().synchronizeCells(authority);
+        };
+        const auto stepTick = [&](std::unique_ptr<PreparedNativeInventory> cmd = {},
+            std::span<const ServerCommandProposal> controls = {}) {
+            const auto world = makeWorld();
+            auto step = host->service().prepareNativePlayerTick(
+                authority, id<ServerTick>(tick), 1.f / 30, std::move(cmd), &world, {}, controls);
+            require(bool(step), "Open-world player tick failed to prepare");
+            const auto motions = step->playerMotions();
+            const auto relocs = step->playerRelocations();
+            require(step->commit([](auto) { return CanonicalDurabilityResult::Committed; })
+                == CanonicalDurabilityResult::Committed, "Open-world player tick failed to commit");
+            for (const auto& motion : motions)
+            {
+                require(!motion.physics.blocked, "Player was blocked by an invisible exterior cell boundary!");
+                const size_t idx = motion.player.value() - 1;
+                entities[idx] = std::get<CanonicalPlayerEntityState>(advanceCanonicalSpatialState(
+                    entities[idx], id<ServerTick>(tick), motion.root, motion.velocity, motion.mode));
+            }
+            for (const auto& [pid, dest] : relocs)
+            {
+                const size_t idx = pid.value() - 1;
+                entities[idx] = CanonicalPlayerEntityState(entities[idx].playerId(), entities[idx].entityId(),
+                    entities[idx].appearanceId(), dest, LinearVelocity3(0, 0, 0),
+                    entities[idx].entityRevision(), *entities[idx].authorityEpoch().next(), id<ServerTick>(tick));
+            }
+            authority = std::get<CanonicalServerState>(createCanonicalServerState(entities, sessions));
+            ++tick;
+        };
+
+        // 2. Slice 2: Seamless exterior border crossing across (-2,-9) -> (-2,-8) -> (-2,-7)!
+        // Place Player 1 on open road/terrain just south of the (-2,-9)/(-2,-8) seam (y = -65536) and walk North.
+        syncPos(1, toTransform(seydaExt, -11000.f, -65620.f, 400.f, 0.f));
+        stepTick();
+        bool crossedToNorth = false;
+        for (int t = 0; t < 60; ++t)
+        {
+            const auto* plr = authority.findPlayer(id<PlayerId>(1));
+            const uint64_t seq = cmdSeq++;
+            PlayerMovementControls ctrl{};
+            ctrl.forward = 1024;
+            const LocomotionIntent intent(LocomotionMode::Run, plr->transform().orientation().z(),
+                LinearVelocity3(0, 0, 0), plr->transform().position(), plr->transform().orientation(), ctrl);
+            const std::array controls{ServerCommandProposal(id<SessionId>(1), SessionGeneration::initial(),
+                id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
+                EntityPrecondition(plr->entityId(), plr->entityRevision(), plr->authorityEpoch()),
+                PlayerLocomotionCommandProposal(id<LocomotionInputTick>(tick), id<LocomotionInputSequence>(seq), intent))};
+            stepTick({}, controls);
+            if (entities[0].transform().cell() == extCell(-2, -8))
+            { crossedToNorth = true; break; }
+        }
+        require(crossedToNorth, "Player 1 failed to cross exterior border (-2,-9) -> (-2,-8) seamlessly");
+        // Next tick synchronizes the new 3x3 ring around (-2,-8), automatically admitting (-2,-7)!
+        stepTick();
+        require(nativePtr->hasAdmittedCell(extCell(-2, -7)) && nativePtr->admittedCellCount() >= 12,
+            "Entering (-2,-8) did not dynamically admit its northern 3x3 exterior cells");
+
+        // 3. Slice 2 & 3: Dynamic interior teleport door entry into UNADMITTED "Seyda Neen, Arrille's Tradehouse"
+        //    + incremental StockDialogueStory + auto-story admission!
+        const auto findDoorTo = [&](ESM::RefId fromCell, ESM::RefId destEngineCell) {
+            const auto doors = content.teleportDoors(fromCell, std::span<const ESM::RefId>{}, false);
+            for (const auto& d : doors)
+                if (d.mDestination == destEngineCell)
+                    return d;
+            throw std::runtime_error("Expected Morrowind teleport door not found");
+        };
+        const auto activateTeleportDoor = [&](uint64_t player, CellId fromWire, const Loadout::PlacedDoor& door) {
+            const auto& p = door.mRef.mPos.pos;
+            syncPos(player, toTransform(fromWire, p[0], p[1], p[2] + 8.f));
+            stepTick();
+            const auto* plr = authority.findPlayer(id<PlayerId>(player));
+            const uint64_t seq = cmdSeq++;
+            InteractiveObjectCommandProposal actProp(id<InteractiveObjectId>(door.mIdentity), fromWire,
+                plr->transform().position(), ObjectRevision::initial(), ObjectInteractionKind::Activate, std::nullopt);
+            ServerCommandProposal prop(id<SessionId>(player), SessionGeneration::initial(),
+                id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
+                EntityPrecondition(plr->entityId(), plr->entityRevision(), plr->authorityEpoch()), actProp);
+            auto prepared = host->service().prepareDoorActivation(authority, prop);
+            require(bool(prepared) && prepared->playerDestination().has_value(),
+                "Dynamic teleport door activation failed to prepare");
+            const Transform dest = *prepared->playerDestination();
+            stepTick(std::move(prepared));
+            entities[player - 1] = CanonicalPlayerEntityState(entities[player - 1].playerId(),
+                entities[player - 1].entityId(), entities[player - 1].appearanceId(), dest, LinearVelocity3(0, 0, 0),
+                entities[player - 1].entityRevision(), *entities[player - 1].authorityEpoch().next(), id<ServerTick>(tick));
+            authority = std::get<CanonicalServerState>(createCanonicalServerState(entities, sessions));
+            host->service().synchronizeCells(authority);
+            stepTick();
+            return dest;
+        };
+
+        const auto arrilleEngine = refId("Seyda Neen, Arrille's Tradehouse");
+        const auto seydaEngine = ESM::RefId::esm3ExteriorCell(-2, -9);
+        const auto doorToArrille = findDoorTo(seydaEngine, arrilleEngine);
+        const auto enteredArrille = activateTeleportDoor(1, seydaExt, doorToArrille);
+        require(enteredArrille.cell() == arrilleWire && nativePtr->hasAdmittedCell(arrilleWire),
+            "Activating teleport door did not dynamically admit and enter Arrille's Tradehouse");
+
+        // Talk to Arrille (stock dialogue extended on demand) & Hrisskar Flat-Foot (auto story extended on demand)!
+        uint64_t arrilleActorId = 0;
+        std::array<float, 3> arrillePos{};
+        for (const auto& a : content.placedActors(arrilleEngine))
+            if (a.mRef.mRefID == refId("arrille"))
+            { arrilleActorId = a.mIdentity; arrillePos = {a.mRef.mPos.pos[0], a.mRef.mPos.pos[1], a.mRef.mPos.pos[2]}; }
+        require(arrilleActorId != 0, "Arrille placement absent");
+        {
+            syncPos(1, toTransform(arrilleWire, arrillePos[0], arrillePos[1] - 48.f, arrillePos[2] + 4.f));
+            stepTick();
+            const auto viewsBefore = host->service().projectPersonalDialogue(
+                authority, id<SessionId>(1), id<ServerTick>(tick), id<CanonicalRevision>(tick));
+            uint64_t stockRev = 0;
+            for (const auto& v : viewsBefore) if (v.story == StockDialogueStory) { stockRev = v.revision; break; }
+            const auto* plr = authority.findPlayer(id<PlayerId>(1));
+            const uint64_t seq = cmdSeq++;
+            const auto world = makeWorld();
+            ClientDialogueIntent di{id<SessionId>(1), SessionGeneration::initial(),
+                id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
+                DialogueIntent{StockDialogueStory, arrilleActorId, 1, stockRev, std::string(StockDialogueGreeting), -1}};
+            ServerCommandProposal prop(id<SessionId>(1), SessionGeneration::initial(),
+                id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
+                EntityPrecondition(plr->entityId(), plr->entityRevision(), plr->authorityEpoch()),
+                DialogueIntentCommandProposal{di});
+            std::unique_ptr<PreparedNativeInventory> staged;
+            require(host->service().appendDialogueIntent(authority, prop, staged, &world),
+                "Stock dialogue greeting with Arrille rejected in dynamically admitted interior");
+            auto step = host->service().prepareNativePlayerTick(
+                authority, id<ServerTick>(tick), 1.f / 30, std::move(staged), &world, {}, {});
+            require(bool(step), "Arrille greeting tick failed to prepare");
+            const auto viewsAfter = host->service().projectPersonalDialogue(
+                authority, id<SessionId>(1), id<ServerTick>(tick), id<CanonicalRevision>(tick), step.get());
+            require(step->commit([](auto) { return CanonicalDurabilityResult::Committed; })
+                == CanonicalDurabilityResult::Committed, "Arrille greeting tick failed to commit");
+            ++tick;
+            bool gotArrilleGreeting = false;
+            for (const auto& v : viewsAfter)
+                if (v.story == StockDialogueStory && !v.response.empty() && v.speaker == arrilleActorId)
+                    gotArrilleGreeting = true;
+            require(gotArrilleGreeting, "Arrille greeting produced empty response after dynamic admission");
+        }
+        // Exit Arrille's Tradehouse back to Seyda Neen exterior.
+        const auto doorOutArrille = findDoorTo(arrilleEngine, seydaEngine);
+        const auto backOutside = activateTeleportDoor(1, arrilleWire, doorOutArrille);
+        require(backOutside.cell() == seydaExt, "Exit door from Arrille's Tradehouse did not return to Seyda Neen");
+
+        // 4. Enter a SECOND previously unadmitted interior ("Seyda Neen, Eldafire's House" — no auto story!)
+        //    loot a container inside, exit, and walk far north so it becomes DORMANT after restart!
+        const auto eldafireEngine = refId("Seyda Neen, Terurise Girvayne's House");
+        require(!nativePtr->hasAdmittedCell(eldafireWire), "Eldafire's House should not be admitted yet");
+        const auto doorToEldafire = findDoorTo(seydaEngine, eldafireEngine);
+        const auto enteredEldafire = activateTeleportDoor(1, seydaExt, doorToEldafire);
+        require(enteredEldafire.cell() == eldafireWire && nativePtr->hasAdmittedCell(eldafireWire),
+            "Failed to dynamically admit and enter Eldafire's House");
+
+        // Find a non-empty projected container inside Eldafire's House and take 1 item from it!
+        ContainerId lootedContainer = id<ContainerId>(1);
+        ItemPrototypeId lootedProto = id<ItemPrototypeId>(1);
+        ItemStackId lootedStackId = id<ItemStackId>(1);
+        uint32_t containerCountBefore = 0;
+        uint32_t playerCountBefore = 0;
+        std::array<float, 3> containerWorldPos{};
+        {
+            const auto proj = host->service().projectInventory(
+                authority, id<SessionId>(1), id<ServerTick>(tick), id<CanonicalRevision>(tick));
+            require(bool(proj) && !proj->playerInventory.empty(), "Eldafire inventory projection absent");
+            bool foundContainer = false;
+            for (const auto& placed : content.placedContainers(eldafireEngine))
+            {
+                const auto it = std::ranges::find(proj->containers, id<ContainerId>(placed.mIdentity),
+                    &ReliableContainerInventoryBaseline::container);
+                if (it == proj->containers.end() || it->stacks.empty()) continue;
+                lootedContainer = it->container;
+                lootedProto = it->stacks.front().prototypeId;
+                lootedStackId = it->stacks.front().stackId;
+                containerCountBefore = it->stacks.front().count;
+                containerWorldPos = {placed.mRef.mPos.pos[0], placed.mRef.mPos.pos[1], placed.mRef.mPos.pos[2]};
+                foundContainer = true;
+                break;
+            }
+            require(foundContainer, "No lootable container found in Eldafire's House");
+            for (const auto& s : proj->playerInventory.front().stacks)
+                if (s.prototypeId == lootedProto) playerCountBefore += s.count;
+
+            syncPos(1, toTransform(eldafireWire, containerWorldPos[0] + 24.f, containerWorldPos[1], containerWorldPos[2] + 8.f));
+            stepTick();
+            const auto proj2 = host->service().projectInventory(
+                authority, id<SessionId>(1), id<ServerTick>(tick), id<CanonicalRevision>(tick));
+            const auto contIt = std::ranges::find(proj2->containers, lootedContainer,
+                &ReliableContainerInventoryBaseline::container);
+            require(contIt != proj2->containers.end(), "Loot container missing after approach");
+            const auto* plr = authority.findPlayer(id<PlayerId>(1));
+            const uint64_t seq = cmdSeq++;
+            InventoryTransactionCommand cmd{
+                id<PlayerId>(1), InventoryTransactionKind::TakeFromContainer, lootedContainer,
+                lootedProto, lootedStackId, 1, std::nullopt, proj2->playerInventory.front().revision,
+                contIt->revision, std::nullopt, plr->transform().position(), std::nullopt};
+            ServerCommandProposal prop(id<SessionId>(1), SessionGeneration::initial(),
+                id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
+                EntityPrecondition(plr->entityId(), plr->entityRevision(), plr->authorityEpoch()),
+                InventoryCommandProposal{cmd});
+            auto prepared = host->service().prepareInventory(authority, prop);
+            require(bool(prepared), "Container loot in dynamically admitted interior failed to prepare");
+            stepTick(std::move(prepared));
+        }
+        const auto playerItemCount = [&](uint64_t player, ItemPrototypeId proto) -> uint32_t {
+            const auto proj = host->service().projectInventory(
+                authority, id<SessionId>(player), id<ServerTick>(tick), id<CanonicalRevision>(tick));
+            require(bool(proj) && !proj->playerInventory.empty(), "Inventory projection unavailable");
+            uint32_t total = 0;
+            for (const auto& s : proj->playerInventory.front().stacks)
+                if (s.prototypeId == proto) total += s.count;
+            return total;
+        };
+        const auto containerItemCount = [&](uint64_t player, ContainerId cid, ItemPrototypeId proto) -> uint32_t {
+            const auto proj = host->service().projectInventory(
+                authority, id<SessionId>(player), id<ServerTick>(tick), id<CanonicalRevision>(tick));
+            require(bool(proj), "Container projection unavailable");
+            const auto it = std::ranges::find(proj->containers, cid, &ReliableContainerInventoryBaseline::container);
+            require(it != proj->containers.end(), "Target container absent from projection");
+            uint32_t total = 0;
+            for (const auto& s : it->stacks) if (s.prototypeId == proto) total += s.count;
+            return total;
+        };
+        require(playerItemCount(1, lootedProto) == playerCountBefore + 1
+            && containerItemCount(1, lootedContainer, lootedProto) == containerCountBefore - 1,
+            "Looted container state mismatch before restart");
+
+        // Exit Eldafire's House and move Player 1 north to (-2,-6) so Eldafire's House is far away.
+        const auto doorOutEldafire = findDoorTo(eldafireEngine, seydaEngine);
+        (void)activateTeleportDoor(1, eldafireWire, doorOutEldafire);
+        syncPos(1, toTransform(extCell(-2, -6), -12000.f, -45000.f, 450.f));
+        stepTick();
+        require(nativePtr->hasAdmittedCell(extCell(-2, -6)), "Moving to (-2,-6) did not admit destination cell");
+
+        // 4b. Runtime cold-cell eviction (LIVE during a single server uptime, NO restart!):
+        //     Verify unoccupied cold interiors (Arrille + Terurise Girvayne's House) and far exteriors
+        //     evict cleanly back into mDormantSavedCells, freeing admitted cells/containers/living NPCs,
+        //     and then re-entering live hydrates the exact mutated container state without restart!
+        {
+            const size_t cellsBeforeEvict = nativePtr->admittedCellCount();
+            const size_t contsBeforeEvict = nativePtr->admittedContainerCount();
+            const size_t actorsBeforeEvict = nativePtr->admittedLivingActorCount();
+            const size_t evictedCount = nativePtr->evictColdCells(0, true);
+            require(evictedCount >= 2
+                && nativePtr->admittedCellCount() + evictedCount == cellsBeforeEvict
+                && nativePtr->admittedContainerCount() < contsBeforeEvict
+                && nativePtr->admittedLivingActorCount() < actorsBeforeEvict
+                && !nativePtr->hasAdmittedCell(eldafireWire)
+                && !nativePtr->hasAdmittedCell(arrilleWire)
+                && nativePtr->dormantCellCount() >= evictedCount,
+                "Live cold-cell eviction did not unload unoccupied interiors and free runtime actors/containers");
+
+            // Re-enter Terurise Girvayne's House LIVE (no restart!) and verify mutated loot state hydrated!
+            const size_t dormantBeforeLiveRevisit = nativePtr->dormantCellCount();
+            const auto liveReentered = activateTeleportDoor(1, seydaExt, doorToEldafire);
+            require(liveReentered.cell() == eldafireWire
+                && nativePtr->hasAdmittedCell(eldafireWire)
+                && nativePtr->dormantCellCount() + 1 == dormantBeforeLiveRevisit
+                && containerItemCount(1, lootedContainer, lootedProto) == containerCountBefore - 1,
+                "Live re-hydration after runtime cold-cell eviction failed or reset container state");
+            // Exit back out and move Player 1 north to (-2,-6) AND test automatic policy eviction via synchronizeCells!
+            (void)activateTeleportDoor(1, eldafireWire, doorOutEldafire);
+            nativePtr->setColdCellEvictionPolicy(10, 10, 0);
+            syncPos(1, toTransform(extCell(-2, -6), -12000.f, -45000.f, 450.f));
+            stepTick();
+            require(nativePtr->dormantCellCount() >= 1 && nativePtr->admittedCellCount() < cellsBeforeEvict,
+                "Automatic soft-budget cold-cell eviction did not trigger in synchronizeCells");
+            // Restore default policy and re-evict Terurise Girvayne's House if still in warm interior LRU before restart test.
+            nativePtr->setColdCellEvictionPolicy(36, 24, 900);
+            (void)nativePtr->evictColdCells(0, true);
+            require(!nativePtr->hasAdmittedCell(eldafireWire), "Eldafire should be dormant before TS3WLD01 save");
+            stepTick();
+        }
+
+        // 5. Slice 4 (M6): Capture sparse TS3WLD01 save, persist durably via CanonicalPersistenceFile,
+        //    test corruption/truncation/policy-mismatch rejection, restart, verify dormant hydration & replay safety!
+        const auto savedBytes = image(host->service());
+        require(isSparseWorldSave(savedBytes), "Open-world host did not emit TS3WLD01 sparse world save");
+        {
+            std::array<std::byte, 32> cfgBytes{};
+            cfgBytes.fill(std::byte{0x42});
+            const auto persistId = CanonicalPersistenceIdentity::create(
+                manifestId, ServerConfigurationId::fromBytes(cfgBytes).value(), {}, {}).value();
+            const auto dbPath = scratch / "world.state";
+            auto opened = ServerApp::CanonicalPersistenceFile::open(dbPath, persistId);
+            require(std::holds_alternative<std::unique_ptr<ServerApp::CanonicalPersistenceFile>>(opened),
+                "CanonicalPersistenceFile::open failed");
+            auto& file = *std::get<std::unique_ptr<ServerApp::CanonicalPersistenceFile>>(opened);
+            NullMetricSink metrics;
+            NullStructuredEventSink events;
+            Observability observability(metrics, events);
+            auto emptyState = std::get<CanonicalServerState>(createCanonicalServerState({}, {}));
+            CanonicalCommandReducer reducer(std::move(emptyState), observability, manifest);
+            for (size_t pi = 0; pi < entities.size(); ++pi)
+            {
+                auto joined = reducer.prepareJoin(entities[pi], sessions[pi], id<ServerTick>(tick + pi));
+                require(joined && reducer.commit(std::move(*joined)), "Persistence reducer join failed");
+            }
+            const auto scripts = CanonicalScriptState::initial(persistId.scriptStateCatalog()).value();
+            const auto world = makeWorld();
+            require(file.commit(reducer.latestPublication(), reducer.canonicalRevision(), {}, nullptr, nullptr, nullptr,
+                    nullptr, &world, &scripts, savedBytes) == CanonicalDurabilityResult::Committed,
+                "CanonicalPersistenceFile durable commit of TS3WLD01 failed");
+            auto reopened = ServerApp::CanonicalPersistenceFile::open(dbPath, persistId);
+            require(std::holds_alternative<std::unique_ptr<ServerApp::CanonicalPersistenceFile>>(reopened),
+                "CanonicalPersistenceFile reload failed");
+            const auto& reloaded = *std::get<std::unique_ptr<ServerApp::CanonicalPersistenceFile>>(reopened);
+            require(reloaded.prefix().latest()
+                && std::ranges::equal(reloaded.prefix().latest()->nativeInventory(), savedBytes),
+                "Reloaded CanonicalPersistenceFile nativeInventory differs from committed TS3WLD01");
+        }
+
+        // Reject truncated, corrupted, and policy-mismatched saves atomically.
+        {
+            auto truncated = savedBytes;
+            truncated.resize(truncated.size() / 2);
+            bool threw = false;
+            try { InventoryHost bad(descriptor, manifest, *registry, *crypto, truncated); }
+            catch (const std::exception&) { threw = true; }
+            require(threw, "Truncated TS3WLD01 save was not rejected");
+        }
+        {
+            auto corrupted = savedBytes;
+            corrupted[corrupted.size() - 5] ^= std::byte{0xff};
+            bool threw = false;
+            try { InventoryHost bad(descriptor, manifest, *registry, *crypto, corrupted); }
+            catch (const std::exception&) { threw = true; }
+            require(threw, "Corrupted TS3WLD01 save was not rejected");
+        }
+        {
+            const auto alteredDesc = scratch / "native-altered-policy.txt";
+            writeDescriptor(alteredDesc, 10000);
+            bool threw = false;
+            try { InventoryHost bad(alteredDesc, manifest, *registry, *crypto, savedBytes); }
+            catch (const std::exception&) { threw = true; }
+            require(threw, "Policy-mismatched TS3WLD01 save was not rejected");
+        }
+
+        // Clean server restart from TS3WLD01!
+        records[0].savedPlayer = entities[0];
+        records[1].savedPlayer = entities[1];
+        registry = std::get<std::unique_ptr<PlayerIdentityRegistry>>(
+            PlayerIdentityRegistry::create(*crypto, storage, records));
+        host = std::make_unique<InventoryHost>(descriptor, manifest, *registry, *crypto, savedBytes);
+        nativePtr = &dynamic_cast<InventoryService&>(host->service());
+
+        // Verify Player 1 inventory (zero duplication), stock dialogue state, AND Eldafire's House is DORMANT!
+        require(playerItemCount(1, lootedProto) == playerCountBefore + 1,
+            "Player 1 looted item count changed or duplicated after TS3WLD01 restart");
+        require(!nativePtr->hasAdmittedCell(eldafireWire) && nativePtr->dormantCellCount() >= 1,
+            "Unoccupied previously visited interior (Eldafire's House) did not remain dormant on restart");
+        {
+            const auto viewsAfterRestart = host->service().projectPersonalDialogue(
+                authority, id<SessionId>(1), id<ServerTick>(tick), id<CanonicalRevision>(tick));
+            bool preservedArrille = false;
+            for (const auto& v : viewsAfterRestart)
+                if (v.story == StockDialogueStory && v.revision >= 1 && v.speaker == arrilleActorId)
+                    preservedArrille = true;
+            require(preservedArrille, "Stock dialogue state from dynamically visited interior lost on restart");
+        }
+
+        // Revisit Eldafire's House after restart: dormant cell MUST hydrate with the exact looted container!
+        const size_t dormantBeforeRevisit = nativePtr->dormantCellCount();
+        const auto reenteredEldafire = activateTeleportDoor(1, seydaExt, doorToEldafire);
+        require(reenteredEldafire.cell() == eldafireWire
+            && nativePtr->hasAdmittedCell(eldafireWire)
+            && nativePtr->dormantCellCount() + 1 == dormantBeforeRevisit,
+            "Revisiting dormant interior did not hydrate and clear its dormant blob");
+        require(containerItemCount(1, lootedContainer, lootedProto) == containerCountBefore - 1,
+            "Hydrated dormant interior reset looted container instead of preserving post-loot state!");
+
+        // Duplicate command safety after restart: stale revision container take MUST be rejected cleanly!
+        {
+            const auto* plr = authority.findPlayer(id<PlayerId>(1));
+            const uint64_t seq = cmdSeq++;
+                InventoryTransactionCommand staleCmd{
+                id<PlayerId>(1), InventoryTransactionKind::TakeFromContainer, lootedContainer,
+                lootedProto, lootedStackId, 1, std::nullopt, InventoryRevision::initial(),
+                ContainerRevision::initial(), std::nullopt, plr->transform().position(), std::nullopt};
+            ServerCommandProposal prop(id<SessionId>(1), SessionGeneration::initial(),
+                id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
+                EntityPrecondition(plr->entityId(), plr->entityRevision(), plr->authorityEpoch()),
+                InventoryCommandProposal{staleCmd});
+            auto stalePrepared = host->service().prepareInventory(authority, prop);
+            require(!stalePrepared, "Stale duplicate container take was unexpectedly accepted after restart");
+            require(playerItemCount(1, lootedProto) == playerCountBefore + 1,
+                "Rejected stale command modified player inventory");
+        }
+
+        std::cout << "PASS exploration-open-world: open-world manifest + seamless exterior crossing (-2,-9)->(-2,-8)->(-2,-7) "
+                  << "+ dynamic interior doors (Arrille + Eldafire) + incremental stock dialogue/stories + TS3WLD01 sparse "
+                  << "CanonicalPersistenceFile durability + corruption/policy mismatch rejection + dormant interior hydration + replay safety verified\n";
+    }
 }
 
 int main(int argc, char** argv)
 {
     try
     {
-        require(argc == 4 || argc == 5, "Usage: exploration_tests NEW_SCRATCH REGION_FIXTURE_CONFIG SETTINGS [2p|3p|scale|lua|seyda-auto|tr-auto|seyda-party|tr-party]");
+        require(argc == 4 || argc == 5, "Usage: exploration_tests NEW_SCRATCH REGION_FIXTURE_CONFIG SETTINGS [2p|3p|scale|lua|seyda-auto|tr-auto|seyda-party|tr-party|open-world]");
         const auto scratch = std::filesystem::absolute(argv[1]);
         const auto config = std::filesystem::absolute(argv[2]);
         const auto settings = std::filesystem::absolute(argv[3]);
@@ -2989,6 +3530,7 @@ int main(int argc, char** argv)
         if (filter == "tr-auto") checkTrAuto(scratch / "tr-auto", config, settings);
         if (filter == "seyda-party") checkSeydaParty(scratch / "seyda-party", config, settings);
         if (filter == "tr-party") checkTrParty(scratch / "tr-party", config, settings);
+        if (filter == "open-world") checkOpenWorldSparsePersistence(scratch / "open-world", config, settings);
         return 0;
     }
     catch (const std::exception& error) { std::cerr << "FAIL exploration-host: " << error.what() << '\n'; return 1; }

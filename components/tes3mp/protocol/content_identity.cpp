@@ -78,13 +78,53 @@ namespace TES3MP
         }
     }
 
+    std::optional<ContentManifest> ContentManifest::createOpenWorld(ContentManifestId id,
+        CellSpaceId exteriorWorldspace, AppearanceId defaultAppearance, MovementProfile movementProfile) noexcept
+    {
+        if (exteriorWorldspace.value() == defaultAppearance.value()
+            || isDerivedInteriorCellSpace(exteriorWorldspace)
+            || (defaultAppearance.value() & DerivedInteriorCellSpaceMask) == DerivedInteriorCellSpaceTag)
+            return std::nullopt;
+        try
+        {
+            std::vector<CellSpaceDeclaration> spaces{ { exteriorWorldspace, CellSpaceKind::Exterior } };
+            return ContentManifest(id, std::move(spaces), {}, defaultAppearance, movementProfile, true);
+        }
+        catch (...)
+        {
+            return std::nullopt;
+        }
+    }
+
     bool ContentManifest::contains(const CellId& cell) const noexcept
     {
+        if (mOpenWorld)
+        {
+            if (const auto* exterior = cell.asExterior())
+            {
+                return !mCellSpaces.empty() && exterior->worldspace() == mCellSpaces.front().id
+                    && exterior->gridX() >= MinimumOpenWorldExteriorGrid
+                    && exterior->gridX() <= MaximumOpenWorldExteriorGrid
+                    && exterior->gridY() >= MinimumOpenWorldExteriorGrid
+                    && exterior->gridY() <= MaximumOpenWorldExteriorGrid;
+            }
+            if (const auto* interior = cell.asInterior())
+                return isDerivedInteriorCellSpace(interior->cellSpace());
+            return false;
+        }
         return std::ranges::binary_search(mCells, cell);
     }
 
     std::optional<CellSpaceKind> ContentManifest::kind(CellSpaceId id) const noexcept
     {
+        if (mOpenWorld)
+        {
+            if (!mCellSpaces.empty() && id == mCellSpaces.front().id)
+                return CellSpaceKind::Exterior;
+            if (isDerivedInteriorCellSpace(id))
+                return CellSpaceKind::Interior;
+            return std::nullopt;
+        }
         const auto found = std::ranges::lower_bound(mCellSpaces, id, {}, &CellSpaceDeclaration::id);
         return found != mCellSpaces.end() && found->id == id ? std::optional(found->kind) : std::nullopt;
     }

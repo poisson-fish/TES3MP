@@ -281,7 +281,8 @@ namespace TES3MP::ServerApp
         // Leave one maximum record of headroom for prefix metadata. Large native
         // images must compact before the file limit, not fail permanently while
         // waiting for the old transaction-count threshold.
-        constexpr auto fileBound = MaximumPersistenceFileBytes / MaximumPersistenceRecordBytes - 1;
+        constexpr std::size_t nonNativeRecordBound = 18 * 1024 * 1024;
+        constexpr auto fileBound = MaximumPersistenceFileBytes / nonNativeRecordBound - 1;
         // Native ticks contain complete engine snapshots. Keep the prior and
         // newest images without rehashing and rewriting a growing image journal
         // on every physics tick; atomic replacement still preserves either save.

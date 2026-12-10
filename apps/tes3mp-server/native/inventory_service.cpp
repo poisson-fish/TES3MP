@@ -1,4 +1,5 @@
 #include "inventory_service_internal.hpp"
+#include <components/debug/debuglog.hpp>
 
 namespace TES3MP::Native
 {
@@ -256,7 +257,8 @@ namespace TES3MP::Native
                     mRuntime.mStore, neighborIds, mRuntime.mScriptLocals, true}, adjacent.spawnInventory);
                 mNeighborLives.push_back(std::move(adjacent));
             }
-            mActorImage = sealActor(mImage, mBinding.mNavigatingActor->image(), mActorTick, mActorVelocity,
+            mLastSceneImage = mBinding.mNavigatingActor->image();
+            mActorImage = sealActor(mImage, mLastSceneImage, mActorTick, mActorVelocity,
                 mMelee, mMeleeTarget, mMeleeContacted, mCombat, mLife, mNeighborLives, mProjectiles, mTimedEffects);
             ++mActorImageGeneration;
             installActorPosition();
@@ -333,6 +335,7 @@ namespace TES3MP::Native
         if (x < -32768 || x > 32767 || y < -32768 || y > 32767
             || std::abs(x - exterior->gridX()) > 1 || std::abs(y - exterior->gridY()) > 1) return {};
         const auto cell = CellId::exterior(exterior->worldspace(), int32_t(x), int32_t(y));
+        if (mBinding.mDynamicCells) return cell;
         return worldDomain(cell) ? std::optional(cell) : std::nullopt;
     }
 
@@ -400,7 +403,8 @@ namespace TES3MP::Native
     }
 
     void InventoryService::bindPhysicsPlayers(InteriorActorScene& scene,
-        std::span<const PlayerPhysicsState> states, std::span<const uint64_t> removed) const
+        std::span<const PlayerPhysicsState> states, std::span<const uint64_t> removed,
+        std::span<const ActorSceneDoor> doorsOverride) const
     {
         if (!mBinding.mBindPhysicsPlayers || states.size() != playerCount())
             throw std::invalid_argument("Player collision factory unavailable");
@@ -419,7 +423,8 @@ namespace TES3MP::Native
                     / 4294967296.0 * 6.283185307179586), cell->second, body});
         }
         mBinding.mBindPhysicsPlayers(scene, bodies);
-        const auto doors = actorDoorFrames();
+        const auto defaultDoors = doorsOverride.empty() ? actorDoorFrames() : std::vector<ActorSceneDoor>{};
+        const auto doors = doorsOverride.empty() ? std::span<const ActorSceneDoor>(defaultDoors) : doorsOverride;
         for (size_t i = 0; i < states.size(); ++i) if (states[i].root && !states[i].image.empty())
         {
             auto& player = scene.forPlayer(PlayerHullBase + i);
@@ -431,6 +436,36 @@ namespace TES3MP::Native
     void InventoryService::synchronizeCells(const CanonicalServerState& players)
     {
         if (!mBinding.mStreamExteriors) return;
+        if (mBinding.mDynamicCells)
+        {
+            std::vector<CellId> needed;
+            for (const auto& session : players.activeSessions())
+            {
+                const auto* player = players.findPlayer(session.playerId());
+                if (player && std::ranges::find(mBinding.mPlayers, player->playerId()) != mBinding.mPlayers.end()
+                    && (!mBinding.mNavigatingActor || mBinding.mCharacters[actor(player->playerId())]))
+                {
+                    const auto cell = player->transform().cell();
+                    needed.push_back(cell);
+                    if (const auto* ext = cell.asExterior())
+                        for (int dy = -1; dy <= 1; ++dy)
+                            for (int dx = -1; dx <= 1; ++dx)
+                            {
+                                const int64_t gx = int64_t(ext->gridX()) + dx;
+                                const int64_t gy = int64_t(ext->gridY()) + dy;
+                                if (gx >= -32768 && gx <= 32767 && gy >= -32768 && gy <= 32767)
+                                    needed.push_back(CellId::exterior(ext->worldspace(), int32_t(gx), int32_t(gy)));
+                            }
+                }
+            }
+            if (mBinding.mNavigatingActor)
+            {
+                for (const auto& flight : mProjectiles) if (flight.cell) needed.push_back(*flight.cell);
+                if (mCombat) for (const auto& flight : mCombat->arrows)
+                    if (!flight.terminal && flight.cell) needed.push_back(*flight.cell);
+            }
+            if (!needed.empty()) admitCells(needed);
+        }
         std::vector<bool> active(mBinding.mAreas.size());
         for (const auto& session : players.activeSessions())
         {
@@ -525,6 +560,13 @@ namespace TES3MP::Native
                 });
         mActiveAreas = std::move(active);
         mActiveGeometry = std::move(geometry);
+        if (mCellLastActiveTick.size() < mBinding.mAreas.size())
+            mCellLastActiveTick.resize(mBinding.mAreas.size(), mActorTick);
+        for (size_t i = 0; i < mBinding.mAreas.size(); ++i)
+            if ((i < mActiveAreas.size() && mActiveAreas[i]) || (i < mActiveGeometry.size() && mActiveGeometry[i]))
+                mCellLastActiveTick[i] = mActorTick;
+        if (mBinding.mDynamicCells)
+            maybeEvictColdCells(false);
     }
 
     size_t InventoryService::container(std::optional<ContainerId> id) const
@@ -802,9 +844,16 @@ namespace TES3MP::Native
                 try
                 {
                     (void)actor(player->playerId());
-                    return std::make_unique<TeleportTransaction>(*this, found->mDestination);
+                    const Transform destination = found->mDestination;
+                    if (mBinding.mDynamicCells && !worldDomain(destination.cell()))
+                        admitCellNeighborhood(destination.cell());
+                    return std::make_unique<TeleportTransaction>(*this, destination);
                 }
-                catch (const std::invalid_argument&) { return {}; }
+                catch (const std::invalid_argument& error)
+                {
+                    Log(Debug::Warning) << "Teleport door activation rejected: " << error.what();
+                    return {};
+                }
             }
         }
         return {};

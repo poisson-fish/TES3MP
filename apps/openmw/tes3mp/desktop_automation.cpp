@@ -53,6 +53,7 @@ namespace TES3MP::OpenMWAdapter
     {
         CellId firstCell(const ContentManifest& manifest, CellId::Kind kind)
         {
+            if (manifest.cells().empty()) return CellId::exterior(manifest.cellSpaces().front().id, 0, 0);
             const auto found = std::ranges::find_if(manifest.cells(), [&](const CellId& cell) { return cell.kind() == kind; });
             // Native traversal can bind only interiors or only exteriors.
             return found == manifest.cells().end() ? manifest.cells().front() : *found;

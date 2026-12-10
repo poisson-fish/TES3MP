@@ -84,6 +84,9 @@ add_library(tes3mp_native_inventory_service STATIC
     inventory_service_stories.cpp
     inventory_service_player.cpp
     inventory_service_projection.cpp
+    inventory_service_cells.cpp
+    sparse_world_save.hpp
+    sparse_world_save.cpp
     area_doors.cpp
     faction_scripts.cpp faction_scripts.hpp)
 target_compile_features(tes3mp_native_inventory_service PUBLIC cxx_std_20)

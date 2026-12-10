@@ -232,7 +232,8 @@ namespace TES3MP::Native
             std::shared_ptr<const MWWorld::EquipmentScriptLocals> scriptLocals = nullptr);
         bool commitPersonalPartyChange(const PersonalScripts::Prepared& prepared, InventoryServiceBinding& binding,
             std::optional<PersonalScripts::State>& currentState, EquipmentBytes& currentPersonalImage,
-            EquipmentBytes& currentActorImage, bool& failedClosed, const NativeInventoryCommit& persist);
+            EquipmentBytes& currentActorImage, bool& failedClosed, const NativeInventoryCommit& persist,
+            const std::function<std::vector<SavedPersonalStory>(const PersonalScripts::State&)>& collectSparse = {});
     }
 
     class InventoryService::Transaction final : public PreparedNativeInventory
@@ -561,7 +562,10 @@ namespace TES3MP::Native
                     // A prepared frame or replacement scene already owns the
                     // actor image; only the fallback needs the retained decode.
                     const auto retained = !actor && !memberScene
-                        ? readActorCampaign(service.mActorImage).actor : std::span<const char>{};
+                        ? (isSparseWorldSave(service.mActorImage)
+                            ? std::span<const char>(service.mLastSceneImage)
+                            : readActorCampaign(service.mActorImage).actor)
+                        : std::span<const char>{};
                     const std::span<const char> candidate(reinterpret_cast<const char*>(inventory.data()), inventory.size());
                     if (!wornCore.empty()) wornInventory = service.replaceAreaCore(candidate, wornCore);
                     else if (respawn) wornInventory = service.replaceAreaCore(candidate, respawn->image());
@@ -574,7 +578,8 @@ namespace TES3MP::Native
                         timedEffects, casting, membership ? &membership->mDynamicActors : nullptr, membership.get(),
                         sharedScript ? std::span(sharedScript->image) : std::span<const char>{},
                         personalScripts ? std::span(personalScripts->image) : std::span<const char>{},
-                        luaRuntime ? std::span(luaRuntime->image) : std::span<const char>{});
+                        luaRuntime ? std::span(luaRuntime->image) : std::span<const char>{},
+                        personalScripts ? &personalScripts->state : nullptr);
                     return persist(std::as_bytes(std::span(sealed)));
                 };
                 const auto result = command ? command->commit(compose) : compose(std::as_bytes(std::span(service.mImage)));
@@ -606,8 +611,16 @@ namespace TES3MP::Native
                         service.mImage.swap(wornInventory);
                     }
                     if (actor && (!memberScene || memberScene->canInstall(*actor)))
+                    {
                         (memberScene ? memberScene : service.mBinding.mNavigatingActor)->install(*actor);
-                    if (memberScene) service.mBinding.mNavigatingActor->installActorSet(*memberScene);
+                        const auto img = actor->image();
+                        service.mLastSceneImage.assign(img.begin(), img.end());
+                    }
+                    if (memberScene)
+                    {
+                        service.mBinding.mNavigatingActor->installActorSet(*memberScene);
+                        service.mLastSceneImage = service.mBinding.mNavigatingActor->image();
+                    }
                     if (membership)
                     {
                         for (size_t i = 0; i < service.playerCount(); ++i)
@@ -723,7 +736,9 @@ namespace TES3MP::Native
                 EquipmentBytes sealed;
                 const auto result = native->commit([&](std::span<const std::byte> image) {
                     const auto bytes = std::span(reinterpret_cast<const char*>(image.data()), image.size());
-                    sealed = replaceActorCampaignPlayerPhysics(bytes, states);
+                    sealed = isSparseWorldSave(bytes)
+                        ? replaceSparseWorldPlayerPhysics(bytes, states)
+                        : replaceActorCampaignPlayerPhysics(bytes, states);
                     const auto outcome = persist(std::as_bytes(std::span(sealed)));
                     if (outcome == CanonicalDurabilityResult::Committed)
                     {

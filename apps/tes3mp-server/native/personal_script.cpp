@@ -1794,6 +1794,123 @@ namespace TES3MP::Native
         return state;
     }
 
+    std::vector<char> PersonalScripts::encodeInstance(const Instance& state, size_t i) const
+    {
+        require(i < mDefinitions.size());
+        validate(state, i);
+        std::vector<char> bytes;
+        const auto image = mDefinitions[i].script->encode(state.runtime);
+        context(bytes, state.last); word(bytes, state.eventCursor); word(bytes, image.size());
+        word(bytes, state.scheduledTick);
+        bytes.insert(bytes.end(), image.begin(), image.end());
+        word(bytes, state.members.size());
+        for (size_t j = 0; j < state.members.size(); ++j)
+        {
+            auto member = state.members[j]; member.runtime.globals = state.runtime.runtime.globals;
+            const auto encoded = mDefinitions[i].members[j].script->encode(member);
+            word(bytes, encoded.size()); bytes.insert(bytes.end(), encoded.begin(), encoded.end());
+        }
+        progression(bytes, state, true);
+        sourceWait(bytes, state);
+        word(bytes, state.deathCursor);
+        word(bytes, state.reservedLife); word(bytes, state.reservationTick);
+        conversation(bytes, state);
+        npcs(bytes, state);
+        word(bytes, state.encounterLife);
+        word(bytes, state.encounterReturned);
+        word(bytes, state.encounterEnabled);
+        word(bytes, bool(state.relocation));
+        if (state.relocation)
+        {
+            for (float value : state.relocation->origin) word(bytes, std::bit_cast<uint32_t>(value));
+            for (float value : state.relocation->position) word(bytes, std::bit_cast<uint32_t>(value));
+            word(bytes, std::bit_cast<uint32_t>(state.relocation->yaw));
+        }
+        activity(bytes, state, true);
+        items(bytes, state);
+        party(bytes, state);
+        foreignStates(bytes, state);
+        require(bytes.size() <= MaximumImageBytes);
+        return bytes;
+    }
+
+    PersonalScripts::Instance PersonalScripts::restoreInstance(std::span<const char> bytes, size_t i) const
+    {
+        require(i < mDefinitions.size() && bytes.size() <= MaximumImageBytes);
+        Cursor preflight{bytes};
+        preflight.take(72);
+        const auto preSize = preflight.word(); require(preSize && preSize <= SharedWorldScript::MaximumImageBytes);
+        preflight.take(8);
+        preflight.take(preSize);
+        require(preflight.word() == mDefinitions[i].members.size());
+        for (size_t j = 0; j < mDefinitions[i].members.size(); ++j)
+        {
+            const auto memberSize = preflight.word();
+            require(memberSize && memberSize <= SharedWorldScript::MaximumImageBytes); preflight.take(memberSize);
+        }
+        progression(preflight, nullptr, true);
+        sourceWait(preflight, nullptr);
+        require(preflight.word() <= MaximumLifeEvents);
+        require(preflight.word() <= MaximumLifeEvents); preflight.take(8);
+        conversation(preflight, nullptr);
+        npcs(preflight, nullptr);
+        preflight.take(8);
+        require(preflight.word() <= 1);
+        require(preflight.word() <= 1);
+        const auto present = preflight.word(); require(present <= 1);
+        if (present)
+        {
+            Instance::Relocation pose;
+            const auto real = [&] {
+                const auto bits = preflight.word(); require(bits <= UINT32_MAX);
+                return std::bit_cast<float>(uint32_t(bits));
+            };
+            for (auto& value : pose.origin) value = real();
+            for (auto& value : pose.position) value = real();
+            pose.yaw = real(); pose.validate(true);
+        }
+        activity(preflight, nullptr, true);
+        items(preflight, nullptr);
+        party(preflight, nullptr);
+        foreignStates(preflight, nullptr);
+        require(preflight.bytes.empty());
+
+        Cursor input{bytes};
+        auto last = context(input); const auto event = input.word(), size = input.word();
+        const auto scheduledTick = input.word();
+        Instance entry{last, event, mDefinitions[i].script->restore(input.take(size)), scheduledTick};
+        require(input.word() == mDefinitions[i].members.size());
+        for (const auto& definition : mDefinitions[i].members)
+        {
+            const auto memberSize = input.word();
+            auto member = definition.script->restore(input.take(memberSize));
+            member.runtime.globals.clear(); entry.members.push_back(std::move(member));
+        }
+        progression(input, &entry, true);
+        sourceWait(input, &entry);
+        entry.deathCursor = input.word();
+        entry.reservedLife = input.word(); entry.reservationTick = input.word();
+        conversation(input, &entry);
+        npcs(input, &entry);
+        entry.encounterLife = input.word();
+        { const auto returned = input.word(); require(returned <= 1); entry.encounterReturned = returned; }
+        { const auto enabled = input.word(); require(enabled <= 1); entry.encounterEnabled = enabled; }
+        if (input.word())
+        {
+            entry.relocation.emplace();
+            for (auto& value : entry.relocation->origin) value = std::bit_cast<float>(uint32_t(input.word()));
+            for (auto& value : entry.relocation->position) value = std::bit_cast<float>(uint32_t(input.word()));
+            entry.relocation->yaw = std::bit_cast<float>(uint32_t(input.word()));
+        }
+        activity(input, &entry, true);
+        items(input, &entry);
+        party(input, &entry);
+        foreignStates(input, &entry);
+        validate(entry, i);
+        require(encodeInstance(entry, i) == std::vector<char>(bytes.begin(), bytes.end()));
+        return entry;
+    }
+
     PersonalScripts::Prepared PersonalScripts::prepare(const State& before, const MWScript::ExecutionContext& execution,
         const MWWorld::ESMStore& content, const MWScript::ReferenceResolver& resolver, size_t budget,
         MWScript::ReferenceState* referenceState, std::span<const ESM::Global> readOnlyGlobals,

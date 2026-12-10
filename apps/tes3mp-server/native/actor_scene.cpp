@@ -78,7 +78,7 @@ namespace TES3MP::Native
     {
         constexpr size_t MaxBodies = 32768;
         constexpr size_t MaxContacts = 64;
-        constexpr size_t MaxSceneImageBytes = 4 * 1024 * 1024;
+        constexpr size_t MaxSceneImageBytes = 16 * 1024 * 1024;
         constexpr uint64_t NeighborImageMagic = 0x31524f424847494e;
 
         void validatePathgrid(const ESM::Pathgrid& grid)

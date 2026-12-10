@@ -104,13 +104,38 @@ namespace TES3MP::Native
             {
                 const auto* player = inputPlayers.findPlayer(session.playerId());
                 if (!player || std::ranges::find(mBinding.mPlayers, player->playerId()) == mBinding.mPlayers.end()
-                    || !mBinding.mCharacters[actor(player->playerId())] || !worldDomain(player->transform().cell()))
+                    || !mBinding.mCharacters[actor(player->playerId())])
                     continue;
-                const size_t idx = worldIndex(player->transform().cell());
+                const auto playerCell = player->transform().cell();
+                if (!worldDomain(playerCell))
+                {
+                    if (mBinding.mDynamicCells) { needsCellSync = true; break; }
+                    continue;
+                }
+                const size_t idx = worldIndex(playerCell);
                 if (idx >= mActiveAreas.size() || !mActiveAreas[idx])
                 {
                     needsCellSync = true;
                     break;
+                }
+                if (mBinding.mDynamicCells)
+                {
+                    if (const auto* ext = playerCell.asExterior())
+                    {
+                        for (int dy = -1; dy <= 1 && !needsCellSync; ++dy)
+                            for (int dx = -1; dx <= 1; ++dx)
+                            {
+                                const int64_t gx = int64_t(ext->gridX()) + dx;
+                                const int64_t gy = int64_t(ext->gridY()) + dy;
+                                if (gx >= -32768 && gx <= 32767 && gy >= -32768 && gy <= 32767
+                                    && !worldDomain(CellId::exterior(ext->worldspace(), int32_t(gx), int32_t(gy))))
+                                {
+                                    needsCellSync = true;
+                                    break;
+                                }
+                            }
+                        if (needsCellSync) break;
+                    }
                 }
             }
             if (needsCellSync)
@@ -162,7 +187,8 @@ namespace TES3MP::Native
             InventoryService& owner;
             std::shared_ptr<InteriorActorScene> scene;
             std::vector<PlayerPhysicsState> frames;
-            ~Restore() { owner.mBinding.mNavigatingActor = std::move(scene); owner.mPlayerFrames.swap(frames); }
+            bool active = true;
+            ~Restore() { if (!active) return; owner.mBinding.mNavigatingActor = std::move(scene); owner.mPlayerFrames.swap(frames); }
         } restore{*this, mBinding.mNavigatingActor, mPlayerFrames};
         mPlayerFrames = transaction->states;
         auto scene = mBinding.mNavigatingActor;
@@ -508,6 +534,26 @@ namespace TES3MP::Native
         }
         if (!native->relocations.empty())
         {
+            if (mBinding.mDynamicCells)
+            {
+                std::vector<CellId> missingCells;
+                for (const auto& relocation : native->relocations)
+                    if (!worldDomain(relocation.second.cell()))
+                        missingCells.push_back(relocation.second.cell());
+                if (!missingCells.empty())
+                {
+                    // Unwind temporary staged state before admitting destination cells and re-preparing cleanly.
+                    command = std::move(native->command);
+                    mBinding.mNavigatingActor = std::move(restore.scene);
+                    mPlayerFrames.swap(restore.frames);
+                    restore.active = false;
+                    transaction.reset();
+                    mPreparingPersonalState = scopeRestore.previous;
+                    for (const auto& cell : missingCells)
+                        admitCellNeighborhood(cell);
+                    return prepareNativePlayerTick(inputPlayers, tick, seconds, std::move(command), world, waitRest, controls);
+                }
+            }
             std::vector<uint64_t> removed;
             for (const auto& relocation : native->relocations) removed.push_back(PlayerHullBase + actor(relocation.first));
             if (!native->memberScene && mBinding.mPrepareStagedPlayers && transaction->scene->loaded())
@@ -787,9 +833,10 @@ namespace TES3MP::Native
                         inTargetCell = false;
                     else
                     {
-                        const MWWorld::Cell c(*mRuntime.mStore.get<ESM::Cell>().find(engineCellIt->second));
+                        const auto* cellRecord = mRuntime.mStore.get<ESM::Cell>().search(engineCellIt->second);
+                        const std::string cellName = cellRecord ? std::string(MWWorld::Cell(*cellRecord).getCellName(mRuntime.mStore)) : std::string{};
                         inTargetCell = Misc::StringUtils::ciEqual(
-                            c.getCellName(mRuntime.mStore), activity.destinationCell.getRefIdString());
+                            cellName, activity.destinationCell.getRefIdString());
                     }
                 }
                 // Use stock package completion and escort distance hysteresis. No journal/reward effect follows arrival.
@@ -878,8 +925,8 @@ namespace TES3MP::Native
                                 const auto engineCellIt = mBinding.mEngineCells.find(rootTransform->cell());
                                 if (engineCellIt != mBinding.mEngineCells.end())
                                 {
-                                    const MWWorld::Cell c(*mRuntime.mStore.get<ESM::Cell>().find(engineCellIt->second));
-                                    playerCellNameStorage[i] = c.getCellName(mRuntime.mStore);
+                                    if (const auto* cellRecord = mRuntime.mStore.get<ESM::Cell>().search(engineCellIt->second))
+                                        playerCellNameStorage[i] = MWWorld::Cell(*cellRecord).getCellName(mRuntime.mStore);
                                 }
                             }
                             const auto& previousRoot = restore.frames[i].root;

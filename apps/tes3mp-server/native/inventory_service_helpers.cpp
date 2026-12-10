@@ -1280,12 +1280,14 @@ namespace TES3MP::Native
             }
             if (binding.mTeleportDoors)
             {
-                if (binding.mAreas.empty() || binding.mTeleportDoors->size() > 32 * binding.mAreas.size())
+                const size_t perCellLimit = binding.mDynamicCells ? 128u : 32u;
+                if (binding.mAreas.empty() || binding.mTeleportDoors->size() > perCellLimit * binding.mAreas.size())
                     throw std::invalid_argument("Native teleport domain requires bound cells and doors");
                 std::set<uint64_t> doors;
                 for (const auto& door : *binding.mTeleportDoors)
                     if (!(door.mId >> 63) || !doors.insert(door.mId).second
-                        || !cells.contains(door.mCell) || !cells.contains(door.mDestination.cell())
+                        || !cells.contains(door.mCell)
+                        || (!binding.mDynamicCells && !cells.contains(door.mDestination.cell()))
                         || door.mDestination.cell() == door.mCell)
                         throw std::invalid_argument("Native teleport identity or cell mapping invalid");
             }
@@ -1330,6 +1332,9 @@ namespace TES3MP::Native
             validateActorSpawns(selections);
             if (binding.mActorSelections ? (!binding.mStreamExteriors || *binding.mActorSelections != selections) : !selections.empty())
                 throw std::invalid_argument("Native actor spawn persistence binding mismatch");
+            if (binding.mDynamicCells && binding.mActors[0].mBaseInventory)
+                return "native-inventory-open-1/" + std::to_string(binding.mPlayers.size()) + "/"
+                    + std::to_string(playerHash);
             if (binding.mActors[0].mBaseInventory)
                 return "native-inventory-2/" + std::to_string(binding.mPlayers.size()) + "/"
                     + std::to_string(playerHash) + "/"
@@ -1636,14 +1641,17 @@ namespace TES3MP::Native
 
         bool commitPersonalPartyChange(const PersonalScripts::Prepared& prepared, InventoryServiceBinding& binding,
             std::optional<PersonalScripts::State>& currentState, EquipmentBytes& currentPersonalImage,
-            EquipmentBytes& currentActorImage, bool& failedClosed, const NativeInventoryCommit& persist)
+            EquipmentBytes& currentActorImage, bool& failedClosed, const NativeInventoryCommit& persist,
+            const std::function<std::vector<SavedPersonalStory>(const PersonalScripts::State&)>& collectSparse)
         {
             if (prepared.result.outcome != SharedWorldScript::Outcome::Committed || !prepared.result.executed
                 || !binding.mPersonalScripts || !currentState || failedClosed)
                 return false;
             try
             {
-                auto sealed = replaceActorCampaignPersonalScripts(currentActorImage, prepared.image);
+                auto sealed = isSparseWorldSave(currentActorImage) && collectSparse
+                    ? replaceSparseWorldPersonalStories(currentActorImage, collectSparse(prepared.state))
+                    : replaceActorCampaignPersonalScripts(currentActorImage, prepared.image);
                 const auto outcome = persist(std::as_bytes(std::span(sealed)));
                 if (outcome == CanonicalDurabilityResult::Failed)
                 {

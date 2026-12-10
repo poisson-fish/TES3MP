@@ -281,17 +281,26 @@ bool parseOptions(int argc, char** argv, OMW::Engine& engine, Files::Configurati
     {
         const auto manifestId
             = TES3MP::ContentManifestId::fromHex(variables["tes3mp-content-manifest-id"].as<std::string>());
-        const auto cellSpaces
-            = TES3MP::parseCellSpaceDeclarations(variables["tes3mp-content-cell-spaces"].as<std::string>());
-        const auto allowedCells
-            = TES3MP::parseContentCells(variables["tes3mp-content-allowed-cells"].as<std::string>());
+        const auto cellSpacesText = variables["tes3mp-content-cell-spaces"].as<std::string>();
+        const auto allowedCellsText = variables["tes3mp-content-allowed-cells"].as<std::string>();
+        const bool openWorld = (cellSpacesText == "auto" && allowedCellsText == "auto");
+        const auto cellSpaces = openWorld ? std::nullopt : TES3MP::parseCellSpaceDeclarations(cellSpacesText);
+        const auto allowedCells = openWorld ? std::nullopt : TES3MP::parseContentCells(allowedCellsText);
         const auto appearanceId
             = TES3MP::AppearanceId::fromValue(variables["tes3mp-content-appearance-id"].as<unsigned long long>());
         const auto movementProfile
             = TES3MP::parseMovementProfile(variables["tes3mp-content-movement-profile"].as<std::string>());
-        const auto contentManifest = manifestId && cellSpaces && allowedCells && appearanceId && movementProfile
-            ? TES3MP::ContentManifest::create(*manifestId, *cellSpaces, *allowedCells, *appearanceId, *movementProfile)
-            : std::nullopt;
+        const auto contentManifest = [&]() -> std::optional<TES3MP::ContentManifest> {
+            if (!manifestId || !appearanceId || !movementProfile)
+                return std::nullopt;
+            if (openWorld)
+                return TES3MP::ContentManifest::createOpenWorld(
+                    *manifestId, TES3MP::CellSpaceId::fromValue(1).value(), *appearanceId, *movementProfile);
+            if (!cellSpaces || !allowedCells)
+                return std::nullopt;
+            return TES3MP::ContentManifest::create(
+                *manifestId, *cellSpaces, *allowedCells, *appearanceId, *movementProfile);
+        }();
         if (!contentManifest)
         {
             Log(Debug::Error) << "TES3MP startup failed: content manifest identity is invalid";
@@ -299,24 +308,29 @@ bool parseOptions(int argc, char** argv, OMW::Engine& engine, Files::Configurati
         }
 #ifndef OPENMW_VR
         std::vector<TES3MP::OpenMWAdapter::DesktopCellSpaceMapping> localMappings;
-        for (const auto& entry : variables["tes3mp-content-cell-space-map"].as<StringsVector>())
+        if (!openWorld)
         {
-            const auto equal = entry.find('=');
-            std::uint64_t rawId = 0;
-            const auto parsed = equal == std::string::npos ? std::from_chars_result{}
-                                                           : std::from_chars(entry.data(), entry.data() + equal, rawId);
-            const auto id = equal != std::string::npos && parsed.ec == std::errc{} && parsed.ptr == entry.data() + equal
-                ? TES3MP::CellSpaceId::fromValue(rawId)
-                : std::nullopt;
-            const auto declaration = id
-                ? std::ranges::lower_bound(contentManifest->cellSpaces(), *id, {}, &TES3MP::CellSpaceDeclaration::id)
-                : contentManifest->cellSpaces().end();
-            if (!id || declaration == contentManifest->cellSpaces().end() || declaration->id != *id)
+            for (const auto& entry : variables["tes3mp-content-cell-space-map"].as<StringsVector>())
             {
-                Log(Debug::Error) << "TES3MP startup failed: invalid content cell-space mapping";
-                return false;
+                const auto equal = entry.find('=');
+                std::uint64_t rawId = 0;
+                const auto parsed = equal == std::string::npos
+                    ? std::from_chars_result{}
+                    : std::from_chars(entry.data(), entry.data() + equal, rawId);
+                const auto id = equal != std::string::npos && parsed.ec == std::errc{}
+                        && parsed.ptr == entry.data() + equal
+                    ? TES3MP::CellSpaceId::fromValue(rawId)
+                    : std::nullopt;
+                const auto declaration = id
+                    ? std::ranges::lower_bound(contentManifest->cellSpaces(), *id, {}, &TES3MP::CellSpaceDeclaration::id)
+                    : contentManifest->cellSpaces().end();
+                if (!id || declaration == contentManifest->cellSpaces().end() || declaration->id != *id)
+                {
+                    Log(Debug::Error) << "TES3MP startup failed: invalid content cell-space mapping";
+                    return false;
+                }
+                localMappings.push_back({ *id, declaration->kind, entry.substr(equal + 1) });
             }
-            localMappings.push_back({ *id, declaration->kind, entry.substr(equal + 1) });
         }
         std::vector<TES3MP::OpenMWAdapter::DesktopActorPrototypeMapping> actorMappings;
         for (const auto& entry : variables["tes3mp-content-actor-prototype-map"].as<StringsVector>())

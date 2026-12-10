@@ -66,9 +66,9 @@ Bootstrap fresh campaigns with:
 tes3mp_native_bootstrap CONFIG_DIR NEW_OUTPUT_DIR START PLAYER_ACTOR RADIUS X:Y:Z NAV_SETTINGS [player-physics|town]
 ```
 
-- `scripts/setup_fresh_seyda_playtest.py` prepares a connected Seyda Neen town campaign
-  (`native-runtime-1`, radius `0` by default; `single` is explicit; 60s cold-load timeout;
-  `--no-select` avoids changing the current launcher).
+- `scripts/setup_fresh_seyda_playtest.py` prepares an open-world Seyda Neen town campaign
+  (`native-runtime-1`, radius `auto` by default; `single` and `0..7` remain explicit; 60s
+  cold-load timeout; `--no-select` avoids changing the current launcher).
 - `--starting-clothes` grants/equips basic shirt/pants once at character completion
   (otherwise stock nudity greetings may offer no topics); `--starting-gold N` grants drakes once.
 - `town` mode emits `authored_ai 1` and `stories auto`, admitting scripted NPC, activator,
@@ -83,8 +83,8 @@ tes3mp_native_bootstrap CONFIG_DIR NEW_OUTPUT_DIR START PLAYER_ACTOR RADIUS X:Y:
 
 ## Focused native test filters
 
-- **End-to-end content, parties & live Lua (`native-runtime-1`):** `tes3mp_native_exploration_tests`
-  (`seyda-auto`, `tr-auto`, `seyda-party`, `tr-party`, `lua`, `scale`, `3p`, `2p`);
+- **End-to-end content, open-world, parties & live Lua (`native-runtime-1`):** `tes3mp_native_exploration_tests`
+  (`open-world`, `seyda-auto`, `tr-auto`, `seyda-party`, `tr-party`, `lua`, `scale`, `3p`, `2p`);
   `tes3mp_native_world_script_tests` (`content-admission`, `foreign-router`).
 - **Town & AI:** `tes3mp_native_actor_region_tests` (`routines`, `scripted-routines`);
   `tes3mp_native_dialogue_tests` (`town`, `town-story`, `quest-acquisition`).

@@ -12,6 +12,7 @@
 #include "world_script.hpp"
 #include "personal_script.hpp"
 #include "lua_runtime.hpp"
+#include "sparse_world_save.hpp"
 #include "../inventory_command_binding.hpp"
 #include "../inventory_interest_projection.hpp"
 #include "../native_inventory_service.hpp"
@@ -81,6 +82,34 @@ namespace TES3MP::Native
             ESM::RefId base;
             float yaw = 0;
         };
+        struct DiscoveredCell
+        {
+            CellId wireCell = CellId::exterior(CellSpaceId::fromValue(1).value(), 0, 0);
+            ESM::RefId engineCell;
+            WorldItems world;
+            std::vector<InventoryContainerBinding> containers; // living actors, corpses, and containers
+            std::vector<size_t> livingActorIndices; // indices into `containers` that are living NPCs/creatures
+            std::vector<InventoryContainerBinding> allContainers; // includes scripted containers for story admission
+            std::vector<InventoryContainerBinding> activators;
+            std::vector<OrdinaryDoorPlacement> doors;
+            std::vector<TeleportDoor> teleportDoors;
+            std::vector<CrimeWitness> crimeWitnesses;
+            std::vector<ActorSpawnSelection> actorSpawns;
+        };
+        struct SceneCellAddition
+        {
+            std::shared_ptr<InteriorActorScene> scene;
+            std::vector<BoundHitAnimations> newHits;
+            std::vector<std::function<MeleeAnimation(const ESM::Weapon*, std::string_view)>> newMelee;
+            std::map<uint64_t, BoundCastAnimations> newCasts;
+        };
+        struct StoriesCellAddition
+        {
+            std::shared_ptr<const PersonalScripts> personalScripts;
+            std::vector<QuestItemSource> newQuestItemSources;
+            std::vector<InventoryContainerBinding> newScriptedActivations;
+            std::vector<InventoryContainerBinding> newScriptedActivators;
+        };
 
         std::vector<PlayerId> mPlayers;
         std::vector<EquipmentActorBinding> mActors;
@@ -92,6 +121,37 @@ namespace TES3MP::Native
         std::optional<std::vector<TeleportDoor>> mTeleportDoors;
         std::vector<OrdinaryDoorPlacement> mDoors;
         bool mStreamExteriors = false;
+        bool mDynamicCells = false;
+        std::array<unsigned char, 32> mPolicyContentHash{};
+        std::function<std::optional<DiscoveredCell>(CellId)> mDiscoverCell;
+        std::function<SceneCellAddition(
+            std::span<const ESM::RefId> newEngineCells,
+            std::span<const CellId> newWireCells,
+            std::span<const std::pair<uint64_t, ESM::RefId>> newLivingActors,
+            std::span<const std::pair<uint64_t, ESM::RefId>> newLivingBases,
+            std::span<const uint64_t> newDoorIds,
+            const DynamicActorSet& dynamicActors,
+            const ActorSceneWorld& world,
+            std::span<const ActorSceneDoor> activeDoors,
+            const std::map<uint64_t, std::vector<char>>& restoredActorImages)> mRebuildSceneForCells;
+        std::function<std::optional<StoriesCellAddition>(
+            std::span<const DiscoveredCell> newlyAdmitted,
+            const std::shared_ptr<const PersonalScripts>& existingScripts,
+            std::span<const QuestItemSource> existingSources,
+            std::span<const InventoryContainerBinding> existingActivations,
+            std::span<const InventoryContainerBinding> existingActivators)> mExtendPersonalScripts;
+        std::function<std::shared_ptr<InteriorActorScene>(
+            std::span<const CellId> evictedWireCells,
+            std::span<const ESM::RefId> evictedEngineCells,
+            std::span<const uint64_t> evictedLivingActors,
+            std::span<const uint64_t> evictedDoorIds,
+            const DynamicActorSet& dynamicActors,
+            const ActorSceneWorld& world,
+            std::span<const ActorSceneDoor> activeDoors)> mRebuildSceneAfterEviction;
+        std::function<std::shared_ptr<const PersonalScripts>(
+            std::vector<PersonalScripts::Definition> survivingDefs)> mPrunePersonalScripts;
+        std::set<CellId> mPinnedLuaCells;
+        std::optional<SparseWorldSave> mInitialSparseSave;
         std::function<void(const std::vector<bool>&)> mAreaActivity;
         std::optional<std::vector<ActorSpawnSelection>> mActorSelections;
         std::shared_ptr<InteriorActorScene> mNavigatingActor;
@@ -193,7 +253,7 @@ namespace TES3MP::Native
         std::vector<PlayerPhysicsState> mPlayerFrames;
         std::map<PlayerId, std::pair<uint64_t, uint64_t>> mPlayerControlBindings;
         void bindPhysicsPlayers(InteriorActorScene&, std::span<const PlayerPhysicsState>,
-            std::span<const uint64_t> removed = {}) const;
+            std::span<const uint64_t> removed = {}, std::span<const ActorSceneDoor> doorsOverride = {}) const;
         class PlayerPhysicsTransaction;
         class DialogueTransaction;
         std::unique_ptr<PreparedNativeInventory> prepareQuestItemPickup(
@@ -281,7 +341,8 @@ namespace TES3MP::Native
             const DynamicActorSet* dynamicActors = nullptr,
             const InventoryServiceBinding* characterBinding = nullptr,
             std::span<const char> sharedScript = {}, std::span<const char> personalScripts = {},
-            std::span<const char> luaRuntime = {}) const;
+            std::span<const char> luaRuntime = {},
+            const PersonalScripts::State* stagedPersonalState = nullptr) const;
         void installActorPosition() noexcept;
         CellId actorCell(const ActorSceneSnapshot& state) const;
         bool sharesGameplayArea(CellId first, CellId second) const noexcept;
@@ -337,7 +398,53 @@ namespace TES3MP::Native
         float mDoorStepSeconds = 1.f / 30.f;
         std::vector<bool> mActiveAreas;
         std::vector<bool> mActiveGeometry;
+        std::vector<uint64_t> mCellLastActiveTick;
         std::vector<size_t> mWarmInteriors;
+        size_t mEvictionSoftCellLimit = 36;
+        size_t mEvictionTargetCellLimit = 24;
+        size_t mEvictionSoftContainerLimit = 2048;
+        size_t mEvictionSoftActorLimit = 512;
+        uint64_t mEvictionCooldownTicks = 900;
+        std::map<CellId, std::vector<char>> mDormantSavedCells;
+        std::map<std::pair<uint64_t, uint64_t>, SavedPersonalStory> mDormantSavedStories;
+        std::set<ESM::RefId> mStockDialogueSpeakers;
+        EquipmentBytes mLastSceneImage;
+        bool admitCells(std::span<const CellId> requested);
+        bool admitCellNeighborhood(CellId center);
+        void maybeEvictColdCells(bool urgent = false);
+        size_t evictSelectedCells(std::span<const size_t> victimAreaIndices);
+        std::vector<SavedPersonalStory> collectPersonalStories(const PersonalScripts::State* state = nullptr) const;
+        SavedCellState captureAdmittedCell(size_t areaIdx, const ActorCampaignCombat& combat,
+            const ActorCampaignLife& primaryLife, std::span<const ActorCampaignLife> neighborLives,
+            std::span<const ActorCampaignTimedEffect> timedEffects,
+            const std::map<uint64_t, std::vector<char>>& actorSceneImages,
+            const EquipmentSessionValues* stagedEquip = nullptr,
+            std::span<const std::shared_ptr<const ESM::DoorState>> stagedDoors = {},
+            std::span<const ContainerLock> stagedLocks = {}) const;
+        EquipmentBytes encodeSparseWorld(std::span<const char> actorImage, uint64_t tick,
+            const std::array<float, 3>& velocity, const std::optional<MeleeAnimation>& melee,
+            uint64_t target, bool contact, const ActorCampaignCombat& combat,
+            const ActorCampaignLife& primaryLife, std::span<const ActorCampaignLife> neighborLives,
+            std::span<const ActorCampaignProjectile> projectiles,
+            std::span<const ActorCampaignTimedEffect> timedEffects,
+            const std::optional<ActorCampaignCast>& casting, const DynamicActorSet* dynamicActors,
+            const InventoryServiceBinding* characterBinding, std::span<const char> sharedScript,
+            const PersonalScripts::State* stagedPersonalState, std::span<const char> luaRuntime,
+            const EquipmentSessionValues* stagedEquip = nullptr,
+            std::span<const std::shared_ptr<const ESM::DoorState>> stagedDoors = {},
+            std::span<const ContainerLock> stagedLocks = {}) const;
+        EquipmentBytes sealSparseFromActor(std::span<const char> sealedAreaCore,
+            std::span<const char> actorImage, uint64_t tick, const std::array<float, 3>& velocity,
+            const std::optional<MeleeAnimation>& melee, uint64_t target, bool contact,
+            const ActorCampaignCombat& combat, const ActorCampaignLife& primaryLife,
+            std::span<const ActorCampaignLife> neighborLives,
+            std::span<const ActorCampaignProjectile> projectiles,
+            std::span<const ActorCampaignTimedEffect> timedEffects,
+            const std::optional<ActorCampaignCast>& casting, const DynamicActorSet* dynamicActors,
+            const InventoryServiceBinding* characterBinding, std::span<const char> sharedScript,
+            std::span<const char> personalScripts, std::span<const char> luaRuntime,
+            const PersonalScripts::State* stagedPersonalState = nullptr) const;
+        void recoverSparseWorld(std::span<const std::byte> image, std::span<const ESM::RefId> references);
         const InventoryServiceBinding::WorldItems* worldDomain(CellId cell) const;
         uint32_t worldIndex(CellId cell) const;
         PlainEquipmentValues cellWorldValues(CellId cell,
@@ -443,6 +550,18 @@ namespace TES3MP::Native
         std::span<const std::byte> inventoryImage() const noexcept override;
         void synchronizeCells(const CanonicalServerState& players) override;
         const std::vector<bool>& activeAreas() const noexcept { return mActiveAreas; }
+        size_t admittedCellCount() const noexcept { return mBinding.mAreas.size(); }
+        size_t dormantCellCount() const noexcept { return mDormantSavedCells.size(); }
+        size_t admittedContainerCount() const noexcept { return mBinding.mStaticContainers; }
+        size_t admittedLivingActorCount() const noexcept { return mCombat ? mCombat->npcPlacements.size() : 0; }
+        bool hasAdmittedCell(CellId cell) const noexcept { return mBinding.mEngineCells.contains(cell); }
+        size_t evictColdCells(size_t maxRetainedCells = 0, bool ignoreCooldown = true);
+        void setColdCellEvictionPolicy(size_t softCells, size_t targetCells, uint64_t cooldownTicks) noexcept
+        {
+            mEvictionSoftCellLimit = softCells;
+            mEvictionTargetCellLimit = targetCells;
+            mEvictionCooldownTicks = cooldownTicks;
+        }
         bool hasNativeDoor() const noexcept override { return mBinding.mStreamExteriors; }
         bool ownsNativeDoor(InteractiveObjectId id) const noexcept override
         {
