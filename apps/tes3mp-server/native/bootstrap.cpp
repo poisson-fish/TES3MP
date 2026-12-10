@@ -447,7 +447,7 @@ try
                     try { loadout.validateDisableEncounter(cell, refId); return true; }
                     catch (const std::exception&) { return false; }
                 },
-                TES3MP::Native::AdmittedContentStories::AutoStoryIdBase, {}, activators);
+                TES3MP::Native::AdmittedContentStories::AutoStoryIdBase, {}, activators, openWorld);
             for (uint64_t placement : admitted.scriptedContainerPlacements)
                 client << "tes3mp-content-interactive-object-map=" << placement << '=' << (placement & 0xffffffffu) << '\n';
         }

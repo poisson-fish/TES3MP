@@ -111,8 +111,11 @@ engine serialization and unsupported-API diagnostics.
 
 ## M6 - Restore the world and personal progression
 
-**Active:** restart restores shared world, NPC lives and personal progression on the
-consolidated N-player / dynamic-cell runtime (not on legacy V3–V98 prototype wrappers).
+**Closed, 2026-12-09:** sparse cell-keyed `TS3WLD01` persistence verified across
+combined M4 combat, M5 opt-in parties, server Lua, Recall/Intervention travel,
+Environment time/weather, cold-cell eviction, tamper/policy/retired-`T3AREAS1`
+rejection, and a live two-client open-world desktop playtest across exterior seams,
+dynamic interior entry, dialogue, and restart ([CURRENT](CURRENT.md)).
 
 Persist dynamic definitions, references, actor/AI/effects, inventories, personal
 quest/journal/faction state, reward receipts, scoped encounters, respawn
@@ -124,12 +127,12 @@ installing coherent recovery.
 Interrupted writes, mismatched content and duplicate reconnect requests preserve a
 complete prior/new state and never duplicate rewards or items.
 
-**Retire:** replaced ad-hoc binary codecs and parallel persistence. Require explicit
+**Retire:** replaced ad-hoc binary codecs (`T3AREAS1` retired) and parallel persistence. Require explicit
 resets or migrations; never maintain two worlds or silently drop progress.
 
 ## M7 - Establish the supported modded release
 
-**Outcome/exit:** repeatable TR exploration/quests/combat with graphical mods and
+**Active:** repeatable TR exploration/quests/combat with graphical mods and
 restart; gameplay/visual resource classification. Test transitions, separate
 regions, late joins, loadout mismatch and save continuation. Measure content size,
 active-cell work, memory, queues and long-session stability across affected

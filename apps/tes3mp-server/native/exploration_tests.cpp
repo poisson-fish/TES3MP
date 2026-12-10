@@ -11,18 +11,23 @@
 #include <apps/openmw/mwworld/inventoryrecordid.hpp>
 #include <components/esm3/esmwriter.hpp>
 #include <components/esm3/loadacti.hpp>
+#include <components/esm3/loadbook.hpp>
 #include <components/esm3/loadbsgn.hpp>
 #include <components/esm3/loadcell.hpp>
 #include <components/esm3/loadclas.hpp>
+#include <components/esm3/loadclot.hpp>
 #include <components/esm3/loadcont.hpp>
 #include <components/esm3/loaddial.hpp>
+#include <components/esm3/loadench.hpp>
 #include <components/esm3/loadglob.hpp>
 #include <components/esm3/loadland.hpp>
+#include <components/esm3/loadmgef.hpp>
 #include <components/esm3/loadnpc.hpp>
 #include <components/esm3/loadrace.hpp>
 #include <components/esm3/loadregn.hpp>
 #include <components/esm3/loadscpt.hpp>
 #include <components/esm3/loadskil.hpp>
+#include <components/esm3/loadspel.hpp>
 #include <tes3mp/player_identity.hpp>
 #include <tes3mp/server_authentication.hpp>
 #include <algorithm>
@@ -3455,6 +3460,17 @@ namespace
             catch (const std::exception&) { threw = true; }
             require(threw, "Policy-mismatched TS3WLD01 save was not rejected");
         }
+        {
+            // Retired T3AREAS1 static area header must be rejected atomically.
+            constexpr uint64_t RetiredT3Areas1 = 0x3153414552413354ull;
+            std::vector<std::byte> legacyAreas1(64, std::byte{0});
+            for (unsigned i = 0; i < 8; ++i)
+                legacyAreas1[i] = std::byte((RetiredT3Areas1 >> (8 * i)) & 0xffu);
+            bool threw = false;
+            try { InventoryHost bad(descriptor, manifest, *registry, *crypto, legacyAreas1); }
+            catch (const std::exception&) { threw = true; }
+            require(threw, "Retired T3AREAS1 image was not rejected");
+        }
 
         // Clean server restart from TS3WLD01!
         records[0].savedPlayer = entities[0];
@@ -3737,13 +3753,985 @@ namespace
         require(p95Ms < 50.0, "Steady-state exterior ticks after Pelagiad admission are thrashing!");
         std::cout << "PASS exploration-open-world-east\n";
     }
+
+    void checkOpenWorldM6(const std::filesystem::path& scratch, const std::filesystem::path& config,
+        const std::filesystem::path& settings)
+    {
+        std::filesystem::remove_all(scratch);
+        require(std::filesystem::create_directories(scratch / "openmw")
+            && std::filesystem::create_directories(scratch / "scripts"),
+            "Open-world M6 scratch creation failed");
+        std::filesystem::copy_file(config / "openmw.cfg", scratch / "openmw/openmw.cfg");
+        {
+            std::ofstream cfg(scratch / "openmw/openmw.cfg", std::ios::app);
+            cfg << "\ndata=" << std::quoted(scratch.generic_string())
+                << "\ncontent=m6_soak.omwscripts\n";
+        }
+        {
+            std::ofstream omw(scratch / "m6_soak.omwscripts");
+            omw << "GLOBAL: scripts/m6_global.lua\n"
+                << "NPC: scripts/m6_npc_local.lua\n"
+                << "PLAYER: scripts/client_only.lua\n";
+        }
+        {
+            std::ofstream lua(scratch / "scripts/m6_global.lua");
+            lua << "local storage = require('openmw.storage')\n"
+                << "local async = require('openmw.async')\n"
+                << "local sec = storage.globalSection('m6_soak')\n"
+                << "local ticks = 0\n"
+                << "local timerCb = async:registerTimerCallback('m6_timer', function(arg)\n"
+                << "    sec:set('timer_fired', arg.bonus)\n"
+                << "end)\n"
+                << "return {\n"
+                << "    engineHandlers = {\n"
+                << "        onSave = function() return { ticks = ticks } end,\n"
+                << "        onLoad = function(saved) if saved then ticks = saved.ticks end end,\n"
+                << "    },\n"
+                << "    eventHandlers = {\n"
+                << "        onServerTick = function(data)\n"
+                << "            if data.tick == 99999 then error('forced m6 lua tick failure') end\n"
+                << "            ticks = ticks + 1\n"
+                << "            sec:set('ticks', ticks)\n"
+                << "            sec:set('activePlayers', data.activePlayers)\n"
+                << "            if ticks == 1 then\n"
+                << "                async:newSimulationTimer(0.05, timerCb, { bonus = 42 })\n"
+                << "            end\n"
+                << "            for _, obj in ipairs(data.objects) do\n"
+                << "                obj:sendEvent('M6Ping', { tick = data.tick })\n"
+                << "            end\n"
+                << "        end,\n"
+                << "    },\n"
+                << "}\n";
+        }
+        {
+            std::ofstream lua(scratch / "scripts/m6_npc_local.lua");
+            lua << "local pings = 0\n"
+                << "local lastTick = 0\n"
+                << "return {\n"
+                << "    engineHandlers = {\n"
+                << "        onSave = function() return { pings = pings, lastTick = lastTick } end,\n"
+                << "        onLoad = function(saved)\n"
+                << "            if saved then pings = saved.pings; lastTick = saved.lastTick end\n"
+                << "        end,\n"
+                << "    },\n"
+                << "    eventHandlers = {\n"
+                << "        M6Ping = function(data)\n"
+                << "            pings = pings + 1\n"
+                << "            lastTick = data.tick\n"
+                << "        end,\n"
+                << "    },\n"
+                << "}\n";
+        }
+
+        const auto luaConfigDir = scratch / "openmw";
+        const auto configArg = luaConfigDir.string();
+        const char* loadoutArgs[]{"open-world-m6", "--config", configArg.c_str()};
+        Loadout content(readLoadoutOptions(3, loadoutArgs));
+        const auto& store = content.store();
+        const auto refId = [](std::string_view s) { return ESM::RefId::stringRefId(s); };
+        const auto extCell = [](int32_t x, int32_t y) {
+            return CellId::exterior(id<CellSpaceId>(MWWorld::DefaultExteriorCellSpaceId), x, y);
+        };
+        const auto intCell = [&](std::string_view name) {
+            return CellId::interior(id<CellSpaceId>(MWWorld::interiorCellSpaceId(refId(name))));
+        };
+
+        // Discover genuine stock Morrowind enchanted items (CastOnce scrolls or WhenUsed rings/amulets)
+        // for Mark, Recall, Divine Intervention, Almsivi Intervention, and a timed self buff.
+        const auto findEnchantedItem = [&](auto predicate) -> std::string {
+            auto checkRecord = [&](const ESM::RefId& recId, const ESM::RefId& script, const ESM::RefId& enchId) -> bool {
+                if (!script.empty() || enchId.empty()) return false;
+                const auto* ench = store.get<ESM::Enchantment>().search(enchId);
+                if (!ench) return false;
+                if (ench->mData.mType != ESM::Enchantment::CastOnce && ench->mData.mType != ESM::Enchantment::WhenUsed)
+                    return false;
+                if (ench->mData.mType == ESM::Enchantment::WhenUsed && ench->mData.mCharge < ench->mData.mCost)
+                    return false;
+                if (ench->mEffects.mList.empty()) return false;
+                return predicate(*ench);
+            };
+            for (const auto& book : store.get<ESM::Book>())
+                if (book.mData.mIsScroll && checkRecord(book.mId, book.mScript, book.mEnchant))
+                    return std::string(book.mId.getRefIdString());
+            for (const auto& clot : store.get<ESM::Clothing>())
+                if (checkRecord(clot.mId, clot.mScript, clot.mEnchant))
+                    return std::string(clot.mId.getRefIdString());
+            return {};
+        };
+        const auto singleSelfEffect = [](ESM::RefId effectId) {
+            return [effectId](const ESM::Enchantment& e) {
+                return e.mEffects.mList.size() == 1
+                    && e.mEffects.mList.front().mData.mEffectID == effectId
+                    && e.mEffects.mList.front().mData.mRange == ESM::RT_Self
+                    && e.mEffects.mList.front().mData.mArea == 0;
+            };
+        };
+        const std::string markItem = findEnchantedItem(singleSelfEffect(ESM::MagicEffect::Mark));
+        const std::string recallItem = findEnchantedItem(singleSelfEffect(ESM::MagicEffect::Recall));
+        const std::string divineItem = findEnchantedItem(singleSelfEffect(ESM::MagicEffect::DivineIntervention));
+        const std::string almsiviItem = findEnchantedItem(singleSelfEffect(ESM::MagicEffect::AlmsiviIntervention));
+        const std::string buffItem = findEnchantedItem([](const ESM::Enchantment& e) {
+            if (e.mEffects.mList.size() != 1) return false;
+            const auto& ef = e.mEffects.mList.front().mData;
+            return ef.mRange == ESM::RT_Self && ef.mArea == 0 && ef.mDuration >= 15
+                && (ef.mEffectID == ESM::MagicEffect::Shield
+                    || ef.mEffectID == ESM::MagicEffect::Sanctuary
+                    || ef.mEffectID == ESM::MagicEffect::Feather
+                    || ef.mEffectID == ESM::MagicEffect::Light
+                    || ef.mEffectID == ESM::MagicEffect::Chameleon
+                    || ef.mEffectID == ESM::MagicEffect::NightEye);
+        });
+        require(!markItem.empty() && !recallItem.empty() && !divineItem.empty()
+            && !almsiviItem.empty() && !buffItem.empty(),
+            "Expected stock Morrowind enchanted travel/buff items absent from loadout");
+        const std::string weaponRec = store.get<ESM::Weapon>().search(refId("daedric longsword"))
+            ? "daedric longsword" : "iron longsword";
+
+        const auto manifest = ContentManifest::createOpenWorld(testContentManifestId(),
+            id<CellSpaceId>(MWWorld::DefaultExteriorCellSpaceId), id<AppearanceId>(4), testMovementProfile()).value();
+        const auto manifestId = manifest.id();
+        const auto seydaExt = extCell(-2, -9);
+        const auto seydaEngine = ESM::RefId::esm3ExteriorCell(-2, -9);
+        const auto arrilleEngine = refId("Seyda Neen, Arrille's Tradehouse");
+        const auto arrilleWire = intCell("Seyda Neen, Arrille's Tradehouse");
+        const auto eldafireEngine = refId("Seyda Neen, Terurise Girvayne's House");
+        const auto eldafireWire = intCell("Seyda Neen, Terurise Girvayne's House");
+        const auto forynShackEngine = refId("Seyda Neen, Foryn Gilnith's Shack");
+        const auto forynShackWire = intCell("Seyda Neen, Foryn Gilnith's Shack");
+
+        const auto writeDescriptor = [&](const std::filesystem::path& path, const std::filesystem::path& cfgDir,
+            uint64_t respawnTicks) {
+            std::ofstream out(path);
+            out << "native-runtime-1\nmanifest ";
+            for (auto byte : manifestId.bytes())
+                out << std::hex << std::setw(2) << std::setfill('0') << std::to_integer<unsigned>(byte);
+            out << std::dec << "\nconfig " << std::quoted(cfgDir.string())
+                << "\nplayers auto\nactors \"player\"\nloot 1 0\n"
+                << "exterior -2 -9\ndoors auto\ncell exterior:1:-2:-9\nareas auto\n"
+                << "actors auto " << std::quoted(settings.string()) << "\nrespawn " << respawnTicks << "\n"
+                << "authored_ai 1\nstories auto\nstarting_items 7\n"
+                << "\"gold_001\" 350 -1\n"
+                << std::quoted(weaponRec) << " 1 16\n"
+                << std::quoted(markItem) << " 3 -1\n"
+                << std::quoted(recallItem) << " 3 -1\n"
+                << std::quoted(divineItem) << " 3 -1\n"
+                << std::quoted(almsiviItem) << " 3 -1\n"
+                << std::quoted(buffItem) << " 2 -1\n";
+        };
+        const auto descriptor = scratch / "native.txt";
+        writeDescriptor(descriptor, luaConfigDir, 27000);
+
+        struct PlacedSpot { uint64_t identity = 0; CellId cell; std::array<float, 3> pos{}; float yaw = 0.f; };
+        const auto findNpcInCell = [&](ESM::RefId engineCell, CellId wire, std::string_view record) -> PlacedSpot {
+            for (const auto& a : content.placedActors(engineCell))
+                if (a.mRef.mRefID == refId(record))
+                    return { a.mIdentity, wire, {a.mRef.mPos.pos[0], a.mRef.mPos.pos[1], a.mRef.mPos.pos[2]}, a.mRef.mPos.rot[2] };
+            throw std::runtime_error("Expected NPC placement absent in cell");
+        };
+        const auto findContInCell = [&](ESM::RefId engineCell, CellId wire, std::string_view record) -> PlacedSpot {
+            for (const auto& c : content.placedContainers(engineCell))
+                if (c.mRef.mRefID == refId(record))
+                    return { c.mIdentity, wire, {c.mRef.mPos.pos[0], c.mRef.mPos.pos[1], c.mRef.mPos.pos[2]}, 0.f };
+            throw std::runtime_error("Expected container placement absent in cell");
+        };
+        const auto fargothSpot = findNpcInCell(seydaEngine, seydaExt, "fargoth");
+        const auto darvameSpot = findNpcInCell(seydaEngine, seydaExt, "darvame hleran");
+        const auto nucciusSpot = findNpcInCell(seydaEngine, seydaExt, "vodunius nuccius");
+        const auto barrelSpot = findContInCell(seydaEngine, seydaExt, "chargen barrel fatigue");
+        const auto arrilleSpot = findNpcInCell(arrilleEngine, arrilleWire, "arrille");
+        const auto forynSpot = findNpcInCell(forynShackEngine, forynShackWire, "foryn gilnith");
+
+        const auto toTransform = [](CellId cell, float x, float y, float z, float yaw = 0.f) {
+            double turns = -double(yaw) / (2.0 * 3.141592653589793);
+            turns -= std::floor(turns);
+            const auto zero = Turn32::fromValue(0);
+            return Transform(cell,
+                Position3(std::llround(double(x) * 1024), std::llround(double(y) * 1024), std::llround(double(z) * 1024)),
+                Orientation3(zero, zero, Turn32::fromValue(uint32_t(uint64_t(std::llround(turns * 4294967296.0))))));
+        };
+        const auto nearSpot = [&](const PlacedSpot& spot, float dx = 40.f, float dy = 0.f, float dz = 8.f) {
+            return toTransform(spot.cell, spot.pos[0] + dx, spot.pos[1] + dy, spot.pos[2] + dz);
+        };
+
+        std::vector<CanonicalPlayerEntityState> entities;
+        std::vector<CanonicalSessionProgress> sessions;
+        for (uint64_t i : {1, 2})
+        {
+            entities.emplace_back(id<PlayerId>(i), id<EntityId>(i), id<AppearanceId>(4),
+                nearSpot(fargothSpot, float(i) * 44.f, 0.f, 8.f), LinearVelocity3(0, 0, 0),
+                EntityRevision::initial(), AuthorityEpoch::initial(), ServerTick::initial());
+            sessions.emplace_back(id<SessionId>(i), SessionGeneration::initial(), id<PlayerId>(i), id<EntityId>(i), std::nullopt);
+        }
+        auto authority = std::get<CanonicalServerState>(createCanonicalServerState(entities, sessions));
+        auto crypto = makeProductionCredentialCrypto(); require(bool(crypto), "Crypto unavailable");
+        struct Storage : PlayerIdentityPersistence
+        { bool replace(std::span<const PersistedPlayerIdentity>) noexcept override { return true; } } storage;
+        std::vector<PersistedPlayerIdentity> records;
+        for (uint64_t i : {1, 2})
+        {
+            CredentialDigest digest; digest.bytes.fill(std::byte(i + 60));
+            records.push_back({{id<PlayerId>(i), id<EntityId>(i), id<AppearanceId>(4), manifestId}, digest,
+                std::nullopt, CharacterProfile::fresh()});
+        }
+        auto freshRegistry = std::get<std::unique_ptr<PlayerIdentityRegistry>>(
+            PlayerIdentityRegistry::create(*crypto, storage, records));
+        auto host = std::make_unique<InventoryHost>(descriptor, manifest, *freshRegistry, *crypto, std::span<const std::byte>{});
+        auto* nativePtr = &dynamic_cast<InventoryService&>(host->service());
+        require(nativePtr->admittedCellCount() == 9
+            && !nativePtr->hasAdmittedCell(arrilleWire)
+            && !nativePtr->hasAdmittedCell(eldafireWire)
+            && !nativePtr->hasAdmittedCell(forynShackWire),
+            "M6 open-world boot unexpectedly pre-admitted interiors");
+        require(host->luaRuntime() != nullptr && host->luaRuntime()->admittedScriptCount() == 2
+            && host->luaRuntime()->localObjectCount() >= 1,
+            "M6 open-world host failed to admit GLOBAL + NPC Lua scripts");
+        const uint64_t luaNpcId = fargothSpot.identity;
+
+        // Complete character creation for both players.
+        const auto catalog = host->characterContent(manifestId, nearSpot(fargothSpot), nearSpot(fargothSpot));
+        require(bool(catalog), "M6 character catalog unavailable");
+        const CharacterRaceDefinition* race = nullptr;
+        for (const auto& value : store.get<ESM::Race>())
+            if (auto rid = characterRecordId(value.mId.getRefIdString()))
+                if (auto found = catalog->find(id<RaceRecordId>(*rid)); found && !found->appearances.empty())
+                { race = found; break; }
+        const CharacterClassDefinition* cls = nullptr;
+        for (const auto& value : store.get<ESM::Class>())
+            if (Misc::StringUtils::ciEqual(value.mId.getRefIdString(), "warrior"))
+                if (auto cid = characterRecordId(value.mId.getRefIdString()))
+                    if (auto found = catalog->find(id<ClassRecordId>(*cid))) { cls = found; break; }
+        if (!cls)
+            for (const auto& value : store.get<ESM::Class>())
+                if (auto cid = characterRecordId(value.mId.getRefIdString()))
+                    if (auto found = catalog->find(id<ClassRecordId>(*cid))) { cls = found; break; }
+        std::optional<BirthsignRecordId> sign;
+        for (const auto& value : store.get<ESM::BirthSign>())
+            if (auto bid = characterRecordId(value.mId.getRefIdString()))
+                if (catalog->find(id<BirthsignRecordId>(*bid))) { sign = id<BirthsignRecordId>(*bid); break; }
+        require(race && cls && sign, "M6 character choices unavailable");
+        for (size_t i = 0; i < 2; ++i)
+        {
+            auto profile = CharacterProfile::fresh();
+            const std::array<CharacterCreationChoice, 5> choices{
+                SetCharacterName{i ? "M6Bob" : "M6Alice"},
+                SetCharacterAppearance{race->appearances.front()},
+                SetCharacterClass{CharacterClass{cls->id}},
+                SetCharacterBirthsign{*sign},
+                CompleteCharacterCreation{}
+            };
+            for (const auto& choice : choices)
+            {
+                auto next = applyCharacterCreation(profile, *catalog, {profile.revision(), choice});
+                require(std::holds_alternative<CharacterProfile>(next), "M6 chargen failed");
+                profile = std::get<CharacterProfile>(std::move(next));
+            }
+            auto done = host->service().prepareCharacterCompletion(authority, id<PlayerId>(i + 1), profile, id<ServerTick>(1));
+            require(done && done->commit([](auto) { return CanonicalDurabilityResult::Committed; })
+                == CanonicalDurabilityResult::Committed, "M6 character commit failed");
+            records[i].characterProfile = std::move(profile);
+            records[i].savedPlayer = entities[i];
+        }
+        auto registry = std::get<std::unique_ptr<PlayerIdentityRegistry>>(
+            PlayerIdentityRegistry::create(*crypto, storage, records));
+
+        // Initialize native Environment (time & regional weather) and track canonical world state.
+        require(host->environment() != nullptr, "M6 native environment unavailable");
+        CanonicalWorldTimeState initTime;
+        initTime.daysPassed = 1; initTime.day = 16; initTime.month = 7; initTime.year = 427;
+        initTime.millisecondsSinceMidnight = 12 * 3600 * 1000;
+        auto baseWorld = CanonicalWorldState::initial(initTime, GlobalVariableCatalog::create({}).value(),
+            QuestJournalCatalog::create(manifestId, {}, {}).value(),
+            FactionDialogueCatalog::create(manifestId, {}, {}).value()).value();
+        auto worldState = host->environment()->advance(host->environment()->initialize(baseWorld), id<ServerTick>(1));
+        uint64_t tick = 2, cmdSeq = 1;
+
+        const auto syncPos = [&](uint64_t player, Transform tr) {
+            entities[player - 1] = CanonicalPlayerEntityState(entities[player - 1].playerId(),
+                entities[player - 1].entityId(), entities[player - 1].appearanceId(), tr, LinearVelocity3(0, 0, 0),
+                entities[player - 1].entityRevision(), *entities[player - 1].authorityEpoch().next(), id<ServerTick>(tick));
+            authority = std::get<CanonicalServerState>(createCanonicalServerState(entities, sessions));
+            host->service().synchronizeCells(authority);
+        };
+        const auto stepTick = [&](std::unique_ptr<PreparedNativeInventory> cmd = {}, bool expectRollback = false,
+            std::optional<uint64_t> overrideTick = std::nullopt) {
+            const uint64_t t = overrideTick.value_or(tick);
+            const auto nextWorld = overrideTick ? worldState : host->environment()->advance(worldState, id<ServerTick>(t));
+            auto step = host->service().prepareNativePlayerTick(
+                authority, id<ServerTick>(t), 1.f / 30, std::move(cmd), &nextWorld, {}, {});
+            require(bool(step), "M6 player tick failed to prepare");
+            const auto motions = step->playerMotions();
+            const auto relocs = step->playerRelocations();
+            if (expectRollback)
+            {
+                require(step->commit([](auto) { return CanonicalDurabilityResult::Rejected; })
+                    == CanonicalDurabilityResult::Rejected, "M6 rollback tick did not reject");
+                return;
+            }
+            require(step->commit([](auto) { return CanonicalDurabilityResult::Committed; })
+                == CanonicalDurabilityResult::Committed, "M6 player tick failed to commit");
+            worldState = nextWorld;
+            for (const auto& motion : motions)
+            {
+                const size_t idx = motion.player.value() - 1;
+                entities[idx] = std::get<CanonicalPlayerEntityState>(advanceCanonicalSpatialState(
+                    entities[idx], id<ServerTick>(t), motion.root, motion.velocity, motion.mode));
+            }
+            for (const auto& [pid, dest] : relocs)
+            {
+                const size_t idx = pid.value() - 1;
+                entities[idx] = CanonicalPlayerEntityState(entities[idx].playerId(), entities[idx].entityId(),
+                    entities[idx].appearanceId(), dest, LinearVelocity3(0, 0, 0),
+                    entities[idx].entityRevision(), *entities[idx].authorityEpoch().next(), id<ServerTick>(t));
+            }
+            authority = std::get<CanonicalServerState>(createCanonicalServerState(entities, sessions));
+            host->service().synchronizeCells(authority);
+            if (!overrideTick) ++tick;
+        };
+        const auto findDoorTo = [&](ESM::RefId fromCell, ESM::RefId destEngineCell) {
+            for (const auto& d : content.teleportDoors(fromCell, std::span<const ESM::RefId>{}, true))
+                if (d.mDestination == destEngineCell) return d;
+            throw std::runtime_error("Expected teleport door not found");
+        };
+        const auto activateTeleportDoor = [&](uint64_t player, CellId fromWire, const Loadout::PlacedDoor& door) {
+            const auto& p = door.mRef.mPos.pos;
+            syncPos(player, toTransform(fromWire, p[0], p[1], p[2] + 8.f));
+            stepTick();
+            const auto* plr = authority.findPlayer(id<PlayerId>(player));
+            const uint64_t seq = cmdSeq++;
+            InteractiveObjectCommandProposal actProp(id<InteractiveObjectId>(door.mIdentity), fromWire,
+                plr->transform().position(), ObjectRevision::initial(), ObjectInteractionKind::Activate, std::nullopt);
+            ServerCommandProposal prop(id<SessionId>(player), SessionGeneration::initial(),
+                id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
+                EntityPrecondition(plr->entityId(), plr->entityRevision(), plr->authorityEpoch()), actProp);
+            auto prepared = host->service().prepareDoorActivation(authority, prop);
+            require(bool(prepared) && prepared->playerDestination().has_value(), "M6 teleport door prepare failed");
+            const Transform dest = *prepared->playerDestination();
+            stepTick(std::move(prepared));
+            syncPos(player, dest);
+            stepTick();
+            return dest;
+        };
+        const auto invBaseline = [&](uint64_t player) {
+            auto proj = host->service().projectInventory(
+                authority, id<SessionId>(player), id<ServerTick>(tick), id<CanonicalRevision>(tick));
+            require(bool(proj) && !proj->playerInventory.empty(), "M6 inventory projection absent");
+            return std::move(*proj);
+        };
+        const auto playerItemCount = [&](uint64_t player, std::string_view itemRecord) -> uint32_t {
+            const auto proto = ItemPrototypeId::fromValue(MWWorld::inventoryRecordId(refId(itemRecord))).value();
+            const auto proj = invBaseline(player);
+            uint32_t total = 0;
+            for (const auto& s : proj.playerInventory.front().stacks)
+                if (s.prototypeId == proto) total += s.count;
+            return total;
+        };
+        const auto castSelfEnchanted = [&](uint64_t player, std::string_view itemRecord) {
+            const auto proto = ItemPrototypeId::fromValue(MWWorld::inventoryRecordId(refId(itemRecord))).value();
+            const auto proj = invBaseline(player);
+            const auto stackIt = std::ranges::find(proj.playerInventory.front().stacks, proto, &CanonicalItemStack::prototypeId);
+            require(stackIt != proj.playerInventory.front().stacks.end(), "M6 enchanted item absent from inventory");
+            const auto* plr = authority.findPlayer(id<PlayerId>(player));
+            const uint64_t seq = cmdSeq++;
+            ClientMagicUseCommand cmd{id<SessionId>(player), SessionGeneration::initial(),
+                id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
+                MagicUseSourceKind::EnchantedItem, stackIt->stackId.value(), MagicUseTargetKind::Self,
+                0, id<ServerTick>(tick), id<CombatRevision>(tick), id<CombatRevision>(tick),
+                proj.playerInventory.front().revision};
+            ServerCommandProposal prop(id<SessionId>(player), SessionGeneration::initial(),
+                cmd.commandSequence, cmd.commandId, cmd.observedCanonicalRevision,
+                EntityPrecondition(plr->entityId(), plr->entityRevision(), plr->authorityEpoch()),
+                MagicUseCommandProposal(cmd));
+            auto prepared = host->service().prepareMagicUse(authority, prop, id<ServerTick>(tick));
+            if (!prepared)
+            {
+                const auto raw = image(host->service());
+                const auto diagSp = decodeSparseWorldSave(
+                    std::span<const char>(reinterpret_cast<const char*>(raw.data()), raw.size()));
+                throw std::runtime_error("M6 self enchanted cast rejected: player=" + std::to_string(player)
+                    + " item=" + std::string(itemRecord)
+                    + " hasCast=" + std::to_string(diagSp.players[player - 1].cast.has_value())
+                    + " hp=" + std::to_string(diagSp.players[player - 1].stats[8][2])
+                    + " rev=" + std::to_string(proj.playerInventory.front().revision.value()));
+            }
+            stepTick(std::move(prepared));
+            // Step until cast wind-up releases and completes recovery.
+            bool finishedCast = false;
+            for (int w = 0; w < 120; ++w)
+            {
+                stepTick();
+                const auto savedNow = image(host->service());
+                const auto decoded = decodeSparseWorldSave(
+                    std::span<const char>(reinterpret_cast<const char*>(savedNow.data()), savedNow.size()));
+                if (!decoded.players[player - 1].cast.has_value())
+                { finishedCast = true; break; }
+            }
+            require(finishedCast, "M6 self enchanted cast did not finish within 120 ticks");
+        };
+        const auto viewsFor = [&](uint64_t player) {
+            return host->service().projectPersonalDialogue(
+                authority, id<SessionId>(player), id<ServerTick>(tick), id<CanonicalRevision>(tick));
+        };
+        const auto findStoryByTopic = [&](uint64_t player, std::string_view topic) -> uint64_t {
+            for (const auto& v : viewsFor(player))
+                for (const auto& t : v.topics)
+                    if (Misc::StringUtils::ciEqual(t, topic)) return v.story;
+            return 0;
+        };
+        const auto viewStory = [&](uint64_t player, uint64_t story) -> ReliablePersonalDialogue {
+            for (const auto& v : viewsFor(player))
+                if (v.story == story) return v;
+            throw std::runtime_error("M6 expected personal dialogue view absent");
+        };
+        const auto questStage = [&](uint64_t player, uint64_t story, std::string_view qname) -> int {
+            for (const auto& q : viewStory(player, story).quests)
+                if (Misc::StringUtils::ciEqual(q.topic, qname)) return q.index;
+            return 0;
+        };
+        const auto liveNpcPos = [&](uint64_t npcId, const PlacedSpot& fallback) -> PlacedSpot {
+            const auto& scene = nativePtr->actorCollisionScene();
+            if (scene.actorId() == npcId)
+                return { npcId, fallback.cell, scene.snapshot().mPosition, scene.snapshot().mYaw };
+            for (const auto& nb : scene.neighborSnapshots())
+                if (nb.mActor == npcId)
+                    return { npcId, fallback.cell, nb.mPosition, nb.mYaw };
+            return fallback;
+        };
+        const auto sendParty = [&](uint64_t caller, PartyIntent intent, bool expectAccept = true) {
+            const auto* plr = authority.findPlayer(id<PlayerId>(caller));
+            const uint64_t seq = cmdSeq++;
+            ClientPartyCommand pc{id<SessionId>(caller), SessionGeneration::initial(),
+                id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick), intent};
+            ServerCommandProposal prop(id<SessionId>(caller), SessionGeneration::initial(),
+                id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
+                EntityPrecondition(plr->entityId(), plr->entityRevision(), plr->authorityEpoch()),
+                PartyCommandProposal{pc});
+            std::unique_ptr<PreparedNativeInventory> staged;
+            const bool accepted = host->service().appendPartyCommand(authority, prop, staged);
+            require(accepted == expectAccept, expectAccept ? "M6 party command rejected" : "M6 party command unexpectedly accepted");
+            if (accepted) stepTick(std::move(staged));
+        };
+        const auto talk = [&](uint64_t player, uint64_t story, const PlacedSpot& speakerSpot,
+            std::string_view topic, int32_t choice = -1, bool expectAccept = true) {
+            const auto spot = liveNpcPos(speakerSpot.identity, speakerSpot);
+            syncPos(player, nearSpot(spot, 36.f, 0.f, 4.f));
+            const auto before = viewStory(player, story);
+            const auto* plr = authority.findPlayer(id<PlayerId>(player));
+            const uint64_t seq = cmdSeq++;
+            ClientDialogueIntent di{id<SessionId>(player), SessionGeneration::initial(),
+                id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
+                DialogueIntent{story, speakerSpot.identity, 1, before.revision, std::string(topic), choice}};
+            ServerCommandProposal prop(id<SessionId>(player), SessionGeneration::initial(),
+                id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
+                EntityPrecondition(plr->entityId(), plr->entityRevision(), plr->authorityEpoch()),
+                DialogueIntentCommandProposal{di});
+            std::unique_ptr<PreparedNativeInventory> staged;
+            const bool accepted = host->service().appendDialogueIntent(authority, prop, staged, &worldState);
+            require(accepted == expectAccept, expectAccept ? "M6 dialogue rejected" : "M6 dialogue unexpectedly accepted");
+            if (accepted) stepTick(std::move(staged));
+        };
+        const auto takeFromContainer = [&](uint64_t player, const PlacedSpot& spot, std::string_view itemRecord, uint32_t count) {
+            syncPos(player, nearSpot(spot, 32.f, 0.f, 12.f));
+            const auto proj = invBaseline(player);
+            const auto proto = ItemPrototypeId::fromValue(MWWorld::inventoryRecordId(refId(itemRecord))).value();
+            const auto contIt = std::ranges::find(proj.containers, id<ContainerId>(spot.identity),
+                &ReliableContainerInventoryBaseline::container);
+            require(contIt != proj.containers.end(), "M6 container absent");
+            const auto stackIt = std::ranges::find(contIt->stacks, proto, &CanonicalItemStack::prototypeId);
+            require(stackIt != contIt->stacks.end() && stackIt->count >= count, "M6 container item absent");
+            const auto* plr = authority.findPlayer(id<PlayerId>(player));
+            const uint64_t seq = cmdSeq++;
+            InventoryTransactionCommand cmd{
+                id<PlayerId>(player), InventoryTransactionKind::TakeFromContainer, id<ContainerId>(spot.identity),
+                proto, stackIt->stackId, count, std::nullopt, proj.playerInventory.front().revision,
+                contIt->revision, std::nullopt, plr->transform().position(), std::nullopt};
+            ServerCommandProposal prop(id<SessionId>(player), SessionGeneration::initial(),
+                id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
+                EntityPrecondition(plr->entityId(), plr->entityRevision(), plr->authorityEpoch()),
+                InventoryCommandProposal(cmd));
+            auto staged = host->service().prepareInventory(authority, prop);
+            require(bool(staged), "M6 TakeFromContainer rejected");
+            stepTick(std::move(staged));
+        };
+        const auto decodeCurrentSparse = [&]() {
+            const auto raw = image(host->service());
+            require(isSparseWorldSave(raw), "Expected TS3WLD01 sparse world save");
+            return decodeSparseWorldSave(std::span<const char>(reinterpret_cast<const char*>(raw.data()), raw.size()));
+        };
+        const auto personalStateFor = [&](uint64_t player, uint64_t story) -> PersonalScripts::Instance {
+            const auto sp = decodeCurrentSparse();
+            const auto& defs = nativePtr->characterBinding().mPersonalScripts->definitions();
+            for (const auto& entry : sp.personalStories)
+            {
+                if (entry.character != player || entry.story != story) continue;
+                for (size_t i = 0; i < defs.size(); ++i)
+                    if (defs[i].character == player && defs[i].story == story)
+                        return nativePtr->characterBinding().mPersonalScripts->restoreInstance(entry.instanceBytes, i);
+            }
+            throw std::runtime_error("M6 personal story absent in TS3WLD01");
+        };
+
+        // === 1. Server Lua atomic rollback + deterministic timer & local NPC event delivery ===
+        host->service().synchronizeCells(authority);
+        {
+            const auto beforeRollback = image(host->service());
+            stepTick({}, true);
+            require(host->luaRuntime()->committedTick() == 0
+                && !host->luaRuntime()->inspectGlobalStorageSection("m6_soak", "ticks").has_value()
+                && image(host->service()) == beforeRollback,
+                "M6 rolled-back tick leaked Lua mutations into open-world host");
+            for (int k = 0; k < 3; ++k) stepTick();
+            require(host->luaRuntime()->committedTick() == 4
+                && host->luaRuntime()->inspectGlobalStorageSection("m6_soak", "ticks") == std::optional<std::string>("3.000000")
+                && host->luaRuntime()->inspectGlobalStorageSection("m6_soak", "timer_fired") == std::optional<std::string>("42.000000")
+                && host->luaRuntime()->inspectLocalScriptField(luaNpcId, "pings") == std::optional<std::string>("3.000000"),
+                "M6 open-world server Lua ticks, timer, or local NPC pings did not commit");
+        }
+
+        // === 2. M5 Opt-in Parties on TS3WLD01 (MS_Nuccius complete + MS_FargothRing mid-quest) ===
+        const uint64_t ringStory = findStoryByTopic(1, "ring");
+        const uint64_t nucciusStory = findStoryByTopic(1, "Vodunius Nuccius");
+        require(ringStory >= AdmittedContentStories::AutoStoryIdBase
+            && nucciusStory >= AdmittedContentStories::AutoStoryIdBase,
+            "M6 open-world stories auto did not admit Seyda Neen stories");
+        {
+            sendParty(1, {nucciusStory, 701, 1, 1, PartyCommandKind::Enroll, false});
+            sendParty(2, {nucciusStory, 701, 1, 2, PartyCommandKind::Enroll, false});
+            talk(1, nucciusStory, darvameSpot, "Vodunius Nuccius", -1);
+            talk(1, nucciusStory, nucciusSpot, "Vodunius Nuccius", -1);
+            talk(1, nucciusStory, nucciusSpot, "Vodunius Nuccius", 1);
+            require(questStage(1, nucciusStory, "MS_Nuccius") == 100
+                && questStage(2, nucciusStory, "MS_Nuccius") == 100
+                && playerItemCount(1, "nuccius_ring") == 1 && playerItemCount(2, "nuccius_ring") == 1
+                && playerItemCount(1, "gold_001") == 250 && playerItemCount(2, "gold_001") == 250
+                && personalStateFor(1, nucciusStory).rewardReceipts.size() == 1
+                && personalStateFor(2, nucciusStory).rewardReceipts.size() == 1,
+                "M6 party MS_Nuccius completion or RewardReceipts failed");
+
+            // Active in-progress party 702 on MS_FargothRing (stage 10 -> survives restart -> completes after restart!).
+            sendParty(1, {ringStory, 702, 1, 1, PartyCommandKind::Enroll, false});
+            sendParty(2, {ringStory, 702, 1, 2, PartyCommandKind::Enroll, false});
+            takeFromContainer(1, barrelSpot, "ring_keley", 1);
+            takeFromContainer(2, barrelSpot, "ring_keley", 1);
+            talk(1, ringStory, fargothSpot, "ring", -1);
+            require(questStage(1, ringStory, "MS_FargothRing") == 10
+                && questStage(2, ringStory, "MS_FargothRing") == 10,
+                "M6 active party 702 did not reach stage 10");
+        }
+
+        // === 3. M4 Combat: Dynamic interior melee kill + respawn deadline ===
+        uint64_t buffExpiresBeforeRestart = 0;
+        uint64_t forynRespawnTick = 0;
+        uint64_t forynDeathGen = 0;
+        {
+            const auto doorToForyn = findDoorTo(seydaEngine, forynShackEngine);
+            const auto enteredForyn = activateTeleportDoor(1, seydaExt, doorToForyn);
+            require(enteredForyn.cell() == forynShackWire && nativePtr->hasAdmittedCell(forynShackWire),
+                "M6 dynamic teleport into Foryn's Shack failed");
+            syncPos(1, nearSpot(forynSpot, 44.f, 0.f, 4.f));
+            stepTick();
+            bool forynKilled = false;
+            for (int iter = 0; iter < 400 && !forynKilled; ++iter)
+            {
+                const auto curSp = decodeCurrentSparse();
+                const auto spotNow = liveNpcPos(forynSpot.identity, forynSpot);
+                const bool canSwing = (!curSp.players[0].swing || !curSp.players[0].swing->pending())
+                    && !curSp.players[0].hitRecoveryTicks;
+                std::unique_ptr<PreparedNativeInventory> swing;
+                if (canSwing)
+                {
+                    const auto* plr = authority.findPlayer(id<PlayerId>(1));
+                    const uint64_t seq = cmdSeq++;
+                    ClientMeleeAttackCommand cmd{id<SessionId>(1), SessionGeneration::initial(),
+                        id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
+                        id<ActorId>(forynSpot.identity), id<ServerTick>(tick),
+                        id<CombatRevision>(tick), id<CombatRevision>(tick), MeleeAttackType::Chop, 1.f};
+                    ServerCommandProposal prop(id<SessionId>(1), SessionGeneration::initial(),
+                        cmd.commandSequence, cmd.commandId, cmd.observedCanonicalRevision,
+                        EntityPrecondition(plr->entityId(), plr->entityRevision(), plr->authorityEpoch()),
+                        MeleeAttackCommandProposal(cmd));
+                    swing = host->service().prepareMeleeAttack(authority, prop, id<ServerTick>(tick));
+                }
+                stepTick(std::move(swing));
+                const auto afterSp = decodeCurrentSparse();
+                const auto cellIt = afterSp.cellBlobs.find(forynShackWire);
+                require(cellIt != afterSp.cellBlobs.end(), "Foryn's Shack cell missing from sparse save");
+                const auto shackState = decodeSavedCellState(cellIt->second);
+                for (const auto& npc : shackState.npcs)
+                    if (npc.placementId == forynSpot.identity && npc.life.respawnTick > 0)
+                    {
+                        forynRespawnTick = npc.life.respawnTick;
+                        forynDeathGen = npc.life.generation;
+                        require(npc.life.deaths.size() == 1 && npc.stats[8][2] <= 0.f,
+                            "M6 Foryn death state invalid");
+                        forynKilled = true;
+                        break;
+                    }
+                (void)spotNow;
+            }
+            require(forynKilled && forynRespawnTick > tick, "M6 Alice failed to defeat Foryn Gilnith");
+            for (int settle = 0; settle < 90; ++settle)
+            {
+                const auto spSettle = decodeCurrentSparse();
+                if ((!spSettle.players[0].swing || !spSettle.players[0].swing->pending())
+                    && !spSettle.players[0].hitRecoveryTicks)
+                    break;
+                stepTick();
+            }
+            const auto doorOutForyn = findDoorTo(forynShackEngine, seydaEngine);
+            (void)activateTeleportDoor(1, forynShackWire, doorOutForyn);
+        }
+
+        // === 4. Mark inside Arrille's Tradehouse + Container loot in Eldafire + Divine & Almsivi Intervention ===
+        Transform aliceMarkTransform = toTransform(arrilleWire, 0.f, 0.f, 0.f);
+        ContainerId eldafireLootCont = id<ContainerId>(1);
+        ItemPrototypeId eldafireLootProto = id<ItemPrototypeId>(1);
+        ItemStackId eldafireLootStack = id<ItemStackId>(1);
+        uint32_t eldafireContBefore = 0, bobLootBefore = 0;
+        CellId aliceInterventionCell = seydaExt;
+        CellId bobInterventionCell = seydaExt;
+        {
+            // Alice enters Arrille's Tradehouse, speaks to Arrille, casts Mark, and exits.
+            const auto doorToArrille = findDoorTo(seydaEngine, arrilleEngine);
+            const auto doorOutArrille = findDoorTo(arrilleEngine, seydaEngine);
+            (void)activateTeleportDoor(1, seydaExt, doorToArrille);
+            talk(1, StockDialogueStory, arrilleSpot, StockDialogueGreeting, -1);
+            aliceMarkTransform = authority.findPlayer(id<PlayerId>(1))->transform();
+            castSelfEnchanted(1, markItem);
+            const auto spAfterMark = decodeCurrentSparse();
+            require(spAfterMark.players[0].ai.mark.has_value()
+                && spAfterMark.players[0].ai.mark->cell() == arrilleWire,
+                "M6 Mark inside dynamically admitted Arrille's Tradehouse did not commit");
+            (void)activateTeleportDoor(1, arrilleWire, doorOutArrille);
+
+            // Bob enters Terurise Girvayne's House, loots 1 item, and exits.
+            const auto doorToEldafire = findDoorTo(seydaEngine, eldafireEngine);
+            const auto doorOutEldafire = findDoorTo(eldafireEngine, seydaEngine);
+            (void)activateTeleportDoor(2, seydaExt, doorToEldafire);
+            {
+                const auto proj = invBaseline(2);
+                bool found = false;
+                std::array<float, 3> cPos{};
+                for (const auto& placed : content.placedContainers(eldafireEngine))
+                {
+                    const auto it = std::ranges::find(proj.containers, id<ContainerId>(placed.mIdentity),
+                        &ReliableContainerInventoryBaseline::container);
+                    if (it == proj.containers.end() || it->stacks.empty()) continue;
+                    eldafireLootCont = it->container;
+                    eldafireLootProto = it->stacks.front().prototypeId;
+                    eldafireLootStack = it->stacks.front().stackId;
+                    eldafireContBefore = it->stacks.front().count;
+                    cPos = {placed.mRef.mPos.pos[0], placed.mRef.mPos.pos[1], placed.mRef.mPos.pos[2]};
+                    found = true;
+                    break;
+                }
+                require(found, "M6 no lootable container in Eldafire's House");
+                for (const auto& s : proj.playerInventory.front().stacks)
+                    if (s.prototypeId == eldafireLootProto) bobLootBefore += s.count;
+                syncPos(2, toTransform(eldafireWire, cPos[0] + 24.f, cPos[1], cPos[2] + 8.f));
+                stepTick();
+                const auto proj2 = invBaseline(2);
+                const auto contIt = std::ranges::find(proj2.containers, eldafireLootCont,
+                    &ReliableContainerInventoryBaseline::container);
+                const auto* plr = authority.findPlayer(id<PlayerId>(2));
+                const uint64_t seq = cmdSeq++;
+                InventoryTransactionCommand cmd{
+                    id<PlayerId>(2), InventoryTransactionKind::TakeFromContainer, eldafireLootCont,
+                    eldafireLootProto, eldafireLootStack, 1, std::nullopt, proj2.playerInventory.front().revision,
+                    contIt->revision, std::nullopt, plr->transform().position(), std::nullopt};
+                ServerCommandProposal prop(id<SessionId>(2), SessionGeneration::initial(),
+                    id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
+                    EntityPrecondition(plr->entityId(), plr->entityRevision(), plr->authorityEpoch()),
+                    InventoryCommandProposal{cmd});
+                auto staged = host->service().prepareInventory(authority, prop);
+                require(bool(staged), "M6 Eldafire container loot rejected");
+                stepTick(std::move(staged));
+            }
+            (void)activateTeleportDoor(2, eldafireWire, doorOutEldafire);
+
+            // Alice casts Divine Intervention -> dynamically admits distant Fort Pelagiad!
+            castSelfEnchanted(1, divineItem);
+            aliceInterventionCell = authority.findPlayer(id<PlayerId>(1))->transform().cell();
+            require(aliceInterventionCell != seydaExt && !sharesCellNeighborhood(seydaExt, aliceInterventionCell)
+                && nativePtr->hasAdmittedCell(aliceInterventionCell),
+                "M6 Divine Intervention did not dynamically admit & relocate Alice to distant exterior");
+
+            // Bob casts Almsivi Intervention -> dynamically admits distant Temple exterior,
+            // then casts a timed self-buff so an active M4 timed effect persists across TS3WLD01 restart!
+            castSelfEnchanted(2, almsiviItem);
+            bobInterventionCell = authority.findPlayer(id<PlayerId>(2))->transform().cell();
+            require(bobInterventionCell != seydaExt && !sharesCellNeighborhood(seydaExt, bobInterventionCell)
+                && nativePtr->hasAdmittedCell(bobInterventionCell),
+                "M6 Almsivi Intervention did not dynamically admit & relocate Bob to distant temple exterior");
+            castSelfEnchanted(2, buffItem);
+            {
+                const auto spBuff = decodeCurrentSparse();
+                require(!spBuff.players[1].timedEffects.empty(), "M6 Bob self buff did not commit timed effect");
+                buffExpiresBeforeRestart = spBuff.players[1].timedEffects.front().expiresTick;
+            }
+
+            // Cold-evict unoccupied interiors (Foryn's Shack + Eldafire's House + Arrille's Tradehouse) before save!
+            (void)nativePtr->evictColdCells(0, true);
+            require(!nativePtr->hasAdmittedCell(forynShackWire)
+                && !nativePtr->hasAdmittedCell(eldafireWire),
+                "M6 unoccupied mutated interiors did not evict into dormant TS3WLD01 blobs");
+            stepTick();
+        }
+
+        // === 5. Durable CanonicalPersistenceFile commit (TS3WLD01 + Environment time/weather) + tamper rejections ===
+        const auto savedBytes = image(host->service());
+        require(isSparseWorldSave(savedBytes), "M6 host did not emit TS3WLD01");
+        const auto luaTicksBefore = host->luaRuntime()->inspectGlobalStorageSection("m6_soak", "ticks");
+        const auto luaPingsBefore = host->luaRuntime()->inspectLocalScriptField(luaNpcId, "pings");
+        const uint64_t luaCommitTickBefore = host->luaRuntime()->committedTick();
+        require(luaTicksBefore.has_value() && luaPingsBefore.has_value() && luaCommitTickBefore > 4,
+            "M6 Lua counters missing before restart");
+
+        const auto dbPath = scratch / "m6-world.state";
+        std::array<std::byte, 32> cfgBytes{};
+        cfgBytes.fill(std::byte{0x66});
+        const auto persistId = CanonicalPersistenceIdentity::create(
+            manifestId, ServerConfigurationId::fromBytes(cfgBytes).value(), {}, {}).value();
+        CanonicalWorldState reloadedWorld = worldState;
+        std::vector<std::byte> reloadedNativeBytes;
+        {
+            auto opened = ServerApp::CanonicalPersistenceFile::open(dbPath, persistId);
+            require(std::holds_alternative<std::unique_ptr<ServerApp::CanonicalPersistenceFile>>(opened),
+                "M6 CanonicalPersistenceFile::open failed");
+            auto& file = *std::get<std::unique_ptr<ServerApp::CanonicalPersistenceFile>>(opened);
+            NullMetricSink metrics;
+            NullStructuredEventSink events;
+            Observability observability(metrics, events);
+            auto emptyState = std::get<CanonicalServerState>(createCanonicalServerState({}, {}));
+            CanonicalCommandReducer reducer(std::move(emptyState), observability, manifest);
+            for (size_t pi = 0; pi < entities.size(); ++pi)
+            {
+                auto joined = reducer.prepareJoin(entities[pi], sessions[pi], id<ServerTick>(tick + pi));
+                require(joined && reducer.commit(std::move(*joined)), "M6 persistence reducer join failed");
+            }
+            const auto scripts = CanonicalScriptState::initial(persistId.scriptStateCatalog()).value();
+            require(file.commit(reducer.latestPublication(), reducer.canonicalRevision(), {}, nullptr, nullptr, nullptr,
+                    nullptr, &worldState, &scripts, savedBytes) == CanonicalDurabilityResult::Committed,
+                "M6 durable commit failed");
+            require(file.flush(), "M6 persistence flush failed");
+
+            auto reopened = ServerApp::CanonicalPersistenceFile::open(dbPath, persistId);
+            require(std::holds_alternative<std::unique_ptr<ServerApp::CanonicalPersistenceFile>>(reopened),
+                "M6 CanonicalPersistenceFile reload failed");
+            const auto& reloaded = *std::get<std::unique_ptr<ServerApp::CanonicalPersistenceFile>>(reopened);
+            require(reloaded.prefix().latest() && reloaded.prefix().latest()->world().has_value(),
+                "M6 reloaded checkpoint missing world state");
+            reloadedWorld = *reloaded.prefix().latest()->world();
+            require(reloadedWorld == worldState, "M6 reloaded Environment time/weather differs from committed state");
+            reloadedNativeBytes.assign(reloaded.prefix().latest()->nativeInventory().begin(),
+                reloaded.prefix().latest()->nativeInventory().end());
+            require(std::ranges::equal(reloadedNativeBytes, savedBytes),
+                "M6 reloaded TS3WLD01 bytes differ from committed image");
+        }
+
+        // Reject truncated, corrupted, policy-mismatched (altered Lua/respawn), and retired T3AREAS1 images!
+        {
+            auto truncated = savedBytes;
+            truncated.resize(truncated.size() / 2);
+            bool threw = false;
+            try { InventoryHost bad(descriptor, manifest, *registry, *crypto, truncated); }
+            catch (const std::exception&) { threw = true; }
+            require(threw, "M6 truncated TS3WLD01 was not rejected");
+        }
+        {
+            auto corrupted = savedBytes;
+            corrupted[corrupted.size() - 9] ^= std::byte{0x5a};
+            bool threw = false;
+            try { InventoryHost bad(descriptor, manifest, *registry, *crypto, corrupted); }
+            catch (const std::exception&) { threw = true; }
+            require(threw, "M6 corrupted TS3WLD01 was not rejected");
+        }
+        {
+            const auto alteredDesc = scratch / "native-m6-altered.txt";
+            writeDescriptor(alteredDesc, luaConfigDir, 12000);
+            bool threw = false;
+            try { InventoryHost bad(alteredDesc, manifest, *registry, *crypto, savedBytes); }
+            catch (const std::exception&) { threw = true; }
+            require(threw, "M6 policy-mismatched TS3WLD01 was not rejected");
+        }
+        {
+            constexpr uint64_t RetiredT3Areas1 = 0x3153414552413354ull;
+            std::vector<std::byte> legacyAreas1(64, std::byte{0});
+            for (unsigned i = 0; i < 8; ++i)
+                legacyAreas1[i] = std::byte((RetiredT3Areas1 >> (8 * i)) & 0xffu);
+            bool threw = false;
+            try { InventoryHost bad(descriptor, manifest, *registry, *crypto, legacyAreas1); }
+            catch (const std::exception&) { threw = true; }
+            require(threw, "M6 retired T3AREAS1 save was not rejected");
+        }
+
+        // === 6. Clean Server Restart from reloaded CanonicalPersistenceFile (TS3WLD01 + Environment) ===
+        records[0].savedPlayer = entities[0];
+        records[1].savedPlayer = entities[1];
+        registry = std::get<std::unique_ptr<PlayerIdentityRegistry>>(
+            PlayerIdentityRegistry::create(*crypto, storage, records));
+        host = std::make_unique<InventoryHost>(descriptor, manifest, *registry, *crypto, reloadedNativeBytes);
+        nativePtr = &dynamic_cast<InventoryService&>(host->service());
+        worldState = reloadedWorld;
+        host->environment()->validate(worldState);
+        host->service().synchronizeCells(authority);
+
+        // Verify Server Lua survived restart EVEN THOUGH both players saved far outside the spawn ring!
+        require(host->luaRuntime() != nullptr
+            && host->luaRuntime()->committedTick() == luaCommitTickBefore
+            && host->luaRuntime()->inspectGlobalStorageSection("m6_soak", "ticks") == luaTicksBefore
+            && host->luaRuntime()->inspectGlobalStorageSection("m6_soak", "timer_fired") == std::optional<std::string>("42.000000")
+            && host->luaRuntime()->inspectLocalScriptField(luaNpcId, "pings") == luaPingsBefore,
+            "M6 Server Lua global storage, timer, or spawn local NPC state lost across open-world restart");
+        // Verify Lua continues advancing cleanly AND rejects runtime error atomically after restart!
+        stepTick();
+        require(host->luaRuntime()->committedTick() == tick - 1
+            && host->luaRuntime()->inspectGlobalStorageSection("m6_soak", "ticks") != luaTicksBefore,
+            "M6 post-restart Server Lua did not continue advancing");
+        {
+            const auto snapBeforeErr = image(host->service());
+            const auto ticksBeforeErr = host->luaRuntime()->inspectGlobalStorageSection("m6_soak", "ticks");
+            bool threw = false;
+            try { stepTick({}, false, 99999); }
+            catch (const std::invalid_argument&) { threw = true; }
+            require(threw && host->luaRuntime()->inspectGlobalStorageSection("m6_soak", "ticks") == ticksBeforeErr
+                && image(host->service()) == snapBeforeErr,
+                "M6 post-restart Lua runtime error was not rolled back atomically");
+        }
+
+        // Verify M4 timed effect, M5 parties, RewardReceipts, dormant interiors & Mark survived restart!
+        {
+            const auto spRestart = decodeCurrentSparse();
+            require(!spRestart.players[1].timedEffects.empty()
+                && spRestart.players[1].timedEffects.front().expiresTick == buffExpiresBeforeRestart,
+                "M6 Bob active timed magic effect lost or altered across restart");
+            require(spRestart.players[0].ai.mark.has_value()
+                && spRestart.players[0].ai.mark->cell() == arrilleWire
+                && spRestart.players[0].ai.mark->position() == aliceMarkTransform.position(),
+                "M6 Alice Mark transform lost across restart");
+            require(entities[0].transform().cell() == aliceInterventionCell
+                && entities[1].transform().cell() == bobInterventionCell,
+                "M6 player Intervention locations altered on restart");
+            require(!nativePtr->hasAdmittedCell(forynShackWire)
+                && !nativePtr->hasAdmittedCell(eldafireWire),
+                "M6 dormant interiors unexpectedly pre-admitted on restart");
+            require(questStage(1, nucciusStory, "MS_Nuccius") == 100
+                && questStage(2, nucciusStory, "MS_Nuccius") == 100
+                && playerItemCount(1, "nuccius_ring") == 1 && playerItemCount(2, "nuccius_ring") == 1
+                && personalStateFor(1, nucciusStory).rewardReceipts.size() == 1
+                && personalStateFor(2, nucciusStory).rewardReceipts.size() == 1,
+                "M6 completed party MS_Nuccius rewards or RewardReceipts lost/duplicated on restart");
+            const auto aRingView = viewStory(1, ringStory);
+            const auto bRingView = viewStory(2, ringStory);
+            require(aRingView.encounter && bRingView.encounter
+                && aRingView.encounter->partyId == 702 && bRingView.encounter->partyId == 702
+                && aRingView.encounter->controller == 1
+                && questStage(1, ringStory, "MS_FargothRing") == 10
+                && questStage(2, ringStory, "MS_FargothRing") == 10,
+                "M6 active party 702 (MS_FargothRing) did not restore cleanly across restart");
+        }
+
+        // === 7. Post-restart Recall into DORMANT/UNLOADED Arrille's Tradehouse + Recall into UNLOADED admitted exterior ===
+        {
+            // Alice casts Recall from Pelagiad -> dynamically hydrates Arrille's Tradehouse & teleports to exact Mark!
+            castSelfEnchanted(1, recallItem);
+            const auto afterRecall = authority.findPlayer(id<PlayerId>(1))->transform();
+            require(afterRecall.cell() == arrilleWire
+                && afterRecall.position() == aliceMarkTransform.position()
+                && nativePtr->hasAdmittedCell(arrilleWire),
+                "M6 post-restart Recall did not hydrate & relocate Alice to Arrille's Tradehouse Mark");
+
+            // Also verify Recall to an ADMITTED-but-GEOMETRY-UNLOADED exterior cell (Pelagiad!):
+            // Alice returns to Pelagiad via Divine Intervention, casts Mark in Pelagiad, returns to Seyda Neen
+            // (Pelagiad stays admitted in mBinding.mAreas while mActiveGeometry unloads Pelagiad!), then Recalls!
+            const auto doorOutArrille = findDoorTo(arrilleEngine, seydaEngine);
+            (void)activateTeleportDoor(1, arrilleWire, doorOutArrille);
+            castSelfEnchanted(1, divineItem);
+            const Transform pelagiadMark = authority.findPlayer(id<PlayerId>(1))->transform();
+            require(pelagiadMark.cell() == aliceInterventionCell, "M6 second Divine Intervention mismatch");
+            castSelfEnchanted(1, markItem);
+            syncPos(1, nearSpot(fargothSpot, 44.f, 0.f, 8.f));
+            stepTick();
+            require(nativePtr->hasAdmittedCell(aliceInterventionCell),
+                "Pelagiad should remain admitted while unloaded before Recall");
+            castSelfEnchanted(1, recallItem);
+            require(authority.findPlayer(id<PlayerId>(1))->transform().cell() == aliceInterventionCell,
+                "M6 Recall to admitted-but-geometry-unloaded Pelagiad cell failed");
+        }
+
+        // === 8. Post-restart lazy hydration of Foryn's Shack (dead NPC + respawn deadline) + Eldafire + Party 702 finish + Replay safety ===
+        {
+            // Re-enter dormant Foryn's Shack: Foryn MUST still be dead with exact respawnTick & 1 death event!
+            const auto doorToForyn = findDoorTo(seydaEngine, forynShackEngine);
+            (void)activateTeleportDoor(1, seydaExt, doorToForyn);
+            const auto spForyn = decodeCurrentSparse();
+            const auto shackState = decodeSavedCellState(spForyn.cellBlobs.at(forynShackWire));
+            bool verifiedDeadForyn = false;
+            for (const auto& npc : shackState.npcs)
+                if (npc.placementId == forynSpot.identity)
+                {
+                    require(npc.life.respawnTick == forynRespawnTick
+                        && npc.life.generation == forynDeathGen
+                        && npc.life.deaths.size() == 1
+                        && npc.stats[8][2] <= 0.f,
+                        "M6 hydrated Foryn Gilnith lost death state, respawn deadline, or duplicated death event");
+                    verifiedDeadForyn = true;
+                }
+            require(verifiedDeadForyn, "M6 Foryn Gilnith absent after dormant shack hydration");
+
+            // Re-enter dormant Eldafire's House with Bob: looted container count preserved, stale take rejected!
+            const auto doorToEldafire = findDoorTo(seydaEngine, eldafireEngine);
+            (void)activateTeleportDoor(2, seydaExt, doorToEldafire);
+            {
+                const auto proj = invBaseline(2);
+                const auto contIt = std::ranges::find(proj.containers, eldafireLootCont,
+                    &ReliableContainerInventoryBaseline::container);
+                require(contIt != proj.containers.end(), "M6 Eldafire container missing after restart");
+                uint32_t contNow = 0, bobNow = 0;
+                for (const auto& s : contIt->stacks) if (s.prototypeId == eldafireLootProto) contNow += s.count;
+                for (const auto& s : proj.playerInventory.front().stacks) if (s.prototypeId == eldafireLootProto) bobNow += s.count;
+                require(contNow == eldafireContBefore - 1 && bobNow == bobLootBefore + 1,
+                    "M6 hydrated Eldafire container or Bob inventory mismatched after restart");
+                // Stale duplicate container take rejected!
+                const auto* plr = authority.findPlayer(id<PlayerId>(2));
+                const uint64_t seq = cmdSeq++;
+                InventoryTransactionCommand staleCmd{
+                    id<PlayerId>(2), InventoryTransactionKind::TakeFromContainer, eldafireLootCont,
+                    eldafireLootProto, eldafireLootStack, 1, std::nullopt, InventoryRevision::initial(),
+                    ContainerRevision::initial(), std::nullopt, plr->transform().position(), std::nullopt};
+                ServerCommandProposal prop(id<SessionId>(2), SessionGeneration::initial(),
+                    id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
+                    EntityPrecondition(plr->entityId(), plr->entityRevision(), plr->authorityEpoch()),
+                    InventoryCommandProposal{staleCmd});
+                require(!host->service().prepareInventory(authority, prop),
+                    "M6 stale duplicate container take was accepted after restart");
+            }
+
+            // Complete active Party 702 (MS_FargothRing) after restart & verify duplicate enroll rejected!
+            syncPos(1, nearSpot(fargothSpot, 40.f, 0.f, 8.f));
+            syncPos(2, nearSpot(fargothSpot, 80.f, 0.f, 8.f));
+            stepTick();
+            talk(1, ringStory, fargothSpot, "ring", 2);
+            require(questStage(1, ringStory, "MS_FargothRing") == 100 && playerItemCount(1, "ring_keley") == 0
+                && questStage(2, ringStory, "MS_FargothRing") == 100 && playerItemCount(2, "ring_keley") == 0,
+                "M6 post-restart party 702 completion failed");
+            // Duplicate enroll on already-completed party/story rejected without duplicating rewards!
+            sendParty(1, {nucciusStory, 701, 1, 1, PartyCommandKind::Enroll, false}, false);
+            require(playerItemCount(1, "nuccius_ring") == 1 && playerItemCount(2, "nuccius_ring") == 1,
+                "M6 duplicate party enroll altered rewards");
+        }
+
+        std::cout << "PASS exploration-open-world-m6: combined M4 combat (timed buff + melee death/respawn) + "
+                  << "M5 parties (MS_Nuccius receipts + active MS_FargothRing continuation) + Server Lua (GLOBAL + local NPC "
+                  << "storage/timer/rollback/restart) + Mark/Recall/Divine+Almsivi Intervention (unadmitted + dormant + unloaded) + "
+                  << "Environment time/weather + TS3WLD01 CanonicalPersistenceFile + tamper/T3AREAS1 rejection verified\n";
+    }
 }
 
 int main(int argc, char** argv)
 {
     try
     {
-        require(argc == 4 || argc == 5, "Usage: exploration_tests NEW_SCRATCH REGION_FIXTURE_CONFIG SETTINGS [2p|3p|scale|lua|seyda-auto|tr-auto|seyda-party|tr-party|open-world]");
+        require(argc == 4 || argc == 5, "Usage: exploration_tests NEW_SCRATCH REGION_FIXTURE_CONFIG SETTINGS [2p|3p|scale|lua|seyda-auto|tr-auto|seyda-party|tr-party|open-world|open-world-east|open-world-m6]");
         const auto scratch = std::filesystem::absolute(argv[1]);
         const auto config = std::filesystem::absolute(argv[2]);
         const auto settings = std::filesystem::absolute(argv[3]);
@@ -3759,6 +4747,7 @@ int main(int argc, char** argv)
         if (filter == "tr-party") checkTrParty(scratch / "tr-party", config, settings);
         if (filter == "open-world") checkOpenWorldSparsePersistence(scratch / "open-world", config, settings);
         if (filter == "open-world-east") checkOpenWorldEastTransition(scratch / "open-world-east", config, settings);
+        if (filter == "open-world-m6") checkOpenWorldM6(scratch / "open-world-m6", config, settings);
         return 0;
     }
     catch (const std::exception& error) { std::cerr << "FAIL exploration-host: " << error.what() << '\n'; return 1; }

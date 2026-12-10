@@ -343,7 +343,8 @@ namespace TES3MP::Native
         const std::function<bool(ESM::RefId, uint64_t)>& validateDisableEncounter,
         uint64_t storyIdBase,
         std::span<const uint64_t> reservedStoryIds,
-        std::span<const BoundActivatorPlacement> activators)
+        std::span<const BoundActivatorPlacement> activators,
+        bool openWorld)
     {
         AdmittedContentStories result;
         std::set<uint64_t> usedStoryIds(reservedStoryIds.begin(), reservedStoryIds.end());
@@ -396,6 +397,8 @@ namespace TES3MP::Native
         std::set<ESM::RefId> boundLivingNpcBases;
         std::map<ESM::RefId, std::vector<const BoundNpcPlacement*>> npcsByScript;
         std::map<ESM::RefId, std::vector<const BoundNpcPlacement*>> corpsesByScript;
+        std::map<std::pair<ESM::RefId, ESM::RefId>, size_t> cellNpcsByScript;
+        std::map<std::pair<ESM::RefId, ESM::RefId>, size_t> cellCorpsesByScript;
         for (const auto& placed : sortedNpcs)
         {
             recordCellName(placed.cell);
@@ -418,14 +421,24 @@ namespace TES3MP::Native
             }
             if (npc->mScript.empty() || npc->mScript == sharedScript)
                 continue;
-            if (isCorpse) corpsesByScript[npc->mScript].push_back(&placed);
-            else npcsByScript[npc->mScript].push_back(&placed);
+            if (isCorpse)
+            {
+                corpsesByScript[npc->mScript].push_back(&placed);
+                ++cellCorpsesByScript[{placed.cell, npc->mScript}];
+            }
+            else
+            {
+                npcsByScript[npc->mScript].push_back(&placed);
+                ++cellNpcsByScript[{placed.cell, npc->mScript}];
+            }
         }
 
         std::vector<BoundContainerPlacement> sortedContainers(containers.begin(), containers.end());
         std::ranges::sort(sortedContainers, {}, &BoundContainerPlacement::placement);
         std::set<ESM::RefId> boundContainerBases;
         std::map<ESM::RefId, std::vector<const BoundContainerPlacement*>> containersByScript;
+        std::map<std::pair<ESM::RefId, ESM::RefId>, size_t> cellContainersByScript;
+        std::map<ESM::RefId, const BoundContainerPlacement*> boundContainerByBase;
         for (const auto& placed : sortedContainers)
         {
             boundContainerBases.insert(placed.base);
@@ -434,11 +447,14 @@ namespace TES3MP::Native
                 || !cont->mInventory.mList.empty() || placed.locked || placed.trapped || placed.keyed)
                 continue;
             containersByScript[cont->mScript].push_back(&placed);
+            ++cellContainersByScript[{placed.cell, cont->mScript}];
+            boundContainerByBase.emplace(placed.base, &placed);
         }
 
         std::vector<BoundActivatorPlacement> sortedActivators(activators.begin(), activators.end());
         std::ranges::sort(sortedActivators, {}, &BoundActivatorPlacement::placement);
         std::map<ESM::RefId, std::vector<const BoundActivatorPlacement*>> activatorsByScript;
+        std::map<std::pair<ESM::RefId, ESM::RefId>, size_t> cellActivatorsByScript;
         for (const auto& placed : sortedActivators)
         {
             recordCellName(placed.cell);
@@ -446,7 +462,109 @@ namespace TES3MP::Native
             if (!act || act->mScript.empty() || act->mScript == sharedScript)
                 continue;
             activatorsByScript[act->mScript].push_back(&placed);
+            ++cellActivatorsByScript[{placed.cell, act->mScript}];
         }
+
+        // In open-world mode, story compilation and SharedWorldScript identities must be
+        // invariant to whichever subset of cells happens to be loaded at startup or restart.
+        // Precompute ESM-store-wide script uniqueness, linked container candidates, and
+        // activator/corpse claimed journals deterministically from `store`.
+        std::map<ESM::RefId, size_t> storeLivingNpcsByScript;
+        std::map<ESM::RefId, size_t> storeCorpsesByScript;
+        std::map<ESM::RefId, size_t> storeContainersByScript;
+        std::map<ESM::RefId, size_t> storeActivatorsByScript;
+        std::vector<const ESM::Container*> storeLinkedContainerCandidates;
+        std::set<ESM::RefId> storeClaimedJournals;
+        std::set<ESM::RefId> storeMergedContainerBases;
+        if (openWorld)
+        {
+            for (const auto& npc : store.get<ESM::NPC>())
+            {
+                if (npc.mScript.empty() || npc.mScript == sharedScript) continue;
+                const bool isCorpse = npc.mNpdtType != ESM::NPC::NPC_WITH_AUTOCALCULATED_STATS && npc.mNpdt.mHealth <= 0;
+                if (isCorpse) ++storeCorpsesByScript[npc.mScript];
+                else ++storeLivingNpcsByScript[npc.mScript];
+            }
+            for (const auto& cont : store.get<ESM::Container>())
+            {
+                if (cont.mScript.empty() || cont.mScript == sharedScript || !cont.mInventory.mList.empty()) continue;
+                ++storeContainersByScript[cont.mScript];
+                storeLinkedContainerCandidates.push_back(&cont);
+            }
+            std::sort(storeLinkedContainerCandidates.begin(), storeLinkedContainerCandidates.end(),
+                [](const ESM::Container* a, const ESM::Container* b) { return a->mId < b->mId; });
+            for (const auto& act : store.get<ESM::Activator>())
+            {
+                if (act.mScript.empty() || act.mScript == sharedScript) continue;
+                ++storeActivatorsByScript[act.mScript];
+            }
+            std::set<ESM::RefId> storeActivatorGlobals;
+            std::set<ESM::RefId> storeActivatorJournals;
+            for (const auto& act : store.get<ESM::Activator>())
+            {
+                if (act.mScript.empty() || act.mScript == sharedScript) continue;
+                if (storeActivatorsByScript[act.mScript] != 1) continue;
+                const auto* sc = store.get<ESM::Script>().search(act.mScript);
+                if (!sc) continue;
+                const auto a = analyzeScriptText(store, sc->mScriptText);
+                if (a.journals.empty()) continue;
+                for (const auto& j : a.journals)
+                {
+                    storeClaimedJournals.insert(j);
+                    storeActivatorJournals.insert(j);
+                }
+                for (const auto& g : a.globals) storeActivatorGlobals.insert(g);
+            }
+            for (const auto* cont : storeLinkedContainerCandidates)
+            {
+                if (storeContainersByScript[cont->mScript] != 1) continue;
+                const auto* sc = store.get<ESM::Script>().search(cont->mScript);
+                if (!sc) continue;
+                const auto ca = analyzeScriptText(store, sc->mScriptText);
+                if (!ca.hasOnActivate || ca.journals.empty()) continue;
+                const bool sharesJournal = std::ranges::any_of(ca.journals, [&](const auto& j) {
+                    return storeActivatorJournals.contains(j);
+                });
+                const bool sharesGlobal = std::ranges::any_of(ca.globals, [&](const auto& g) {
+                    return storeActivatorGlobals.contains(g);
+                });
+                if (sharesJournal || sharesGlobal)
+                    storeMergedContainerBases.insert(cont->mId);
+            }
+            for (const auto& npc : store.get<ESM::NPC>())
+            {
+                if (npc.mScript.empty() || npc.mScript == sharedScript) continue;
+                const bool isCorpse = npc.mNpdtType != ESM::NPC::NPC_WITH_AUTOCALCULATED_STATS && npc.mNpdt.mHealth <= 0;
+                if (!isCorpse || storeCorpsesByScript[npc.mScript] != 1) continue;
+                const auto* sc = store.get<ESM::Script>().search(npc.mScript);
+                if (!sc) continue;
+                const auto a = analyzeScriptText(store, sc->mScriptText);
+                if (!a.hasOnActivate || a.journals.empty()) continue;
+                for (const auto& j : (a.writtenJournals.empty() ? a.journals : a.writtenJournals))
+                    storeClaimedJournals.insert(j);
+            }
+        }
+
+        const auto isAdmittedForeign = [&](const ESM::RefId& ref) -> bool {
+            if (openWorld)
+                return store.get<ESM::NPC>().search(ref) != nullptr
+                    || store.get<ESM::Container>().search(ref) != nullptr;
+            return boundNpcBases.contains(ref) || boundContainerBases.contains(ref);
+        };
+
+        const auto isAdmittedGuest = [&](const ESM::RefId& actorId) -> bool {
+            if (actorId.empty()) return false;
+            if (!openWorld) return boundLivingNpcBases.contains(actorId);
+            const auto* npc = store.get<ESM::NPC>().search(actorId);
+            return npc != nullptr
+                && (npc->mNpdtType == ESM::NPC::NPC_WITH_AUTOCALCULATED_STATS || npc->mNpdt.mHealth > 0);
+        };
+
+        const auto isAdmittedCell = [&](const ESM::RefId& cellId) -> bool {
+            if (cellId.empty()) return false;
+            if (!openWorld) return boundCellNames.contains(Misc::StringUtils::lowerCase(cellId.getRefIdString()));
+            return true;
+        };
 
         const auto resolveGlobals = [&](std::span<const ESM::RefId> ids) {
             std::vector<ESM::Global> out;
@@ -493,7 +611,7 @@ namespace TES3MP::Native
             for (const auto& it : resAnalysis.items)
                 appendUnique(discoveredItems, it, 64);
             for (const auto& f : resAnalysis.foreignRefs)
-                if (f != ownerBase && (boundNpcBases.contains(f) || boundContainerBases.contains(f)))
+                if (f != ownerBase && isAdmittedForeign(f))
                     appendUnique(discoveredForeign, f, 62);
             for (const auto& sel : info.mSelects)
             {
@@ -581,9 +699,8 @@ namespace TES3MP::Native
                         }
                         else if (!ownedJournals.empty())
                         {
-                            const bool isBoundGuest = !info.mActor.empty() && boundLivingNpcBases.contains(info.mActor);
-                            const bool isBoundCell = info.mActor.empty() && !info.mCell.empty()
-                                && boundCellNames.contains(Misc::StringUtils::lowerCase(info.mCell.getRefIdString()));
+                            const bool isBoundGuest = isAdmittedGuest(info.mActor);
+                            const bool isBoundCell = info.mActor.empty() && isAdmittedCell(info.mCell);
                             if ((isBoundGuest || isBoundCell) && infoWritesAnyJournal(info, ownedJournals))
                             {
                                 match = true;
@@ -598,10 +715,8 @@ namespace TES3MP::Native
                         // Also absorb metadata from any other matching bound-guest / bound-cell INFOs on this topic.
                         for (const auto& info : dial.mInfo)
                         {
-                            const bool isBoundGuest = !info.mActor.empty() && info.mActor != ownerBase
-                                && boundLivingNpcBases.contains(info.mActor);
-                            const bool isBoundCell = info.mActor.empty() && !info.mCell.empty()
-                                && boundCellNames.contains(Misc::StringUtils::lowerCase(info.mCell.getRefIdString()));
+                            const bool isBoundGuest = info.mActor != ownerBase && isAdmittedGuest(info.mActor);
+                            const bool isBoundCell = info.mActor.empty() && isAdmittedCell(info.mCell);
                             if ((isBoundGuest || isBoundCell)
                                 && (isAddedTopic || infoReferencesAnyJournal(info, ownedJournals)))
                                 absorbInfoMetadata(info, ownerBase, discoveredGlobals, discoveredJournals,
@@ -638,11 +753,9 @@ namespace TES3MP::Native
                 for (const auto& info : topic->mInfo)
                 {
                     const bool forOwner = isLivingOwner && info.mActor == ownerBase;
-                    const bool forBoundGuest = !info.mActor.empty() && info.mActor != ownerBase
-                        && boundLivingNpcBases.contains(info.mActor)
+                    const bool forBoundGuest = info.mActor != ownerBase && isAdmittedGuest(info.mActor)
                         && (isAddedTopic || infoReferencesAnyJournal(info, ownedJournals));
-                    const bool forBoundCell = info.mActor.empty() && !info.mCell.empty()
-                        && boundCellNames.contains(Misc::StringUtils::lowerCase(info.mCell.getRefIdString()))
+                    const bool forBoundCell = info.mActor.empty() && isAdmittedCell(info.mCell)
                         && infoReferencesAnyJournal(info, ownedJournals);
                     if (!forOwner && !forBoundGuest && !forBoundCell) continue;
                     if (!validInfoBounds(info, true)) { topicSupported = false; break; }
@@ -697,7 +810,7 @@ namespace TES3MP::Native
             return admittedDialogues;
         };
 
-        std::set<ESM::RefId> claimedJournals;
+        std::set<ESM::RefId> claimedJournals = openWorld ? storeClaimedJournals : std::set<ESM::RefId>{};
         std::set<uint64_t> mergedContainers;
 
         // 1. Discover & capability-gate scripted ESM::Activator stories (merging linked OnActivate containers).
@@ -706,8 +819,17 @@ namespace TES3MP::Native
             if (result.stories.size() >= PersonalScripts::MaximumStories) break;
             const auto* act = store.get<ESM::Activator>().search(placed.base);
             if (!act || act->mScript.empty() || act->mScript == sharedScript) continue;
-            const auto groupIt = activatorsByScript.find(act->mScript);
-            if (groupIt == activatorsByScript.end() || groupIt->second.size() != 1) continue;
+            if (openWorld)
+            {
+                if (storeActivatorsByScript[act->mScript] != 1
+                    || cellActivatorsByScript[{placed.cell, act->mScript}] != 1)
+                    continue;
+            }
+            else
+            {
+                const auto groupIt = activatorsByScript.find(act->mScript);
+                if (groupIt == activatorsByScript.end() || groupIt->second.size() != 1) continue;
+            }
             const auto* primaryRecord = store.get<ESM::Script>().search(act->mScript);
             if (!primaryRecord) continue;
             const auto primaryAnalysis = analyzeScriptText(store, primaryRecord->mScriptText);
@@ -733,44 +855,67 @@ namespace TES3MP::Native
                 for (const auto& t : analysis.addedTopics) appendUnique(discoveredAddedTopics, t, MWScript::DialogueState::MaximumRecords);
                 for (const auto& it : analysis.items) appendUnique(discoveredItems, it, 64);
                 for (const auto& f : analysis.foreignRefs)
-                    if (f != placed.base && (boundNpcBases.contains(f) || boundContainerBases.contains(f)))
+                    if (f != placed.base && isAdmittedForeign(f))
                         appendUnique(discoveredForeign, f, 62);
             }
 
-            // Merge any bound OnActivate container scripts that share a journal or global with this activator story.
-            std::vector<PersonalScripts::Definition::ScriptedActivation> linkedActivations;
-            for (const auto& contPlaced : sortedContainers)
+            // Merge any OnActivate container scripts that share a journal or global with this activator story.
+            struct LinkedContainerMember
             {
-                if (bankRecords.size() >= PersonalScripts::MaximumScriptsPerBank) break;
-                if (mergedContainers.contains(contPlaced.placement)) continue;
-                const auto* cont = store.get<ESM::Container>().search(contPlaced.base);
-                if (!cont || cont->mScript.empty() || cont->mScript == sharedScript
-                    || !cont->mInventory.mList.empty() || contPlaced.locked || contPlaced.trapped || contPlaced.keyed)
-                    continue;
-                const auto cgIt = containersByScript.find(cont->mScript);
-                if (cgIt == containersByScript.end() || cgIt->second.size() != 1) continue;
+                size_t bankIndex = 0;
+                ESM::RefId base;
+                std::optional<uint64_t> placement;
+            };
+            std::vector<LinkedContainerMember> linkedMembers;
+            const auto tryMergeContainer = [&](const ESM::Container* cont, std::optional<uint64_t> placement) {
+                if (bankRecords.size() >= PersonalScripts::MaximumScriptsPerBank) return;
+                if (!cont || cont->mScript.empty() || cont->mScript == sharedScript || !cont->mInventory.mList.empty())
+                    return;
                 const auto* contScript = store.get<ESM::Script>().search(cont->mScript);
-                if (!contScript) continue;
+                if (!contScript) return;
                 const auto ca = analyzeScriptText(store, contScript->mScriptText);
-                if (!ca.hasOnActivate || ca.journals.empty()) continue;
+                if (!ca.hasOnActivate || ca.journals.empty()) return;
                 const bool sharesJournal = std::ranges::any_of(ca.journals, [&](const auto& j) {
                     return std::ranges::find(discoveredJournals, j) != discoveredJournals.end();
                 });
                 const bool sharesGlobal = std::ranges::any_of(ca.globals, [&](const auto& g) {
                     return std::ranges::find(discoveredGlobals, g) != discoveredGlobals.end();
                 });
-                if (!sharesJournal && !sharesGlobal) continue;
+                if (!sharesJournal && !sharesGlobal) return;
                 if (std::ranges::any_of(bankRecords, [&](const auto& existing) { return existing.mId == contScript->mId; }))
-                    continue;
+                    return;
                 const size_t scriptIdx = bankRecords.size();
                 bankRecords.push_back(*contScript);
-                linkedActivations.push_back({contPlaced.placement, contPlaced.base, scriptIdx});
+                linkedMembers.push_back({scriptIdx, cont->mId, placement});
                 for (const auto& g : ca.globals) appendUnique(discoveredGlobals, g, MWScript::WorldScript::MaximumGlobals);
                 for (const auto& j : ca.journals) appendUnique(discoveredJournals, j, MWScript::DialogueState::MaximumRecords);
                 for (const auto& j : ca.writtenJournals) appendUnique(ownedJournals, j, MWScript::DialogueState::MaximumRecords);
                 for (const auto& t : ca.addedTopics) appendUnique(discoveredAddedTopics, t, MWScript::DialogueState::MaximumRecords);
                 for (const auto& it : ca.items) appendUnique(discoveredItems, it, 64);
-                appendUnique(discoveredForeign, contPlaced.base, 62);
+                appendUnique(discoveredForeign, cont->mId, 62);
+            };
+            if (openWorld)
+            {
+                for (const auto* cont : storeLinkedContainerCandidates)
+                {
+                    if (storeContainersByScript[cont->mScript] != 1) continue;
+                    std::optional<uint64_t> placement;
+                    if (const auto bit = boundContainerByBase.find(cont->mId); bit != boundContainerByBase.end())
+                        placement = bit->second->placement;
+                    tryMergeContainer(cont, placement);
+                }
+            }
+            else
+            {
+                for (const auto& contPlaced : sortedContainers)
+                {
+                    if (mergedContainers.contains(contPlaced.placement)) continue;
+                    const auto* cont = store.get<ESM::Container>().search(contPlaced.base);
+                    if (!cont || contPlaced.locked || contPlaced.trapped || contPlaced.keyed) continue;
+                    const auto cgIt = containersByScript.find(cont->mScript);
+                    if (cgIt == containersByScript.end() || cgIt->second.size() != 1) continue;
+                    tryMergeContainer(cont, contPlaced.placement);
+                }
             }
 
             // If no journal was directly written by the activator/container scripts, treat its referenced journals as owned.
@@ -781,6 +926,7 @@ namespace TES3MP::Native
 
             std::shared_ptr<const SharedWorldScript> primaryProgram;
             std::vector<PersonalScripts::Definition::Member> members;
+            std::vector<PersonalScripts::Definition::ScriptedActivation> linkedActivations;
             try
             {
                 const auto globals = resolveGlobals(discoveredGlobals);
@@ -788,24 +934,23 @@ namespace TES3MP::Native
                     bankRecords.front(), globals, contentFingerprint, crypto, bankRecords, placed.base, true, discoveredForeign);
                 for (size_t i = 1; i < bankRecords.size(); ++i)
                 {
-                    const auto actIt = std::ranges::find(linkedActivations, i,
-                        &PersonalScripts::Definition::ScriptedActivation::scriptIndex);
-                    if (actIt == linkedActivations.end() && !executableScripts.contains(bankRecords[i].mId))
+                    const auto linkIt = std::ranges::find(linkedMembers, i, &LinkedContainerMember::bankIndex);
+                    if (linkIt == linkedMembers.end() && !executableScripts.contains(bankRecords[i].mId))
                         continue;
-                    const ESM::RefId memberSource = actIt != linkedActivations.end() ? actIt->record : placed.base;
-                    const bool memberRunning = actIt != linkedActivations.end();
+                    const ESM::RefId memberSource = linkIt != linkedMembers.end() ? linkIt->base : placed.base;
+                    const bool memberRunning = linkIt != linkedMembers.end();
                     try
                     {
                         members.push_back({std::make_shared<const SharedWorldScript>(
                             bankRecords[i], globals, contentFingerprint, crypto, bankRecords, memberSource,
-                            actIt == linkedActivations.end(), actIt == linkedActivations.end()
+                            linkIt == linkedMembers.end(), linkIt == linkedMembers.end()
                                 ? std::span<const ESM::RefId>(discoveredForeign) : std::span<const ESM::RefId>{}), memberRunning});
-                        if (actIt != linkedActivations.end())
-                            actIt->scriptIndex = members.size();
+                        if (linkIt != linkedMembers.end() && linkIt->placement)
+                            linkedActivations.push_back({*linkIt->placement, linkIt->base, members.size()});
                     }
                     catch (const std::exception&)
                     {
-                        if (actIt != linkedActivations.end()) throw;
+                        if (linkIt != linkedMembers.end()) throw;
                     }
                 }
             }
@@ -851,9 +996,18 @@ namespace TES3MP::Native
             const bool isCorpse = placed.initialCorpse
                 || (npc->mNpdtType != ESM::NPC::NPC_WITH_AUTOCALCULATED_STATS && npc->mNpdt.mHealth <= 0);
             if (isCorpse) continue;
-            const auto groupIt = npcsByScript.find(npc->mScript);
-            if (groupIt == npcsByScript.end() || groupIt->second.size() != 1)
-                continue; // Personal encounter stories require a unique bound placement.
+            if (openWorld)
+            {
+                if (storeLivingNpcsByScript[npc->mScript] != 1
+                    || cellNpcsByScript[{placed.cell, npc->mScript}] != 1)
+                    continue;
+            }
+            else
+            {
+                const auto groupIt = npcsByScript.find(npc->mScript);
+                if (groupIt == npcsByScript.end() || groupIt->second.size() != 1)
+                    continue; // Personal encounter stories require a unique bound placement.
+            }
             const auto* primaryRecord = store.get<ESM::Script>().search(npc->mScript);
             if (!primaryRecord) continue;
             ++result.scannedScripts;
@@ -882,7 +1036,7 @@ namespace TES3MP::Native
                 for (const auto& t : analysis.addedTopics) appendUnique(discoveredAddedTopics, t, MWScript::DialogueState::MaximumRecords);
                 for (const auto& it : analysis.items) appendUnique(discoveredItems, it, 64);
                 for (const auto& f : analysis.foreignRefs)
-                    if (f != placed.base && (boundNpcBases.contains(f) || boundContainerBases.contains(f)))
+                    if (f != placed.base && isAdmittedForeign(f))
                         appendUnique(discoveredForeign, f, 62);
             }
 
@@ -947,7 +1101,8 @@ namespace TES3MP::Native
             }
 
             const uint64_t storyId = allocateStoryId(placed.placement, primaryProgram->initial().runtime.script.mId);
-            for (const auto& j : ownedJournals) claimedJournals.insert(j);
+            if (!openWorld)
+                for (const auto& j : ownedJournals) claimedJournals.insert(j);
             recordAcquisitions(storyId, discoveredItems);
             result.stories.push_back(AdmittedStory{
                 storyId, placed.placement, placed.base, placed.cell, false, false,
@@ -968,13 +1123,23 @@ namespace TES3MP::Native
         for (const auto& placed : sortedContainers)
         {
             if (mergedContainers.contains(placed.placement)) continue;
+            if (openWorld && storeMergedContainerBases.contains(placed.base)) continue;
             const auto* cont = store.get<ESM::Container>().search(placed.base);
             if (!cont || cont->mScript.empty() || cont->mScript == sharedScript
                 || !cont->mInventory.mList.empty() || placed.locked || placed.trapped || placed.keyed)
                 continue;
-            const auto groupIt = containersByScript.find(cont->mScript);
-            if (groupIt == containersByScript.end() || groupIt->second.size() != 1)
-                continue;
+            if (openWorld)
+            {
+                if (storeContainersByScript[cont->mScript] != 1
+                    || cellContainersByScript[{placed.cell, cont->mScript}] != 1)
+                    continue;
+            }
+            else
+            {
+                const auto groupIt = containersByScript.find(cont->mScript);
+                if (groupIt == containersByScript.end() || groupIt->second.size() != 1)
+                    continue;
+            }
             activationCandidates.push_back({placed.placement, placed.base, placed.cell, cont->mScript});
         }
         for (const auto& placed : sortedNpcs)
@@ -984,9 +1149,18 @@ namespace TES3MP::Native
             const bool isCorpse = placed.initialCorpse
                 || (npc->mNpdtType != ESM::NPC::NPC_WITH_AUTOCALCULATED_STATS && npc->mNpdt.mHealth <= 0);
             if (!isCorpse) continue;
-            const auto groupIt = corpsesByScript.find(npc->mScript);
-            if (groupIt == corpsesByScript.end() || groupIt->second.size() != 1)
-                continue;
+            if (openWorld)
+            {
+                if (storeCorpsesByScript[npc->mScript] != 1
+                    || cellCorpsesByScript[{placed.cell, npc->mScript}] != 1)
+                    continue;
+            }
+            else
+            {
+                const auto groupIt = corpsesByScript.find(npc->mScript);
+                if (groupIt == corpsesByScript.end() || groupIt->second.size() != 1)
+                    continue;
+            }
             activationCandidates.push_back({placed.placement, placed.base, placed.cell, npc->mScript});
         }
 
@@ -1006,7 +1180,7 @@ namespace TES3MP::Native
             std::vector<ESM::RefId> discoveredForeign;
             std::vector<ESM::RefId> discoveredAddedTopics = analysis.addedTopics;
             for (const auto& f : analysis.foreignRefs)
-                if (f != placed.base && (boundNpcBases.contains(f) || boundContainerBases.contains(f)))
+                if (f != placed.base && isAdmittedForeign(f))
                     appendUnique(discoveredForeign, f, 62);
 
             const auto candidateTopics = collectCandidateTopics(placed.base, false, ownedJournals, claimedJournals,
@@ -1038,7 +1212,8 @@ namespace TES3MP::Native
             }
 
             const uint64_t storyId = allocateStoryId(placed.placement, program->initial().runtime.script.mId);
-            for (const auto& j : ownedJournals) claimedJournals.insert(j);
+            if (!openWorld)
+                for (const auto& j : ownedJournals) claimedJournals.insert(j);
             recordAcquisitions(storyId, discoveredItems);
             result.scriptedContainerPlacements.push_back(placed.placement);
             result.stories.push_back(AdmittedStory{

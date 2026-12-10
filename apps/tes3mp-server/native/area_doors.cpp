@@ -11,7 +11,6 @@ namespace TES3MP::Native
 {
     namespace
     {
-        constexpr uint64_t AreaMagic = 0x3153414552413354; // T3AREAS1
         void put(EquipmentBytes& bytes, uint64_t value)
         {
             for (unsigned i = 0; i < 8; ++i) bytes.push_back(char(value >> (8 * i)));
@@ -30,6 +29,8 @@ namespace TES3MP::Native
     {
         if (!mBinding.mStreamExteriors && !mBinding.mDoors.empty())
             throw std::invalid_argument("Automatic doors require a streaming domain");
+        if (mBinding.mStreamExteriors && !mBinding.mActorSelections)
+            throw std::invalid_argument("Streaming area domain requires canonical actor spawn selections");
         if (mBinding.mDoors.size() > 4096) throw std::invalid_argument("Native door campaign budget exceeded");
         std::set<uint64_t> ids;
         for (const auto& door : mBinding.mDoors)
@@ -60,15 +61,14 @@ namespace TES3MP::Native
             || (!doors.empty() && doors.size() != mAreaDoors.size())
             || (!locks.empty() && locks.size() != mContainerLocks.size()))
             throw std::invalid_argument("Native area image shape invalid");
+        if (!mBinding.mActorSelections)
+            throw std::invalid_argument("Streaming area seal requires canonical actor spawn selections");
         EquipmentBytes result;
-        put(result, mBinding.mActorSelections ? SpawnAreaMagic : AreaMagic);
-        if (mBinding.mActorSelections)
-        {
-            validateActorSpawns(*mBinding.mActorSelections);
-            put(result, mBinding.mActorSelections->size());
-            for (const auto& value : *mBinding.mActorSelections)
-            { put(result, value.mPlacement); put(result, value.mRecord); }
-        }
+        put(result, SpawnAreaMagic);
+        validateActorSpawns(*mBinding.mActorSelections);
+        put(result, mBinding.mActorSelections->size());
+        for (const auto& value : *mBinding.mActorSelections)
+        { put(result, value.mPlacement); put(result, value.mRecord); }
         put(result, core.size()); put(result, mAreaDoors.size());
         result.insert(result.end(), core.begin(), core.end());
         for (size_t i = 0; i < mAreaDoors.size(); ++i)
@@ -101,9 +101,9 @@ namespace TES3MP::Native
     {
         if (!mBinding.mStreamExteriors) return {core.begin(), core.end()};
         size_t offset = 0;
-        if (get(area, offset) != (mBinding.mActorSelections ? SpawnAreaMagic : AreaMagic))
+        if (!mBinding.mActorSelections || get(area, offset) != SpawnAreaMagic)
             throw std::invalid_argument("Native melee area image version invalid");
-        if (mBinding.mActorSelections && readActorSpawns(area, offset) != *mBinding.mActorSelections)
+        if (readActorSpawns(area, offset) != *mBinding.mActorSelections)
             throw std::invalid_argument("Native melee area selections changed");
         const size_t lengthOffset = offset;
         const auto oldSize = get(area, offset), doorCount = get(area, offset);
@@ -122,9 +122,9 @@ namespace TES3MP::Native
     {
         const std::span bytes(reinterpret_cast<const char*>(image.data()), image.size());
         size_t offset = 0;
-        if (get(bytes, offset) != (mBinding.mActorSelections ? SpawnAreaMagic : AreaMagic))
+        if (!mBinding.mActorSelections || get(bytes, offset) != SpawnAreaMagic)
             throw std::invalid_argument("Native area image version incompatible");
-        if (mBinding.mActorSelections && readActorSpawns(bytes, offset) != *mBinding.mActorSelections)
+        if (readActorSpawns(bytes, offset) != *mBinding.mActorSelections)
             throw std::invalid_argument("Native actor selections differ from bound campaign");
         const auto coreSize = get(bytes, offset), count = get(bytes, offset);
         if (!coreSize || coreSize > bytes.size() - offset || count != mAreaDoors.size())
@@ -216,9 +216,9 @@ namespace TES3MP::Native
                 const auto compose = [&](std::span<const std::byte> input) {
                     const std::span bytes(reinterpret_cast<const char*>(input.data()), input.size());
                     size_t offset = 0;
-                    if (get(bytes, offset) != (service.mBinding.mActorSelections ? SpawnAreaMagic : AreaMagic))
+                    if (!service.mBinding.mActorSelections || get(bytes, offset) != SpawnAreaMagic)
                         throw std::invalid_argument("Composed door inventory version mismatch");
-                    if (service.mBinding.mActorSelections && readActorSpawns(bytes, offset) != *service.mBinding.mActorSelections)
+                    if (readActorSpawns(bytes, offset) != *service.mBinding.mActorSelections)
                         throw std::invalid_argument("Composed door actor selections mismatch");
                     const auto size = get(bytes, offset), count = get(bytes, offset);
                     if (size > bytes.size() - offset || count != states.size())

@@ -12,7 +12,7 @@ Authenticated intent enters server OpenMW; coherent commits persist world/player
 state and replicate to client prediction/UI/graphics/audio.
 
 Engine-independent networking; one migration writer. [CURRENT](CURRENT.md) owns evidence.
-M4 closed, 2026-10-06; M5 closed, 2026-12-08; [M6](PLAN.md#m6---restore-the-world-and-personal-progression) is active.
+M4 closed, 2026-10-06; M5 closed, 2026-12-08; M6 closed, 2026-12-09; [M7](PLAN.md#m7---establish-the-supported-modded-release) is active.
 
 ## Product boundaries
 

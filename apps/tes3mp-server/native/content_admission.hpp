@@ -116,7 +116,8 @@ namespace TES3MP::Native
         const std::function<bool(ESM::RefId, uint64_t)>& validateDisableEncounter,
         uint64_t storyIdBase = AdmittedContentStories::AutoStoryIdBase,
         std::span<const uint64_t> reservedStoryIds = {},
-        std::span<const BoundActivatorPlacement> activators = {});
+        std::span<const BoundActivatorPlacement> activators = {},
+        bool openWorld = false);
 }
 
 #endif

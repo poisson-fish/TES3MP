@@ -1598,8 +1598,27 @@ namespace TES3MP::Native
         bool scenery, bool regions, const ActorGeometryDemand& demand)
         : mImpl(std::make_unique<Impl>(loadout, cells, actor, baseAnimation, beastAnimation, sharedParent, dynamic, scenery, regions, demand))
     {
-        if (actor && !contains(snapshot().mPosition))
-            throw std::invalid_argument("Actor start outside processing neighborhood");
+        if (actor)
+        {
+            const auto pos = snapshot().mPosition;
+            bool ok = contains(pos);
+            if (!ok && regions && mImpl->mCells.front().is<ESM::ESM3ExteriorCellRefId>())
+            {
+                // Multi-domain exterior scenes enable water navigation immediately after
+                // construction; underwater spawns (e.g. slaughterfish in lakes/rivers) are valid
+                // as long as their horizontal cell is inside the processing neighborhood.
+                const auto cx = std::floor(double(pos[0]) / ESM::Land::REAL_SIZE);
+                const auto cy = std::floor(double(pos[1]) / ESM::Land::REAL_SIZE);
+                ok = std::ranges::any_of(mImpl->mCells, [&](const auto& cell) {
+                    const auto* exterior = cell.template getIf<ESM::ESM3ExteriorCellRefId>();
+                    return exterior && cx == exterior->getX() && cy == exterior->getY();
+                });
+            }
+            if (!ok)
+                throw std::invalid_argument("Actor start outside processing neighborhood: actor="
+                    + std::to_string(actor) + " pos=(" + std::to_string(pos[0]) + ","
+                    + std::to_string(pos[1]) + "," + std::to_string(pos[2]) + ")");
+        }
         if (!neighbors.empty())
         {
             if (neighbors.size() > MaximumActors - 1 || !neighbors.front()

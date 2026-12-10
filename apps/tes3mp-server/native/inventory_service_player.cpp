@@ -534,25 +534,72 @@ namespace TES3MP::Native
         }
         if (!native->relocations.empty())
         {
-            if (mBinding.mDynamicCells)
+            std::vector<CellId> missingCells;
+            std::vector<CellId> relocationCells;
+            for (const auto& relocation : native->relocations)
             {
-                std::vector<CellId> missingCells;
-                for (const auto& relocation : native->relocations)
-                    if (!worldDomain(relocation.second.cell()))
-                        missingCells.push_back(relocation.second.cell());
-                if (!missingCells.empty())
+                const CellId destCell = relocation.second.cell();
+                relocationCells.push_back(destCell);
+                if (mBinding.mDynamicCells && !worldDomain(destCell))
+                    missingCells.push_back(destCell);
+            }
+            bool needsGeometry = false;
+            if (mBinding.mStreamExteriors && mBinding.mGeometryActivity && missingCells.empty())
+            {
+                for (const auto& destCell : relocationCells)
                 {
-                    // Unwind temporary staged state before admitting destination cells and re-preparing cleanly.
-                    command = std::move(native->command);
-                    mBinding.mNavigatingActor = std::move(restore.scene);
-                    mPlayerFrames.swap(restore.frames);
-                    restore.active = false;
-                    transaction.reset();
-                    mPreparingPersonalState = scopeRestore.previous;
-                    for (const auto& cell : missingCells)
-                        admitCellNeighborhood(cell);
-                    return prepareNativePlayerTick(inputPlayers, tick, seconds, std::move(command), world, waitRest, controls);
+                    if (!worldDomain(destCell)) continue;
+                    const size_t idx = worldIndex(destCell);
+                    if (idx >= mActiveGeometry.size() || !mActiveGeometry[idx])
+                    { needsGeometry = true; break; }
                 }
+            }
+            if (!missingCells.empty() || needsGeometry)
+            {
+                // Unwind temporary staged state before admitting destination cells / loading
+                // destination collision geometry so prepareStagedPlayers finds live hulls.
+                std::unique_ptr<PreparedNativeInventory> reCommand = dialogue
+                    ? std::unique_ptr<PreparedNativeInventory>(std::move(dialogue))
+                    : std::move(native->command);
+                mBinding.mNavigatingActor = std::move(restore.scene);
+                mPlayerFrames.swap(restore.frames);
+                restore.active = false;
+                transaction.reset();
+                mPreparingPersonalState = scopeRestore.previous;
+                for (const auto& cell : missingCells)
+                    admitCellNeighborhood(cell);
+                if (mBinding.mStreamExteriors && mBinding.mGeometryActivity)
+                {
+                    std::vector<bool> geometry = mActiveGeometry;
+                    if (geometry.size() < mBinding.mAreas.size())
+                        geometry.resize(mBinding.mAreas.size(), false);
+                    for (const auto& destCell : relocationCells)
+                    {
+                        if (!worldDomain(destCell)) continue;
+                        geometry[worldIndex(destCell)] = true;
+                        if (destCell.asExterior())
+                            for (size_t i = 0; i < mBinding.mAreas.size(); ++i)
+                                if (sharesCellNeighborhood(destCell, mBinding.mAreas[i].mCell))
+                                    geometry[i] = true;
+                    }
+                    if (geometry != mActiveGeometry || !mBinding.mNavigatingActor->loaded())
+                    {
+                        const auto doors = actorDoorFrames();
+                        std::vector<std::span<const char>> activityImages;
+                        if (const auto* stories = personalState(nullptr))
+                            for (const auto& story : *stories)
+                            {
+                                if (story.activity && !story.activity->actorImage.empty())
+                                    activityImages.push_back(story.activity->actorImage);
+                                for (const auto& foreign : story.foreignStates)
+                                    if (!foreign.isContainer && foreign.activity && !foreign.activity->actorImage.empty())
+                                        activityImages.push_back(foreign.activity->actorImage);
+                            }
+                        mBinding.mGeometryActivity(geometry, mBinding.mDynamicActors, collisionWorld(), doors, activityImages);
+                        mActiveGeometry = std::move(geometry);
+                    }
+                }
+                return prepareNativePlayerTick(inputPlayers, tick, seconds, std::move(reCommand), world, waitRest, controls);
             }
             std::vector<uint64_t> removed;
             for (const auto& relocation : native->relocations) removed.push_back(PlayerHullBase + actor(relocation.first));

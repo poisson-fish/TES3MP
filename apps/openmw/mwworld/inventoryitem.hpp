@@ -74,7 +74,8 @@ namespace MWWorld
             || (record.mType == ESM::Weapon::sRecordId
                 && record.mScript == ESM::RefId::stringRefId("CharGenDagger"))
             || (record.mType == ESM::Armor::sRecordId
-                && record.mScript == ESM::RefId::stringRefId("LegionUniform"));
+                && (record.mScript == ESM::RefId::stringRefId("LegionUniform")
+                    || record.mScript == ESM::RefId::stringRefId("OrdinatorUniform")));
     }
     inline bool passiveScriptedItem(const ConstPtr& ptr)
     {
@@ -85,7 +86,8 @@ namespace MWWorld
             || (ptr.getType() == ESM::Weapon::sRecordId
                 && ptr.get<ESM::Weapon>()->mBase->mScript == ESM::RefId::stringRefId("CharGenDagger"))
             || (ptr.getType() == ESM::Armor::sRecordId
-                && ptr.get<ESM::Armor>()->mBase->mScript == ESM::RefId::stringRefId("LegionUniform"));
+                && (ptr.get<ESM::Armor>()->mBase->mScript == ESM::RefId::stringRefId("LegionUniform")
+                    || ptr.get<ESM::Armor>()->mBase->mScript == ESM::RefId::stringRefId("OrdinatorUniform")));
     }
     inline bool requiresQuestItemAcquisition(const InventoryItemRecord& record)
     {

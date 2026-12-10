@@ -719,9 +719,11 @@ namespace TES3MP::Native
                 names.push_back(name);
                 wireCells.push_back(wire);
             }
+            std::set<CellId> spawnWireCells;
             if (start.dynamicCells)
             {
                 addInitialNeighborhood(start.cells.front().second);
+                spawnWireCells = uniqueWire;
                 if (restoredSparse)
                 {
                     for (const auto& frame : restoredSparse->playerFrames)
@@ -1929,7 +1931,8 @@ namespace TES3MP::Native
                         try { loadout.validateDisableEncounter(cell, refId); return true; }
                         catch (const std::exception&) { return false; }
                     },
-                    AdmittedContentStories::AutoStoryIdBase, explicitReservedStories, allBoundActivators);
+                    AdmittedContentStories::AutoStoryIdBase, explicitReservedStories, allBoundActivators,
+                    start.dynamicCells);
 
                 const auto bindScriptedActivation = [&](uint64_t placementId) {
                     const bool alreadyBound = std::ranges::any_of(start.binding.mScriptedActivations,
@@ -1988,6 +1991,10 @@ namespace TES3MP::Native
                 for (const auto& container : start.binding.mContainers)
                 {
                     if (!container.mPlacement) continue;
+                    // In open-world mode, bind local Lua objects strictly to the deterministic
+                    // spawn neighborhood so NativeLuaRuntime identity stays invariant across
+                    // exploration and restarts on TS3WLD01.
+                    if (start.dynamicCells && !spawnWireCells.contains(container.mCell)) continue;
                     const uint32_t recType = loadout.store().get<ESM::NPC>().search(container.mBase) ? ESM::REC_NPC_
                         : loadout.store().get<ESM::Container>().search(container.mBase) ? ESM::REC_CONT : 0;
                     if (!recType) continue;
@@ -2008,7 +2015,8 @@ namespace TES3MP::Native
                 {
                     if (start.binding.mLuaRuntime->localObjectCount() > 0)
                         for (const auto& container : start.binding.mContainers)
-                            start.binding.mPinnedLuaCells.insert(container.mCell);
+                            if (!start.dynamicCells || spawnWireCells.contains(container.mCell))
+                                start.binding.mPinnedLuaCells.insert(container.mCell);
                     placement << "\nserver-lua:";
                     static constexpr char hex[] = "0123456789abcdef";
                     for (auto b : start.binding.mLuaRuntime->identity().bytes)
@@ -2388,7 +2396,8 @@ namespace TES3MP::Native
                                 try { loadout.validateDisableEncounter(cell, refId); return true; }
                                 catch (const std::exception&) { return false; }
                             },
-                            AdmittedContentStories::AutoStoryIdBase, explicitReservedStories, dyn->allBoundActivators);
+                            AdmittedContentStories::AutoStoryIdBase, explicitReservedStories, dyn->allBoundActivators,
+                            true);
 
                         const auto bindAct = [&](uint64_t placementId) {
                             const bool inExisting = std::ranges::any_of(existingScriptedActivations,
@@ -2412,7 +2421,29 @@ namespace TES3MP::Native
 
                         for (const auto& story : freshStories.stories)
                         {
-                            if (existingStoryIds.contains(story.story)) continue;
+                            if (existingStoryIds.contains(story.story))
+                            {
+                                // Merge any newly loaded linked-container activations into the existing story definition.
+                                if (!story.activations.empty())
+                                {
+                                    for (const auto& act : story.activations) bindAct(act.reference);
+                                    for (auto& def : updatedDefs)
+                                    {
+                                        if (def.story != story.story) continue;
+                                        for (const auto& act : story.activations)
+                                        {
+                                            const bool hasAct = std::ranges::any_of(def.activations,
+                                                [&](const auto& existing) { return existing.reference == act.reference; });
+                                            if (!hasAct)
+                                            {
+                                                def.activations.push_back(act);
+                                                scriptsChanged = true;
+                                            }
+                                        }
+                                    }
+                                }
+                                continue;
+                            }
                             existingStoryIds.insert(story.story);
                             if (story.activatorSource)
                             {

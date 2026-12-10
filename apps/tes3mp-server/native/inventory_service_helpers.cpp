@@ -1330,7 +1330,8 @@ namespace TES3MP::Native
             }
             std::ranges::sort(selections, {}, &ActorSpawnSelection::mPlacement);
             validateActorSpawns(selections);
-            if (binding.mActorSelections ? (!binding.mStreamExteriors || *binding.mActorSelections != selections) : !selections.empty())
+            if (binding.mStreamExteriors ? (!binding.mActorSelections || *binding.mActorSelections != selections)
+                    : (binding.mActorSelections || !selections.empty()))
                 throw std::invalid_argument("Native actor spawn persistence binding mismatch");
             if (binding.mDynamicCells && binding.mActors[0].mBaseInventory)
                 return "native-inventory-open-1/" + std::to_string(binding.mPlayers.size()) + "/"

@@ -11,7 +11,6 @@ namespace TES3MP::Native
     namespace
     {
         constexpr uint64_t SceneNeighborMagic = 0x31524f424847494eull;
-        constexpr uint64_t LegacyAreaMagic = 0x3153414552413354ull; // T3AREAS1
 
         std::map<uint64_t, std::vector<char>> splitSceneActorImages(
             std::span<const char> bytes, std::span<const uint64_t> placements)
@@ -1485,10 +1484,9 @@ namespace TES3MP::Native
         {
             size_t offset = 0;
             const auto magic = getAreaWord(sealedAreaCore, offset);
-            if (magic != (mBinding.mActorSelections ? SpawnAreaMagic : LegacyAreaMagic))
+            if (!mBinding.mActorSelections || magic != SpawnAreaMagic)
                 throw std::invalid_argument("Sparse staged inventory area header invalid");
-            if (mBinding.mActorSelections)
-                (void)readActorSpawns(sealedAreaCore, offset);
+            (void)readActorSpawns(sealedAreaCore, offset);
             const auto coreSize = getAreaWord(sealedAreaCore, offset);
             const auto doorCount = getAreaWord(sealedAreaCore, offset);
             if (!coreSize || coreSize > sealedAreaCore.size() - offset || doorCount != mAreaDoors.size())
@@ -1570,8 +1568,19 @@ namespace TES3MP::Native
         if (save.players.size() != playersCount || save.playerFrames.size() != playersCount)
             throw std::invalid_argument("Sparse save player count differs from bound campaign");
         for (size_t i = 0; i < playersCount; ++i)
+        {
             if (save.players[i].playerId != mBinding.mPlayers[i].value())
                 throw std::invalid_argument("Sparse save player identity order mismatch");
+            if (save.playerFrames[i].root && (save.playerFrames[i].player != mBinding.mPlayers[i].value()
+                || !mBinding.mCharacters[i] || !worldDomain(save.playerFrames[i].root->cell())))
+                throw std::invalid_argument("Sparse save player physics binding invalid");
+            if (save.players[i].characterProfileBytes.empty() != !mBinding.mCharacters[i]
+                || (mBinding.mCharacters[i]
+                    && decodeNativeCharacterProfile(mBinding.mPlayers[i], save.players[i].characterProfileBytes)
+                        != *mBinding.mCharacters[i])
+                || save.players[i].characterResources != mBinding.mCharacterResources[i])
+                throw std::invalid_argument("Sparse save character recovery binding mismatch");
+        }
 
         // Decode every admitted cell's SavedCellState (cells not admitted at boot stay dormant!).
         std::map<CellId, SavedCellState> admittedSaved;
@@ -1817,6 +1826,8 @@ namespace TES3MP::Native
         {
             if (save.sharedScriptBytes.empty()) throw std::invalid_argument("Sparse save missing shared script state");
             restoredShared = mBinding.mSharedScript->restore(save.sharedScriptBytes);
+            if (restoredShared->tick > save.global.tick)
+                throw std::invalid_argument("Sparse save shared script occurrence exceeds world clock");
         }
         else if (!save.sharedScriptBytes.empty())
             throw std::invalid_argument("Sparse save carries unexpected shared script state");
@@ -1884,7 +1895,18 @@ namespace TES3MP::Native
         }
         bindPhysicsPlayers(*freshScene, save.playerFrames, removedWorld, sceneDoors);
 
-        // Validate Lua restore before mutating runtime (note NativeLuaRuntime::restore validates atomically).
+        // Validate Lua restore with RAII rollback guard so any subsequent failure stays atomic.
+        struct RestoreLuaGuard
+        {
+            NativeLuaRuntime* runtime;
+            EquipmentBytes previous;
+            bool accepted = false;
+            ~RestoreLuaGuard()
+            {
+                if (runtime && !accepted && !previous.empty())
+                    try { runtime->restore(previous); } catch (...) {}
+            }
+        } restoreLua{ mBinding.mLuaRuntime.get(), mLuaRuntimeImage };
         if (mBinding.mLuaRuntime)
         {
             if (save.luaRuntimeBytes.empty()) throw std::invalid_argument("Sparse save missing Lua state");
@@ -1895,6 +1917,7 @@ namespace TES3MP::Native
 
         // Atomically restore EquipmentRuntime inventories & world items!
         mRuntime.restoreSparseSession(sessionValues);
+        restoreLua.accepted = true;
 
         // Non-throwing installation of all staged state.
         for (size_t d = 0; d < mAreaDoors.size(); ++d) mAreaDoors[d].state.swap(restoredDoorStates[d]);
