@@ -614,7 +614,8 @@ struct PlayerLocomotionInput FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Ta
     VT_DESIRED_VELOCITY = 12,
     VT_POSITION = 14,
     VT_ORIENTATION = 16,
-    VT_CONTROLS = 18
+    VT_CONTROLS = 18,
+    VT_DRAW_STATE = 20
   };
   uint64_t input_tick() const {
     return GetField<uint64_t>(VT_INPUT_TICK, 0);
@@ -640,6 +641,9 @@ struct PlayerLocomotionInput FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Ta
   const TES3MP::Protocol::Schema::Reliable::PlayerMovementControls *controls() const {
     return GetStruct<const TES3MP::Protocol::Schema::Reliable::PlayerMovementControls *>(VT_CONTROLS);
   }
+  uint8_t draw_state() const {
+    return GetField<uint8_t>(VT_DRAW_STATE, 0);
+  }
   template <bool B = false>
   bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
@@ -651,6 +655,7 @@ struct PlayerLocomotionInput FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Ta
            VerifyField<TES3MP::Protocol::Schema::Reliable::Position3>(verifier, VT_POSITION, 8) &&
            VerifyField<TES3MP::Protocol::Schema::Reliable::Orientation3>(verifier, VT_ORIENTATION, 4) &&
            VerifyField<TES3MP::Protocol::Schema::Reliable::PlayerMovementControls>(verifier, VT_CONTROLS, 4) &&
+           VerifyField<uint8_t>(verifier, VT_DRAW_STATE, 1) &&
            verifier.EndTable();
   }
 };
@@ -683,6 +688,9 @@ struct PlayerLocomotionInputBuilder {
   void add_controls(const TES3MP::Protocol::Schema::Reliable::PlayerMovementControls *controls) {
     fbb_.AddStruct(PlayerLocomotionInput::VT_CONTROLS, controls);
   }
+  void add_draw_state(uint8_t draw_state) {
+    fbb_.AddElement<uint8_t>(PlayerLocomotionInput::VT_DRAW_STATE, draw_state, 0);
+  }
   explicit PlayerLocomotionInputBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
         : fbb_(_fbb) {
     start_ = fbb_.StartTable();
@@ -703,7 +711,8 @@ inline ::flatbuffers::Offset<PlayerLocomotionInput> CreatePlayerLocomotionInput(
     const TES3MP::Protocol::Schema::Reliable::LinearVelocity3 *desired_velocity = nullptr,
     const TES3MP::Protocol::Schema::Reliable::Position3 *position = nullptr,
     const TES3MP::Protocol::Schema::Reliable::Orientation3 *orientation = nullptr,
-    const TES3MP::Protocol::Schema::Reliable::PlayerMovementControls *controls = nullptr) {
+    const TES3MP::Protocol::Schema::Reliable::PlayerMovementControls *controls = nullptr,
+    uint8_t draw_state = 0) {
   PlayerLocomotionInputBuilder builder_(_fbb);
   builder_.add_input_sequence(input_sequence);
   builder_.add_input_tick(input_tick);
@@ -712,6 +721,7 @@ inline ::flatbuffers::Offset<PlayerLocomotionInput> CreatePlayerLocomotionInput(
   builder_.add_position(position);
   builder_.add_desired_velocity(desired_velocity);
   builder_.add_root_facing(root_facing);
+  builder_.add_draw_state(draw_state);
   builder_.add_locomotion_mode(locomotion_mode);
   return builder_.Finish();
 }

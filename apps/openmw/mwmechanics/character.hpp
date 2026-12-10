@@ -174,6 +174,7 @@ namespace MWMechanics
 
         float mAttackStrength{ -1.f };
         bool mReadyToHit{ false };
+        bool mInterceptedHitSubmitted{ false };
         MWWorld::Ptr mAttackVictim;
         osg::Vec3f mAttackHitPos;
         bool mAttackSuccess{ false };

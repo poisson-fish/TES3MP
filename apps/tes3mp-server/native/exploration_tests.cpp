@@ -4725,13 +4725,416 @@ namespace
                   << "storage/timer/rollback/restart) + Mark/Recall/Divine+Almsivi Intervention (unadmitted + dormant + unloaded) + "
                   << "Environment time/weather + TS3WLD01 CanonicalPersistenceFile + tamper/T3AREAS1 rejection verified\n";
     }
+
+    void checkCombatSwings(const std::filesystem::path& scratch, const std::filesystem::path& config,
+        const std::filesystem::path& settings)
+    {
+        if (std::filesystem::exists(scratch)) std::filesystem::remove_all(scratch);
+        require(std::filesystem::create_directories(scratch), "Combat-swings scratch creation failed");
+        const auto extCell = [](int32_t x, int32_t y) {
+            return CellId::exterior(id<CellSpaceId>(MWWorld::DefaultExteriorCellSpaceId), x, y);
+        };
+        const auto refId = [](std::string_view text) { return ESM::RefId::stringRefId(text); };
+
+        const auto configArg = config.string();
+        const char* loadoutArgs[]{"combat-swings", "--config", configArg.c_str()};
+        Loadout content(readLoadoutOptions(3, loadoutArgs));
+        const auto& store = content.store();
+
+        const auto findSelfEnchantedItem = [&](auto&& predicate) -> std::string {
+            for (const auto& item : store.get<ESM::Book>())
+                if (!item.mEnchant.empty() && item.mScript.empty())
+                    if (const auto* ench = store.get<ESM::Enchantment>().search(item.mEnchant);
+                        ench && ench->mData.mType == ESM::Enchantment::CastOnce && !ench->mEffects.mList.empty()
+                        && predicate(*ench))
+                        return std::string(item.mId.getRefIdString());
+            for (const auto& item : store.get<ESM::Clothing>())
+                if (!item.mEnchant.empty() && item.mScript.empty())
+                    if (const auto* ench = store.get<ESM::Enchantment>().search(item.mEnchant);
+                        ench && ench->mData.mType == ESM::Enchantment::WhenUsed && !ench->mEffects.mList.empty()
+                        && predicate(*ench))
+                        return std::string(item.mId.getRefIdString());
+            return {};
+        };
+        const std::string boundDaggerItem = findSelfEnchantedItem([](const ESM::Enchantment& e) {
+            return std::ranges::any_of(e.mEffects.mList, [](const auto& fx) {
+                return fx.mData.mEffectID == ESM::MagicEffect::BoundDagger && fx.mData.mRange == ESM::RT_Self
+                    && fx.mData.mDuration >= 10;
+            });
+        });
+        const std::string selfBuffItem = findSelfEnchantedItem([](const ESM::Enchantment& e) {
+            const auto& ef = e.mEffects.mList.front().mData;
+            return e.mEffects.mList.size() == 1 && ef.mRange == ESM::RT_Self && ef.mArea == 0 && ef.mDuration >= 15
+                && (ef.mEffectID == ESM::MagicEffect::Shield || ef.mEffectID == ESM::MagicEffect::Feather
+                    || ef.mEffectID == ESM::MagicEffect::Light || ef.mEffectID == ESM::MagicEffect::NightEye);
+        });
+        require(!selfBuffItem.empty(), "Expected stock self-buff enchanted item absent");
+
+        const auto manifest = ContentManifest::createOpenWorld(testContentManifestId(),
+            id<CellSpaceId>(MWWorld::DefaultExteriorCellSpaceId), id<AppearanceId>(4), testMovementProfile()).value();
+        const auto manifestId = manifest.id();
+        const auto seydaExt = extCell(-2, -9);
+        const auto seydaEngine = ESM::RefId::esm3ExteriorCell(-2, -9);
+
+        const auto descriptor = scratch / "native.txt";
+        {
+            std::ofstream out(descriptor);
+            out << "native-runtime-1\nmanifest ";
+            for (auto byte : manifestId.bytes())
+                out << std::hex << std::setw(2) << std::setfill('0') << std::to_integer<unsigned>(byte);
+            out << std::dec << "\nconfig " << std::quoted(config.string())
+                << "\nplayers auto\nactors \"player\"\nloot 1 0\n"
+                << "exterior -2 -9\ndoors auto\ncell exterior:1:-2:-9\nareas auto\n"
+                << "actors auto " << std::quoted(settings.string()) << "\nrespawn 27000\n"
+                << "authored_ai 1\nstarting_items " << (boundDaggerItem.empty() ? 1 : 2) << "\n"
+                << std::quoted(selfBuffItem) << " 3 -1\n";
+            if (!boundDaggerItem.empty())
+                out << std::quoted(boundDaggerItem) << " 3 -1\n";
+        }
+
+        struct PlacedSpot { uint64_t identity = 0; CellId cell; std::array<float, 3> pos{}; };
+        PlacedSpot fargothSpot{0, seydaExt, {}};
+        for (const auto& a : content.placedActors(seydaEngine))
+            if (a.mRef.mRefID == refId("fargoth"))
+            {
+                fargothSpot = {a.mIdentity, seydaExt, {a.mRef.mPos.pos[0], a.mRef.mPos.pos[1], a.mRef.mPos.pos[2]}};
+                break;
+            }
+        require(fargothSpot.identity != 0, "Fargoth placement absent");
+        const auto toTransform = [](CellId cell, float x, float y, float z) {
+            const auto zero = Turn32::fromValue(0);
+            return Transform(cell,
+                Position3(std::llround(double(x) * 1024), std::llround(double(y) * 1024), std::llround(double(z) * 1024)),
+                Orientation3(zero, zero, zero));
+        };
+
+        std::vector<CanonicalPlayerEntityState> entities;
+        std::vector<CanonicalSessionProgress> sessions;
+        for (uint64_t i : {1, 2})
+        {
+            entities.emplace_back(id<PlayerId>(i), id<EntityId>(i), id<AppearanceId>(4),
+                toTransform(seydaExt, fargothSpot.pos[0] + float(i) * 60.f, fargothSpot.pos[1] + 200.f, fargothSpot.pos[2] + 8.f),
+                LinearVelocity3(0, 0, 0), EntityRevision::initial(), AuthorityEpoch::initial(), ServerTick::initial());
+            sessions.emplace_back(id<SessionId>(i), SessionGeneration::initial(), id<PlayerId>(i), id<EntityId>(i), std::nullopt);
+        }
+        auto authority = std::get<CanonicalServerState>(createCanonicalServerState(entities, sessions));
+        auto crypto = makeProductionCredentialCrypto(); require(bool(crypto), "Crypto unavailable");
+        struct Storage : PlayerIdentityPersistence
+        { bool replace(std::span<const PersistedPlayerIdentity>) noexcept override { return true; } } storage;
+        std::vector<PersistedPlayerIdentity> records;
+        for (uint64_t i : {1, 2})
+        {
+            CredentialDigest digest; digest.bytes.fill(std::byte(i + 80));
+            records.push_back({{id<PlayerId>(i), id<EntityId>(i), id<AppearanceId>(4), manifestId}, digest,
+                std::nullopt, CharacterProfile::fresh()});
+        }
+        auto freshRegistry = std::get<std::unique_ptr<PlayerIdentityRegistry>>(
+            PlayerIdentityRegistry::create(*crypto, storage, records));
+        auto host = std::make_unique<InventoryHost>(descriptor, manifest, *freshRegistry, *crypto, std::span<const std::byte>{});
+
+        const auto catalog = host->characterContent(manifestId, entities[0].transform(), entities[0].transform());
+        require(bool(catalog), "Combat-swings catalog unavailable");
+        const CharacterRaceDefinition* race = nullptr;
+        for (const auto& value : store.get<ESM::Race>())
+            if (auto rid = characterRecordId(value.mId.getRefIdString()))
+                if (auto found = catalog->find(id<RaceRecordId>(*rid)); found && !found->appearances.empty())
+                { race = found; break; }
+        const CharacterClassDefinition* cls = nullptr;
+        for (const auto& value : store.get<ESM::Class>())
+            if (Misc::StringUtils::ciEqual(value.mId.getRefIdString(), "sorcerer"))
+                if (auto cid = characterRecordId(value.mId.getRefIdString()))
+                    if (auto found = catalog->find(id<ClassRecordId>(*cid))) { cls = found; break; }
+        if (!cls)
+            for (const auto& value : store.get<ESM::Class>())
+                if (auto cid = characterRecordId(value.mId.getRefIdString()))
+                    if (auto found = catalog->find(id<ClassRecordId>(*cid))) { cls = found; break; }
+        std::optional<BirthsignRecordId> sign;
+        for (const auto& value : store.get<ESM::BirthSign>())
+            if (auto bid = characterRecordId(value.mId.getRefIdString()))
+                if (catalog->find(id<BirthsignRecordId>(*bid))) { sign = id<BirthsignRecordId>(*bid); break; }
+        require(race && cls && sign, "Combat-swings character choices unavailable");
+        for (size_t i = 0; i < 2; ++i)
+        {
+            auto profile = CharacterProfile::fresh();
+            const std::array<CharacterCreationChoice, 5> choices{
+                SetCharacterName{i ? "SwingBob" : "SwingAlice"},
+                SetCharacterAppearance{race->appearances.front()},
+                SetCharacterClass{CharacterClass{cls->id}},
+                SetCharacterBirthsign{*sign},
+                CompleteCharacterCreation{}
+            };
+            for (const auto& choice : choices)
+            {
+                auto next = applyCharacterCreation(profile, *catalog, {profile.revision(), choice});
+                require(std::holds_alternative<CharacterProfile>(next), "Combat-swings chargen failed");
+                profile = std::get<CharacterProfile>(std::move(next));
+            }
+            auto done = host->service().prepareCharacterCompletion(authority, id<PlayerId>(i + 1), profile, id<ServerTick>(1));
+            require(done && done->commit([](auto) { return CanonicalDurabilityResult::Committed; })
+                == CanonicalDurabilityResult::Committed, "Combat-swings character commit failed");
+            records[i].characterProfile = std::move(profile);
+            records[i].savedPlayer = entities[i];
+        }
+        auto registry = std::get<std::unique_ptr<PlayerIdentityRegistry>>(
+            PlayerIdentityRegistry::create(*crypto, storage, records));
+
+        CanonicalWorldTimeState initTime;
+        initTime.daysPassed = 1; initTime.day = 16; initTime.month = 7; initTime.year = 427;
+        initTime.millisecondsSinceMidnight = 12 * 3600 * 1000;
+        auto baseWorld = CanonicalWorldState::initial(initTime, GlobalVariableCatalog::create({}).value(),
+            QuestJournalCatalog::create(manifestId, {}, {}).value(),
+            FactionDialogueCatalog::create(manifestId, {}, {}).value()).value();
+        auto worldState = host->environment()->advance(host->environment()->initialize(baseWorld), id<ServerTick>(1));
+        uint64_t tick = 2, cmdSeq = 1;
+        host->service().synchronizeCells(authority);
+
+        const auto stepTick = [&](std::unique_ptr<PreparedNativeInventory> cmd = {},
+            std::span<const ServerCommandProposal> controls = {}) {
+            const auto nextWorld = host->environment()->advance(worldState, id<ServerTick>(tick));
+            auto step = host->service().prepareNativePlayerTick(
+                authority, id<ServerTick>(tick), 1.f / 30, std::move(cmd), &nextWorld, {}, controls);
+            require(bool(step), "Combat-swings player tick failed to prepare");
+            const auto motions = step->playerMotions();
+            require(step->commit([](auto) { return CanonicalDurabilityResult::Committed; })
+                == CanonicalDurabilityResult::Committed, "Combat-swings player tick failed to commit");
+            worldState = nextWorld;
+            for (const auto& motion : motions)
+            {
+                const size_t idx = motion.player.value() - 1;
+                entities[idx] = std::get<CanonicalPlayerEntityState>(advanceCanonicalSpatialState(
+                    entities[idx], id<ServerTick>(tick), motion.root, motion.velocity, motion.mode));
+            }
+            authority = std::get<CanonicalServerState>(createCanonicalServerState(entities, sessions));
+            host->service().synchronizeCells(authority);
+            ++tick;
+        };
+        const auto combatView = [&](uint64_t viewer) {
+            auto snap = host->service().projectCombat(
+                authority, id<SessionId>(viewer), id<ServerTick>(tick), id<CanonicalRevision>(tick));
+            require(bool(snap), "Combat-swings combat snapshot absent");
+            return std::move(*snap);
+        };
+        const auto presentationOf = [](const LatestWinsCombatSnapshot& snap, uint8_t kind, uint64_t idVal)
+            -> const ActorPresentationSnapshot& {
+            const auto it = std::ranges::find_if(snap.presentation(),
+                [&](const auto& p) { return p.kind == kind && p.id == idVal; });
+            require(it != snap.presentation().end(), "Expected actor presentation absent");
+            return *it;
+        };
+        const auto makeControl = [&](uint64_t player, uint8_t drawState) {
+            const auto* plr = authority.findPlayer(id<PlayerId>(player));
+            const uint64_t seq = cmdSeq++;
+            PlayerMovementControls ctrl{0, 0, 0, Turn32::fromValue(0), false, drawState};
+            LocomotionIntent intent(LocomotionMode::Walk, Turn32::fromValue(0), LinearVelocity3(0, 0, 0), {}, {}, ctrl);
+            return ServerCommandProposal(id<SessionId>(player), SessionGeneration::initial(),
+                id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
+                EntityPrecondition(plr->entityId(), plr->entityRevision(), plr->authorityEpoch()),
+                PlayerLocomotionCommandProposal(id<LocomotionInputTick>(seq), id<LocomotionInputSequence>(seq), intent));
+        };
+        const auto makeSwing = [&](uint64_t player, std::optional<ActorId> target,
+            MeleeAttackType dir = MeleeAttackType::Slash, float strength = 0.7f) {
+            const auto* plr = authority.findPlayer(id<PlayerId>(player));
+            const uint64_t seq = cmdSeq++;
+            ClientMeleeAttackCommand cmd{id<SessionId>(player), SessionGeneration::initial(),
+                id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
+                target, id<ServerTick>(tick), id<CombatRevision>(tick), id<CombatRevision>(tick), dir, strength};
+            return ServerCommandProposal(id<SessionId>(player), SessionGeneration::initial(),
+                cmd.commandSequence, cmd.commandId, cmd.observedCanonicalRevision,
+                EntityPrecondition(plr->entityId(), plr->entityRevision(), plr->authorityEpoch()),
+                MeleeAttackCommandProposal(cmd));
+        };
+
+        // 1. Edge-triggered drawState replication via PlayerMovementControls.
+        stepTick();
+        for (uint8_t ds : {uint8_t(0), uint8_t(1), uint8_t(2), uint8_t(0)})
+        {
+            const std::array ctrls{makeControl(1, ds)};
+            stepTick({}, ctrls);
+            const auto bobSnap = combatView(2);
+            require(presentationOf(bobSnap, 1, 1).drawState == ds,
+                "Peer did not observe authoritative player drawState change");
+        }
+
+        // 2. Explicit invalid or out-of-reach targetActorId must remain rejected.
+        require(!host->service().prepareMeleeAttack(authority, makeSwing(1, id<ActorId>(999999999)), id<ServerTick>(tick)),
+            "Bogus targetActorId was unexpectedly accepted");
+        require(!host->service().prepareMeleeAttack(authority, makeSwing(1, id<ActorId>(fargothSpot.identity)), id<ServerTick>(tick)),
+            "Out-of-reach explicit targetActorId was unexpectedly accepted");
+
+        // 3. Untargeted Hand-to-Hand (punching air) replicates to peer and costs fatigue.
+        const float aliceFatigueBefore = combatView(1).selfFatigue();
+        auto punch = host->service().prepareMeleeAttack(authority, makeSwing(1, std::nullopt, MeleeAttackType::Slash, 0.7f),
+            id<ServerTick>(tick));
+        require(bool(punch), "Untargeted Hand-to-Hand punch was rejected");
+        stepTick(std::move(punch));
+        std::set<uint8_t> punchPhases;
+        bool sawPunchDrawState = false;
+        float minAliceFatigue = aliceFatigueBefore;
+        for (int i = 0; i < 60; ++i)
+        {
+            minAliceFatigue = std::min(minAliceFatigue, combatView(1).selfFatigue());
+            const auto bobSnap = combatView(2);
+            const auto& alicePose = presentationOf(bobSnap, 1, 1);
+            if (alicePose.phase >= 1 && alicePose.phase <= 4)
+            {
+                require(alicePose.group == "handtohand", "Unarmed punch projected wrong animation group");
+                punchPhases.insert(alicePose.phase);
+                if (alicePose.phase <= 3) sawPunchDrawState |= (alicePose.drawState == 1);
+            }
+            if (alicePose.phase == 4) break;
+            stepTick();
+        }
+        require(punchPhases.contains(1) && punchPhases.contains(2) && punchPhases.contains(3) && punchPhases.contains(4)
+            && sawPunchDrawState, "Untargeted Hand-to-Hand punch did not replicate all phases and weapon drawState to peer");
+        require(minAliceFatigue < aliceFatigueBefore,
+            "Untargeted Hand-to-Hand punch did not apply stock attacker fatigue loss");
+        stepTick();
+
+        // 4. Concurrent 2-player untargeted swings on the exact same tick + same-player duplicate rejected.
+        auto dualSwing = host->service().prepareMeleeAttack(authority, makeSwing(1, std::nullopt, MeleeAttackType::Chop, 0.5f),
+            id<ServerTick>(tick));
+        require(bool(dualSwing), "Alice concurrent swing rejected");
+        require(!host->service().appendMeleeAttack(authority, makeSwing(1, std::nullopt, MeleeAttackType::Thrust, 0.5f),
+            id<ServerTick>(tick), *dualSwing), "Same-player duplicate melee attack on same tick was accepted");
+        require(host->service().appendMeleeAttack(authority, makeSwing(2, std::nullopt, MeleeAttackType::Thrust, 0.8f),
+            id<ServerTick>(tick), *dualSwing), "Second player concurrent melee attack on same tick was rejected");
+        stepTick(std::move(dualSwing));
+        {
+            const auto bobSnap = combatView(2);
+            const auto& alicePose = presentationOf(bobSnap, 1, 1);
+            const auto& bobPose = presentationOf(bobSnap, 1, 2);
+            require(alicePose.phase >= 1 && alicePose.phase <= 3 && alicePose.group == "handtohand"
+                && bobPose.phase >= 1 && bobPose.phase <= 3 && bobPose.group == "handtohand",
+                "Concurrent two-player swings did not both start on the same tick");
+        }
+
+        // 5. Save and restart server mid-untargeted-swing; swing must recover and finish cleanly.
+        {
+            const auto savedMidSwing = image(host->service());
+            host.reset();
+            host = std::make_unique<InventoryHost>(descriptor, manifest, *registry, *crypto, savedMidSwing);
+            host->service().synchronizeCells(authority);
+            bool bothFinished = false;
+            for (int i = 0; i < 90; ++i)
+            {
+                stepTick();
+                const auto sp = decodeSparseWorldSave(std::span<const char>(
+                    reinterpret_cast<const char*>(image(host->service()).data()), image(host->service()).size()));
+                if ((!sp.players[0].swing || !sp.players[0].swing->pending())
+                    && (!sp.players[1].swing || !sp.players[1].swing->pending()))
+                { bothFinished = true; break; }
+            }
+            require(bothFinished, "Mid-untargeted-swing restart did not recover and complete both swings");
+        }
+
+        // 6. Cast Bound Dagger -> auto-equip + drawState=1 -> untargeted Bound Dagger swing + concurrent Bob cast!
+        const auto makeEnchantCast = [&](uint64_t player, std::string_view itemRecord) {
+            auto proj = host->service().projectInventory(
+                authority, id<SessionId>(player), id<ServerTick>(tick), id<CanonicalRevision>(tick));
+            require(bool(proj) && !proj->playerInventory.empty(), "Inventory projection absent");
+            const auto proto = ItemPrototypeId::fromValue(MWWorld::inventoryRecordId(refId(itemRecord))).value();
+            const auto stackIt = std::ranges::find(proj->playerInventory.front().stacks, proto, &CanonicalItemStack::prototypeId);
+            require(stackIt != proj->playerInventory.front().stacks.end(), "Enchanted item absent");
+            const auto* plr = authority.findPlayer(id<PlayerId>(player));
+            const uint64_t seq = cmdSeq++;
+            ClientMagicUseCommand cmd{id<SessionId>(player), SessionGeneration::initial(),
+                id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
+                MagicUseSourceKind::EnchantedItem, stackIt->stackId.value(), MagicUseTargetKind::Self,
+                0, id<ServerTick>(tick), id<CombatRevision>(tick), id<CombatRevision>(tick),
+                proj->playerInventory.front().revision};
+            return ServerCommandProposal(id<SessionId>(player), SessionGeneration::initial(),
+                cmd.commandSequence, cmd.commandId, cmd.observedCanonicalRevision,
+                EntityPrecondition(plr->entityId(), plr->entityRevision(), plr->authorityEpoch()),
+                MagicUseCommandProposal(cmd));
+        };
+        const auto spellHash = [](std::string_view name) {
+            uint64_t hash = 14695981039346656037ull;
+            for (unsigned char c : name)
+            {
+                if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+                hash = (hash ^ c) * 1099511628211ull;
+            }
+            return hash;
+        };
+        const auto makeSpellCast = [&](uint64_t player, std::string_view spellRecord) {
+            auto proj = host->service().projectInventory(
+                authority, id<SessionId>(player), id<ServerTick>(tick), id<CanonicalRevision>(tick));
+            require(bool(proj) && !proj->playerInventory.empty(), "Inventory projection absent");
+            const auto* plr = authority.findPlayer(id<PlayerId>(player));
+            const uint64_t seq = cmdSeq++;
+            ClientMagicUseCommand cmd{id<SessionId>(player), SessionGeneration::initial(),
+                id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
+                MagicUseSourceKind::Spell, spellHash(spellRecord), MagicUseTargetKind::Self,
+                0, id<ServerTick>(tick), id<CombatRevision>(tick), id<CombatRevision>(tick),
+                proj->playerInventory.front().revision};
+            return ServerCommandProposal(id<SessionId>(player), SessionGeneration::initial(),
+                cmd.commandSequence, cmd.commandId, cmd.observedCanonicalRevision,
+                EntityPrecondition(plr->entityId(), plr->entityRevision(), plr->authorityEpoch()),
+                MagicUseCommandProposal(cmd));
+        };
+        // Prefer known "bound dagger" spell (Sorcerer starts with it), falling back to enchanted Bound Dagger item.
+        auto castBound = host->service().prepareMagicUse(authority, makeSpellCast(1, "bound dagger"), id<ServerTick>(tick));
+        if (!castBound && !boundDaggerItem.empty())
+            castBound = host->service().prepareMagicUse(authority, makeEnchantCast(1, boundDaggerItem), id<ServerTick>(tick));
+        require(bool(castBound), "Bound Dagger cast was rejected");
+        stepTick(std::move(castBound));
+        bool sawCastDrawSpell = false;
+        bool castFinished = false;
+        for (int i = 0; i < 120; ++i)
+        {
+            const auto bobSnap = combatView(2);
+            const auto& alicePose = presentationOf(bobSnap, 1, 1);
+            if (alicePose.cast != 0 && alicePose.castPhase >= 3)
+                sawCastDrawSpell |= (alicePose.drawState == 2);
+            stepTick();
+            const auto sp = decodeSparseWorldSave(std::span<const char>(
+                reinterpret_cast<const char*>(image(host->service()).data()), image(host->service()).size()));
+            if (!sp.players[0].cast.has_value()) { castFinished = true; break; }
+        }
+        require(sawCastDrawSpell && castFinished, "Bound Dagger cast did not project Spell drawState or complete");
+        {
+            const auto bobSnap = combatView(2);
+            require(presentationOf(bobSnap, 1, 1).drawState == 1,
+                "Bound Dagger summon did not auto-set player drawState=Weapon");
+        }
+
+        // Alice swings Bound Dagger untargeted while Bob casts a self buff on the EXACT same tick!
+        auto daggerAndSpell = host->service().prepareMeleeAttack(authority, makeSwing(1, std::nullopt, MeleeAttackType::Thrust, 0.9f),
+            id<ServerTick>(tick));
+        require(bool(daggerAndSpell), "Untargeted Bound Dagger swing was rejected");
+        require(host->service().appendMagicUse(authority, makeEnchantCast(2, selfBuffItem),
+            id<ServerTick>(tick), *daggerAndSpell), "Concurrent Bob spell onto Alice swing tick was rejected");
+        stepTick(std::move(daggerAndSpell));
+        std::set<uint8_t> daggerPhases;
+        bool sawBobCast = false;
+        for (int i = 0; i < 90; ++i)
+        {
+            const auto bobSnap = combatView(2);
+            const auto& alicePose = presentationOf(bobSnap, 1, 1);
+            const auto& bobPose = presentationOf(bobSnap, 1, 2);
+            if (bobPose.cast != 0) sawBobCast = true;
+            if (alicePose.phase >= 1 && alicePose.phase <= 4)
+            {
+                require(alicePose.group == "weapononehand" || alicePose.group == "shortbladeonehand",
+                    "Bound Dagger swing projected wrong weapon group");
+                daggerPhases.insert(alicePose.phase);
+            }
+            if (daggerPhases.contains(4) && sawBobCast) break;
+            stepTick();
+        }
+        require(daggerPhases.contains(1) && daggerPhases.contains(2) && daggerPhases.contains(3) && daggerPhases.contains(4)
+            && sawBobCast, "Untargeted Bound Dagger swing + concurrent Bob cast did not both replicate cleanly");
+
+        std::cout << "PASS exploration-combat-swings: drawState controls + untargeted Hand-to-Hand & Bound Dagger swings "
+                  << "+ explicit invalid/out-of-reach target rejection + same-tick concurrent attacks/casts + mid-swing restart verified\n";
+    }
 }
 
 int main(int argc, char** argv)
 {
     try
     {
-        require(argc == 4 || argc == 5, "Usage: exploration_tests NEW_SCRATCH REGION_FIXTURE_CONFIG SETTINGS [2p|3p|scale|lua|seyda-auto|tr-auto|seyda-party|tr-party|open-world|open-world-east|open-world-m6]");
+        require(argc == 4 || argc == 5, "Usage: exploration_tests NEW_SCRATCH REGION_FIXTURE_CONFIG SETTINGS [2p|3p|scale|lua|seyda-auto|tr-auto|seyda-party|tr-party|open-world|open-world-east|open-world-m6|combat-swings]");
         const auto scratch = std::filesystem::absolute(argv[1]);
         const auto config = std::filesystem::absolute(argv[2]);
         const auto settings = std::filesystem::absolute(argv[3]);
@@ -4748,6 +5151,7 @@ int main(int argc, char** argv)
         if (filter == "open-world") checkOpenWorldSparsePersistence(scratch / "open-world", config, settings);
         if (filter == "open-world-east") checkOpenWorldEastTransition(scratch / "open-world-east", config, settings);
         if (filter == "open-world-m6") checkOpenWorldM6(scratch / "open-world-m6", config, settings);
+        if (filter == "combat-swings") checkCombatSwings(scratch / "combat-swings", config, settings);
         return 0;
     }
     catch (const std::exception& error) { std::cerr << "FAIL exploration-host: " << error.what() << '\n'; return 1; }

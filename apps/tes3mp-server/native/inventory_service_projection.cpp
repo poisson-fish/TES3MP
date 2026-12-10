@@ -574,6 +574,20 @@ namespace TES3MP::Native
                         p.castStop = uint16_t(timing.stopTicks);
                     }
                 }
+                if (p.dead)
+                    p.drawState = 0;
+                else if (p.cast != 0)
+                    p.drawState = uint8_t(MWMechanics::DrawState::Spell);
+                else if (p.phase >= 1 && p.phase <= 3)
+                    p.drawState = uint8_t(MWMechanics::DrawState::Weapon);
+                else if (index < playersCount)
+                    p.drawState = uint8_t(std::min<uint64_t>(combat.players[index].drawState, 2));
+                else if (index == playersCount)
+                    p.drawState = (moving ? moving->target : mMeleeTarget)
+                        ? uint8_t(MWMechanics::DrawState::Weapon) : uint8_t(MWMechanics::DrawState::Nothing);
+                else
+                    p.drawState = combat.neighborAttacks.at(index - (playersCount + 1)).target
+                        ? uint8_t(MWMechanics::DrawState::Weapon) : uint8_t(MWMechanics::DrawState::Nothing);
                 presentation.push_back(std::move(p));
             }
             std::ranges::sort(presentation, [](const auto& a, const auto& b) {

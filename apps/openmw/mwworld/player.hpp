@@ -73,6 +73,8 @@ namespace MWWorld
         RangedReleaseInterceptor mRangedReleaseInterceptor;
         MeleeTargetProvider mMeleeTargetProvider;
         MagicCastInterceptor mMagicCastInterceptor;
+        bool mServerMeleeBusy = false;
+        bool mLocalMouseMeleeSubmitted = false;
 
     public:
         Player(const ESM::NPC* player);
@@ -120,13 +122,20 @@ namespace MWWorld
         bool hasMeleeHitInterceptor() const { return bool(mMeleeHitInterceptor); }
         void setRangedReleaseInterceptor(RangedReleaseInterceptor interceptor)
         { mRangedReleaseInterceptor = std::move(interceptor); }
+        bool hasRangedReleaseInterceptor() const { return bool(mRangedReleaseInterceptor); }
         void setMeleeTargetProvider(MeleeTargetProvider provider) { mMeleeTargetProvider = std::move(provider); }
         void clearMeleeCombatInterceptors()
         {
             mMeleeHitInterceptor = nullptr;
             mRangedReleaseInterceptor = nullptr;
             mMeleeTargetProvider = nullptr;
+            mServerMeleeBusy = false;
+            mLocalMouseMeleeSubmitted = false;
         }
+        void setServerMeleeBusy(bool busy) noexcept { mServerMeleeBusy = busy; }
+        bool isServerMeleeBusy() const noexcept { return mServerMeleeBusy; }
+        void markLocalMouseMeleeSubmitted() noexcept { mLocalMouseMeleeSubmitted = true; }
+        bool takeLocalMouseMeleeSubmitted() noexcept { return std::exchange(mLocalMouseMeleeSubmitted, false); }
         bool interceptMeleeHit(float attackStrength, int attackType, const MWWorld::Ptr& victim) const
         {
             return mMeleeHitInterceptor && mMeleeHitInterceptor(attackStrength, attackType, victim);
@@ -142,6 +151,7 @@ namespace MWWorld
         {
             mMagicCastInterceptor = std::move(interceptor);
         }
+        bool hasMagicCastInterceptor() const { return bool(mMagicCastInterceptor); }
         void clearMagicCastInterceptor() { mMagicCastInterceptor = nullptr; }
         bool interceptMagicCast(
             bool release, const ESM::RefId& spell, const MWWorld::Ptr& item, const MWWorld::Ptr& target) const

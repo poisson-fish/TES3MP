@@ -393,8 +393,11 @@ namespace TES3MP::Native
         ClientMeleeAttackCommand attack;
         PlayerId attacker;
         uint64_t life;
+        std::unique_ptr<AttackTransaction> concurrent;
+        std::unique_ptr<SpellTransaction> concurrentSpells;
         AttackTransaction(ClientMeleeAttackCommand input, PlayerId player, uint64_t generation)
             : attack(std::move(input)), attacker(player), life(generation) {}
+        ~AttackTransaction() override;
         bool changesInventory() const noexcept override { return false; }
         // The actor tick owns persistence. A bare attack is never a durability candidate.
         CanonicalDurabilityResult commit(const NativeInventoryCommit&) noexcept override
@@ -410,6 +413,7 @@ namespace TES3MP::Native
         std::optional<ItemCharge> charge;
         uint64_t effectSource = 0, life = 1;
         std::unique_ptr<SpellTransaction> concurrent;
+        std::unique_ptr<AttackTransaction> concurrentAttacks;
         SpellTransaction(ClientMagicUseCommand input, PlayerId player, PreparedInstantSpell record,
             std::optional<ItemCharge> spent = {}, uint64_t effect = 0, uint64_t generation = 1)
             : use(std::move(input)), caster(player), spell(std::move(record)),
@@ -418,6 +422,8 @@ namespace TES3MP::Native
         CanonicalDurabilityResult commit(const NativeInventoryCommit&) noexcept override
         { return CanonicalDurabilityResult::Rejected; }
     };
+
+    inline InventoryService::AttackTransaction::~AttackTransaction() = default;
 
     class InventoryService::DialogueTransaction final : public PreparedNativeInventory
     {

@@ -1,4 +1,5 @@
 #include "actor_scene.hpp"
+#include <apps/openmw/mwmechanics/character.hpp>
 #include <apps/openmw/mwmechanics/deathanimation.hpp>
 #include "loadout.hpp"
 #include <components/esm3/loadnpc.hpp>
@@ -74,6 +75,16 @@ namespace TES3MP::Native::Testing
                     addAnimSource(Settings::models().mXargonianswimkna.get(), skeleton);
             }
             void clearSources() { clearAnimSources(); }
+            void loadSingleKf(std::string kfPath)
+            {
+                clearAnimSources();
+                addSingleAnimSource(std::move(kfPath), "creature pose test");
+            }
+            bool stateKeysEqual(std::string_view group, std::string_view startKey, std::string_view stopKey) const
+            {
+                const auto found = mStates.find(group);
+                return found != mStates.end() && found->second.mStartKey == startKey && found->second.mStopKey == stopKey;
+            }
             void useReplicaContext() { mContext = Context::ReplicatedActor; }
             bool listenerIs(TextKeyListener* value) const { return mTextKeyListener == value; }
         };
@@ -381,5 +392,72 @@ namespace TES3MP::Native::Testing
             "Invalid melee direction accepted");
         require(!local.setCommittedMelee("handtohand", 2, 0, .5f, 2.f),
             "Invalid melee completion accepted");
+
+        // Verify biped lower-body priority layering and continuous cast clip across release.
+        {
+            Pose moving(resources);
+            moving.useReplicaContext();
+            moving.play("idle", MWMechanics::Priority_Default, MWRender::BlendMask_All, false, 1.f,
+                "start", "stop", 0.f, std::numeric_limits<uint32_t>::max(), true);
+            require(moving.setCommittedMelee("weapononehand", 2, 0, 1.f, 0.5f), "Standing melee rejected");
+            require(moving.getActiveGroup(MWRender::BoneGroup_Torso) == "weapononehand"
+                && moving.getActiveGroup(MWRender::BoneGroup_LowerBody) == "weapononehand",
+                "Standing biped melee did not drive lower body over default idle");
+            moving.play("runforward", MWMechanics::Priority_Movement, MWRender::BlendMask_All, false, 1.f,
+                "start", "stop", 0.f, std::numeric_limits<uint32_t>::max(), true);
+            require(moving.setCommittedMelee("handtohand", 2, 1, 0.5f, 0.5f), "Moving punch rejected");
+            require(moving.getActiveGroup(MWRender::BoneGroup_Torso) == "handtohand"
+                && moving.getActiveGroup(MWRender::BoneGroup_LowerBody) == "runforward",
+                "Moving biped melee overrode lower-body locomotion");
+            moving.setCommittedMelee({}, 0, 0, 0, 0);
+
+            Settings::game().mSmoothAnimTransitions.set(true);
+            const float cStart = moving.getTextKeyTime("spellcast: self start");
+            const float cRelease = moving.getTextKeyTime("spellcast: self release");
+            const float cStop = moving.getTextKeyTime("spellcast: self stop");
+            require(cStart >= 0.f && cRelease > cStart && cStop > cRelease, "Spellcast self keys missing");
+            require(moving.setCommittedCast(true, 0, 5.f, 15, 30), "Moving cast windup rejected");
+            require(moving.getActiveGroup(MWRender::BoneGroup_Torso) == "spellcast"
+                && moving.getActiveGroup(MWRender::BoneGroup_LowerBody) == "runforward"
+                && moving.stateKeysEqual("spellcast", "self start", "self stop")
+                && std::abs(moving.getCurrentTime("spellcast") - std::lerp(cStart, cRelease, 5.f / 15.f)) < .001f,
+                "Cast windup overrode movement legs or split cast clip");
+            require(moving.setCommittedCast(true, 0, 20.f, 15, 30), "Moving cast follow-through rejected");
+            require(moving.stateKeysEqual("spellcast", "self start", "self stop")
+                && std::abs(moving.getCurrentTime("spellcast") - std::lerp(cRelease, cStop, 5.f / 15.f)) < .001f,
+                "Cast release split clip or sampled wrong follow-through time");
+            moving.setCommittedCast(false, 0, 0, 0, 0);
+            Settings::game().mSmoothAnimTransitions.set(false);
+        }
+
+        // Verify non-biped creature attacks drive BoneGroup_LowerBody continuously on BlendMask_All.
+        {
+            const std::array<std::string_view, 3> creatureKfs{
+                "meshes/r/xmudcrab.kf", "meshes/r/xscrib.kf", "meshes/r/xcliffracer.kf"
+            };
+            bool testedCreature = false;
+            for (const auto kf : creatureKfs)
+            {
+                if (!vfs.exists(VFS::Path::Normalized(kf))) continue;
+                Pose creature(resources);
+                creature.useReplicaContext();
+                creature.loadSingleKf(std::string(kf));
+                if (!creature.hasAnimation("attack1")) continue;
+                if (creature.hasAnimation("walkforward"))
+                    creature.play("walkforward", MWMechanics::Priority_Movement, MWRender::BlendMask_All, false, 1.f,
+                        "start", "stop", 0.f, std::numeric_limits<uint32_t>::max(), true);
+                require(creature.setCommittedMelee("attack1", 2, 0, 1.f, 0.5f), "Creature attack1 release rejected");
+                require(creature.getActiveGroup(MWRender::BoneGroup_LowerBody) == "attack1"
+                    && creature.stateKeysEqual("attack1", "start", "stop"),
+                    "Non-biped creature attack did not drive BoneGroup_LowerBody continuously");
+                require(creature.setCommittedMelee("attack1", 3, 0, 1.f, 0.5f)
+                    && creature.stateKeysEqual("attack1", "start", "stop"),
+                    "Non-biped creature follow-through split clip");
+                creature.setCommittedMelee({}, 0, 0, 0, 0);
+                testedCreature = true;
+                break;
+            }
+            require(testedCreature, "No vanilla non-biped creature KF found to verify BlendMask_All attack1");
+        }
     }
 }

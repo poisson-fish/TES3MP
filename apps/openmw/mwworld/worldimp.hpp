@@ -141,6 +141,7 @@ namespace MWWorld
 
         uint32_t mRandomSeed{};
         bool mIdsRebuilt{};
+        bool mInterceptedCastSubmitted{};
 
         // not implemented
         World(const World&) = delete;
@@ -157,6 +158,7 @@ namespace MWWorld
         void preloadSpells();
 
         MWWorld::Ptr getFocusObject(float maxDistance, bool ignorePlayer = true);
+        MWWorld::Ptr resolveSpellTarget(const Ptr& actor, bool scriptedSpell);
 
         void PCDropped(const Ptr& item);
 

@@ -26,6 +26,7 @@
 #include "../mwgui/itemmodel.hpp"
 #include "../mwgui/worlditemmodel.hpp"
 #include "../mwinput/actions.hpp"
+#include "../mwmechanics/boundequipment.hpp"
 #include "../mwmechanics/creaturestats.hpp"
 #include "../mwmechanics/meleestate.hpp"
 #include "../mwmechanics/npcstats.hpp"
@@ -70,6 +71,7 @@
 #include <components/esm3/loadregn.hpp>
 #include <components/esm3/loadskil.hpp>
 #include <components/esm3/loadench.hpp>
+#include <components/esm3/loadgmst.hpp>
 #include <components/esm3/loadmgef.hpp>
 #include <components/esm3/loadspel.hpp>
 #include <components/esm3/loadstat.hpp>
@@ -665,6 +667,8 @@ namespace TES3MP::OpenMWAdapter
                     if (!presentation)
                         return false;
                     auto capture = presentation->captureMeleeAttack(victim, strength, type);
+                    if (!capture && !victim.isEmpty())
+                        capture = presentation->captureMeleeAttack({}, strength, type);
                     if (capture && !self->mImpl->pendingMeleeAttack)
                         self->mImpl->pendingMeleeAttack = std::move(*capture);
                     // An unmapped/rejected contact must not mutate local gameplay.
@@ -1027,6 +1031,9 @@ namespace TES3MP::OpenMWAdapter
             const auto player = world->getPlayerPtr();
             const auto& position = player.getRefData().getPosition();
             auto controls = PlayerMovementControls{};
+            const auto drawState = player.getClass().getCreatureStats(player).getDrawState();
+            controls.drawState = drawState == MWMechanics::DrawState::Weapon ? 1
+                : drawState == MWMechanics::DrawState::Spell ? 2 : 0;
             if (!input->controlsDisabled() && input->getControlSwitch("playercontrols"))
             {
                 const auto axis = [](float value) {
@@ -1233,9 +1240,15 @@ namespace TES3MP::OpenMWAdapter
         MWWorld::InventoryRecordMap nativeItemRecords, nativeSoulRecords;
         std::map<ItemStackId, MWWorld::Ptr> presentedGroundItems;
         std::optional<InventoryRevision> observedPlayerInventoryRevision;
+        std::optional<ItemStackId> observedPlayerCarriedRightStack;
         std::optional<CanonicalRevision> observedInventoryCanonicalRevision;
         std::optional<LatestWinsCombatSnapshot> combatSnapshot;
         ActorPresentationTimeline actorTimeline;
+        std::map<std::pair<uint8_t, uint64_t>, std::tuple<uint64_t, uint64_t, uint8_t>> lastSwingSoundPhase;
+        bool localMouseMeleeAwaitingServer = false;
+        std::optional<MonotonicInstant> localMouseMeleeSubmittedAt;
+        uint64_t localPredictedMeleeAction = 0;
+        uint64_t lastSelfMeleeAction = 0;
         std::map<std::tuple<uint8_t, uint64_t, uint64_t, uint64_t>, std::string> renderedProjectiles;
         std::map<std::tuple<uint8_t, uint64_t, uint64_t, uint64_t>, std::string> renderedMagicProjectiles;
         std::map<std::tuple<uint8_t, uint64_t, uint64_t, uint64_t>, std::vector<MWBase::Sound*>> magicBoltSounds;
@@ -1338,9 +1351,15 @@ namespace TES3MP::OpenMWAdapter
             observedContainerRevisions.clear();
             observedContainerContacts.clear();
             observedPlayerInventoryRevision.reset();
+            observedPlayerCarriedRightStack.reset();
             observedInventoryCanonicalRevision.reset();
             combatSnapshot.reset();
             actorTimeline.clear();
+            lastSwingSoundPhase.clear();
+            localMouseMeleeAwaitingServer = false;
+            localMouseMeleeSubmittedAt.reset();
+            localPredictedMeleeAction = 0;
+            lastSelfMeleeAction = 0;
             activeMagicEffects.clear();
             visualLoops.clear();
             projectileEvidence.clear();
@@ -1350,6 +1369,8 @@ namespace TES3MP::OpenMWAdapter
                 auto world = MWBase::Environment::get().getWorld();
                 if (world)
                 {
+                    world->getPlayer().setServerMeleeBusy(false);
+                    (void)world->getPlayer().takeLocalMouseMeleeSubmitted();
                     for (const auto& [key, effect] : renderedProjectiles)
                     {
                         (void)key;
@@ -3012,9 +3033,15 @@ namespace TES3MP::OpenMWAdapter
                     }
                     else ++it;
             }
+            if (world->getPlayer().takeLocalMouseMeleeSubmitted())
+            {
+                localMouseMeleeAwaitingServer = true;
+                localMouseMeleeSubmittedAt = now;
+            }
             if (!actorTimeline.empty() && combatSnapshot)
             {
-                const auto apply = [&](const MWWorld::Ptr& ptr, MWRender::Animation* animation, uint8_t kind, uint64_t id) {
+                const auto apply = [&](const MWWorld::Ptr& ptr, MWRender::Animation* animation,
+                    MWRender::ReplicatedActor* replica, uint8_t kind, uint64_t id) {
                     const auto pose = actorTimeline.sample(kind, id);
                     if (!pose || ptr.isEmpty()) return true;
                     if (!animation) return false;
@@ -3038,11 +3065,59 @@ namespace TES3MP::OpenMWAdapter
                         }
                     }
                     const bool casting = !dead && p.bodyState == 1 && p.castPhase >= 3;
-                    if (!animation->setCommittedMelee(p.group, dead || p.bodyState >= 2 ? 0 : p.phase,
-                            p.direction, p.strength, p.completion)
+                    bool skipSelfMelee = false;
+                    if (replica == nullptr)
+                    {
+                        if (localMouseMeleeAwaitingServer)
+                        {
+                            if (p.action != 0 && p.action != lastSelfMeleeAction && p.phase >= 1 && p.phase <= 3)
+                            {
+                                localPredictedMeleeAction = p.action;
+                                localMouseMeleeAwaitingServer = false;
+                            }
+                            else if (localMouseMeleeSubmittedAt
+                                && now.nanoseconds() >= localMouseMeleeSubmittedAt->nanoseconds()
+                                && now.nanoseconds() - localMouseMeleeSubmittedAt->nanoseconds() > 500'000'000)
+                                localMouseMeleeAwaitingServer = false;
+                        }
+                        if (p.action != 0)
+                            lastSelfMeleeAction = p.action;
+                        if (localPredictedMeleeAction != 0
+                            && (p.action != localPredictedMeleeAction || dead || p.bodyState >= 2
+                                || p.phase == 0 || p.phase == 4))
+                            localPredictedMeleeAction = 0;
+                        skipSelfMelee = localPredictedMeleeAction != 0 && p.action == localPredictedMeleeAction
+                            && !dead && p.bodyState == 1;
+                        world->getPlayer().setServerMeleeBusy(skipSelfMelee && p.phase >= 1 && p.phase <= 3);
+                    }
+                    const bool meleeOk = skipSelfMelee
+                        ? animation->setCommittedMelee({}, 0, 0, 0, 0)
+                        : animation->setCommittedMelee(p.group, dead || p.bodyState >= 2 ? 0 : p.phase,
+                            p.direction, p.strength, p.completion);
+                    if (!meleeOk
                         || !animation->setCommittedCast(casting, p.castRange, p.castFrame, p.castRelease, p.castStop)
                         || !animation->setCommittedBody(dead ? (deathGroup ? 5 : 0) : p.bodyState,
                             p.bodyFrame, dead ? deathGroup : p.hitGroup)) return false;
+                    if (replica != nullptr)
+                    {
+                        (void)replica->setDrawState(dead ? 0u : p.drawState);
+                        const auto soundKey = std::pair(kind, id);
+                        if (!dead && p.bodyState == 1 && p.action != 0 && p.phase >= 2 && p.phase <= 3
+                            && p.group != "bowandarrow" && p.group != "crossbow")
+                        {
+                            auto& prev = lastSwingSoundPhase[soundKey];
+                            if (std::get<0>(prev) != p.life || std::get<1>(prev) != p.action || std::get<2>(prev) < 2)
+                            {
+                                prev = {p.life, p.action, p.phase};
+                                const float volume = 0.98f + p.strength * 0.02f;
+                                const float pitch = 0.75f + p.strength * 0.4f;
+                                MWBase::Environment::get().getSoundManager()->playSound3D(
+                                    ptr, ESM::RefId::stringRefId("Weapon Swish"), volume, pitch);
+                            }
+                        }
+                        else if (p.action == 0 || p.phase == 0 || dead)
+                            lastSwingSoundPhase.erase(soundKey);
+                    }
                     if (dead && !deathGroup && ptr != world->getPlayerPtr()
                         && animation->hasAnimation("death1") && !animation->getInfo("death1"))
                         animation->play("death1", 1, MWRender::BlendMask_All, false, 1.f, "start", "stop", 0.f, 0, false);
@@ -3075,18 +3150,20 @@ namespace TES3MP::OpenMWAdapter
                         ? -1.f : clipTime - clipStart});
                     return true;
                 };
-                if (!apply(world->getPlayerPtr(), world->getAnimation(world->getPlayerPtr()), 1, combatSnapshot->selfPlayerId().value()))
+                if (!apply(world->getPlayerPtr(), world->getAnimation(world->getPlayerPtr()), nullptr, 1, combatSnapshot->selfPlayerId().value()))
                 { Log(Debug::Error) << "TES3MP self combat presentation rejected"; return ProviderResult::PresentationFailed; }
                 for (auto& [id, remote] : nativeRemotes)
-                    if (remote.actor && remote.actor->ptr().getRefData().getBaseNode() && !apply(remote.actor->ptr(), remote.actor->animation(), 2, id))
+                    if (remote.actor && remote.actor->ptr().getRefData().getBaseNode() && !apply(remote.actor->ptr(), remote.actor->animation(), remote.actor.get(), 2, id))
                     { Log(Debug::Error) << "TES3MP NPC combat presentation rejected"; return ProviderResult::PresentationFailed; }
                 for (auto& [id, remote] : remotes)
-                    if (remote.actor && remote.lastObserved && !apply(remote.actor->ptr(), remote.actor->animation(), 1, remote.lastObserved->playerId().value()))
+                    if (remote.actor && remote.lastObserved && !apply(remote.actor->ptr(), remote.actor->animation(), remote.actor.get(), 1, remote.lastObserved->playerId().value()))
                     { Log(Debug::Error) << "TES3MP peer combat presentation rejected"; return ProviderResult::PresentationFailed; }
                 for (auto& [id, remote] : actorRemotes)
-                    if (remote.actor && remote.lastObserved && !apply(remote.actor->ptr(), remote.actor->animation(), 2, remote.lastObserved->actorId().value()))
+                    if (remote.actor && remote.lastObserved && !apply(remote.actor->ptr(), remote.actor->animation(), remote.actor.get(), 2, remote.lastObserved->actorId().value()))
                     { Log(Debug::Error) << "TES3MP actor combat presentation rejected"; return ProviderResult::PresentationFailed; }
             }
+            else
+                world->getPlayer().setServerMeleeBusy(false);
             if (combatSnapshot)
             {
                 const std::array effects{ESM::MagicEffect::Invisibility, ESM::MagicEffect::Chameleon,
@@ -3595,11 +3672,14 @@ namespace TES3MP::OpenMWAdapter
                     }
                 }
                 std::vector<std::pair<int, MWWorld::Ptr>> slots;
+                std::optional<ItemStackId> newCarriedRightStack;
                 for (const auto& binding : player.equipment)
                 {
                     const auto stored = observedInventoryStacks.find(binding.stackId);
                     if (stored == observedInventoryStacks.end() || stored->second.container || stored->second.ground)
                         return ProviderResult::PresentationFailed;
+                    if (static_cast<int>(binding.slot) == MWWorld::InventoryStore::Slot_CarriedRight)
+                        newCarriedRightStack = binding.stackId;
                     if (native)
                     {
                         slots.emplace_back(static_cast<int>(binding.slot), stored->second.ptr);
@@ -3615,6 +3695,34 @@ namespace TES3MP::OpenMWAdapter
                 }
                 if (native)
                     inventory.applyAuthoritativeEquipment(slots, MWBase::Environment::get().getESMStore());
+                if (observedPlayerInventoryRevision && newCarriedRightStack
+                    && newCarriedRightStack != observedPlayerCarriedRightStack)
+                {
+                    if (const auto rightIt = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
+                        rightIt != inventory.end())
+                    {
+                        const ESM::RefId rightId = rightIt->getCellRef().getRefId();
+                        const auto& gmstStore = MWBase::Environment::get().getESMStore()->get<ESM::GameSetting>();
+                        static const std::array boundWeaponEffects{
+                            ESM::MagicEffect::BoundBattleAxe, ESM::MagicEffect::BoundDagger,
+                            ESM::MagicEffect::BoundLongbow, ESM::MagicEffect::BoundLongsword,
+                            ESM::MagicEffect::BoundMace, ESM::MagicEffect::BoundSpear
+                        };
+                        bool isBoundWeapon = false;
+                        for (const auto& effectId : boundWeaponEffects)
+                            for (const auto settingName : MWMechanics::boundEquipmentSettings(effectId))
+                                if (const auto* gmst = gmstStore.search(ESM::RefId::stringRefId(settingName));
+                                    gmst && ESM::RefId::stringRefId(gmst->mValue.getString()) == rightId)
+                                    isBoundWeapon = true;
+                        if (isBoundWeapon)
+                        {
+                            const auto& stats = playerPtr.getClass().getCreatureStats(playerPtr);
+                            if (!stats.isDead() && stats.getDrawState() != MWMechanics::DrawState::Weapon)
+                                world->getPlayer().setDrawState(MWMechanics::DrawState::Weapon);
+                        }
+                    }
+                }
+                observedPlayerCarriedRightStack = newCarriedRightStack;
                 if (preservedSelectedEnchant)
                 {
                     if (const auto stored = observedInventoryStacks.find(*preservedSelectedEnchant);

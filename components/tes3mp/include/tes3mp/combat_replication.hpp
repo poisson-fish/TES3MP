@@ -45,6 +45,8 @@ namespace TES3MP
         std::vector<std::uint16_t> visualEffects;
         // Committed aggregate for stock object focus; clients never extend server reach.
         float telekinesis = 0.f;
+        // 0 nothing, 1 weapon, 2 spell.
+        std::uint8_t drawState = 0;
         friend bool operator==(const ActorPresentationSnapshot&, const ActorPresentationSnapshot&) = default;
     };
     inline constexpr std::size_t MaximumCombatSnapshotActors = 248;

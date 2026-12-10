@@ -253,6 +253,7 @@ namespace TES3MP::Native
         }
         std::vector<std::pair<uint64_t, const InteriorActorScene::Prepared*>> hulls;
         std::vector<std::pair<size_t, ActorSceneSnapshot>> controlledFrames;
+        std::vector<std::pair<size_t, uint8_t>> playerDrawStates;
         const auto runPhysicsAndNativeTick = [&] {
         for (size_t i = 0; i < playersCount; ++i)
         {
@@ -273,6 +274,8 @@ namespace TES3MP::Native
             }
             bool jump = false;
             bool hasFreshControl = false;
+            bool hadSessionControl = state.sequence != 0;
+            std::optional<uint8_t> requestedDrawState;
             for (const auto& proposal : controls) if (proposal.sessionId() == session->sessionId())
             {
                 if (proposal.sessionGeneration() != session->sessionGeneration()
@@ -280,13 +283,20 @@ namespace TES3MP::Native
                     || proposal.entityPrecondition().expectedAuthorityEpoch() != player->authorityEpoch()) continue;
                 const auto* input = std::get_if<PlayerLocomotionCommandProposal>(&proposal.payload());
                 if (!input || !input->intent().controls()) throw std::invalid_argument("Player control shape invalid");
+                const uint8_t prevDraw = state.controls.drawState;
                 jump |= input->intent().controls()->jump && !state.controls.jump;
                 state.controls = *input->intent().controls(); state.facing = input->intent().rootFacing();
                 state.mode = input->intent().mode(); state.inputTick = tick.value();
                 state.sequence = proposal.commandSequence().value();
+                if ((hadSessionControl && state.controls.drawState != prevDraw)
+                    || (!hadSessionControl && state.controls.drawState != 0))
+                    requestedDrawState = state.controls.drawState;
+                hadSessionControl = true;
                 transaction->bindings[player->playerId()] = binding;
                 hasFreshControl = true;
             }
+            if (requestedDrawState)
+                playerDrawStates.emplace_back(i, *requestedDrawState);
             const auto activeBound = transaction->bindings.find(player->playerId());
             if (activeBound == transaction->bindings.end() || activeBound->second != binding)
             { state.image = scene->forPlayer(PlayerHullBase + i).image(); continue; }
@@ -472,7 +482,7 @@ namespace TES3MP::Native
         scene->withPlayerHulls(hulls, [&] {
             scene->withHiddenActors(hiddenShared, [&] {
                 transaction->native = prepareNativeTick(std::get<CanonicalServerState>(staged), tick, seconds,
-                    std::move(command), {}, world, {}, {}, {}, {}, waitRest, controlledFrames);
+                    std::move(command), {}, world, {}, {}, {}, {}, waitRest, controlledFrames, playerDrawStates);
             });
         });
         mPreparingPersonalState = scopeRestore.previous;

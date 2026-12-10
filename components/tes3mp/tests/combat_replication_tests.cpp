@@ -435,6 +435,24 @@ namespace
         p.visualEffects = {143};
         if (!std::holds_alternative<TES3MP::CombatReplicationDecodeError>(create())) return false;
         p = valid;
+        p.drawState = 3;
+        if (!std::holds_alternative<TES3MP::CombatReplicationDecodeError>(create())) return false;
+        p = valid;
+        p.cast = 0; p.castPhase = 0; p.castRange = 0; p.castElapsed = 0; p.castRelease = 0; p.castStop = 0;
+        p.dead = true; p.drawState = 1;
+        if (!std::holds_alternative<TES3MP::CombatReplicationDecodeError>(create())) return false;
+        p = valid;
+        for (uint8_t drawState = 0; drawState <= 2; ++drawState)
+        {
+            p.drawState = drawState;
+            auto made = create();
+            if (!std::holds_alternative<TES3MP::LatestWinsCombatSnapshot>(made)) return false;
+            const auto& snapshot = std::get<TES3MP::LatestWinsCombatSnapshot>(made);
+            const auto decoded = TES3MP::decodeLatestWinsCombatSnapshot(TES3MP::encodeLatestWinsCombatSnapshot(snapshot));
+            if (!std::holds_alternative<TES3MP::LatestWinsCombatSnapshot>(decoded)
+                || std::get<TES3MP::LatestWinsCombatSnapshot>(decoded) != snapshot) return false;
+        }
+        p = valid;
         for (uint8_t phase = 1; phase <= 5; ++phase)
         {
             p.castPhase = phase; p.castElapsed = phase <= 2 ? 0 : phase == 3 ? 3 : 12;

@@ -236,6 +236,7 @@ namespace TES3MP
                 || std::ranges::any_of(p.visualEffects, [](auto effect) { return effect >= 143; }))
                 return error(Code::InvalidMagicEffect, 0, 143, i);
             if (p.phase > 4 || p.direction > 2 || p.bodyState < 1 || p.bodyState > 4 || p.hitGroup > 16
+                || p.drawState > 2 || (p.dead && p.drawState != 0)
                 || !std::isfinite(p.strength) || p.strength < 0 || p.strength > 1
                 || !std::isfinite(p.completion) || p.completion < 0 || p.completion > 1
                 || !std::isfinite(p.rate) || p.rate < 0 || p.rate > 1000
@@ -439,7 +440,7 @@ namespace TES3MP
                 p.cast, p.castPhase, p.castRange, p.castElapsed, p.castRelease, p.castStop,
                 builder.CreateVector(p.visibility.data(), p.visibility.size()),
                 builder.CreateVector(p.movement.data(), p.movement.size()), p.movementOwned,
-                builder.CreateVector(p.visualEffects), p.telekinesis));
+                builder.CreateVector(p.visualEffects), p.telekinesis, p.drawState));
         std::vector<flatbuffers::Offset<Snapshot::PhysicalProjectileSnapshot>> projectiles;
         for (const auto& p : input.projectiles())
             projectiles.push_back(Snapshot::CreatePhysicalProjectileSnapshot(builder, p.casterKind, p.terminal,
@@ -717,6 +718,7 @@ namespace TES3MP
             std::copy(p->movement()->begin(), p->movement()->end(), presentation.back().movement.begin());
             presentation.back().movementOwned = p->movement_owned();
             presentation.back().telekinesis = p->telekinesis();
+            presentation.back().drawState = p->draw_state();
             if (p->visual_effects())
                 presentation.back().visualEffects.assign(p->visual_effects()->begin(), p->visual_effects()->end());
         }

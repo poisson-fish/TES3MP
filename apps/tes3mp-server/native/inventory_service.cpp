@@ -1273,13 +1273,24 @@ namespace TES3MP::Native
     bool InventoryService::appendMagicUse(const CanonicalServerState& players,
         const ServerCommandProposal& proposal, ServerTick tick, PreparedNativeInventory& candidate)
     {
-        auto* first = dynamic_cast<SpellTransaction*>(&candidate);
-        if (!first) return false;
+        auto* firstSpell = dynamic_cast<SpellTransaction*>(&candidate);
+        auto* firstAttack = dynamic_cast<AttackTransaction*>(&candidate);
+        if (!firstSpell && !firstAttack) return false;
         auto next = prepareMagicUse(players, proposal, tick);
         auto* second = dynamic_cast<SpellTransaction*>(next.get());
         if (!second) return false;
         size_t projectiles = mProjectiles.size() + size_t(second->spell.effects.hasRange(ESM::RT_Target));
-        auto* tail = first;
+        const auto* attackChain = firstAttack ? firstAttack : firstSpell->concurrentAttacks.get();
+        for (const auto* attack = attackChain; attack; attack = attack->concurrent.get())
+            if (attack->attacker == second->caster) return false;
+        SpellTransaction* head = firstSpell ? firstSpell : firstAttack->concurrentSpells.get();
+        if (!head)
+        {
+            if (projectiles > MaximumActorProjectiles) return false;
+            firstAttack->concurrentSpells.reset(static_cast<SpellTransaction*>(next.release()));
+            return true;
+        }
+        auto* tail = head;
         for (;;)
         {
             if (tail->caster == second->caster) return false;
@@ -1289,6 +1300,39 @@ namespace TES3MP::Native
         }
         if (projectiles > MaximumActorProjectiles) return false;
         tail->concurrent.reset(static_cast<SpellTransaction*>(next.release()));
+        return true;
+    }
+
+    bool InventoryService::appendMeleeAttack(const CanonicalServerState& players,
+        const ServerCommandProposal& proposal, ServerTick tick, PreparedNativeInventory& candidate)
+    {
+        auto* firstAttack = dynamic_cast<AttackTransaction*>(&candidate);
+        auto* firstSpell = dynamic_cast<SpellTransaction*>(&candidate);
+        if (!firstAttack && !firstSpell) return false;
+        auto next = prepareMeleeAttack(players, proposal, tick);
+        auto* second = dynamic_cast<AttackTransaction*>(next.get());
+        if (!second) return false;
+        const auto* spellChain = firstSpell ? firstSpell : firstAttack->concurrentSpells.get();
+        for (const auto* cast = spellChain; cast; cast = cast->concurrent.get())
+            if (cast->caster == second->attacker) return false;
+        size_t arrows = (mCombat ? mCombat->arrows.size() : 0) + size_t(second->attack.aimPoint.has_value());
+        AttackTransaction* head = firstAttack ? firstAttack : firstSpell->concurrentAttacks.get();
+        if (!head)
+        {
+            if (arrows > MaximumActorProjectiles) return false;
+            firstSpell->concurrentAttacks.reset(static_cast<AttackTransaction*>(next.release()));
+            return true;
+        }
+        auto* tail = head;
+        for (;;)
+        {
+            if (tail->attacker == second->attacker) return false;
+            arrows += size_t(tail->attack.aimPoint.has_value());
+            if (!tail->concurrent) break;
+            tail = tail->concurrent.get();
+        }
+        if (arrows > MaximumActorProjectiles) return false;
+        tail->concurrent.reset(static_cast<AttackTransaction*>(next.release()));
         return true;
     }
 
@@ -1374,7 +1418,7 @@ namespace TES3MP::Native
             && (!true
                 || (MWMechanics::getWeaponType(weapon->mData.mType)->mFlags & ESM::WeaponType::HasHealth))) return {};
         const bool bow = true && rangedWeapon(weapon, true);
-        if (!targetIndex && !bow) return {};
+        if (!targetIndex && !bow && !mBinding.mPlayerMelee[owner]) return {};
         if (true && (bow != attack.aimPoint.has_value())) return {};
         if (bow && (!attack.commandId.value()
                 || mCombat->arrows.size() >= MaximumActorProjectiles
@@ -1388,9 +1432,6 @@ namespace TES3MP::Native
         const auto& position = player->transform().position();
         const osg::Vec3f origin(float(double(position.x()) / 1024), float(double(position.y()) / 1024),
             float(double(position.z()) / 1024));
-        const auto scene = !targetIndex || *targetIndex == playersCount ? mBinding.mNavigatingActor->snapshot()
-            : mBinding.mNavigatingActor->neighborSnapshots().at(*targetIndex - (playersCount + 1));
-        const osg::Vec3f target(scene.mPosition[0], scene.mPosition[1], scene.mPosition[2]);
         if (attack.aimPoint)
         {
             const auto& aim = *attack.aimPoint;
@@ -1400,13 +1441,18 @@ namespace TES3MP::Native
             if (!std::isfinite(direction.length2()) || direction.length2() < 1.f
                 || direction.length2() > 16384.f * 16384.f) return {};
         }
-        const float playerHull = true && mBinding.mNavigatingActor->hasPlayer(PlayerHullBase + owner)
-            ? mBinding.mNavigatingActor->forPlayer(PlayerHullBase + owner).selectedActorHalfExtentY() : 0.f;
-        const float targetHull = true
-            ? mBinding.mNavigatingActor->forActor(scene.mActor).selectedActorHalfExtentY() : 0.f;
-        if (!bow && !MWMechanics::isInMeleeReach(origin, target, playerHull, targetHull,
-                MWMechanics::getMeleeWeaponReach(mRuntime.mStore, weapon, true)))
-            return {};
+        if (!bow && targetIndex)
+        {
+            const auto scene = *targetIndex == playersCount ? mBinding.mNavigatingActor->snapshot()
+                : mBinding.mNavigatingActor->neighborSnapshots().at(*targetIndex - (playersCount + 1));
+            const osg::Vec3f target(scene.mPosition[0], scene.mPosition[1], scene.mPosition[2]);
+            const float playerHull = mBinding.mNavigatingActor->hasPlayer(PlayerHullBase + owner)
+                ? mBinding.mNavigatingActor->forPlayer(PlayerHullBase + owner).selectedActorHalfExtentY() : 0.f;
+            const float targetHull = mBinding.mNavigatingActor->forActor(scene.mActor).selectedActorHalfExtentY();
+            if (!MWMechanics::isInMeleeReach(origin, target, playerHull, targetHull,
+                    MWMechanics::getMeleeWeaponReach(mRuntime.mStore, weapon, true)))
+                return {};
+        }
         return std::make_unique<AttackTransaction>(attack, player->playerId(), mCombat->playerLives[actor(player->playerId())].generation);
     }
     catch (const std::invalid_argument&) { return {}; }
@@ -1620,7 +1666,8 @@ namespace TES3MP::Native
         std::span<const PlayerSocialAction> socialActions,
         std::optional<FactionScriptRequest> factionScript,
         std::optional<MovementRuleScriptRequest> movementRuleScript, std::optional<WaitRestRequest> waitRest,
-        std::span<const std::pair<size_t, ActorSceneSnapshot>> controlledPlayers)
+        std::span<const std::pair<size_t, ActorSceneSnapshot>> controlledPlayers,
+        std::span<const std::pair<size_t, uint8_t>> playerDrawStates)
     try
     {
         const size_t playersCount = playerCount();
@@ -1637,7 +1684,8 @@ namespace TES3MP::Native
             std::unique_ptr<PreparedNativeInventory> result;
             mBinding.mNavigatingActor->withHiddenActors(hidden, [&] {
                 result = prepareNativeTick(inputPlayers, tick, seconds, std::move(command), actorCast, world,
-                    playerAiUpdates, socialActions, factionScript, movementRuleScript, waitRest, controlledPlayers);
+                    playerAiUpdates, socialActions, factionScript, movementRuleScript, waitRest, controlledPlayers,
+                    playerDrawStates);
             });
             return result;
         }
@@ -1732,23 +1780,26 @@ namespace TES3MP::Native
         const uint64_t skippedTicks = uint64_t(skipTicks);
         const uint64_t gameNowMs = (true ? gameTimeMilliseconds(world) : 0)
             + (waitRest ? uint64_t(waitRest->hours()) * 3600000 : 0);
-        std::optional<ClientMeleeAttackCommand> playerAttack;
-        PlayerId playerAttacker = mBinding.mPlayers[0];
+        std::unique_ptr<AttackTransaction> playerAttacks;
         std::unique_ptr<SpellTransaction> playerCasts;
         if (dynamic_cast<SpellTransaction*>(command.get()))
+        {
             playerCasts.reset(static_cast<SpellTransaction*>(command.release()));
+            playerAttacks = std::move(playerCasts->concurrentAttacks);
+        }
+        else if (dynamic_cast<AttackTransaction*>(command.get()))
+        {
+            playerAttacks.reset(static_cast<AttackTransaction*>(command.release()));
+            playerCasts = std::move(playerAttacks->concurrentSpells);
+        }
         if (true)
             for (auto* use = playerCasts.get(); use; use = use->concurrent.get())
                 if (use->life != mCombat->playerLives[actor(use->caster)].generation
                     || mCombat->actors[actor(use->caster)][8][2] <= 0) return {};
-        if (const auto* attack = dynamic_cast<const AttackTransaction*>(command.get()))
-        {
-            if (true && (attack->life != mCombat->playerLives[actor(attack->attacker)].generation
-                || mCombat->actors[actor(attack->attacker)][8][2] <= 0)) return {};
-            playerAttack = attack->attack;
-            playerAttacker = attack->attacker;
-            command.reset();
-        }
+        if (true)
+            for (auto* attack = playerAttacks.get(); attack; attack = attack->concurrent.get())
+                if (attack->life != mCombat->playerLives[actor(attack->attacker)].generation
+                    || mCombat->actors[actor(attack->attacker)][8][2] <= 0) return {};
         const auto occupiedNpc = [&](const ActorSceneSnapshot& frame) {
             if (!true) return true;
             return std::ranges::any_of(players.activeSessions(), [&](const auto& session) {
@@ -2270,7 +2321,7 @@ namespace TES3MP::Native
                         if (action.value != 0 && action.value != 1) return {};
                         if (true)
                         {
-                            if (requestedWerewolf[index] || playerAttack || playerCasts)
+                            if (requestedWerewolf[index] || playerAttacks || playerCasts)
                                 return {};
                             requestedWerewolf[index] = action.value != 0;
                         }
@@ -2313,10 +2364,16 @@ namespace TES3MP::Native
         }
         if (true && combat)
         {
+            for (const auto& [index, requestedDraw] : playerDrawStates)
+                if (index < playersCount && requestedDraw <= 2
+                    && combat->actors[index][8][2] > 0
+                    && !combat->knockedDown[index] && !hasParalysis(timedEffects, index)
+                    && !(combat->players[index].werewolf && requestedDraw == uint8_t(MWMechanics::DrawState::Spell)))
+                    combat->players[index].drawState = requestedDraw;
             // Accepted gameplay commands are the producer for draw and source state.
             // Keep them in the staged campaign so a failed write cannot publish them.
-            if (playerAttack)
-                combat->players[actor(playerAttacker)].drawState = uint64_t(MWMechanics::DrawState::Weapon);
+            for (auto* attack = playerAttacks.get(); attack; attack = attack->concurrent.get())
+                combat->players[actor(attack->attacker)].drawState = uint64_t(MWMechanics::DrawState::Weapon);
             for (auto* cast = playerCasts.get(); cast; cast = cast->concurrent.get())
             {
                 auto& selection = combat->players[actor(cast->caster)];
@@ -4160,7 +4217,7 @@ namespace TES3MP::Native
                 : size_t(found - combat->npcPlacements.begin()) + playersCount;
         };
         const auto swingVictim = [&](const PlayerSwing& swing) -> size_t {
-            if (swing.ammunition && !swing.target) return 0;
+            if (!swing.target) return 0;
             return npcVictim(swing.target);
         };
         std::vector<PlayerHitRequest> playerContacts;
@@ -4168,9 +4225,11 @@ namespace TES3MP::Native
         if (hasPlayerMelee && combat)
         {
             const std::array<std::string_view, 3> directions{"chop", "slash", "thrust"};
-            if (playerAttack)
+            for (auto* attackEntry = playerAttacks.get(); attackEntry; attackEntry = attackEntry->concurrent.get())
             {
-                const auto owner = actor(playerAttacker);
+                const auto& attackCmd = attackEntry->attack;
+                const auto attackPlayer = attackEntry->attacker;
+                const auto owner = actor(attackPlayer);
                 const auto held = weaponCondition(owner);
                 const auto values = candidateEquipmentValues(owner);
                 const ESM::Weapon* weapon = nullptr;
@@ -4181,18 +4240,18 @@ namespace TES3MP::Native
                     if (item == values.mObjects.end()) throw std::invalid_argument("Player swing source missing");
                     weapon = mRuntime.mStore.get<ESM::Weapon>().find(item->mRef.mRefID);
                 }
-                auto clip = mBinding.mPlayerMelee[owner](weapon, directions[size_t(playerAttack->attackType)]);
-                const size_t victim = playerAttack->targetActorId
-                    ? npcVictim(playerAttack->targetActorId->value()) : 0;
-                if (playerAttack->targetActorId && !victim)
+                auto clip = mBinding.mPlayerMelee[owner](weapon, directions[size_t(attackCmd.attackType)]);
+                const size_t victim = attackCmd.targetActorId
+                    ? npcVictim(attackCmd.targetActorId->value()) : 0;
+                if (attackCmd.targetActorId && !victim)
                     throw std::invalid_argument("Player swing target placement changed");
-                combat->swings[owner] = PlayerSwing{playerAttack->commandId.value(),
+                combat->swings[owner] = PlayerSwing{attackCmd.commandId.value(),
                     held ? wireId(held->mItem).value() : 0, victim ? victimLife(victim).generation : 0,
-                    uint64_t(playerAttack->attackType),
-                    PlayerSwing::None, playerAttack->attackStrength,
+                    uint64_t(attackCmd.attackType),
+                    PlayerSwing::None, attackCmd.attackStrength,
                     weapon ? std::string(weapon->mId.getRefIdString()) : std::string{}, clip.identity(), clip.snapshot()};
-                combat->swings[owner]->target = playerAttack->targetActorId
-                    ? playerAttack->targetActorId->value() : 0;
+                combat->swings[owner]->target = attackCmd.targetActorId
+                    ? attackCmd.targetActorId->value() : 0;
                 if (true && rangedWeapon(weapon, true))
                 {
                     const auto* ammo = equippedAmmunition(values, mRuntime.mStore, *weapon,
@@ -4202,11 +4261,11 @@ namespace TES3MP::Native
                     combat->swings[owner]->ammoRecord = std::string(ammo->mRef.mRefID.getRefIdString());
                     if (true)
                     {
-                        const auto* shooter = sharedPlayer(playerAttacker);
+                        const auto* shooter = sharedPlayer(attackPlayer);
                         const auto position = shooter->transform().position();
-                        osg::Vec3f aim((*playerAttack->aimPoint)[0] - float(double(position.x()) / 1024),
-                            (*playerAttack->aimPoint)[1] - float(double(position.y()) / 1024),
-                            (*playerAttack->aimPoint)[2] - float(double(position.z()) / 1024) - 110.f);
+                        osg::Vec3f aim((*attackCmd.aimPoint)[0] - float(double(position.x()) / 1024),
+                            (*attackCmd.aimPoint)[1] - float(double(position.y()) / 1024),
+                            (*attackCmd.aimPoint)[2] - float(double(position.z()) / 1024) - 110.f);
                         if (aim.normalize() == 0) throw std::invalid_argument("Player aim direction invalid");
                         combat->swings[owner]->aim = {aim.x(), aim.y(), aim.z()};
                     }
@@ -4218,8 +4277,8 @@ namespace TES3MP::Native
                 if (!pending || !pending->pending()) continue;
                 auto& swing = *pending;
                 const size_t victim = swingVictim(swing);
-                const bool worldShot = true && swing.ammunition && !swing.target;
-                if (!victim && !worldShot) { swing.interruption = PlayerSwing::TargetLost; continue; }
+                const bool untargeted = !swing.target;
+                if (!victim && !untargeted) { swing.interruption = PlayerSwing::TargetLost; continue; }
                 const auto targetScene = victim ? victimScene(victim) : after;
                 if (!true && victim) swing.target = targetScene.mActor;
                 const auto* weapon = swing.weapon.empty() ? nullptr
@@ -4266,7 +4325,7 @@ namespace TES3MP::Native
                             || combat->actors[victim][8][2] <= 0)))
                     { swing.interruption = PlayerSwing::TargetLost; continue; }
                     const auto position = player->transform().position();
-                    if (!swing.ammunition && !collisionScene(player->transform().cell()).lineOfSight(
+                    if (victim && !swing.ammunition && !collisionScene(player->transform().cell()).lineOfSight(
                             {float(double(position.x()) / 1024), float(double(position.y()) / 1024),
                                 float(double(position.z()) / 1024) + 110.f},
                             {targetScene.mPosition[0], targetScene.mPosition[1], targetScene.mPosition[2] + 110.f}))
@@ -4337,6 +4396,17 @@ namespace TES3MP::Native
                         saveCombatStats(combat->actors[owner], attacker, timedEffects, owner);
                         continue;
                     }
+                    if (!victim)
+                    {
+                        auto attacker = loadCombatStats(mRuntime.mStore, combat->actors[owner], timedEffects, owner, combatPlayers,
+                            combat->players[owner].werewolf);
+                        MWMechanics::applyFatigueLoss(attacker, mRuntime.mStore,
+                            weapon ? weapon->mData.mWeight : 0.f, swing.strength, effectiveEncumbrance(owner, attacker));
+                        combat->knockedDown[owner] = attacker.getHealth().getCurrent() > 0
+                            && (fatigueKnockout(attacker, true) || combat->knockedDown[owner]);
+                        saveCombatStats(combat->actors[owner], attacker, timedEffects, owner);
+                        continue;
+                    }
                     const float playerHull = true && mBinding.mNavigatingActor->hasPlayer(PlayerHullBase + owner)
                         ? mBinding.mNavigatingActor->forPlayer(PlayerHullBase + owner).selectedActorHalfExtentY() : 0.f;
                     const float targetHull = true
@@ -4348,10 +4418,14 @@ namespace TES3MP::Native
                 }
             }
         }
-        else if (playerAttack && combat)
+        else if (playerAttacks && combat)
         {
-            breakInvisibility(actor(playerAttacker));
-            playerContacts.push_back({actor(playerAttacker), playersCount, playerAttack->attackType, playerAttack->attackStrength, true});
+            for (auto* attackEntry = playerAttacks.get(); attackEntry; attackEntry = attackEntry->concurrent.get())
+            {
+                breakInvisibility(actor(attackEntry->attacker));
+                playerContacts.push_back({actor(attackEntry->attacker), playersCount,
+                    attackEntry->attack.attackType, attackEntry->attack.attackStrength, true});
+            }
         }
         if (true && combat
             )
@@ -6989,8 +7063,7 @@ namespace TES3MP::Native
                 if (!swing || !swing->pending()) continue;
                 if (combat->actors[i][8][2] <= 0 || combat->knockedDown[i] || hasParalysis(timedEffects, i) || combat->hitRecoveryTicks[i])
                     swing->interruption = PlayerSwing::Incapacitated;
-                else if (!swing->state.mHit
-                    && !(true && swing->ammunition && !swing->target))
+                else if (!swing->state.mHit && swing->target)
                 {
                     const auto victim = size_t(std::ranges::find(combat->npcPlacements, swing->target)
                             - combat->npcPlacements.begin()) + playersCount;

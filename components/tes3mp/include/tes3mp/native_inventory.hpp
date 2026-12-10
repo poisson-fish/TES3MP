@@ -74,6 +74,8 @@ namespace TES3MP
             std::unique_ptr<PreparedNativeInventory>&, const CanonicalWorldState*) { return false; }
         virtual bool appendMagicUse(const CanonicalServerState&, const ServerCommandProposal&,
             ServerTick, PreparedNativeInventory&) { return false; }
+        virtual bool appendMeleeAttack(const CanonicalServerState&, const ServerCommandProposal&,
+            ServerTick, PreparedNativeInventory&) { return false; }
         virtual std::span<const std::byte> inventoryImage() const noexcept = 0;
         virtual bool hasNativeDoor() const noexcept { return false; }
         virtual bool ownsNativeDoor(InteractiveObjectId) const noexcept { return false; }

@@ -2753,6 +2753,59 @@ namespace MWWorld
         mGroundcoverStore.init(mStore.get<ESM::Static>(), fileCollections, groundcoverFiles, encoder, listener);
     }
 
+    MWWorld::Ptr World::resolveSpellTarget(const Ptr& actor, bool scriptedSpell)
+    {
+        MWMechanics::CreatureStats& stats = actor.getClass().getCreatureStats(actor);
+        const bool casterIsPlayer = actor == MWMechanics::getPlayer();
+        MWWorld::Ptr target;
+        // For scripted spells we should not use hit contact
+        if (scriptedSpell)
+        {
+            if (!casterIsPlayer)
+            {
+                for (const auto& package : stats.getAiSequence())
+                {
+                    if (package->getTypeId() == MWMechanics::AiPackageTypeId::Cast)
+                    {
+                        target = package->getTarget();
+                        break;
+                    }
+                }
+            }
+        }
+        else
+        {
+            if (casterIsPlayer)
+                target = getFocusObject();
+
+            if (target.isEmpty() || !target.getClass().hasToolTip(target))
+            {
+                // For actor targets, we want to use melee hit contact.
+                // This is to give a slight tolerance for errors, especially with creatures like the Skeleton that would
+                // be very hard to aim at otherwise.
+                // For object targets, we want the detailed shapes (rendering raycast).
+                // If we used the bounding boxes for static objects, then we would not be able to target e.g.
+                // objects lying on a shelf.
+                const float fCombatDistance = mStore.get<ESM::GameSetting>().find("fCombatDistance")->mValue.getFloat();
+                target = MWMechanics::getHitContact(actor, fCombatDistance).first;
+
+                if (target.isEmpty())
+                {
+                    // Get the target using the facing direction from Head node
+                    const osg::Vec3f origin = getActorHeadTransform(actor).getTrans();
+                    const osg::Quat orient = osg::Quat(actor.getRefData().getPosition().rot[0], osg::Vec3f(-1, 0, 0))
+                        * osg::Quat(actor.getRefData().getPosition().rot[2], osg::Vec3f(0, 0, -1));
+                    const osg::Vec3f direction = orient * osg::Vec3f(0, 1, 0);
+                    const osg::Vec3f dest = origin + direction * getMaxActivationDistance();
+                    const MWRender::RenderingManager::RayResult result = mRendering->castRay(origin, dest, true, true);
+                    if (result.mHit)
+                        target = result.mHitObject;
+                }
+            }
+        }
+        return target;
+    }
+
     MWWorld::SpellCastState World::startSpellCast(const Ptr& actor)
     {
         MWMechanics::CreatureStats& stats = actor.getClass().getCreatureStats(actor);
@@ -2770,8 +2823,33 @@ namespace MWWorld
             if (inv.getSelectedEnchantItem() != inv.end())
                 selectedItem = *inv.getSelectedEnchantItem();
         }
-        if (isPlayer && mPlayer->interceptMagicCast(false, selectedSpell, selectedItem, {}))
-            return MWWorld::SpellCastState::Success;
+        if (isPlayer)
+            mInterceptedCastSubmitted = false;
+        if (isPlayer && mPlayer->hasMagicCastInterceptor())
+        {
+            if (!selectedSpell.empty())
+            {
+                const ESM::Spell* spell = mStore.get<ESM::Spell>().find(selectedSpell);
+                const int spellCost = MWMechanics::calcSpellCost(*spell);
+                if (spellCost > 0 && stats.getMagicka().getCurrent() < spellCost && !mGodMode)
+                {
+                    MWBase::Environment::get().getWindowManager()->messageBox("#{sMagicInsufficientSP}");
+                    return MWWorld::SpellCastState::InsufficientMagicka;
+                }
+                if (spell->mData.mType == ESM::Spell::ST_Power && !stats.getSpells().canUsePower(spell))
+                {
+                    MWBase::Environment::get().getWindowManager()->messageBox("#{sPowerAlreadyUsed}");
+                    return MWWorld::SpellCastState::PowerAlreadyUsed;
+                }
+            }
+            if ((!selectedSpell.empty() || !selectedItem.isEmpty())
+                && mPlayer->interceptMagicCast(false, selectedSpell, selectedItem, {}))
+            {
+                const MWWorld::Ptr target = resolveSpellTarget(actor, false);
+                mInterceptedCastSubmitted = mPlayer->interceptMagicCast(true, selectedSpell, selectedItem, target);
+                return MWWorld::SpellCastState::Success;
+            }
+        }
 
         if (!selectedSpell.empty())
         {
@@ -2826,52 +2904,28 @@ namespace MWWorld
         MWMechanics::CreatureStats& stats = actor.getClass().getCreatureStats(actor);
 
         const bool casterIsPlayer = actor == MWMechanics::getPlayer();
-        MWWorld::Ptr target;
-        // For scripted spells we should not use hit contact
-        if (scriptedSpell)
-        {
-            if (!casterIsPlayer)
-            {
-                for (const auto& package : stats.getAiSequence())
-                {
-                    if (package->getTypeId() == MWMechanics::AiPackageTypeId::Cast)
-                    {
-                        target = package->getTarget();
-                        break;
-                    }
-                }
-            }
-        }
-        else
-        {
-            if (casterIsPlayer)
-                target = getFocusObject();
+        const ESM::RefId& selectedSpell = stats.getSpells().getSelectedSpell();
 
-            if (target.isEmpty() || !target.getClass().hasToolTip(target))
-            {
-                // For actor targets, we want to use melee hit contact.
-                // This is to give a slight tolerance for errors, especially with creatures like the Skeleton that would
-                // be very hard to aim at otherwise.
-                // For object targets, we want the detailed shapes (rendering raycast).
-                // If we used the bounding boxes for static objects, then we would not be able to target e.g.
-                // objects lying on a shelf.
-                const float fCombatDistance = mStore.get<ESM::GameSetting>().find("fCombatDistance")->mValue.getFloat();
-                target = MWMechanics::getHitContact(actor, fCombatDistance).first;
-
-                if (target.isEmpty())
-                {
-                    // Get the target using the facing direction from Head node
-                    const osg::Vec3f origin = getActorHeadTransform(actor).getTrans();
-                    const osg::Quat orient = osg::Quat(actor.getRefData().getPosition().rot[0], osg::Vec3f(-1, 0, 0))
-                        * osg::Quat(actor.getRefData().getPosition().rot[2], osg::Vec3f(0, 0, -1));
-                    const osg::Vec3f direction = orient * osg::Vec3f(0, 1, 0);
-                    const osg::Vec3f dest = origin + direction * getMaxActivationDistance();
-                    const MWRender::RenderingManager::RayResult result = mRendering->castRay(origin, dest, true, true);
-                    if (result.mHit)
-                        target = result.mHitObject;
-                }
-            }
+        MWWorld::Ptr selectedItem;
+        if (selectedSpell.empty())
+        {
+            MWWorld::ContainerStore& inv = actor.getClass().getContainerStore(actor);
+            if (inv.getSelectedEnchantItem() != inv.end())
+                selectedItem = *inv.getSelectedEnchantItem();
         }
+        if (casterIsPlayer && !scriptedSpell && mPlayer->hasMagicCastInterceptor())
+        {
+            if (mInterceptedCastSubmitted)
+            {
+                mInterceptedCastSubmitted = false;
+                return;
+            }
+            const MWWorld::Ptr target = resolveSpellTarget(actor, false);
+            if (mPlayer->interceptMagicCast(true, selectedSpell, selectedItem, target))
+                return;
+        }
+
+        const MWWorld::Ptr target = resolveSpellTarget(actor, scriptedSpell);
 
         osg::Vec3f hitPosition = actor.getRefData().getPosition().asVec3();
         if (!target.isEmpty())
@@ -2893,18 +2947,6 @@ namespace MWWorld
             }
             hitPosition.z() += targetHeight * explosionHeight;
         }
-
-        const ESM::RefId& selectedSpell = stats.getSpells().getSelectedSpell();
-
-        MWWorld::Ptr selectedItem;
-        if (selectedSpell.empty())
-        {
-            MWWorld::ContainerStore& inv = actor.getClass().getContainerStore(actor);
-            if (inv.getSelectedEnchantItem() != inv.end())
-                selectedItem = *inv.getSelectedEnchantItem();
-        }
-        if (casterIsPlayer && !scriptedSpell && mPlayer->interceptMagicCast(true, selectedSpell, selectedItem, target))
-            return;
 
         MWMechanics::CastSpell cast(actor, target, false, scriptedSpell);
         cast.mHitPosition = hitPosition;

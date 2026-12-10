@@ -1354,7 +1354,9 @@ namespace TES3MP
                                         if (mNativeInventory && mNativeInventory->hasActorMotion())
                                         {
                                             if (prepared.mNativeInventory)
-                                                disposition = CommandDisposition::CombatRejected;
+                                                disposition = mNativeInventory->appendMeleeAttack(*prepared.mState,
+                                                    proposal, tick, *prepared.mNativeInventory)
+                                                    ? CommandDisposition::Applied : CommandDisposition::CombatRejected;
                                             else
                                             {
                                                 prepared.mNativeInventory = mNativeInventory->prepareMeleeAttack(

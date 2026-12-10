@@ -547,6 +547,8 @@ namespace TES3MP::Native
             const CanonicalServerState& players, const ServerCommandProposal& command, ServerTick tick) override;
         bool appendMagicUse(const CanonicalServerState& players, const ServerCommandProposal& command,
             ServerTick tick, PreparedNativeInventory& candidate) override;
+        bool appendMeleeAttack(const CanonicalServerState& players, const ServerCommandProposal& command,
+            ServerTick tick, PreparedNativeInventory& candidate) override;
         std::span<const std::byte> inventoryImage() const noexcept override;
         void synchronizeCells(const CanonicalServerState& players) override;
         const std::vector<bool>& activeAreas() const noexcept { return mActiveAreas; }
@@ -649,7 +651,8 @@ namespace TES3MP::Native
             std::optional<FactionScriptRequest> factionScript = {},
             std::optional<MovementRuleScriptRequest> movementRuleScript = {},
             std::optional<WaitRestRequest> waitRest = {},
-            std::span<const std::pair<size_t, ActorSceneSnapshot>> controlledPlayers = {});
+            std::span<const std::pair<size_t, ActorSceneSnapshot>> controlledPlayers = {},
+            std::span<const std::pair<size_t, uint8_t>> playerDrawStates = {});
         void bindSunDamageScale(std::function<float(const CanonicalWorldState&, ESM::RefId)> callback)
         { mSunDamageScale = std::move(callback); }
         bool allowsPlayerMovement(PlayerId player) const override;

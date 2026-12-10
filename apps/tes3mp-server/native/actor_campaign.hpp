@@ -1119,9 +1119,9 @@ namespace TES3MP::Native
             if (bool(value.ammunition) != !value.ammoRecord.empty() || value.ammoRecord.find('\0') != std::string::npos)
                 throw std::invalid_argument("Native arrow identity invalid");
             for (auto& axis : value.aim) axis = readFloat("Native player aim invalid");
-            const bool worldShot = value.ammunition && !value.target;
-            const auto targetGen = worldShot ? 0 : npcGeneration(value.target);
-            if (!value.command || (worldShot ? value.targetLife != 0
+            const bool untargeted = !value.target;
+            const auto targetGen = untargeted ? 0 : npcGeneration(value.target);
+            if (!value.command || (untargeted ? value.targetLife != 0
                     : !value.targetLife || !targetGen || value.targetLife > targetGen)
                 || value.direction > 2 || value.interruption > PlayerSwing::TargetLost
                 || value.strength < 0 || value.strength > 1 || value.identity.empty()

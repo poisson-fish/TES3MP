@@ -842,7 +842,8 @@ struct ActorPresentationSnapshot FLATBUFFERS_FINAL_CLASS : private ::flatbuffers
     VT_MOVEMENT = 54,
     VT_MOVEMENT_OWNED = 56,
     VT_VISUAL_EFFECTS = 58,
-    VT_TELEKINESIS = 60
+    VT_TELEKINESIS = 60,
+    VT_DRAW_STATE = 62
   };
   uint64_t id() const {
     return GetField<uint64_t>(VT_ID, 0);
@@ -931,6 +932,9 @@ struct ActorPresentationSnapshot FLATBUFFERS_FINAL_CLASS : private ::flatbuffers
   float telekinesis() const {
     return GetField<float>(VT_TELEKINESIS, 0.0f);
   }
+  uint8_t draw_state() const {
+    return GetField<uint8_t>(VT_DRAW_STATE, 0);
+  }
   template <bool B = false>
   bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
@@ -967,6 +971,7 @@ struct ActorPresentationSnapshot FLATBUFFERS_FINAL_CLASS : private ::flatbuffers
            VerifyOffset(verifier, VT_VISUAL_EFFECTS) &&
            verifier.VerifyVector(visual_effects()) &&
            VerifyField<float>(verifier, VT_TELEKINESIS, 4) &&
+           VerifyField<uint8_t>(verifier, VT_DRAW_STATE, 1) &&
            verifier.EndTable();
   }
 };
@@ -1062,6 +1067,9 @@ struct ActorPresentationSnapshotBuilder {
   void add_telekinesis(float telekinesis) {
     fbb_.AddElement<float>(ActorPresentationSnapshot::VT_TELEKINESIS, telekinesis, 0.0f);
   }
+  void add_draw_state(uint8_t draw_state) {
+    fbb_.AddElement<uint8_t>(ActorPresentationSnapshot::VT_DRAW_STATE, draw_state, 0);
+  }
   explicit ActorPresentationSnapshotBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
         : fbb_(_fbb) {
     start_ = fbb_.StartTable();
@@ -1103,7 +1111,8 @@ inline ::flatbuffers::Offset<ActorPresentationSnapshot> CreateActorPresentationS
     ::flatbuffers::Offset<::flatbuffers::Vector<float>> movement = 0,
     bool movement_owned = false,
     ::flatbuffers::Offset<::flatbuffers::Vector<uint16_t>> visual_effects = 0,
-    float telekinesis = 0.0f) {
+    float telekinesis = 0.0f,
+    uint8_t draw_state = 0) {
   ActorPresentationSnapshotBuilder builder_(_fbb);
   builder_.add_cast(cast);
   builder_.add_body_action(body_action);
@@ -1125,6 +1134,7 @@ inline ::flatbuffers::Offset<ActorPresentationSnapshot> CreateActorPresentationS
   builder_.add_loop_stop(loop_stop);
   builder_.add_loop_start(loop_start);
   builder_.add_body_stop(body_stop);
+  builder_.add_draw_state(draw_state);
   builder_.add_movement_owned(movement_owned);
   builder_.add_cast_range(cast_range);
   builder_.add_cast_phase(cast_phase);
@@ -1167,7 +1177,8 @@ inline ::flatbuffers::Offset<ActorPresentationSnapshot> CreateActorPresentationS
     const std::vector<float> *movement = nullptr,
     bool movement_owned = false,
     const std::vector<uint16_t> *visual_effects = nullptr,
-    float telekinesis = 0.0f) {
+    float telekinesis = 0.0f,
+    uint8_t draw_state = 0) {
   auto group__ = group ? _fbb.CreateString(group) : 0;
   auto visibility__ = visibility ? _fbb.CreateVector<float>(*visibility) : 0;
   auto movement__ = movement ? _fbb.CreateVector<float>(*movement) : 0;
@@ -1202,7 +1213,8 @@ inline ::flatbuffers::Offset<ActorPresentationSnapshot> CreateActorPresentationS
       movement__,
       movement_owned,
       visual_effects__,
-      telekinesis);
+      telekinesis,
+      draw_state);
 }
 
 struct PhysicalProjectileSnapshot FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {

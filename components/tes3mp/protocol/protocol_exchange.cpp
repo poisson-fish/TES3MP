@@ -424,14 +424,18 @@ namespace TES3MP
                 encodedOrientation.emplace(ori.x().value(), ori.y().value(), ori.z().value());
             }
             std::optional<ReliableSchema::PlayerMovementControls> encodedControls;
+            std::uint8_t encodedDrawState = 0;
             if (const auto& controls = input->intent().controls())
+            {
                 encodedControls.emplace(controls->right, controls->forward, controls->vertical,
                     controls->pitch.value(), controls->jump);
+                encodedDrawState = controls->drawState;
+            }
             body = ReliableSchema::CreatePlayerLocomotionInput(builder, input->inputTick().value(),
                 input->inputSequence().value(), mode, input->intent().rootFacing().value(), &encodedVelocity,
                 encodedPosition ? &*encodedPosition : nullptr,
                 encodedOrientation ? &*encodedOrientation : nullptr,
-                encodedControls ? &*encodedControls : nullptr).Union();
+                encodedControls ? &*encodedControls : nullptr, encodedDrawState).Union();
             bodyType = ReliableSchema::ReliableOperationBody::PlayerLocomotionInput;
         }
         else if (const auto* respawn = std::get_if<PlayerRespawnRequest>(&value.body()))
@@ -636,7 +640,10 @@ namespace TES3MP
             std::optional<PlayerMovementControls> controls;
             if (const auto* value = input->controls())
                 controls = PlayerMovementControls{value->right(), value->forward(), value->vertical(),
-                    Turn32::fromValue(value->pitch()), value->jump()};
+                    Turn32::fromValue(value->pitch()), value->jump(), input->draw_state()};
+            else if (input->draw_state() != 0)
+                return error(ExchangeDecodeErrorStage::SemanticValidation,
+                    ExchangeDecodeErrorCode::InvalidLocomotionMode, input->draw_state(), 0);
             return ReliableOperation::create(header, PlayerLocomotionInput(*inputTick, *inputSequence,
                 LocomotionIntent(mode, Turn32::fromValue(input->root_facing()),
                     LinearVelocity3(velocity->x(), velocity->y(), velocity->z()),

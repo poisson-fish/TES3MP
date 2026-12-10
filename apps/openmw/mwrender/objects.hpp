@@ -90,6 +90,7 @@ namespace MWRender
         ReplicatedActorResult setReplicatedActorKnockout(const MWWorld::Ptr& ptr, unsigned state, unsigned frame) noexcept;
         ReplicatedActorResult setReplicatedActorMelee(const MWWorld::Ptr& ptr, std::string_view group,
             unsigned phase, unsigned direction, float strength, float completion) noexcept;
+        ReplicatedActorResult setReplicatedActorDrawState(const MWWorld::Ptr& ptr, unsigned drawState) noexcept;
         ReplicatedActorResult playReplicatedActorAction(
             const MWWorld::Ptr& ptr, ReplicatedActorAction action) noexcept;
         bool removeReplicatedActor(const MWWorld::Ptr& ptr) noexcept;

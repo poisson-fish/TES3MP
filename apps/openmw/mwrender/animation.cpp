@@ -923,11 +923,42 @@ namespace MWRender
         const std::string follow = shoot ? "" : std::string(MWMechanics::attackFollowStrength(strength)) + ' ';
         const bool creature = group == "attack1" || group == "attack2" || group == "attack3"
             || group == "swimattack1" || group == "swimattack2" || group == "swimattack3";
-        const bool hasHit = creature && getTextKeyTime(std::string(group) + ": hit") >= 0;
-        const std::string start = creature ? (phase <= 2 || !hasHit ? "start" : "hit")
-            : prefix + (phase == 1 ? "start" : phase == 2 ? "max attack" : follow + "follow start");
-        const std::string stop = creature ? (phase == 1 ? "start" : phase == 2 && hasHit ? "hit" : "stop")
-            : prefix + (phase == 1 ? "max attack" : phase == 2 ? (shoot ? "release" : "hit") : follow + "follow stop");
+        if (creature)
+        {
+            const float startTime = getTextKeyTime(std::string(group) + ": start");
+            const float stopTime = getTextKeyTime(std::string(group) + ": stop");
+            if (startTime < 0.f || stopTime <= startTime) return false;
+            const float hitKeyTime = getTextKeyTime(std::string(group) + ": hit");
+            const float hitTime = hitKeyTime >= startTime && hitKeyTime <= stopTime ? hitKeyTime : startTime;
+            const float targetTime = phase == 1 ? startTime
+                : phase == 2 ? std::lerp(startTime, hitTime, completion)
+                : std::lerp(hitTime, stopTime, completion);
+            const float overallCompletion = std::clamp((targetTime - startTime) / (stopTime - startTime), 0.f, 1.f);
+            if (mCommittedMeleeGroup == group)
+                if (const auto found = mStates.find(group); found != mStates.end()
+                    && found->second.mStartKey == "start" && found->second.mStopKey == "stop")
+                {
+                    auto& state = found->second;
+                    state.setTime(targetTime);
+                    state.mPlaying = state.getTime() < state.mStopTime;
+                    return true;
+                }
+            if (!mCommittedMeleeGroup.empty()) disable(mCommittedMeleeGroup);
+            mCommittedMeleeGroup.clear();
+            disable(group);
+            play(group, MWMechanics::Priority_Weapon, BlendMask_All, false, 0.f,
+                "start", "stop", overallCompletion, 0, false);
+            if (const auto found = mStates.find(group); found != mStates.end())
+            {
+                found->second.setTime(targetTime);
+                found->second.mPlaying = found->second.getTime() < found->second.mStopTime;
+            }
+            if (!getInfo(group)) return false;
+            mCommittedMeleeGroup = group;
+            return true;
+        }
+        const std::string start = prefix + (phase == 1 ? "start" : phase == 2 ? "max attack" : follow + "follow start");
+        const std::string stop = prefix + (phase == 1 ? "max attack" : phase == 2 ? (shoot ? "release" : "hit") : follow + "follow stop");
         if (mCommittedMeleeGroup == group)
             if (const auto found = mStates.find(group); found != mStates.end()
                 && found->second.mStartKey == start && found->second.mStopKey == stop)
@@ -940,7 +971,9 @@ namespace MWRender
         if (!mCommittedMeleeGroup.empty()) disable(mCommittedMeleeGroup);
         mCommittedMeleeGroup.clear();
         disable(group); // Replace a predicted swing or a previous snapshot, including its clock.
-        play(group, MWMechanics::Priority_Weapon, BlendMask_UpperBody, false, 0.f,
+        AnimPriority priority(MWMechanics::Priority_Weapon);
+        priority[BoneGroup_LowerBody] = MWMechanics::Priority_WeaponLowerBody;
+        play(group, priority, BlendMask_All, false, 0.f,
             start, stop, completion, 0, false);
         if (!getInfo(group)) return false;
         mCommittedMeleeGroup = group;
@@ -969,24 +1002,47 @@ namespace MWRender
         }
         const std::array<std::string, 3> names{"self", "touch", "target"};
         const std::string group = hasAnimation("spellcast") ? "spellcast" : "attack1";
+        if (!hasAnimation(group)) return false;
         const bool creature = group == "attack1";
-        const std::string start = creature ? "start" : names[range] + (frame < release ? " start" : " release");
-        const std::string end = creature ? "stop" : names[range] + (frame < release ? " release" : " stop");
-        const float completion = creature ? frame / stop : frame < release ? frame / release : (frame - release) / (stop - release);
+        const std::string startKey = creature ? "start" : names[range] + " start";
+        const std::string stopKey = creature ? "stop" : names[range] + " stop";
+        const float startTime = getTextKeyTime(group + ": " + startKey);
+        const float stopTime = getTextKeyTime(group + ": " + stopKey);
+        if (startTime < 0.f || stopTime <= startTime) return false;
+        float targetTime = 0.f;
+        if (creature)
+            targetTime = std::lerp(startTime, stopTime, frame / float(stop));
+        else
+        {
+            const float releaseTime = getTextKeyTime(group + ": " + names[range] + " release");
+            if (releaseTime <= startTime || releaseTime >= stopTime) return false;
+            targetTime = frame < release
+                ? std::lerp(startTime, releaseTime, frame / float(release))
+                : std::lerp(releaseTime, stopTime, (frame - float(release)) / float(stop - release));
+        }
+        const float overallCompletion = std::clamp((targetTime - startTime) / (stopTime - startTime), 0.f, 1.f);
         if (mCommittedCastGroup == group)
             if (const auto found = mStates.find(group); found != mStates.end()
-                && found->second.mStartKey == start && found->second.mStopKey == end)
+                && found->second.mStartKey == startKey && found->second.mStopKey == stopKey)
             {
                 auto& state = found->second;
-                state.setTime(std::lerp(state.mStartTime, state.mStopTime, completion));
+                state.setTime(targetTime);
                 state.mPlaying = state.getTime() < state.mStopTime;
                 return true;
             }
         if (!mCommittedCastGroup.empty()) disable(mCommittedCastGroup);
         disable(group);
         mCommittedCastGroup.clear();
-        play(group, MWMechanics::Priority_Weapon, BlendMask_All, false, 0.f,
-            start, end, completion, 0, false);
+        AnimPriority priority(MWMechanics::Priority_Weapon);
+        if (!creature)
+            priority[BoneGroup_LowerBody] = MWMechanics::Priority_WeaponLowerBody;
+        play(group, priority, BlendMask_All, false, 0.f,
+            startKey, stopKey, overallCompletion, 0, false);
+        if (const auto found = mStates.find(group); found != mStates.end())
+        {
+            found->second.setTime(targetTime);
+            found->second.mPlaying = found->second.getTime() < found->second.mStopTime;
+        }
         if (!getInfo(group)) return false;
         mCommittedCastGroup = group;
         return true;

@@ -105,6 +105,7 @@ namespace MWRender
         ReplicatedActorResult setKnockout(unsigned state, unsigned frame) noexcept;
         ReplicatedActorResult setMelee(std::string_view group, unsigned phase, unsigned direction,
             float strength, float completion) noexcept;
+        ReplicatedActorResult setDrawState(unsigned drawState) noexcept;
         const MWWorld::Ptr& ptr() const noexcept;
 
         static CreateResult create(RenderingManager& rendering, const MWWorld::ESMStore& store,

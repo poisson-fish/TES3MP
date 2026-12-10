@@ -34,6 +34,8 @@
 #include "../mwworld/manualref.hpp"
 #include "../mwbase/environment.hpp"
 #include "../mwbase/soundmanager.hpp"
+#include "../mwmechanics/character.hpp"
+#include "../mwmechanics/weapontype.hpp"
 
 #include <algorithm>
 #include <array>
@@ -201,6 +203,43 @@ namespace MWRender
             std::optional<VFS::Path::Normalized> mesh;
         };
 
+        class ReplicatedWeaponAnimationTime final : public SceneUtil::ControllerSource
+        {
+        public:
+            explicit ReplicatedWeaponAnimationTime(const Animation* animation)
+                : mAnimation(animation)
+            {
+            }
+
+            void setGroup(std::string group, bool relative)
+            {
+                mGroup = std::move(group);
+                mRelative = relative;
+                mOrigin = 0.f;
+                if (mRelative && !mGroup.empty() && mAnimation)
+                {
+                    const float shootStart = mAnimation->getTextKeyTime(mGroup + ": shoot start");
+                    mOrigin = shootStart >= 0.f ? shootStart : mAnimation->getStartTime(mGroup);
+                }
+            }
+
+            float getValue(osg::NodeVisitor*) override
+            {
+                if (mGroup.empty() || !mAnimation)
+                    return 0.f;
+                const float current = mAnimation->getCurrentTime(mGroup);
+                if (current < 0.f)
+                    return 0.f;
+                return mRelative ? std::max(0.f, current - mOrigin) : current;
+            }
+
+        private:
+            const Animation* mAnimation;
+            std::string mGroup;
+            bool mRelative = false;
+            float mOrigin = 0.f;
+        };
+
         class ReplicatedActorAnimation final : public Animation
         {
         public:
@@ -209,19 +248,21 @@ namespace MWRender
                 std::optional<std::span<const ESM::RefId>> equipment)
                 : Animation(ptr, std::move(parentNode), resourceSystem, Context::ReplicatedActor)
                 , mStaticControllerTime(std::make_shared<NullAnimationTime>())
+                , mWeaponTime(std::make_shared<ReplicatedWeaponAnimationTime>(this))
             {
                 if (mPtr.getType() == ESM::REC_CREA)
                 {
                     const ESM::Creature* creature = mPtr.get<ESM::Creature>()->mBase;
                     if (creature == nullptr || creature->mModel.empty())
                         throw BuildFailure(ReplicatedActorResult::InvalidAppearanceRecord);
+                    mBipedal = (creature->mFlags & ESM::Creature::Bipedal) != 0;
                     const VFS::Path::Normalized model
                         = Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(creature->mModel));
                     const std::string skeleton
                         = Misc::ResourceHelpers::correctActorModelPath(model, mResourceSystem->getVFS());
                     requireResource(VFS::Path::Normalized(skeleton));
                     setObjectRoot(skeleton, false, false, true);
-                    if ((creature->mFlags & ESM::Creature::Bipedal) != 0)
+                    if (mBipedal)
                         addAnimSource(Settings::models().mXbaseanim.get(), skeleton);
                     addAnimSource(skeleton, skeleton);
                     setAccumulation(osg::Vec3f(1.f, 1.f, 0.f));
@@ -286,99 +327,125 @@ namespace MWRender
                 if (beast && npc->mRace.contains("argonian"))
                     addAnimSource(Settings::models().mXargonianswimkna.get().value(), skeleton);
 
+                if (mWeaponNode)
+                {
+                    const ESM::WeaponType* weapInfo = MWMechanics::getWeaponType(mEquippedWeaponType);
+                    std::string group(weapInfo->mLongGroup);
+                    if (!group.empty() && !hasAnimation(group))
+                    {
+                        if ((weapInfo->mFlags & ESM::WeaponType::TwoHanded)
+                            && weapInfo->mWeaponClass == ESM::WeaponType::Melee)
+                            group = MWMechanics::getWeaponType(ESM::Weapon::LongBladeTwoHand)->mLongGroup;
+                        else
+                            group = MWMechanics::getWeaponType(ESM::Weapon::LongBladeOneHand)->mLongGroup;
+                    }
+                    mWeaponTime->setGroup(std::move(group), weapInfo->mWeaponClass == ESM::WeaponType::Ranged);
+                }
+
                 // Canonical snapshots own horizontal root motion. Reset the animation root each frame.
                 setAccumulation(osg::Vec3f(1.f, 1.f, 0.f));
                 mAnimationFallback = !hasAnimation("idle");
+                refreshWeaponVisibility();
                 if (!mAnimationFallback)
                     setLocomotion(ReplicatedActorLocomotion::Idle);
             }
 
             bool animationFallback() const noexcept { return mAnimationFallback; }
 
+            void refreshWeaponVisibility()
+            {
+                const bool showWeapon = !mDead && (mDrawState == 1 || hasCommittedMelee());
+                if (mWeaponNode)
+                    mWeaponNode->setNodeMask(showWeapon ? mWeaponNodeMask : 0u);
+                const bool twoHanded = (MWMechanics::getWeaponType(activeWeaponType())->mFlags
+                    & ESM::WeaponType::TwoHanded) != 0;
+                const bool showLeft = !mDead && !twoHanded;
+                if (mCarriedLeftNode)
+                    mCarriedLeftNode->setNodeMask(showLeft ? mCarriedLeftNodeMask : 0u);
+                if (mHasTorch && showLeft && !mAnimationFallback && hasAnimation("torch"))
+                {
+                    if (!getInfo("torch"))
+                        play("torch", MWMechanics::Priority_Torch, BlendMask_LeftArm, false, 1.f,
+                            "start", "stop", 0.f, std::numeric_limits<std::uint32_t>::max(), true);
+                }
+                else
+                {
+                    disable("torch");
+                }
+            }
+
+            bool setDrawState(unsigned drawState)
+            {
+                if (drawState > 2)
+                    return false;
+                if (mDrawState == drawState)
+                {
+                    refreshWeaponVisibility();
+                    return true;
+                }
+                mDrawState = drawState;
+                refreshWeaponVisibility();
+                if (!mAnimationFallback && !mDead && mLocomotion)
+                    applyLocomotion(*mLocomotion, true);
+                return true;
+            }
+
             void setLocomotion(ReplicatedActorLocomotion locomotion)
             {
                 if (mAnimationFallback || mDead || (mLocomotion && *mLocomotion == locomotion))
                     return;
-                std::array<std::string_view, 3> candidates{ replicatedActorAnimationGroup(locomotion), "idle", {} };
-                switch (locomotion)
-                {
-                    case ReplicatedActorLocomotion::RunForward:
-                        candidates[1] = "walkforward";
-                        candidates[2] = "idle";
-                        break;
-                    case ReplicatedActorLocomotion::RunBack:
-                        candidates[1] = "walkback";
-                        candidates[2] = "idle";
-                        break;
-                    case ReplicatedActorLocomotion::RunLeft:
-                        candidates[1] = "walkleft";
-                        candidates[2] = "idle";
-                        break;
-                    case ReplicatedActorLocomotion::RunRight:
-                        candidates[1] = "walkright";
-                        candidates[2] = "idle";
-                        break;
-                    case ReplicatedActorLocomotion::SneakForward:
-                        candidates[1] = "walkforward";
-                        candidates[2] = "idle";
-                        break;
-                    case ReplicatedActorLocomotion::SneakBack:
-                        candidates[1] = "walkback";
-                        candidates[2] = "idle";
-                        break;
-                    case ReplicatedActorLocomotion::SneakLeft:
-                        candidates[1] = "walkleft";
-                        candidates[2] = "idle";
-                        break;
-                    case ReplicatedActorLocomotion::SneakRight:
-                        candidates[1] = "walkright";
-                        candidates[2] = "idle";
-                        break;
-                    default:
-                        break;
-                }
-                const auto selected = std::ranges::find_if(
-                    candidates, [&](std::string_view group) { return !group.empty() && hasAnimation(group); });
-                if (selected == candidates.end())
-                    return;
-                if (mCurrentGroup == *selected)
-                {
-                    mLocomotion = locomotion;
-                    return;
-                }
-                if (!mCurrentGroup.empty())
-                    disable(mCurrentGroup);
-                play(*selected, 1, BlendMask_All, false, 1.f, "start", "stop", 0.f,
-                    std::numeric_limits<std::uint32_t>::max(), true);
-                mCurrentGroup = *selected;
-                mLocomotion = locomotion;
+                applyLocomotion(locomotion, false);
             }
 
             void preserveLocomotionFrom(const ReplicatedActorAnimation& source)
             {
-                if (!source.mLocomotion || source.mDead || source.mCurrentGroup.empty()) return;
-                setLocomotion(*source.mLocomotion);
-                if (mAnimationFallback || mCurrentGroup.empty()) return;
-                float completion = 0.f, speed = 1.f;
-                uint32_t loops = 0;
-                if (!source.getInfo(source.mCurrentGroup, &completion, &speed, &loops)) return;
-                disable(mCurrentGroup);
-                play(mCurrentGroup, 1, BlendMask_All, false, speed, "start", "stop", completion, loops, true);
+                mDrawState = source.mDrawState;
+                refreshWeaponVisibility();
+                if (!source.mLocomotion || source.mDead) return;
+                applyLocomotion(*source.mLocomotion, true);
+                if (mAnimationFallback) return;
+                if (!mCurrentIdle.empty() && mCurrentIdle == source.mCurrentIdle)
+                {
+                    float completion = 0.f, speed = 1.f;
+                    uint32_t loops = 0;
+                    if (source.getInfo(source.mCurrentIdle, &completion, &speed, &loops))
+                    {
+                        disable(mCurrentIdle);
+                        play(mCurrentIdle, mCurrentIdlePriority, BlendMask_All, false, speed, "start", "stop",
+                            completion, loops, true);
+                    }
+                }
+                if (!mCurrentMovement.empty() && mCurrentMovement == source.mCurrentMovement)
+                {
+                    float completion = 0.f, speed = 1.f;
+                    uint32_t loops = 0;
+                    if (source.getInfo(source.mCurrentMovement, &completion, &speed, &loops))
+                    {
+                        disable(mCurrentMovement);
+                        play(mCurrentMovement, mCurrentMovementPriority, mCurrentMovementMask, false, speed,
+                            "start", "stop", completion, loops, true);
+                    }
+                }
             }
 
             void setDead(bool dead)
             {
                 if (mAnimationFallback || mDead == dead)
                     return;
-                if (!mCurrentGroup.empty())
-                    disable(mCurrentGroup);
-                mCurrentGroup = {};
+                if (!mCurrentIdle.empty())
+                    disable(mCurrentIdle);
+                if (!mCurrentMovement.empty())
+                    disable(mCurrentMovement);
+                mCurrentIdle.clear();
+                mCurrentMovement.clear();
                 mLocomotion.reset();
                 mDead = dead;
+                refreshWeaponVisibility();
                 if (dead && hasAnimation("death1"))
                 {
-                    play("death1", 1, BlendMask_All, false, 1.f, "start", "stop", 0.f, 0, false);
-                    mCurrentGroup = "death1";
+                    play("death1", MWMechanics::Priority_Death, BlendMask_All, false, 1.f, "start", "stop", 0.f, 0, false);
+                    mCurrentIdle = "death1";
+                    mCurrentIdlePriority = MWMechanics::Priority_Death;
                 }
                 else if (!dead)
                     setLocomotion(ReplicatedActorLocomotion::Idle);
@@ -392,7 +459,10 @@ namespace MWRender
                 if (!active || mDead) return true;
                 if (mAnimationFallback || !hasAnimation("spellcast")) return false;
                 const std::array<std::string, 3> names{"self", "touch", "target"};
-                play("spellcast", 2, BlendMask_All, true, 1.f, names[range] + " start", names[range] + " stop",
+                AnimPriority priority(MWMechanics::Priority_Weapon);
+                if (mBipedal)
+                    priority[BoneGroup_LowerBody] = MWMechanics::Priority_WeaponLowerBody;
+                play("spellcast", priority, BlendMask_All, true, 1.f, names[range] + " start", names[range] + " stop",
                     completion, 0, false);
                 return true;
             }
@@ -405,6 +475,191 @@ namespace MWRender
             }
 
         private:
+            int activeWeaponType() const noexcept
+            {
+                if (mDrawState == 2)
+                    return ESM::Weapon::Spell;
+                if (mDrawState == 1)
+                    return mEquippedWeaponType;
+                return ESM::Weapon::None;
+            }
+
+            static bool isRealWeapon(int weaponType) noexcept
+            {
+                return weaponType != ESM::Weapon::None && weaponType != ESM::Weapon::HandToHand
+                    && weaponType != ESM::Weapon::Spell;
+            }
+
+            std::string_view weaponShortGroup(int weaponType) const noexcept
+            {
+                if (!mBipedal && !isRealWeapon(weaponType))
+                    return {};
+                if (weaponType == ESM::Weapon::HandToHand && !mBipedal)
+                    return {};
+                return MWMechanics::getWeaponType(weaponType)->mShortGroup;
+            }
+
+            std::string fallbackShortWeaponGroup(
+                int weaponType, const std::string& baseGroupName, BlendMask* blendMask = nullptr) const
+            {
+                if (!isRealWeapon(weaponType))
+                {
+                    if (blendMask != nullptr)
+                        *blendMask = BlendMask_LowerBody;
+                    return baseGroupName;
+                }
+                static const std::string_view oneHandFallback
+                    = MWMechanics::getWeaponType(ESM::Weapon::LongBladeOneHand)->mShortGroup;
+                static const std::string_view twoHandFallback
+                    = MWMechanics::getWeaponType(ESM::Weapon::LongBladeTwoHand)->mShortGroup;
+                const ESM::WeaponType* weapInfo = MWMechanics::getWeaponType(weaponType);
+                std::string groupName = baseGroupName;
+                if ((weapInfo->mFlags & ESM::WeaponType::TwoHanded)
+                    && weapInfo->mWeaponClass == ESM::WeaponType::Melee)
+                    groupName += twoHandFallback;
+                else
+                    groupName += oneHandFallback;
+                if (weaponType == ESM::Weapon::MarksmanCrossbow && blendMask != nullptr)
+                    *blendMask = BlendMask_LowerBody;
+                if (!hasAnimation(groupName))
+                {
+                    groupName = baseGroupName;
+                    if (blendMask != nullptr)
+                        *blendMask = BlendMask_LowerBody;
+                }
+                return groupName;
+            }
+
+            std::string resolveIdleGroup(ReplicatedActorLocomotion locomotion, int& outPriority) const
+            {
+                if (locomotion == ReplicatedActorLocomotion::SneakIdle && hasAnimation("idlesneak"))
+                {
+                    outPriority = MWMechanics::Priority_SneakIdleLowerBody;
+                    return "idlesneak";
+                }
+                outPriority = MWMechanics::Priority_Default;
+                const int weaponType = activeWeaponType();
+                std::string group = "idle";
+                const std::string_view suffix = weaponShortGroup(weaponType);
+                if (!suffix.empty())
+                {
+                    std::string suffixed = group + std::string(suffix);
+                    if (hasAnimation(suffixed))
+                        group = std::move(suffixed);
+                    else
+                        group = fallbackShortWeaponGroup(weaponType, group);
+                }
+                if (!hasAnimation(group))
+                    group = "idle";
+                return hasAnimation(group) ? group : std::string{};
+            }
+
+            std::string resolveMovementGroup(ReplicatedActorLocomotion locomotion, int& outPriority, BlendMask& outMask) const
+            {
+                outMask = BlendMask_All;
+                if (locomotion == ReplicatedActorLocomotion::Idle || locomotion == ReplicatedActorLocomotion::SneakIdle)
+                {
+                    outPriority = MWMechanics::Priority_Default;
+                    return {};
+                }
+                if (locomotion == ReplicatedActorLocomotion::Jump)
+                {
+                    outPriority = MWMechanics::Priority_Jump;
+                    return hasAnimation("jump") ? std::string("jump") : std::string{};
+                }
+                outPriority = MWMechanics::Priority_Movement;
+                std::array<std::string_view, 2> bases{ replicatedActorAnimationGroup(locomotion), {} };
+                switch (locomotion)
+                {
+                    case ReplicatedActorLocomotion::RunForward:
+                    case ReplicatedActorLocomotion::SneakForward:
+                        bases[1] = "walkforward";
+                        break;
+                    case ReplicatedActorLocomotion::RunBack:
+                    case ReplicatedActorLocomotion::SneakBack:
+                        bases[1] = "walkback";
+                        break;
+                    case ReplicatedActorLocomotion::RunLeft:
+                    case ReplicatedActorLocomotion::SneakLeft:
+                        bases[1] = "walkleft";
+                        break;
+                    case ReplicatedActorLocomotion::RunRight:
+                    case ReplicatedActorLocomotion::SneakRight:
+                        bases[1] = "walkright";
+                        break;
+                    default:
+                        break;
+                }
+                const int weaponType = activeWeaponType();
+                const std::string_view suffix = weaponShortGroup(weaponType);
+                for (std::string_view base : bases)
+                {
+                    if (base.empty())
+                        continue;
+                    BlendMask mask = BlendMask_All;
+                    std::string group(base);
+                    if (!suffix.empty())
+                    {
+                        std::string suffixed = group + std::string(suffix);
+                        if (hasAnimation(suffixed))
+                            group = std::move(suffixed);
+                        else
+                            group = fallbackShortWeaponGroup(weaponType, group, &mask);
+                    }
+                    if (hasAnimation(group))
+                    {
+                        outMask = mask;
+                        return group;
+                    }
+                }
+                return {};
+            }
+
+            void applyLocomotion(ReplicatedActorLocomotion locomotion, bool force)
+            {
+                int idlePriority = MWMechanics::Priority_Default;
+                const std::string idleGroup = resolveIdleGroup(locomotion, idlePriority);
+                if (!idleGroup.empty()
+                    && (force || mCurrentIdle != idleGroup || mCurrentIdlePriority != idlePriority))
+                {
+                    float startPoint = 0.f;
+                    if (mCurrentIdle == idleGroup)
+                        getInfo(mCurrentIdle, &startPoint);
+                    if (!mCurrentIdle.empty())
+                        disable(mCurrentIdle);
+                    play(idleGroup, idlePriority, BlendMask_All, false, 1.f, "start", "stop", startPoint,
+                        std::numeric_limits<std::uint32_t>::max(), true);
+                    mCurrentIdle = idleGroup;
+                    mCurrentIdlePriority = idlePriority;
+                }
+
+                int movePriority = MWMechanics::Priority_Movement;
+                BlendMask moveMask = BlendMask_All;
+                const std::string moveGroup = resolveMovementGroup(locomotion, movePriority, moveMask);
+                if (moveGroup.empty())
+                {
+                    if (!mCurrentMovement.empty())
+                    {
+                        disable(mCurrentMovement);
+                        mCurrentMovement.clear();
+                    }
+                }
+                else if (force || mCurrentMovement != moveGroup || mCurrentMovementMask != moveMask
+                    || mCurrentMovementPriority != movePriority)
+                {
+                    float startPoint = 0.f;
+                    if (mCurrentMovement == moveGroup)
+                        getInfo(mCurrentMovement, &startPoint);
+                    if (!mCurrentMovement.empty())
+                        disable(mCurrentMovement);
+                    play(moveGroup, movePriority, moveMask, false, 1.f, "start", "stop", startPoint,
+                        std::numeric_limits<std::uint32_t>::max(), true);
+                    mCurrentMovement = moveGroup;
+                    mCurrentMovementMask = moveMask;
+                    mCurrentMovementPriority = movePriority;
+                }
+                mLocomotion = locomotion;
+            }
             void requireResource(VFS::Path::NormalizedView mesh) const
             {
                 if (!mResourceSystem->getVFS()->exists(mesh))
@@ -570,44 +825,68 @@ namespace MWRender
                         const ESM::Weapon* weapon = store.get<ESM::Weapon>().search(id);
                         if (!weapon || weapon->mModel.empty())
                             throw BuildFailure(ReplicatedActorResult::MissingAppearanceDependency);
-                        attachPart(ESM::PRT_Weapon,
-                            Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(weapon->mModel)));
+                        const ESM::WeaponType* weapInfo = MWMechanics::getWeaponType(weapon->mData.mType);
+                        if (weapInfo->mWeaponClass == ESM::WeaponType::Ammo)
+                            continue;
+                        mEquippedWeaponType = weapon->mData.mType;
+                        mWeaponNode = attachPart(ESM::PRT_Weapon,
+                            Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(weapon->mModel)),
+                            weapInfo->mAttachBone);
+                        if (mWeaponNode) mWeaponNodeMask = mWeaponNode->getNodeMask();
                     }
                     else if (type == ESM::Lockpick::sRecordId)
                     {
                         const ESM::Lockpick* lockpick = store.get<ESM::Lockpick>().search(id);
                         if (lockpick && !lockpick->mModel.empty())
-                            attachPart(ESM::PRT_Weapon,
+                        {
+                            mEquippedWeaponType = ESM::Weapon::PickProbe;
+                            mWeaponNode = attachPart(ESM::PRT_Weapon,
                                 Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(lockpick->mModel)));
+                            if (mWeaponNode) mWeaponNodeMask = mWeaponNode->getNodeMask();
+                        }
                     }
                     else if (type == ESM::Probe::sRecordId)
                     {
                         const ESM::Probe* probe = store.get<ESM::Probe>().search(id);
                         if (probe && !probe->mModel.empty())
-                            attachPart(ESM::PRT_Weapon,
+                        {
+                            mEquippedWeaponType = ESM::Weapon::PickProbe;
+                            mWeaponNode = attachPart(ESM::PRT_Weapon,
                                 Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(probe->mModel)));
+                            if (mWeaponNode) mWeaponNodeMask = mWeaponNode->getNodeMask();
+                        }
                     }
                     else if (type == ESM::Armor::sRecordId)
                     {
                         const ESM::Armor* armor = store.get<ESM::Armor>().search(id);
                         if (armor && armor->mData.mType == ESM::Armor::Shield && !armor->mModel.empty())
-                            attachPart(ESM::PRT_Shield,
+                        {
+                            mCarriedLeftNode = attachPart(ESM::PRT_Shield,
                                 Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(armor->mModel)));
+                            if (mCarriedLeftNode) mCarriedLeftNodeMask = mCarriedLeftNode->getNodeMask();
+                        }
                     }
                     else if (type == ESM::Light::sRecordId)
                     {
                         const ESM::Light* light = store.get<ESM::Light>().search(id);
                         if (light && !light->mModel.empty())
-                            attachPart(ESM::PRT_Shield,
+                        {
+                            mHasTorch = true;
+                            mCarriedLeftNode = attachPart(ESM::PRT_Shield,
                                 Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(light->mModel)));
+                            if (mCarriedLeftNode) mCarriedLeftNodeMask = mCarriedLeftNode->getNodeMask();
+                        }
                     }
                 }
             }
 
-            void attachPart(ESM::PartReferenceType type, VFS::Path::NormalizedView mesh)
+            osg::ref_ptr<osg::Node> attachPart(
+                ESM::PartReferenceType type, VFS::Path::NormalizedView mesh, std::string_view boneOverride = {})
             {
-                const std::string_view boneName = NpcAnimation::getBodyPartBone(type);
                 const NodeMap& nodes = getNodeMap();
+                std::string_view boneName = NpcAnimation::getBodyPartBone(type);
+                if (!boneOverride.empty() && nodes.contains(boneOverride))
+                    boneName = boneOverride;
                 const auto found = nodes.find(boneName);
                 if (found == nodes.end())
                     throw BuildFailure(ReplicatedActorResult::MissingAppearanceDependency);
@@ -622,19 +901,38 @@ namespace MWRender
                         SceneUtil::ForceControllerSourcesVisitor visitor(mStaticControllerTime);
                         attached->accept(visitor);
                     }
+                    else if (type == ESM::PRT_Weapon)
+                    {
+                        SceneUtil::AssignControllerSourcesVisitor visitor(mWeaponTime);
+                        attached->accept(visitor);
+                    }
                     else
                     {
                         SceneUtil::AssignControllerSourcesVisitor visitor(mAnimationTimePtr[0]);
                         attached->accept(visitor);
                     }
                 }
+                return attached;
             }
 
             std::shared_ptr<NullAnimationTime> mStaticControllerTime;
+            std::shared_ptr<ReplicatedWeaponAnimationTime> mWeaponTime;
+            osg::ref_ptr<osg::Node> mWeaponNode;
+            osg::ref_ptr<osg::Node> mCarriedLeftNode;
+            osg::Node::NodeMask mWeaponNodeMask = ~0u;
+            osg::Node::NodeMask mCarriedLeftNodeMask = ~0u;
+            bool mBipedal = true;
+            bool mHasTorch = false;
+            int mEquippedWeaponType = ESM::Weapon::HandToHand;
+            unsigned mDrawState = 0;
             bool mAnimationFallback = false;
             bool mDead = false;
             std::optional<ReplicatedActorLocomotion> mLocomotion;
-            std::string_view mCurrentGroup;
+            std::string mCurrentIdle;
+            int mCurrentIdlePriority = MWMechanics::Priority_Default;
+            std::string mCurrentMovement;
+            int mCurrentMovementPriority = MWMechanics::Priority_Movement;
+            BlendMask mCurrentMovementMask = BlendMask_All;
         };
     }
 
@@ -763,8 +1061,22 @@ namespace MWRender
             return ReplicatedActorResult::LifecycleViolation;
         try
         {
-            return found->second->setCommittedMelee(group, phase, direction, strength, completion)
-                ? ReplicatedActorResult::Accepted : ReplicatedActorResult::ResourceLoadFailed;
+            const bool ok = found->second->setCommittedMelee(group, phase, direction, strength, completion);
+            static_cast<ReplicatedActorAnimation*>(found->second.get())->refreshWeaponVisibility();
+            return ok ? ReplicatedActorResult::Accepted : ReplicatedActorResult::ResourceLoadFailed;
+        }
+        catch (...) { return ReplicatedActorResult::ResourceLoadFailed; }
+    }
+
+    ReplicatedActorResult Objects::setReplicatedActorDrawState(const MWWorld::Ptr& ptr, unsigned drawState) noexcept
+    {
+        const auto found = mReplicatedActors.find(ptr.mRef);
+        if (found == mReplicatedActors.end() || ptr.getRefData().getBaseNode() == nullptr)
+            return ReplicatedActorResult::LifecycleViolation;
+        try
+        {
+            return static_cast<ReplicatedActorAnimation*>(found->second.get())->setDrawState(drawState)
+                ? ReplicatedActorResult::Accepted : ReplicatedActorResult::InvalidPose;
         }
         catch (...) { return ReplicatedActorResult::ResourceLoadFailed; }
     }
@@ -862,6 +1174,8 @@ namespace MWRender
         ReplicatedActorResult setMelee(std::string_view group, unsigned phase, unsigned direction,
             float strength, float completion) noexcept
         { return mRendering.getObjects().setReplicatedActorMelee(mPtr, group, phase, direction, strength, completion); }
+        ReplicatedActorResult setDrawState(unsigned drawState) noexcept
+        { return mRendering.getObjects().setReplicatedActorDrawState(mPtr, drawState); }
 
         ReplicatedActorResult playAction(ReplicatedActorAction action) noexcept
         {
@@ -933,6 +1247,12 @@ namespace MWRender
     {
         if (!mImpl) return ReplicatedActorResult::LifecycleViolation;
         return mImpl->setMelee(group, phase, direction, strength, completion);
+    }
+
+    ReplicatedActorResult ReplicatedActor::setDrawState(unsigned drawState) noexcept
+    {
+        if (!mImpl) return ReplicatedActorResult::LifecycleViolation;
+        return mImpl->setDrawState(drawState);
     }
 
     ReplicatedActorResult ReplicatedActor::playAction(ReplicatedActorAction action) noexcept

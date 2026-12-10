@@ -1118,11 +1118,15 @@ namespace MWMechanics
             // and processing multiple hit keys for a single attack
             if (mReadyToHit)
             {
-                const bool intercepted = mPtr == MWMechanics::getPlayer()
-                    && MWBase::Environment::get().getWorld()->getPlayer().interceptMeleeHit(
-                        mAttackStrength, attackType, mAttackVictim);
-                if (!intercepted)
-                    charClass.hit(mPtr, mAttackStrength, attackType, mAttackVictim, mAttackHitPos, mAttackSuccess);
+                if (!mInterceptedHitSubmitted)
+                {
+                    const bool intercepted = mPtr == MWMechanics::getPlayer()
+                        && MWBase::Environment::get().getWorld()->getPlayer().interceptMeleeHit(
+                            mAttackStrength, attackType, mAttackVictim);
+                    if (!intercepted)
+                        charClass.hit(mPtr, mAttackStrength, attackType, mAttackVictim, mAttackHitPos, mAttackSuccess);
+                }
+                mInterceptedHitSubmitted = false;
                 mReadyToHit = false;
             }
         }
@@ -1137,7 +1141,7 @@ namespace MWMechanics
                 prepareHit();
 
                 const int attackType = meleeHitType(groupname, "hit");
-                if (attackType != -1)
+                if (attackType != -1 && !mInterceptedHitSubmitted)
                 {
                     const bool intercepted = mPtr == MWMechanics::getPlayer()
                         && MWBase::Environment::get().getWorld()->getPlayer().interceptMeleeHit(
@@ -1146,6 +1150,8 @@ namespace MWMechanics
                         charClass.hit(
                             mPtr, mAttackStrength, attackType, mAttackVictim, mAttackHitPos, mAttackSuccess);
                 }
+                mInterceptedHitSubmitted = false;
+                mReadyToHit = false;
             }
         }
         else if (action == "shoot attach")
@@ -1155,12 +1161,18 @@ namespace MWMechanics
             // See notes for melee release above
             if (mReadyToHit)
             {
-                const bool intercepted = mPtr == MWMechanics::getPlayer()
-                    && MWBase::Environment::get().getWorld()->getPlayer().interceptRangedRelease(mAttackStrength);
-                if (intercepted)
+                if (mInterceptedHitSubmitted)
                     mAnimation->detachArrow();
                 else
-                    mAnimation->releaseArrow(mAttackStrength);
+                {
+                    const bool intercepted = mPtr == MWMechanics::getPlayer()
+                        && MWBase::Environment::get().getWorld()->getPlayer().interceptRangedRelease(mAttackStrength);
+                    if (intercepted)
+                        mAnimation->detachArrow();
+                    else
+                        mAnimation->releaseArrow(mAttackStrength);
+                }
+                mInterceptedHitSubmitted = false;
                 mReadyToHit = false;
             }
         }
@@ -1266,6 +1278,24 @@ namespace MWMechanics
         }
 
         mReadyToHit = true;
+        mInterceptedHitSubmitted = false;
+        if (mPtr == MWMechanics::getPlayer())
+        {
+            auto& player = MWBase::Environment::get().getWorld()->getPlayer();
+            if (weapclass == ESM::WeaponType::Melee && player.hasMeleeHitInterceptor())
+            {
+                const int attackType = mAttackType == "slash" ? ESM::Weapon::AT_Slash
+                    : mAttackType == "thrust" ? ESM::Weapon::AT_Thrust : ESM::Weapon::AT_Chop;
+                player.markLocalMouseMeleeSubmitted();
+                mInterceptedHitSubmitted = player.interceptMeleeHit(mAttackStrength, attackType, mAttackVictim);
+            }
+            else if ((weapclass == ESM::WeaponType::Ranged || weapclass == ESM::WeaponType::Thrown)
+                && player.hasRangedReleaseInterceptor())
+            {
+                player.markLocalMouseMeleeSubmitted();
+                mInterceptedHitSubmitted = player.interceptRangedRelease(mAttackStrength);
+            }
+        }
     }
 
     bool CharacterController::updateWeaponState()
@@ -1277,6 +1307,7 @@ namespace MWMechanics
             // cannot run the local hit/release state machine a second time.
             setAttackingOrSpell(false);
             mReadyToHit = false;
+            mInterceptedHitSubmitted = false;
             mUpperBodyState = UpperBodyState::WeaponEquipped;
             return false;
         }
@@ -1530,10 +1561,12 @@ namespace MWMechanics
         {
             mResetIdleOnAttackEnd = true;
             if (mUpperBodyState == UpperBodyState::WeaponEquipped
-                && (mHitState == CharState_None || mHitState == CharState_Block))
+                && (mHitState == CharState_None || mHitState == CharState_Block)
+                && !(mPtr == getPlayer() && world->getPlayer().isServerMeleeBusy()))
             {
                 mAttackStrength = -1.f;
                 mReadyToHit = false;
+                mInterceptedHitSubmitted = false;
 
                 // Randomize attacks for non-bipedal creatures
                 if (!cls.isBipedal(mPtr)
@@ -1786,6 +1819,7 @@ namespace MWMechanics
                 }
 
                 mReadyToHit = false;
+                mInterceptedHitSubmitted = false;
 
                 if (animPlaying)
                     mAnimation->disable(mCurrentWeapon);

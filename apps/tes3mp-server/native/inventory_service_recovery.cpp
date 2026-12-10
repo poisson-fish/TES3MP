@@ -1084,11 +1084,11 @@ namespace TES3MP::Native
                                     return item.mRef.mRefNum == slot && item.mRef.mCount > 0
                                         && item.mRef.mRefID == weapon->mId;
                                 })) throw std::invalid_argument("Saved player swing weapon identity changed");
-                            const bool worldShot = true && swing.ammunition && !swing.target;
-                            const auto victim = worldShot ? size_t(0)
+                            const bool untargeted = !swing.target;
+                            const auto victim = untargeted ? size_t(0)
                                 : size_t(std::ranges::find(decoded.combat->npcPlacements, swing.target)
                                     - decoded.combat->npcPlacements.begin()) + playersCount;
-                            if (!worldShot && (victim >= decoded.combat->actors.size()
+                            if (!untargeted && (victim >= decoded.combat->actors.size()
                                 || swing.targetLife != (victim == playersCount ? decoded.life->generation
                                     : decoded.neighborLives[victim - (playersCount + 1)].generation)
                                 || decoded.combat->actors[victim][8][2] <= 0))
