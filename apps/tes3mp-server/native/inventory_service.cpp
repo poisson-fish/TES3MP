@@ -1056,7 +1056,7 @@ namespace TES3MP::Native
             || use.targetKind == MagicUseTargetKind::Container;
         const bool validDoor = use.targetKind == MagicUseTargetKind::Door && player
             && doorTarget != mBinding.mDoors.end() && mBinding.mStreamExteriors
-            && player->transform().cell() == doorTarget->mCell
+            && sharesGameplayArea(player->transform().cell(), doorTarget->mCell)
             && doorTarget->mRef.mOwner.empty() && doorTarget->mRef.mFaction.empty()
             && mActiveAreas.size() > worldIndex(doorTarget->mCell)
             && mActiveAreas[worldIndex(doorTarget->mCell)]
@@ -1079,7 +1079,7 @@ namespace TES3MP::Native
             }();
         const bool validContainer = use.targetKind == MagicUseTargetKind::Container && true && player
             && containerTarget != mBinding.mContainers.end() && mBinding.mStreamExteriors
-            && player->transform().cell() == containerTarget->mCell
+            && sharesGameplayArea(player->transform().cell(), containerTarget->mCell)
             && containerTarget->mPlacement->mOwner.empty() && containerTarget->mPlacement->mFaction.empty()
             && mActiveAreas.size() > worldIndex(containerTarget->mCell)
             && mActiveAreas[worldIndex(containerTarget->mCell)]
@@ -1351,9 +1351,14 @@ namespace TES3MP::Native
             || (true && mCombat->knockedDown[owner]))
             return {};
         const auto held = mRuntime.equippedWeaponCondition(owner);
-        if (!sharesGameplayArea(player->transform().cell(), actorCell(!targetIndex || *targetIndex == playersCount
-                ? mBinding.mNavigatingActor->snapshot()
-                : mBinding.mNavigatingActor->neighborSnapshots().at(*targetIndex - (playersCount + 1)))))
+        if (targetIndex)
+        {
+            if (!sharesGameplayArea(player->transform().cell(), actorCell(*targetIndex == playersCount
+                    ? mBinding.mNavigatingActor->snapshot()
+                    : mBinding.mNavigatingActor->neighborSnapshots().at(*targetIndex - (playersCount + 1)))))
+                return {};
+        }
+        else if (!worldDomain(player->transform().cell()))
             return {};
         const ESM::Weapon* weapon = nullptr;
         if (held)
@@ -1561,9 +1566,11 @@ namespace TES3MP::Native
             {
                 if (!entry.witness || entry.witness <= previousWitness || !entry.tick
                     || entry.tick > mActorTick || entry.fight < 0 || entry.fight > 100
-                    || std::ranges::none_of(mBinding.mCrimeWitnesses, [&](const auto& witness) {
+                    || (std::ranges::none_of(mBinding.mCrimeWitnesses, [&](const auto& witness) {
                         return witness.placement == entry.witness;
-                    })) return false;
+                    }) && (!mCombat || DynamicActorOwnership::dynamic(entry.witness)
+                        || std::ranges::find(mCombat->npcPlacements, entry.witness) == mCombat->npcPlacements.end())))
+                    return false;
                 previousWitness = entry.witness;
             }
         }
@@ -1704,11 +1711,16 @@ namespace TES3MP::Native
             {
                 const auto* player = sharedPlayer(session.playerId());
                 allowed &= player && mCombat->actors[actor(session.playerId())][8][2] > 0;
-                if (!player || player->transform().cell() != actorCell(mBinding.mNavigatingActor->snapshot())) continue;
-                if (mCombat->actors[playersCount][8][2] > 0 && mMeleeTarget == session.playerId().value()) allowed = false;
+                if (!player) continue;
+                const auto pCell = player->transform().cell();
+                if (mCombat->actors[playersCount][8][2] > 0 && mMeleeTarget == session.playerId().value()
+                    && sharesGameplayArea(pCell, actorCell(mBinding.mNavigatingActor->snapshot()))) allowed = false;
+                const auto neighborFrames = mBinding.mNavigatingActor->neighborSnapshots();
                 for (size_t i = 0; i < mCombat->neighborAttacks.size(); ++i)
                     if (mCombat->actors[i + playersCount + 1][8][2] > 0 && mCombat->neighborAttacks[i].targetKind == 1
-                        && mCombat->neighborAttacks[i].target == session.playerId().value()) allowed = false;
+                        && mCombat->neighborAttacks[i].target == session.playerId().value()
+                        && i < neighborFrames.size() && sharesGameplayArea(pCell, actorCell(neighborFrames[i])))
+                        allowed = false;
             }
             if (!allowed) waitRest.reset();
         }
@@ -2027,6 +2039,7 @@ namespace TES3MP::Native
         auto navigationDestination = mBinding.mTravelDestination;
         std::optional<std::array<float, 3>> blindFleeEnemy;
         bool selectedFollowing = false;
+        bool selectedPursuing = false;
         if (active && combat && true)
         {
             if (const auto follow = commandedDestination(playersCount, before,
@@ -2051,6 +2064,45 @@ namespace TES3MP::Native
                     }
                     else if (mBinding.mNavigatingActor->contains(combat->fleeDestination))
                         navigationDestination = combat->fleeDestination;
+                }
+            }
+            else if (mBinding.mAuthoredAi && combat->actors[playersCount][8][2] > 0
+                && (!mLife || !mLife->respawnTick) && !combat->knockedDown[playersCount]
+                && !hasParalysis(timedEffects, playersCount))
+            {
+                const auto disp = committedDisposition(mRuntime.mStore,
+                    mRuntime.ownerPtr(mCombatNpcOwner).getCellRef().getRefId(), timedEffects, playersCount);
+                if (!disp.calm)
+                {
+                    float bestDistSq = 2048.f * 2048.f;
+                    std::optional<std::array<float, 3>> chaseTarget;
+                    for (const auto& session : players.activeSessions())
+                    {
+                        const auto* player = sharedPlayer(session.playerId());
+                        if (!player || !sharesGameplayArea(player->transform().cell(), actorCell(before))
+                            || std::ranges::find(mBinding.mPlayers, player->playerId()) == mBinding.mPlayers.end()) continue;
+                        const size_t pIdx = actor(player->playerId());
+                        if (combat->actors[pIdx][8][2] <= 0) continue;
+                        const bool engaged = mMeleeTarget == player->playerId().value()
+                            || std::ranges::any_of(combat->players[pIdx].engagements,
+                                [&](const auto& e) { return e.witness == before.mActor && e.fight >= 100; });
+                        if (!engaged) continue;
+                        const auto p = player->transform().position();
+                        const std::array<float, 3> pt{float(double(p.x()) / 1024),
+                            float(double(p.y()) / 1024), float(double(p.z()) / 1024)};
+                        const float dx = pt[0] - before.mPosition[0], dy = pt[1] - before.mPosition[1], dz = pt[2] - before.mPosition[2];
+                        const float d2 = dx * dx + dy * dy + dz * dz;
+                        if (d2 < bestDistSq && mBinding.mNavigatingActor->contains(pt))
+                        {
+                            bestDistSq = d2;
+                            chaseTarget = pt;
+                        }
+                    }
+                    if (chaseTarget)
+                    {
+                        navigationDestination = *chaseTarget;
+                        selectedPursuing = true;
+                    }
                 }
             }
         }
@@ -2109,11 +2161,11 @@ namespace TES3MP::Native
         }
         if (mBinding.mAuthoredAi)
         {
-            movement.authoredAi = !selectedFollowing && !blindFleeEnemy && !mMeleeTarget
+            movement.authoredAi = !selectedFollowing && !selectedPursuing && !blindFleeEnemy && !mMeleeTarget
                 && (!combat || (!combat->fleeTarget && !combat->knockedDown[playersCount]));
             if (world) movement.timeScale = float(world->time().timeScaleUnits) / WorldTimeScaleUnitsPerOne;
         }
-        if (active && combat && mLife && !selectedFollowing && !blindFleeEnemy && !mMeleeTarget
+        if (active && combat && mLife && !selectedFollowing && !selectedPursuing && !blindFleeEnemy && !mMeleeTarget
             && !combat->fleeTarget && !combat->knockedDown[playersCount]
             && combat->actors[playersCount][8][2] > 0 && !mLife->respawnTick
             && !hasParalysis(timedEffects, playersCount))
@@ -2142,7 +2194,7 @@ namespace TES3MP::Native
             const auto* domain = worldDomain(cell);
             if (!domain) throw std::invalid_argument("Native SunDamage cell is not bound");
             if (!domain->mSunExposed) return 0.f;
-            if (!mSunDamageScale || domain->mSunRegion.empty())
+            if (!mSunDamageScale)
                 throw std::invalid_argument("Native SunDamage weather is not bound");
             return mSunDamageScale(*world, domain->mSunRegion);
         };
@@ -2394,17 +2446,27 @@ namespace TES3MP::Native
             return combatEquipmentValues(owner, command.get());
         };
         const auto weaponCondition = [&](size_t owner) -> std::optional<EquipmentRuntime::EquippedWeaponCondition> {
-            if (!equipmentValues) return mRuntime.equippedWeaponCondition(owner);
-            const auto values = candidateEquipmentValues(owner);
-            const auto selected = values.mSlots[MWWorld::InventoryStore::Slot_CarriedRight];
-            const auto item = std::ranges::find(values.mObjects, selected,
-                [](const auto& value) { return value.mRef.mRefNum; });
-            if (!selected.isSet() || item == values.mObjects.end()
-                || mRuntime.mStore.find(item->mRef.mRefID) != ESM::Weapon::sRecordId) return {};
-            const auto* weapon = mRuntime.mStore.get<ESM::Weapon>().find(item->mRef.mRefID);
-            if (!(MWMechanics::getWeaponType(weapon->mData.mType)->mFlags & ESM::WeaponType::HasHealth))
-                return EquipmentRuntime::EquippedWeaponCondition{selected, 0};
-            return equippedCandidateCondition(values, MWWorld::InventoryStore::Slot_CarriedRight, mRuntime.mStore)->item;
+            std::optional<EquipmentRuntime::EquippedWeaponCondition> result;
+            if (!equipmentValues) result = mRuntime.equippedWeaponCondition(owner);
+            else
+            {
+                const auto values = candidateEquipmentValues(owner);
+                const auto selected = values.mSlots[MWWorld::InventoryStore::Slot_CarriedRight];
+                const auto item = std::ranges::find(values.mObjects, selected,
+                    [](const auto& value) { return value.mRef.mRefNum; });
+                if (!selected.isSet() || item == values.mObjects.end()
+                    || mRuntime.mStore.find(item->mRef.mRefID) != ESM::Weapon::sRecordId) return {};
+                const auto* weapon = mRuntime.mStore.get<ESM::Weapon>().find(item->mRef.mRefID);
+                if (!(MWMechanics::getWeaponType(weapon->mData.mType)->mFlags & ESM::WeaponType::HasHealth))
+                    result = EquipmentRuntime::EquippedWeaponCondition{selected, 0};
+                else result = equippedCandidateCondition(values, MWWorld::InventoryStore::Slot_CarriedRight, mRuntime.mStore)->item;
+            }
+            if (result)
+                for (const auto& entry : wear)
+                    if (entry.owner == owner && entry.slot == MWWorld::InventoryStore::Slot_CarriedRight
+                        && entry.before.mItem == result->mItem)
+                        result->mCondition = entry.condition;
+            return result;
         };
         const auto candidateArmorCondition = [&](size_t owner, int slot) {
             if (!equipmentValues) return mRuntime.equippedArmorCondition(owner, slot);
@@ -2600,6 +2662,8 @@ namespace TES3MP::Native
                 if (value.respawnTick) return;
                 if (!value.spawn || tick.value() > UINT64_MAX - mBinding.mNpcRespawnDelayTicks)
                     throw std::invalid_argument("Player death spawn or deadline invalid");
+                if (value.deaths.size() >= PersonalScripts::MaximumLifeEvents)
+                    value.deaths.erase(value.deaths.begin());
                 value.deaths.push_back({value.generation, tick.value(), killer.id, killer.kind, killer.life});
                 value.respawnTick = tick.value() + mBinding.mNpcRespawnDelayTicks;
                 if (const auto* player = sharedPlayer(mBinding.mPlayers[index]))
@@ -2611,6 +2675,8 @@ namespace TES3MP::Native
             if (!victimLife || victimLife->respawnTick) return;
             if (tick.value() > UINT64_MAX - mBinding.mNpcRespawnDelayTicks)
                 throw std::invalid_argument("Native effect death deadline exhausted");
+            if (victimLife->deaths.size() >= PersonalScripts::MaximumLifeEvents)
+                victimLife->deaths.erase(victimLife->deaths.begin());
             victimLife->deaths.push_back({victimLife->generation, tick.value(),
                 killer.id, killer.kind, killer.life});
             victimLife->respawnTick = tick.value() + mBinding.mNpcRespawnDelayTicks;
@@ -2654,7 +2720,7 @@ namespace TES3MP::Native
             uint64_t presentationCommand = 0) {
             if (!true)
                 return resolveActorEffects(plan, range, index, victim, at, identity, source, kind, rng,
-                    content, effects, lifecycle, uncapped, ordinals);
+                    content, effects, lifecycle, uncapped, ordinals, combatPlayers);
             std::vector<ActorCasterIdentity> identities;
             identities.reserve(combat->actors.size());
             for (size_t i = 0; i < playersCount; ++i)
@@ -2671,13 +2737,13 @@ namespace TES3MP::Native
                     if (effect == ESM::MagicEffect::WaterWalking)
                     {
                         if (recipient >= playersCount)
-                            return mBinding.mNavigatingActor->waterWalkingCastable(identities[recipient].id);
-                        const auto* player = sharedPlayer(mBinding.mPlayers[recipient]);
+                            return sceneForIndex(recipient).waterWalkingCastable(identities[recipient].id);
+                        const auto* player = inputPlayers.findPlayer(mBinding.mPlayers[recipient]);
                         if (!player) throw std::invalid_argument("WaterWalking player context missing");
                         const auto& position = player->transform().position();
                         const auto ptr = mRuntime.ownerPtr(recipient);
                         const auto* npc = ptr.get<ESM::NPC>();
-                        return mBinding.mNavigatingActor->waterWalkingCastable(
+                        return collisionScene(player->transform().cell()).waterWalkingCastable(
                             {float(double(position.x()) / 1024), float(double(position.y()) / 1024),
                                 float(double(position.z()) / 1024)}, npc->mBase->mRace,
                             ptr.getCellRef().getScale());
@@ -2686,8 +2752,7 @@ namespace TES3MP::Native
                 }, stageEquipmentMagic, stageTravelMagic,
                 [&](size_t recipient, uint64_t ordinal, uint8_t outcome) {
                     if (!true || kind > 2) return;
-                    if (magicImpactCues.size() >= MaximumReplicatedMagicImpactCues)
-                        throw std::invalid_argument("Native magic application cue capacity exhausted");
+                    if (magicImpactCues.size() >= MaximumReplicatedMagicImpactCues) return;
                     const auto& target = identities[recipient];
                     MagicImpactCue cue{uint8_t(identity.kind), uint8_t(kind == 0 ? 0 : 1), identity.id,
                         std::max<uint64_t>(1, identity.life), presentationCommand ? presentationCommand : at, magicVisualRecord(kind == 0 ? 0 : 1, source), {}, uint8_t(range)};
@@ -2962,6 +3027,21 @@ namespace TES3MP::Native
                 target = 0; contact = false;
             }
         }
+        const auto effectiveEncumbrance = [&](size_t idx, const MWMechanics::NpcStats& actorStats) {
+            const float capacity = actorStats.getAttribute(ESM::Attribute::Strength).getModified()
+                * mRuntime.mStore.get<ESM::GameSetting>().find("fEncumbranceStrMult")->mValue.getFloat();
+            float feather = 0.f, burden = 0.f;
+            const auto featherIdx = uint64_t(ESM::MagicEffect::refIdToIndex(ESM::MagicEffect::Feather));
+            const auto burdenIdx = uint64_t(ESM::MagicEffect::refIdToIndex(ESM::MagicEffect::Burden));
+            for (const auto& eff : timedEffects)
+                if (eff.actor == idx)
+                {
+                    if (eff.effectIndex == featherIdx) feather += eff.magnitude;
+                    else if (eff.effectIndex == burdenIdx) burden += eff.magnitude;
+                }
+            const float weight = std::max(0.f, mRuntime.storage(combatOwner(idx)).getWeight() - feather + burden);
+            return weight == 0.f ? 0.f : capacity <= 0.f ? 1.f + 1e-6f : weight / capacity;
+        };
         if (waitRest)
             for (size_t index = 0; index < combat->actors.size(); ++index)
             {
@@ -2969,9 +3049,10 @@ namespace TES3MP::Native
                     [&](const auto& session) { return session.playerId() == mBinding.mPlayers[index]; });
                 // Stock waiting restores fatigue for nearby actors; sleeping
                 // restores health/magicka for the resting participants only.
-                if ((!participant && (!active || waitRest->mode() == WaitRestMode::Rest))
+                if ((!participant && (!npcAreaActive(index) || waitRest->mode() == WaitRestMode::Rest))
                     || combat->actors[index][8][2] <= 0) continue;
-                auto stats = loadCombatStats(mRuntime.mStore, combat->actors[index], timedEffects, index, combatPlayers);
+                auto stats = loadCombatStats(mRuntime.mStore, combat->actors[index], timedEffects, index, combatPlayers,
+                    index < playersCount && combat->players[index].werewolf);
                 double magickaHours = waitRest->hours();
                 if (waitRest->mode() == WaitRestMode::Rest)
                     for (const auto& effect : timedEffects)
@@ -2983,13 +3064,34 @@ namespace TES3MP::Native
                         magickaHours = std::min(magickaHours, std::max(0.0,
                             double(waitRest->hours()) - double(remaining) * timeScale / (30.0 * 3600.0)));
                     }
-                const float capacity = stats.getAttribute(ESM::Attribute::Strength).getModified()
-                    * mRuntime.mStore.get<ESM::GameSetting>().find("fEncumbranceStrMult")->mValue.getFloat();
-                const float weight = std::max(0.f, mRuntime.storage(combatOwner(index)).getWeight());
-                const float encumbrance = weight == 0 ? 0.f : capacity == 0 ? 1.f + 1e-6f : weight / capacity;
+                const float encumbrance = effectiveEncumbrance(index, stats);
                 MWMechanics::restoreWaitRestStats(stats, mRuntime.mStore, waitRest->hours(),
                     waitRest->mode() == WaitRestMode::Rest, encumbrance, magickaHours);
                 saveCombatStats(combat->actors[index], stats, timedEffects, index);
+                if (!command && skipSeconds > 0.0)
+                {
+                    const auto* rate = mRuntime.mStore.get<ESM::GameSetting>().search("fMagicItemRechargePerSecond");
+                    const double gain = rate ? double(rate->mValue.getFloat()) * skipSeconds : 0.0;
+                    if (std::isfinite(gain) && gain > 0.0)
+                    {
+                        const size_t owner = combatOwner(index);
+                        for (const auto& item : candidateEquipmentValues(owner).mObjects)
+                        {
+                            if (item.mRef.mCount <= 0 || item.mRef.mEnchantmentCharge < 0.f) continue;
+                            const auto record = MWWorld::inventoryItemRecord(mRuntime.mStore, item.mRef.mRefID);
+                            if (record.mEnchant.empty()) continue;
+                            const auto* ench = mRuntime.mStore.get<ESM::Enchantment>().search(record.mEnchant);
+                            if (!ench || (ench->mData.mType != ESM::Enchantment::WhenUsed
+                                && ench->mData.mType != ESM::Enchantment::WhenStrikes)) continue;
+                            const float maxCharge = float(ench->mData.mCharge);
+                            if (maxCharge <= 0.f || item.mRef.mEnchantmentCharge >= maxCharge) continue;
+                            const float after = float(std::min<double>(maxCharge, double(item.mRef.mEnchantmentCharge) + gain));
+                            if (after > item.mRef.mEnchantmentCharge
+                                && std::ranges::none_of(charges, [&](const auto& c) { return c.item == item.mRef.mRefNum; }))
+                                charges.push_back(ItemCharge{owner, item.mRef.mRefNum, item.mRef.mEnchantmentCharge, after, false});
+                        }
+                    }
+                }
             }
         const uint64_t elapsedTicks = tick.value() - mActorTick;
         for (auto& effect : timedEffects)
@@ -3055,13 +3157,14 @@ namespace TES3MP::Native
                             ESM::ENAMstruct entry{}; entry.mEffectID = id;
                             if (effect.argument <= 8) entry.mAttribute = ESM::Attribute::indexToRefId(int(effect.argument) - 1);
                             else entry.mSkill = ESM::Skill::indexToRefId(int(effect.argument) - 9);
-                            applyPermanentStatEffect(victim, entry, amount, mRuntime.mStore, effect.sourceKind == 5);
+                            applySafePermanentStatEffect(victim, entry, amount, mRuntime.mStore, timedEffects,
+                                size_t(effect.actor), effect.sourceKind == 5, size_t(effect.actor) < playersCount);
                         }
                         else if (absorbDynamic(id) >= 0)
                         {
                             const auto recipient = effect.beneficiary ? size_t(effect.beneficiary - 1) : combat->actors.size();
                             const bool available = recipient < combat->actors.size() && combat->actors[recipient][8][2] > 0
-                                && (recipient >= playersCount ? active : std::ranges::any_of(players.activeSessions(),
+                                && (recipient >= playersCount ? npcAreaActive(recipient) : std::ranges::any_of(players.activeSessions(),
                                     [&](const auto& session) { return session.playerId() == mBinding.mPlayers[recipient]; }));
                             const MWWorld::TimeStamp deathTime{};
                             if (available && recipient != effect.actor)
@@ -3102,7 +3205,7 @@ namespace TES3MP::Native
         if (waitRest)
             for (auto& effect : timedEffects)
             {
-                const bool awake = effect.actor >= playersCount ? active : std::ranges::any_of(players.activeSessions(),
+                const bool awake = effect.actor >= playersCount ? npcAreaActive(size_t(effect.actor)) : std::ranges::any_of(players.activeSessions(),
                     [&](const auto& session) { return session.playerId() == mBinding.mPlayers[size_t(effect.actor)]; });
                 if (!awake || effect.expiresTick == UINT64_MAX) continue;
                 const auto remaining = effect.expiresTick > tick.value() ? effect.expiresTick - tick.value() : 0;
@@ -3122,8 +3225,12 @@ namespace TES3MP::Native
                 beforeExpiry = timedEffects;
                 expiredActors.assign(combat ? combat->actors.size() : 0, 0);
                 for (const auto& effect : timedEffects)
-                    if (effect.expiresTick <= tick.value() && effect.actor < expiredActors.size())
-                        expiredActors[effect.actor] = 1;
+                    if (effect.expiresTick <= tick.value())
+                    {
+                        if (effect.actor < expiredActors.size()) expiredActors[effect.actor] = 1;
+                        if (effect.beneficiary && effect.beneficiary - 1 < expiredActors.size())
+                            expiredActors[effect.beneficiary - 1] = 1;
+                    }
                 std::erase_if(timedEffects, [tick](const auto& effect) { return effect.expiresTick <= tick.value(); });
                 anyExpired = true;
             }
@@ -3135,8 +3242,9 @@ namespace TES3MP::Native
             for (size_t actor = 0; actor < combat->actors.size(); ++actor)
                 if (expiredActors[actor])
                     updateResources(actor, beforeExpiry, timedEffects, true);
+        const bool levitationChanged = combat && mCombat && combat->levitationEnabled != mCombat->levitationEnabled;
         const bool inventoryMaybeChanged = (command && !command->changesDoorsOnly()) || !wear.empty()
-            || !charges.empty() || bool(respawn) || equipmentMagicChanged;
+            || !charges.empty() || bool(respawn) || equipmentMagicChanged || levitationChanged;
         std::vector<uint8_t> nextConstantReconciled = (inventoryMaybeChanged || mConstantReconciled.size() != (combat ? combat->actors.size() : 0))
             ? std::vector<uint8_t>(combat ? combat->actors.size() : 0, 0) : mConstantReconciled;
         if (true && combat)
@@ -3162,8 +3270,8 @@ namespace TES3MP::Native
                 if (reconcileConstants(values, actorIndex, candidateCasterIdentity(actorIndex), tick.value(), mRuntime.mStore,
                         true, timedEffects, &rng, true,
                         true, true,
-                        true, actorIndex >= playersCount && (actorIndex == playersCount ? aiNpc : true),
-                        actorIndex == playersCount && aiUndead, levitationEnabled, true,
+                        true, actorKinds[actorIndex].first,
+                        actorKinds[actorIndex].second, levitationEnabled, true,
                         true, (true && !hasStoryEncounters()), true, passiveResistance))
                     updateResources(actorIndex, previous, timedEffects, true);
                 if (rng != initialRng)
@@ -3172,7 +3280,7 @@ namespace TES3MP::Native
             }
         }
         const bool conditionsChanged = combat && mCombat && combat->conditions != mCombat->conditions;
-        std::vector<uint8_t> nextPassiveReconciled = (conditionsChanged || mPassiveReconciled.size() != (combat ? combat->actors.size() : 0))
+        std::vector<uint8_t> nextPassiveReconciled = (conditionsChanged || levitationChanged || mPassiveReconciled.size() != (combat ? combat->actors.size() : 0))
             ? std::vector<uint8_t>(combat ? combat->actors.size() : 0, 0) : mPassiveReconciled;
         if ((true || true) && combat)
             for (size_t actorIndex = 0; actorIndex < combat->actors.size(); ++actorIndex)
@@ -3189,10 +3297,10 @@ namespace TES3MP::Native
                 const auto initialRng = rng;
                 const auto previous = timedEffects;
                 if (reconcilePassiveActorEffects(mRuntime.ownerPtr(combatOwner(actorIndex)),
-                        actorIndex, magicCaster(actorIndex).identity, tick.value(), mRuntime.mStore,
+                        actorIndex, candidateCasterIdentity(actorIndex), tick.value(), mRuntime.mStore,
                         timedEffects, &rng, true, true,
-                        actorIndex >= playersCount && (actorIndex == playersCount ? aiNpc : true),
-                        actorIndex == playersCount && aiUndead, levitationEnabled, true,
+                        actorKinds[actorIndex].first,
+                        actorKinds[actorIndex].second, levitationEnabled, true,
                         true, (true && !hasStoryEncounters()), true, true))
                     updateResources(actorIndex, previous, timedEffects, true);
                 if (rng != initialRng)
@@ -3275,7 +3383,7 @@ namespace TES3MP::Native
         const auto processPassiveSources = [&] {
             if (!true || !combat) return;
             const auto awake = [&](size_t index) {
-                return combat->actors[index][8][2] > 0 && (index >= playersCount ? active
+                return combat->actors[index][8][2] > 0 && (index >= playersCount ? npcAreaActive(index)
                     : std::ranges::any_of(players.activeSessions(), [&](const auto& session) {
                         return session.playerId() == mBinding.mPlayers[index];
                     }));
@@ -3310,7 +3418,8 @@ namespace TES3MP::Native
                         if (sibling.actor == effect.actor && sibling.source == effect.source && sibling.sourceKind == effect.sourceKind
                             && (mRuntime.mStore.get<ESM::MagicEffect>().find(ESM::MagicEffect::indexToRefId(int(sibling.effectIndex)))->mData.mFlags
                                 & ESM::MagicEffect::AppliedOnce))
-                            applyCorprusOnce(victim, sibling, mRuntime.mStore, mBinding.mUncappedDamageFatigue);
+                            applyCorprusOnce(victim, sibling, mRuntime.mStore, mBinding.mUncappedDamageFatigue,
+                                timedEffects, effect.actor, effect.actor < playersCount);
                     saveCombatStats(combat->actors[effect.actor], victim, timedEffects, effect.actor);
                 }
             }
@@ -3381,7 +3490,8 @@ namespace TES3MP::Native
                                 if (id == ESM::MagicEffect::Corprus || !(mRuntime.mStore.get<ESM::MagicEffect>().find(id)->mData.mFlags
                                         & ESM::MagicEffect::AppliedOnce)) continue;
                                 if (corprusStatOverlay(id)) applyEffectStats(victim, mRuntime.mStore, {&effect, 1}, clock.actor, 1.f, combatPlayers);
-                                applyCorprusOnce(victim, effect, mRuntime.mStore, mBinding.mUncappedDamageFatigue);
+                                applyCorprusOnce(victim, effect, mRuntime.mStore, mBinding.mUncappedDamageFatigue,
+                                    timedEffects, clock.actor, clock.actor < playersCount);
                             }
                         saveCombatStats(combat->actors[clock.actor], victim, timedEffects, clock.actor);
                         if (victim.getHealth().getCurrent() <= 0)
@@ -3394,6 +3504,15 @@ namespace TES3MP::Native
             syncEquipmentMagic();
         };
         processPassiveSources();
+        if (combat)
+            for (size_t index = 0; index < combat->actors.size(); ++index)
+                if (combat->actors[index][8][2] <= 0)
+                {
+                    combat->knockedDown[index] = false;
+                    combat->hitKnockdown[index] = false;
+                    combat->knockoutFrame[index] = 0;
+                    combat->hitRecoveryTicks[index] = 0;
+                }
         const auto diseaseContact = [&](size_t index, MWMechanics::NpcStats& stats, Misc::Rng::Generator& rng, size_t sourceIndex = SIZE_MAX) {
             if (sourceIndex == SIZE_MAX) sourceIndex = playersCount;
             if (!true || index == sourceIndex || stats.getHealth().getCurrent() <= 0) return;
@@ -3423,7 +3542,7 @@ namespace TES3MP::Native
                 if (!source || !MWMechanics::Spells::hasCorprusEffect(source)
                     || gameNowMs < condition.lastObservedMs)
                     throw std::invalid_argument("Native Corprus clock or source invalid");
-                const bool awake = condition.actor >= playersCount ? active
+                const bool awake = condition.actor >= playersCount ? npcAreaActive(size_t(condition.actor))
                     : std::ranges::any_of(players.activeSessions(), [&](const auto& session) {
                         return session.playerId() == mBinding.mPlayers[size_t(condition.actor)];
                     });
@@ -3463,7 +3582,8 @@ namespace TES3MP::Native
                                     if (corprusStatOverlay(id))
                                         applyEffectStats(victim, mRuntime.mStore, {&effect, 1},
                                             size_t(condition.actor), 1.f, combatPlayers);
-                                    applyCorprusOnce(victim, effect, mRuntime.mStore, mBinding.mUncappedDamageFatigue);
+                                    applyCorprusOnce(victim, effect, mRuntime.mStore, mBinding.mUncappedDamageFatigue,
+                                        timedEffects, size_t(condition.actor), size_t(condition.actor) < playersCount);
                                 }
                             }
                         saveCombatStats(combat->actors[size_t(condition.actor)], victim, timedEffects,
@@ -3480,40 +3600,6 @@ namespace TES3MP::Native
         std::vector<ActorMeleeCombatEvent> actorHits;
         std::vector<MagicUseCombatEvent> spellCasts;
         EquipmentBytes wornCore;
-        const auto applyStrike = [&](MagicCasterContext context, const EquipmentRuntime::EquippedWeaponCondition& held,
-            const ESM::Weapon& weapon, MWMechanics::NpcStats& attacker, MWMechanics::NpcStats& victim,
-            size_t victimIndex, Misc::Rng::Generator& rng) {
-            if (!opportunityAllows(victimIndex, context.identity)) return;
-            if (weapon.mEnchant.empty()) return;
-            const auto* enchantment = mRuntime.mStore.get<ESM::Enchantment>().search(weapon.mEnchant);
-            if (!enchantment || enchantment->mData.mType != ESM::Enchantment::WhenStrikes) return;
-            const auto values = candidateEquipmentValues(context.inventoryOwner);
-            const auto item = std::ranges::find(values.mObjects, held.mItem,
-                [](const auto& object) { return object.mRef.mRefNum; });
-            if (item == values.mObjects.end())
-                throw std::invalid_argument("Native strike weapon identity missing");
-            const float beforeCharge = item->mRef.mEnchantmentCharge;
-            const auto prepared = prepareEnchantmentCast(*enchantment, attacker, beforeCharge, mRuntime.mStore, true, true, true, true, true, true, true, (true && !hasStoryEncounters()));
-            if (!prepared || std::ranges::any_of(prepared->effects.effects,
-                    [&](const auto& effect) { return effect.mArea != 0
-                        || (!true && (!effect.mAttribute.empty() || !effect.mSkill.empty())); }))
-                throw std::invalid_argument("Native strike enchantment source invalid");
-            if (!prepared->affordable) return;
-            charges.push_back(ItemCharge{context.inventoryOwner, held.mItem, beforeCharge, prepared->chargeAfter});
-            const uint64_t sourceId = spellRecordId(weapon.mEnchant);
-            if (!sourceId || enchantmentBySource(mRuntime.mStore, sourceId) != enchantment)
-                throw std::invalid_argument("Native strike enchantment source collision");
-            resolveEffects(prepared->effects, ESM::RT_Self, context.combatIndex, attacker, tick.value(), context.identity,
-                sourceId, 2, rng, mRuntime.mStore, timedEffects, true,
-                mBinding.mUncappedDamageFatigue, {}, &attacker);
-            resolveEffects(prepared->effects, ESM::RT_Touch, victimIndex, victim, tick.value(), context.identity,
-                sourceId, 2, rng, mRuntime.mStore, timedEffects, true,
-                mBinding.mUncappedDamageFatigue, {}, &attacker);
-            resolveEffects(prepared->effects, ESM::RT_Target, victimIndex, victim, tick.value(), context.identity,
-                sourceId, 2, rng, mRuntime.mStore, timedEffects, true,
-                mBinding.mUncappedDamageFatigue, {}, &attacker);
-            combat->rng = uint32_t(std::stoul(Misc::Rng::serialize(rng)));
-        };
         const auto victimLife = [&](size_t index) -> ActorCampaignLife& {
             return index == playersCount ? *life : neighborLives.at(index - (playersCount + 1));
         };
@@ -3531,6 +3617,90 @@ namespace TES3MP::Native
             float distance = 0.f;
             for (size_t axis = 0; axis < 3; ++axis) distance += (a[axis] - b[axis]) * (a[axis] - b[axis]);
             return distance;
+        };
+        const auto applyStrike = [&](MagicCasterContext context, const EquipmentRuntime::EquippedWeaponCondition& held,
+            const ESM::Weapon& weapon, MWMechanics::NpcStats& attacker, MWMechanics::NpcStats& victim,
+            size_t victimIndex, Misc::Rng::Generator& rng) {
+            if (!opportunityAllows(victimIndex, context.identity)) return;
+            if (weapon.mEnchant.empty()) return;
+            const auto* enchantment = mRuntime.mStore.get<ESM::Enchantment>().search(weapon.mEnchant);
+            if (!enchantment || enchantment->mData.mType != ESM::Enchantment::WhenStrikes) return;
+            const auto values = candidateEquipmentValues(context.inventoryOwner);
+            const auto item = std::ranges::find(values.mObjects, held.mItem,
+                [](const auto& object) { return object.mRef.mRefNum; });
+            if (item == values.mObjects.end())
+                throw std::invalid_argument("Native strike weapon identity missing");
+            const float beforeCharge = item->mRef.mEnchantmentCharge;
+            const auto prepared = prepareEnchantmentCast(*enchantment, attacker, beforeCharge, mRuntime.mStore, true, true, true, true, true, true, true, (true && !hasStoryEncounters()));
+            if (!prepared)
+                throw std::invalid_argument("Native strike enchantment source invalid");
+            if (!prepared->affordable) return;
+            charges.push_back(ItemCharge{context.inventoryOwner, held.mItem, beforeCharge, prepared->chargeAfter});
+            const uint64_t sourceId = spellRecordId(weapon.mEnchant);
+            if (!sourceId || enchantmentBySource(mRuntime.mStore, sourceId) != enchantment)
+                throw std::invalid_argument("Native strike enchantment source collision");
+            resolveEffects(prepared->effects, ESM::RT_Self, context.combatIndex, attacker, tick.value(), context.identity,
+                sourceId, 2, rng, mRuntime.mStore, timedEffects, true,
+                mBinding.mUncappedDamageFatigue, {}, &attacker);
+            const auto vFrame = victimScene(victimIndex);
+            const std::array<float, 3> impact{vFrame.mPosition[0], vFrame.mPosition[1],
+                vFrame.mPosition[2] + (victimIndex < playersCount ? 64.f : 55.f)};
+            for (const int range : {ESM::RT_Touch, ESM::RT_Target})
+                for (size_t index = 0; index < combat->actors.size(); ++index)
+                {
+                    if (index != victimIndex && (index == context.combatIndex || combat->actors[index][8][2] <= 0)) continue;
+                    if (!opportunityAllows(index, context.identity)) continue;
+                    std::array<float, 3> pos{};
+                    if (index != victimIndex)
+                    {
+                        if (index < playersCount)
+                        {
+                            const auto* player = sharedPlayer(mBinding.mPlayers[index]);
+                            if (!player || !sharesGameplayArea(player->transform().cell(), combatCell(victimIndex))
+                                || std::ranges::none_of(players.activeSessions(), [&](const auto& session) {
+                                    return session.playerId() == player->playerId();
+                                })) continue;
+                            const auto place = player->transform().position();
+                            pos = {float(double(place.x()) / 1024), float(double(place.y()) / 1024),
+                                float(double(place.z()) / 1024) + 64.f};
+                        }
+                        else
+                        {
+                            if (victimLife(index).respawnTick || !sharesGameplayArea(combatCell(index), combatCell(victimIndex))) continue;
+                            const auto scene = victimScene(index);
+                            pos = {scene.mPosition[0], scene.mPosition[1], scene.mPosition[2] + 55.f};
+                        }
+                    }
+                    PreparedInstantEffects selected;
+                    std::vector<uint64_t> ordinals;
+                    for (size_t ordinal = 0; ordinal < prepared->effects.effects.size(); ++ordinal)
+                    {
+                        const auto& effect = prepared->effects.effects[ordinal];
+                        if (effect.mRange != range || (index != victimIndex
+                                && (!effect.mArea || distanceSquared(pos, impact)
+                                    > std::pow(effect.mArea * 22.f, 2)))) continue;
+                        selected.effects.push_back(effect);
+                        ordinals.push_back(ordinal);
+                    }
+                    if (selected.effects.empty()) continue;
+                    auto other = index != victimIndex
+                        ? std::optional(loadCombatStats(mRuntime.mStore, combat->actors[index], timedEffects, index, combatPlayers,
+                            index < playersCount && combat->players[index].werewolf))
+                        : std::nullopt;
+                    auto& targetStats = index == victimIndex ? victim : *other;
+                    if (other) addTimedResistance(targetStats, timedEffects, index);
+                    resolveEffects(selected, range, index, targetStats, tick.value(), context.identity,
+                        sourceId, 2, rng, mRuntime.mStore, timedEffects, true,
+                        mBinding.mUncappedDamageFatigue, ordinals, &attacker);
+                    if (other)
+                    {
+                        saveCombatStats(combat->actors[index], targetStats, timedEffects, index);
+                        combat->knockedDown[index] = targetStats.getHealth().getCurrent() > 0
+                            && (fatigueKnockout(targetStats, true) || combat->knockedDown[index]);
+                        if (targetStats.getHealth().getCurrent() <= 0) recordActorDeath(index, context.identity);
+                    }
+                }
+            combat->rng = uint32_t(std::stoul(Misc::Rng::serialize(rng)));
         };
         const auto applyProjectileStrike = [&](ActorCasterIdentity caster, uint64_t command, size_t casterIndex,
             const ESM::Weapon& ammunition, const std::array<float, 3>& impact,
@@ -3550,15 +3720,16 @@ namespace TES3MP::Native
                         return effect.mRange == range && (range == ESM::RT_Target || effect.mArea > 0);
                     }))
                 {
-                    if (magicImpactCues.size() >= MaximumReplicatedMagicImpactCues)
-                        throw std::invalid_argument("Native magic visual cue capacity exhausted");
-                    magicImpactCues.push_back({uint8_t(caster.kind == 2 ? 2 : 1),
-                        uint8_t(MagicUseSourceKind::EnchantedItem), caster.id,
-                        std::max<uint64_t>(1, caster.life), std::max<uint64_t>(1, command),
-                        magicVisualRecord(uint64_t(MagicUseSourceKind::EnchantedItem), source),
-                        impact, uint8_t(range)});
-                    magicImpactCues.back().actorHit = true;
-                    magicImpactCues.back().fromProjectile = true;
+                    if (magicImpactCues.size() < MaximumReplicatedMagicImpactCues)
+                    {
+                        magicImpactCues.push_back({uint8_t(caster.kind == 2 ? 2 : 1),
+                            uint8_t(MagicUseSourceKind::EnchantedItem), caster.id,
+                            std::max<uint64_t>(1, caster.life), std::max<uint64_t>(1, command),
+                            magicVisualRecord(uint64_t(MagicUseSourceKind::EnchantedItem), source),
+                            impact, uint8_t(range)});
+                        magicImpactCues.back().actorHit = true;
+                        magicImpactCues.back().fromProjectile = true;
+                    }
                 }
             // OpenMW casts projectile Self effects on the impact victim. Projectile
             // WhenStrikes ignores charge, and the consumed item is never recovered.
@@ -3698,7 +3869,8 @@ namespace TES3MP::Native
             const MWMechanics::NpcStats& attacker, const ESM::Weapon* weapon, float strength,
             float attackerWeight, float attackerSkill, const std::array<float, 3>& attackerPosition,
             const std::array<float, 3>& defenderPosition, float defenderYaw, bool movingForward,
-            float& damage, Misc::Rng::Generator& rng, bool projectile = false) {
+            float& damage, Misc::Rng::Generator& rng, bool projectile = false,
+            MeleeDamageStat damagedStat = MeleeDamageStat::Health, bool unarmedCreature = false) {
             if (!std::isfinite(damage) || damage < 0 || damage > 1'000'000)
                 throw std::invalid_argument("Native melee damage invalid before defense");
             if (MWMechanics::isNormalWeapon(weapon, mBinding.mEnchantedWeaponsAreMagical))
@@ -3743,7 +3915,7 @@ namespace TES3MP::Native
             {
                 const float dx = attackerPosition[0] - defenderPosition[0];
                 const float dy = attackerPosition[1] - defenderPosition[1];
-                const float forwardX = -std::sin(defenderYaw), forwardY = std::cos(defenderYaw);
+                const float forwardX = std::sin(defenderYaw), forwardY = std::cos(defenderYaw);
                 const float angle = std::atan2(dx * forwardY - dy * forwardX,
                     dx * forwardX + dy * forwardY) * 180.f / std::numbers::pi_v<float>;
                 if (angle >= gmst.find("fCombatBlockLeftAngle")->mValue.getFloat()
@@ -3772,16 +3944,13 @@ namespace TES3MP::Native
                         const int shieldLoss = std::min(shield->mCondition, int(damage));
                         if (shieldLoss)
                             wearArmor(owner, MWWorld::InventoryStore::Slot_CarriedLeft, shield->mCondition - shieldLoss);
-                        const float capacity = victim.getAttribute(ESM::Attribute::Strength).getModified()
-                            * gmst.find("fEncumbranceStrMult")->mValue.getFloat();
-                        const float weight = std::max(0.f, mRuntime.storage(owner).getWeight());
                         settings.fatigueBlockBase = gmst.find("fFatigueBlockBase")->mValue.getFloat();
                         settings.fatigueBlockMultiplier = gmst.find("fFatigueBlockMult")->mValue.getFloat();
                         settings.weaponFatigueBlockMultiplier = gmst.find("fWeaponFatigueBlockMult")->mValue.getFloat();
                         std::optional<TES3MP::OpenMwMeleeWeapon> weaponValues;
                         if (weapon) { weaponValues.emplace(); weaponValues->weight = attackerWeight; }
                         const float cost = TES3MP::openMwMeleeBlockFatigueCost(settings,
-                            weight == 0 ? 0.f : capacity == 0 ? 1.f : weight / capacity,
+                            effectiveEncumbrance(defender, victim),
                             weaponValues, strength);
                         auto fatigue = victim.getFatigue();
                         fatigue.setCurrent(fatigue.getCurrent() - cost);
@@ -3791,31 +3960,34 @@ namespace TES3MP::Native
                     }
                 }
             }
-            if (!blocked && damage > 0)
+            if (!blocked && damage > 0 && damagedStat == MeleeDamageStat::Health)
             {
                 TES3MP::OpenMwMeleeSettings settings;
                 settings.combatArmorMinimumMultiplier = gmst.find("fCombatArmorMinMult")->mValue.getFloat();
                 const float original = damage;
                 const float adjusted = TES3MP::openMwArmorAdjustedDamage(settings, damage, armorRating(owner, victim));
                 damage = std::max(1.f, adjusted);
-                const int roll = Misc::Rng::roll0to99(rng);
-                int slot = MWWorld::InventoryStore::Slot_Cuirass;
-                if (roll >= 90) slot = MWWorld::InventoryStore::Slot_CarriedLeft;
-                else if (roll >= 85) slot = MWWorld::InventoryStore::Slot_RightGauntlet;
-                else if (roll >= 80) slot = MWWorld::InventoryStore::Slot_LeftGauntlet;
-                else if (roll >= 70) slot = MWWorld::InventoryStore::Slot_RightPauldron;
-                else if (roll >= 60) slot = MWWorld::InventoryStore::Slot_LeftPauldron;
-                else if (roll >= 50) slot = MWWorld::InventoryStore::Slot_Boots;
-                else if (roll >= 40) slot = MWWorld::InventoryStore::Slot_Greaves;
-                else if (roll >= 30) slot = MWWorld::InventoryStore::Slot_Helmet;
-                if (slot == MWWorld::InventoryStore::Slot_CarriedLeft
-                    && !armorCondition(owner, slot))
-                    slot = roll >= 95 ? MWWorld::InventoryStore::Slot_Cuirass
-                        : MWWorld::InventoryStore::Slot_LeftPauldron;
-                if (const auto armor = armorCondition(owner, slot))
+                if (!unarmedCreature)
                 {
-                    const int loss = std::min(armor->mCondition, int(std::ceil(std::max(0.f, original - adjusted))));
-                    if (loss) wearArmor(owner, slot, armor->mCondition - loss);
+                    const int roll = Misc::Rng::roll0to99(rng);
+                    int slot = MWWorld::InventoryStore::Slot_Cuirass;
+                    if (roll >= 90) slot = MWWorld::InventoryStore::Slot_CarriedLeft;
+                    else if (roll >= 85) slot = MWWorld::InventoryStore::Slot_RightGauntlet;
+                    else if (roll >= 80) slot = MWWorld::InventoryStore::Slot_LeftGauntlet;
+                    else if (roll >= 70) slot = MWWorld::InventoryStore::Slot_RightPauldron;
+                    else if (roll >= 60) slot = MWWorld::InventoryStore::Slot_LeftPauldron;
+                    else if (roll >= 50) slot = MWWorld::InventoryStore::Slot_Boots;
+                    else if (roll >= 40) slot = MWWorld::InventoryStore::Slot_Greaves;
+                    else if (roll >= 30) slot = MWWorld::InventoryStore::Slot_Helmet;
+                    if (slot == MWWorld::InventoryStore::Slot_CarriedLeft
+                        && !armorCondition(owner, slot))
+                        slot = roll >= 95 ? MWWorld::InventoryStore::Slot_Cuirass
+                            : MWWorld::InventoryStore::Slot_LeftPauldron;
+                    if (const auto armor = armorCondition(owner, slot))
+                    {
+                        const int loss = std::min(armor->mCondition, int(std::ceil(std::max(0.f, original - adjusted))));
+                        if (loss) wearArmor(owner, slot, armor->mCondition - loss);
+                    }
                 }
             }
             combat->rng = uint32_t(std::stoul(Misc::Rng::serialize(rng)));
@@ -3904,6 +4076,8 @@ namespace TES3MP::Native
             life->bornTick = tick.value();
             life->respawnTick = 0;
             std::erase_if(combat->conditions, [playersCount](const auto& condition) { return condition.actor == playersCount; });
+            for (auto& social : combat->players)
+                std::erase_if(social.engagements, [id = before.mActor](const auto& entry) { return entry.witness == id; });
             initializeConditions(playersCount);
         }
         if (dueNeighborRespawn)
@@ -3971,6 +4145,8 @@ namespace TES3MP::Native
             adjacentLife.bornTick = tick.value();
             adjacentLife.respawnTick = 0;
             std::erase_if(combat->conditions, [index](const auto& condition) { return condition.actor == index; });
+            for (auto& social : combat->players)
+                std::erase_if(social.engagements, [id = combat->npcPlacements.at(i + 1)](const auto& entry) { return entry.witness == id; });
             initializeConditions(index);
         }
         struct PlayerHitRequest
@@ -4077,14 +4253,15 @@ namespace TES3MP::Native
                         const auto* peer = sharedPlayer(session.playerId());
                         return peer && sharesGameplayArea(peer->transform().cell(), actorCell(targetScene));
                     });
-                if (!(victim ? npcAreaActive(victim) : anyNpcAreaActive) && !recoveryActive) continue;
+                const auto* player = sharedPlayer(mBinding.mPlayers[owner]);
+                if (!(victim ? npcAreaActive(victim) : (player && worldDomain(player->transform().cell()))) && !recoveryActive) continue;
                 if (std::ranges::none_of(players.activeSessions(), [&](const auto& session) {
                         return session.playerId() == mBinding.mPlayers[owner];
                     })) { swing.interruption = PlayerSwing::Disconnected; continue; }
-                const auto* player = sharedPlayer(mBinding.mPlayers[owner]);
                 if (!swing.state.mHit)
                 {
-                    if (!player || !sharesGameplayArea(player->transform().cell(), actorCell(targetScene))
+                    if (!player || (victim ? !sharesGameplayArea(player->transform().cell(), actorCell(targetScene))
+                            : !worldDomain(player->transform().cell()))
                         || (victim && (victimLife(victim).generation != swing.targetLife
                             || combat->actors[victim][8][2] <= 0)))
                     { swing.interruption = PlayerSwing::TargetLost; continue; }
@@ -4153,12 +4330,10 @@ namespace TES3MP::Native
                                 ? std::clamp(float(held->mCondition) / weapon->mData.mHealth, 0.f, 1.f) : 1.f;
                         }
                         charges.push_back({owner, ammo->mRef.mRefNum, ammo->mRef.mEnchantmentCharge, 0, true});
-                        auto attacker = loadCombatStats(mRuntime.mStore, combat->actors[owner], timedEffects, owner, combatPlayers);
-                        const float capacity = attacker.getAttribute(ESM::Attribute::Strength).getModified()
-                            * mRuntime.mStore.get<ESM::GameSetting>().find("fEncumbranceStrMult")->mValue.getFloat();
-                        const float weight = std::max(0.f, mRuntime.storage(owner).getWeight());
+                        auto attacker = loadCombatStats(mRuntime.mStore, combat->actors[owner], timedEffects, owner, combatPlayers,
+                            combat->players[owner].werewolf);
                         MWMechanics::applyFatigueLoss(attacker, mRuntime.mStore, weapon->mData.mWeight, swing.strength,
-                            weight == 0 ? 0.f : capacity == 0 ? 1.f + 1e-6f : weight / capacity);
+                            effectiveEncumbrance(owner, attacker));
                         saveCombatStats(combat->actors[owner], attacker, timedEffects, owner);
                         continue;
                     }
@@ -4243,6 +4418,13 @@ namespace TES3MP::Native
                     }
                     ++arrow.steps;
                     arrow.position = playerImpact ? playerPosition : hit ? hit->position : endpoint;
+                    if (!playerImpact && !hit && arrow.cell && arrow.cell->asExterior())
+                    {
+                        const auto nextCell = CellId::exterior(arrow.cell->asExterior()->worldspace(),
+                            int32_t(std::floor(arrow.position[0] / 8192.f)),
+                            int32_t(std::floor(arrow.position[1] / 8192.f)));
+                        if (worldDomain(nextCell)) arrow.cell = nextCell;
+                    }
                     if (playerImpact)
                     {
                         arrow.terminal = 1;
@@ -4281,6 +4463,65 @@ namespace TES3MP::Native
                     ESM::RefNum{uint32_t(flight.ammunition),
                         std::bit_cast<int32_t>(uint32_t(flight.ammunition >> 32))}});
         };
+        const auto awardSkillUse = [&](size_t playerIndex, ESM::RefId skillId, float gain, MWMechanics::NpcStats* liveStats = nullptr) {
+            const int skillIndex = ESM::Skill::refIdToIndex(skillId);
+            if (skillIndex < 0 || skillIndex >= ESM::Skill::Length) return;
+            const auto* npc = mRuntime.ownerPtr(playerIndex).get<ESM::NPC>();
+            const auto* npcClass = npc && !npc->mBase->mClass.empty()
+                ? mRuntime.mStore.get<ESM::Class>().search(npc->mBase->mClass) : nullptr;
+            const auto& skillGmst = mRuntime.mStore.get<ESM::GameSetting>();
+            const auto* skillRec = mRuntime.mStore.get<ESM::Skill>().search(skillId);
+            const auto requirement = [&](float base) {
+                float req = 1.f + base;
+                if (npcClass && skillRec)
+                {
+                    float typeFactor = skillGmst.find("fMiscSkillBonus")->mValue.getFloat();
+                    for (const auto& pair : npcClass->mData.mSkills)
+                    {
+                        if (pair[0] == skillIndex) { typeFactor = skillGmst.find("fMinorSkillBonus")->mValue.getFloat(); break; }
+                        if (pair[1] == skillIndex) { typeFactor = skillGmst.find("fMajorSkillBonus")->mValue.getFloat(); break; }
+                    }
+                    if (typeFactor > 0.f) req *= typeFactor;
+                    if (skillRec->mData.mSpecialization == npcClass->mData.mSpecialization)
+                    {
+                        const float spec = skillGmst.find("fSpecialSkillBonus")->mValue.getFloat();
+                        if (spec > 0.f) req *= spec;
+                    }
+                }
+                return std::max(1.f, req);
+            };
+            if (liveStats)
+            {
+                auto& skillStat = liveStats->getSkill(skillId);
+                float progress = skillStat.getProgress() + gain;
+                float base = skillStat.getBase();
+                while (base < 100.f)
+                {
+                    const float req = requirement(base);
+                    if (progress < req) break;
+                    progress -= req;
+                    base = std::min(100.f, base + 1.f);
+                }
+                skillStat.setBase(base);
+                skillStat.setProgress(progress);
+            }
+            else
+            {
+                const size_t statIdx = ESM::Attribute::Length + 3 + size_t(skillIndex);
+                auto& field = combat->actors[playerIndex][statIdx];
+                float progress = field[4] + gain;
+                float base = field[0];
+                while (base < 100.f)
+                {
+                    const float req = requirement(base);
+                    if (progress < req) break;
+                    progress -= req;
+                    base = std::min(100.f, base + 1.f);
+                }
+                field[0] = base;
+                field[4] = progress;
+            }
+        };
         for (const auto& request : playerContacts)
         {
             const size_t owner = request.owner;
@@ -4290,11 +4531,14 @@ namespace TES3MP::Native
             if (!opportunityAllows(defender, {playerAttacker.value(), 1, combat->playerLives[owner].generation})) continue;
             if (combat->actors[defender][8][2] <= 0)
             {
-                if (combat->swings[owner]) combat->swings[owner]->interruption = PlayerSwing::TargetLost;
+                if (combat->swings[owner] && (!request.projectile || combat->swings[owner]->command == request.projectile->command))
+                    combat->swings[owner]->interruption = PlayerSwing::TargetLost;
                 continue;
             }
-            auto attacker = loadCombatStats(mRuntime.mStore, combat->actors[owner], timedEffects, owner, combatPlayers);
-            auto victim = loadCombatStats(mRuntime.mStore, combat->actors[defender], timedEffects, defender, combatPlayers);
+            auto attacker = loadCombatStats(mRuntime.mStore, combat->actors[owner], timedEffects, owner, combatPlayers,
+                combat->players[owner].werewolf);
+            auto victim = loadCombatStats(mRuntime.mStore, combat->actors[defender], timedEffects, defender, combatPlayers,
+                defender < playersCount && combat->players[defender].werewolf);
             if (true) victim.setKnockedDown(combat->knockedDown[defender]);
             addTimedResistance(attacker, timedEffects, owner);
             addTimedResistance(victim, timedEffects, defender);
@@ -4316,10 +4560,7 @@ namespace TES3MP::Native
             const float strength = request.strength;
             const bool hasWeaponHealth = weapon && weapon->mData.mHealth
                 && (!request.projectile || (MWMechanics::getWeaponType(weapon->mData.mType)->mFlags & ESM::WeaponType::HasHealth));
-            const float capacity = attacker.getAttribute(ESM::Attribute::Strength).getModified()
-                * mRuntime.mStore.get<ESM::GameSetting>().find("fEncumbranceStrMult")->mValue.getFloat();
-            const float weight = std::max(0.f, mRuntime.storage(owner).getWeight());
-            const float encumbrance = weight == 0 ? 0.f : capacity == 0 ? 1.f + 1e-6f : weight / capacity;
+            const float encumbrance = effectiveEncumbrance(owner, attacker);
             if (!request.projectile) MWMechanics::applyFatigueLoss(attacker, mRuntime.mStore,
                 weapon ? weapon->mData.mWeight : 0.f, strength, encumbrance);
             const auto skill = weapon ? MWMechanics::getWeaponType(weapon->mData.mType)->mSkill
@@ -4334,8 +4575,8 @@ namespace TES3MP::Native
             combat->rng = uint32_t(std::stoul(Misc::Rng::serialize(rng)));
             float damage = 0;
             bool blocked = false;
-            const bool healthUnarmed = true
-                && (victim.getKnockedDown() || paralyzed);
+            const bool werewolfClaw = !weapon && attacker.isWerewolf();
+            const bool healthUnarmed = werewolfClaw || (true && (victim.getKnockedDown() || paralyzed));
             const auto damagedStat = weapon || healthUnarmed ? MeleeDamageStat::Health : MeleeDamageStat::Fatigue;
             if (success && weapon)
             {
@@ -4354,6 +4595,19 @@ namespace TES3MP::Native
                         : weapon->mData.mHealth ? float(held->mCondition) / weapon->mData.mHealth : 1.f,
                     hasWeaponHealth, damage);
             }
+            else if (success && werewolfClaw)
+            {
+                TES3MP::OpenMwMeleeSettings settings;
+                settings.minimumHandToHandMultiplier = gmst.find("fMinHandToHandMult")->mValue.getFloat();
+                settings.maximumHandToHandMultiplier = gmst.find("fMaxHandToHandMult")->mValue.getFloat();
+                settings.handToHandHealthPercent = gmst.find("fHandtoHandHealthPer")->mValue.getFloat();
+                const auto* clawGlobal = mRuntime.mStore.get<ESM::Global>().search(ESM::RefId::stringRefId("werewolfclawmult"));
+                const float clawMult = clawGlobal ? clawGlobal->mValue.getFloat() : 1.f;
+                damage = TES3MP::openMwHandToHandDamage(settings,
+                    attacker.getSkill(ESM::Skill::HandToHand).getModified(),
+                    attacker.getAttribute(ESM::Attribute::Strength).getModified(),
+                    strength, false, true, clawMult, true);
+            }
             else if (success)
             {
                 damage = healthUnarmed
@@ -4363,10 +4617,13 @@ namespace TES3MP::Native
                         attacker.getSkill(ESM::Skill::HandToHand).getModified(), strength);
             }
             const float weaponDamage = damage;
-            if (success && request.projectile && victim.isWerewolf()
-                && (mRuntime.mStore.get<ESM::Weapon>().find(ESM::RefId::stringRefId(request.projectile->ammoRecord))
-                    ->mData.mFlags & ESM::Weapon::Silver))
-                damage *= gmst.find("fWereWolfSilverWeaponDamageMult")->mValue.getFloat();
+            const auto* silverCheckWeapon = request.projectile
+                ? mRuntime.mStore.get<ESM::Weapon>().find(ESM::RefId::stringRefId(request.projectile->ammoRecord))
+                : weapon;
+            if (success && silverCheckWeapon && victim.isWerewolf()
+                && (silverCheckWeapon->mData.mFlags & ESM::Weapon::Silver))
+                if (const auto* silverMult = gmst.search("fWereWolfSilverWeaponDamageMult"))
+                    damage *= silverMult->mValue.getFloat();
             if (success && (!std::isfinite(damage) || damage < 0 || damage > 1'000'000))
                 throw std::invalid_argument("Native player melee damage invalid");
             if (success && true)
@@ -4396,9 +4653,9 @@ namespace TES3MP::Native
                 blocked = defendHit(defender, victim, attacker, resistanceWeapon, strength,
                     weapon ? weapon->mData.mWeight : 0.f, attacker.getSkill(skill).getModified(),
                     attackerPosition, targetScene.mPosition, targetScene.mYaw,
-                    defender == playersCount && ((after.mPosition[0] - before.mPosition[0]) * -std::sin(after.mYaw)
+                    defender == playersCount && ((after.mPosition[0] - before.mPosition[0]) * std::sin(after.mYaw)
                         + (after.mPosition[1] - before.mPosition[1]) * std::cos(after.mYaw) > 0),
-                    damage, rng, bool(request.projectile));
+                    damage, rng, bool(request.projectile), damagedStat, false);
                 const auto applied = MWMechanics::applyHitDamage(victim, {{damagedStat == MeleeDamageStat::Health ? "health" : "fatigue",
                     damage}}, MWWorld::TimeStamp{});
                 if (victim.getHealth().getCurrent() > 0) startHitRecovery(defender, victim, applied, damage, blocked, rng);
@@ -4426,10 +4683,7 @@ namespace TES3MP::Native
             if (success && request.projectile)
                 recoverProjectile(*request.projectile, defender, owner, projectileEnchantmentApplied, rng);
             if (success && mBinding.mPersonalScripts && true)
-            {
-                auto& skillStat = attacker.getSkill(skill);
-                skillStat.setProgress(skillStat.getProgress() + 1.f);
-            }
+                awardSkillUse(owner, skill, 1.f, &attacker);
             combat->rng = uint32_t(std::stoul(Misc::Rng::serialize(rng)));
             saveCombatStats(combat->actors[owner], attacker, timedEffects, owner);
             saveCombatStats(combat->actors[defender], victim, timedEffects, defender);
@@ -4453,7 +4707,7 @@ namespace TES3MP::Native
             // even outside the alarm radius. Resolve this only after a valid
             // authoritative contact and stage it with the hit and inventory.
             if (defender == playersCount && true && request.contact && (!request.projectile || success)
-                && mCombat && life && !mCombat->npcAction && !mMeleeTarget
+                && mCombat && life && !mMeleeTarget
                 && !mCombat->fleeTarget && !mCombat->knockedDown[playersCount] && !life->respawnTick)
             {
                 const auto npcPtr = mRuntime.ownerPtr(mCombatNpcOwner);
@@ -4465,6 +4719,15 @@ namespace TES3MP::Native
                 {
                     reportedAssaultContact[owner] = true;
                 }
+            }
+            if (defender > playersCount && request.contact && (!request.projectile || success)
+                && victim.getHealth().getCurrent() > 0 && !DynamicActorOwnership::dynamic(targetScene.mActor))
+            {
+                auto& engagements = combat->players[owner].engagements;
+                if (std::ranges::none_of(engagements, [&](const auto& e) { return e.witness == targetScene.mActor; })
+                    && engagements.size() < 128)
+                    engagements.insert(std::lower_bound(engagements.begin(), engagements.end(), targetScene.mActor,
+                        [](const auto& e, uint64_t id) { return e.witness < id; }), {targetScene.mActor, tick.value(), 100});
             }
             playerHits.push_back(MeleeCombatEvent{playerAttacker,
                 ActorId::fromValue(targetScene.mActor).value(),
@@ -4500,7 +4763,8 @@ namespace TES3MP::Native
                 || victimLife(attackerIndex).respawnTick || combat->actors[attackerIndex][8][2] <= 0
                 || combat->actors[defender][8][2] <= 0) continue;
             auto attacker = loadCombatStats(mRuntime.mStore, combat->actors[attackerIndex], timedEffects, attackerIndex, combatPlayers);
-            auto victim = loadCombatStats(mRuntime.mStore, combat->actors[defender], timedEffects, defender, combatPlayers);
+            auto victim = loadCombatStats(mRuntime.mStore, combat->actors[defender], timedEffects, defender, combatPlayers,
+                defender < playersCount && combat->players[defender].werewolf);
             victim.setKnockedDown(combat->knockedDown[defender]);
             addTimedResistance(attacker, timedEffects, attackerIndex);
             addTimedResistance(victim, timedEffects, defender);
@@ -4513,6 +4777,7 @@ namespace TES3MP::Native
             Misc::Rng::Generator rng{combat->rng};
             const bool success = Misc::Rng::roll0to99(rng) < chance;
             float damage = 0.f;
+            float weaponDamage = 0.f;
             bool blocked = false;
             const auto owner = combatOwner(attackerIndex);
             const auto held = weaponCondition(owner);
@@ -4526,8 +4791,10 @@ namespace TES3MP::Native
                 damage = TES3MP::openMwAdjustedWeaponDamage(settings,
                     attacker.getAttribute(ESM::Attribute::Strength).getModified(), flight.condition,
                     weaponHealth && weapon->mData.mHealth, damage);
+                weaponDamage = damage;
                 if (victim.isWerewolf() && (ammunition->mData.mFlags & ESM::Weapon::Silver))
-                    damage *= gmst.find("fWereWolfSilverWeaponDamageMult")->mValue.getFloat();
+                    if (const auto* silverMult = gmst.search("fWereWolfSilverWeaponDamageMult"))
+                        damage *= silverMult->mValue.getFloat();
                 if (!std::isfinite(damage) || damage < 0 || damage > 1'000'000)
                     throw std::invalid_argument("NPC projectile damage invalid");
                 if (true)
@@ -4542,7 +4809,7 @@ namespace TES3MP::Native
                         const auto* player = sharedPlayer(mBinding.mPlayers[defender]);
                         const auto position = player->transform().position();
                         defenderPosition = {float(double(position.x()) / 1024), float(double(position.y()) / 1024), float(double(position.z()) / 1024)};
-                        yaw = float(double(player->transform().orientation().z().value()) * (2.0 * std::numbers::pi_v<double> / 4294967296.0));
+                        yaw = -float(double(std::bit_cast<int32_t>(player->transform().orientation().z().value())) * (2.0 * std::numbers::pi_v<double> / 4294967296.0));
                     }
                     const auto* resistanceWeapon = mBinding.mOnlyAppropriateAmmunitionBypassesResistance
                         || MWMechanics::isNormalWeapon(weapon, mBinding.mEnchantedWeaponsAreMagical)
@@ -4557,7 +4824,6 @@ namespace TES3MP::Native
                 }
                 const bool appliedEnchantment = applyProjectileStrike({flight.caster, flight.casterKind, flight.casterLife}, flight.command, attackerIndex,
                     *ammunition, flight.position, attacker, victim, defender, rng);
-                retaliate(attacker, victim, attackerIndex, defender, rng);
                 recoverProjectile(flight, defender, owner, appliedEnchantment, rng);
             }
             if (held && wireId(held->mItem).value() == flight.source && weapon->mData.mHealth
@@ -4567,7 +4833,8 @@ namespace TES3MP::Native
                     return entry.owner == owner && entry.slot == MWWorld::InventoryStore::Slot_CarriedRight;
                 });
                 const int condition = MWMechanics::weaponConditionAfterHit(
-                    prior == wear.end() ? held->mCondition : prior->condition, damage, success,
+                    prior == wear.end() ? held->mCondition : prior->condition,
+                    success ? weaponDamage : 0.f, success,
                     gmst.find("fWeaponDamageMult")->mValue.getFloat());
                 if (prior == wear.end()) wear.push_back({owner, *held, condition});
                 else prior->condition = condition;
@@ -4682,12 +4949,11 @@ namespace TES3MP::Native
             for (size_t axis = 0; axis < 3; ++axis) distance += ((*endpoint)[axis] - (*origin)[axis]) * ((*endpoint)[axis] - (*origin)[axis]);
             const float reach = effects.hasRange(ESM::RT_Target) ? 2048.f
                 : mRuntime.mStore.get<ESM::GameSetting>().find("fCombatDistance")->mValue.getFloat();
-            return distance <= reach * reach && (!effects.hasRange(ESM::RT_Target) || distance >= 64.f);
+            return distance <= reach * reach;
         };
         const auto presentWindup = [&](const ActorCampaignCast& pending, uint64_t source, uint8_t casterKind) {
             if (!true || pending.phase != ActorCampaignCast::Selected) return;
-            if (magicImpactCues.size() >= MaximumReplicatedMagicImpactCues)
-                throw std::invalid_argument("Native magic windup cue capacity exhausted");
+            if (magicImpactCues.size() >= MaximumReplicatedMagicImpactCues) return;
             MagicImpactCue cue{casterKind,
                 uint8_t(pending.sourceKind), pending.actor, pending.life, pending.cast,
                 magicVisualRecord(pending.sourceKind, pending.sourceKind == 0 ? pending.source : source), {}, 3};
@@ -5076,6 +5342,7 @@ namespace TES3MP::Native
         if (true && anyNpcAreaActive && combat)
         {
             auto npcCasters = dynamicActors.bodies;
+            std::vector<size_t> staticCasterIndices;
             if (true)
                 for (size_t i = 0; i < mBinding.mStaticNeighbors; ++i)
                 {
@@ -5088,6 +5355,7 @@ namespace TES3MP::Native
                     const auto disposition = committedDisposition(mRuntime.mStore, body.collision.record, timedEffects, index);
                     float nearest = 2048.f * 2048.f;
                     if (!disposition.calm && !commandedDestination(index, frame, victimLife(index).generation))
+                    {
                         for (const auto& session : players.activeSessions())
                         {
                             const auto* player = sharedPlayer(session.playerId());
@@ -5103,6 +5371,23 @@ namespace TES3MP::Native
                             nearest = distance;
                             body.enemy = {player->playerId().value(), 1, combat->playerLives[actor(player->playerId())].generation};
                         }
+                        for (const auto& summonBody : dynamicActors.bodies)
+                        {
+                            if (summonBody.enemy.kind != 2 || summonBody.enemy.id != frame.mActor
+                                || summonBody.enemy.life != victimLife(index).generation) continue;
+                            const size_t summonIdx = npcVictim(summonBody.collision.actor);
+                            if (!summonIdx || combat->actors[summonIdx][8][2] <= 0) continue;
+                            const auto summonFrame = victimScene(summonIdx);
+                            if (!sharesGameplayArea(actorCell(summonFrame), actorCell(frame))) continue;
+                            const auto distance = distanceSquared(frame.mPosition, summonFrame.mPosition);
+                            if (distance >= nearest
+                                || !sceneForIndex(index).lineOfSight({frame.mPosition[0], frame.mPosition[1], frame.mPosition[2] + 110},
+                                    {summonFrame.mPosition[0], summonFrame.mPosition[1], summonFrame.mPosition[2] + 55})) continue;
+                            nearest = distance;
+                            body.enemy = {summonBody.collision.actor, 2, victimLife(summonIdx).generation};
+                        }
+                    }
+                    staticCasterIndices.push_back(i);
                     npcCasters.push_back(std::move(body));
                 }
             for (auto& body : npcCasters)
@@ -5148,12 +5433,14 @@ namespace TES3MP::Native
                 if ((body.enemy.kind == 2 && (!enemy || victimLife(enemy).generation != body.enemy.life))
                     || combat->actors[enemy][8][2] <= 0) continue;
                 auto caster = loadCombatStats(mRuntime.mStore, combat->actors[index], timedEffects, index, combatPlayers);
-                auto victim = loadCombatStats(mRuntime.mStore, combat->actors[enemy], timedEffects, enemy, combatPlayers);
+                auto victim = loadCombatStats(mRuntime.mStore, combat->actors[enemy], timedEffects, enemy, combatPlayers,
+                    enemy < playersCount && combat->players[enemy].werewolf);
                 addTimedResistance(caster, timedEffects, index); addTimedResistance(victim, timedEffects, enemy);
                 AiMagicContext selection{caster, &victim};
                 selection.expandedEffects = true;
                 selection.specialConditions = true;
                 selection.equipmentEffects = true; selection.summonEffects = true;
+                selection.enemyWerewolf = victim.isWerewolf();
                 const auto values = candidateEquipmentValues(combatOwner(index));
                 const ESM::ObjectState* winningWeapon = nullptr;
                 float arrow = 0, bolt = 0;
@@ -5180,10 +5467,9 @@ namespace TES3MP::Native
                                 && item.mRef.mRefNum == values.mSlots[MWWorld::InventoryStore::Slot_CarriedRight])))
                             { selection.weaponRating = *rating; winningWeapon = &item; }
                         }
-                selection.enemyWerewolf = victim.isWerewolf();
                 for (const auto& effect : timedEffects)
                 {
-                    if (effect.durationTicks <= 90) continue;
+                    if (effect.expiresTick != UINT64_MAX && effect.expiresTick <= tick.value() + 90) continue;
                     const auto id = ESM::MagicEffect::indexToRefId(int(effect.effectIndex));
                     const bool harmful = mRuntime.mStore.get<ESM::MagicEffect>().find(id)->mData.mFlags & ESM::MagicEffect::Harmful;
                     if (harmful && effect.actor == index)
@@ -5261,7 +5547,7 @@ namespace TES3MP::Native
 
             for (size_t i = 0; i < npcCasters.size(); ++i)
                 if (i < dynamicActors.bodies.size()) dynamicActors.bodies[i].casting = npcCasters[i].casting;
-                else combat->neighborCasts.at(i - dynamicActors.bodies.size()) = npcCasters[i].casting;
+                else combat->neighborCasts.at(staticCasterIndices.at(i - dynamicActors.bodies.size())) = npcCasters[i].casting;
         }
 
         if (true && npcMayAttack && !automaticCast && !actorCast && step && active && !respawn && combat && life
@@ -5271,7 +5557,9 @@ namespace TES3MP::Native
             && (true || !weaponCondition(mCombatNpcOwner))
             && (!melee || (mBinding.mWeaponMelee ? !target : !melee->snapshot().mReleased)
                 || melee->snapshot().mPhase == MeleeAnimation::Phase::Complete)
-            && std::ranges::none_of(projectiles, [](const auto& flight) { return flight.casterKind == 2; }))
+            && std::ranges::none_of(projectiles, [&](const auto& flight) {
+                return flight.casterKind == 2 && flight.caster == before.mActor;
+            }))
         {
             const CanonicalPlayerEntityState* enemy = nullptr;
             float nearest = std::numeric_limits<float>::infinity();
@@ -5302,7 +5590,8 @@ namespace TES3MP::Native
             {
                 auto caster = loadCombatStats(mRuntime.mStore, combat->actors[playersCount], timedEffects, playersCount, combatPlayers);
                 auto victim = loadCombatStats(mRuntime.mStore, combat->actors[actor(enemy->playerId())],
-                    timedEffects, actor(enemy->playerId()), combatPlayers);
+                    timedEffects, actor(enemy->playerId()), combatPlayers,
+                    combat->players[actor(enemy->playerId())].werewolf);
                 addTimedResistance(caster, timedEffects, playersCount);
                 addTimedResistance(victim, timedEffects, actor(enemy->playerId()));
                 if (true) victim.setKnockedDown(combat->knockedDown[actor(enemy->playerId())]);
@@ -5317,7 +5606,7 @@ namespace TES3MP::Native
                 selection.specialConditions = true;
                 for (const auto& effect : timedEffects)
                 {
-                    if (effect.durationTicks <= 90) continue;
+                    if (effect.expiresTick != UINT64_MAX && effect.expiresTick <= tick.value() + 90) continue;
                     const auto id = ESM::MagicEffect::indexToRefId(int(effect.effectIndex));
                     const bool harmful = mRuntime.mStore.get<ESM::MagicEffect>().find(id)->mData.mFlags & ESM::MagicEffect::Harmful;
                     if (harmful && effect.actor == playersCount)
@@ -5476,8 +5765,7 @@ namespace TES3MP::Native
                         return 1.f;
                     };
                     const auto& selection = combat->players[enemyIndex];
-                    if (true && !weapon && !selection.selectedSpell.empty()
-                        && selection.selectedEnchantedItem)
+                    if (true && !weapon && selection.drawState != uint64_t(MWMechanics::DrawState::Spell))
                         attackDistance = settings.find("fHandToHandReach")->mValue.getFloat();
                     else if (true && selection.drawState == uint64_t(MWMechanics::DrawState::Spell))
                     {
@@ -5733,6 +6021,24 @@ namespace TES3MP::Native
             }
             const bool died = victim.getHealth().getCurrent() <= 0;
             if (died) recordActorDeath(index, identity);
+            else if (index > playersCount && identity.kind == 1 && !DynamicActorOwnership::dynamic(combat->npcPlacements.at(index - playersCount)))
+            {
+                const bool harmful = std::ranges::any_of(effects.effects, [&](const auto& e) {
+                    const auto* mgef = mRuntime.mStore.get<ESM::MagicEffect>().search(e.mEffectID);
+                    return mgef && (mgef->mData.mFlags & ESM::MagicEffect::Harmful);
+                });
+                if (harmful)
+                    if (const auto casterPlayer = PlayerId::fromValue(identity.id))
+                        if (const auto casterIdx = findPlayerIndex(*casterPlayer))
+                        {
+                            const uint64_t witnessId = combat->npcPlacements.at(index - playersCount);
+                            auto& engagements = combat->players[*casterIdx].engagements;
+                            if (std::ranges::none_of(engagements, [&](const auto& e) { return e.witness == witnessId; })
+                                && engagements.size() < 128)
+                                engagements.insert(std::lower_bound(engagements.begin(), engagements.end(), witnessId,
+                                    [](const auto& e, uint64_t id) { return e.witness < id; }), {witnessId, tick.value(), 100});
+                        }
+            }
             spellCasts.push_back(MagicUseCombatEvent{wireCaster({identity.id, identity.kind, identity.life}),
                 sourceKind, source,
                 index >= playersCount ? MagicUseTargetKind::Actor : MagicUseTargetKind::Player,
@@ -5768,8 +6074,8 @@ namespace TES3MP::Native
                 const bool hitVisual = mRuntime.mStore.get<ESM::MagicEffect>().find(effect.mEffectID)->mData.mFlags & ESM::MagicEffect::NoDuration;
                 if (!lockMagic && !hitVisual) continue;
                 const auto selected = [&](uint64_t id, CellId cell, const ESM::Position& position) {
-                    return cell == (flight && flight->cell ? *flight->cell : caster.kind == 2
-                        ? combatCell(npcVictim(caster.id)) : combatCell(actor(PlayerId::fromValue(caster.id).value()))) && (id == hit || (true && effect.mArea > 0
+                    return sharesGameplayArea(cell, (flight && flight->cell ? *flight->cell : caster.kind == 2
+                        ? combatCell(npcVictim(caster.id)) : combatCell(actor(PlayerId::fromValue(caster.id).value())))) && (id == hit || (true && effect.mArea > 0
                         && distanceSquared(center, {position.pos[0], position.pos[1], position.pos[2]})
                             <= std::pow(effect.mArea * 22.f, 2)));
                 };
@@ -5791,8 +6097,7 @@ namespace TES3MP::Native
                             throw std::invalid_argument("Object effect could not join actor transaction");
                     }
                     if (!true) return;
-                    if (magicImpactCues.size() >= MaximumReplicatedMagicImpactCues)
-                        throw std::invalid_argument("Native object application cue capacity exhausted");
+                    if (magicImpactCues.size() >= MaximumReplicatedMagicImpactCues) return;
                     MagicImpactCue cue{uint8_t(caster.kind), uint8_t(sourceKind), caster.id, caster.life,
                         cast, magicVisualRecord(sourceKind, source), center, uint8_t(range)};
                     cue.presentation = 1; cue.targetKind = targetKind; cue.target = id; cue.targetLife = 1;
@@ -5822,10 +6127,13 @@ namespace TES3MP::Native
             const auto& spellCharge = cast.charge;
             const auto spellEffectSource = cast.charge ? cast.effectSource : cast.sourceId;
             const size_t owner = context.combatIndex;
+            const bool targetDead = owner >= playersCount
+                && ((cast.targetKind == MagicUseTargetKind::Player
+                        && combat->actors[actor(PlayerId::fromValue(cast.targetId).value())][8][2] <= 0)
+                    || (cast.targetKind == MagicUseTargetKind::Actor
+                        && (!npcVictim(cast.targetId) || combat->actors[npcVictim(cast.targetId)][8][2] <= 0)));
             if (combat->actors[owner][8][2] <= 0 || combat->knockedDown[owner] || hasParalysis(timedEffects, owner)
-                || (true && combat->hitRecoveryTicks[owner])
-                || (owner == playersCount && cast.targetKind == MagicUseTargetKind::Player
-                    && combat->actors[actor(PlayerId::fromValue(cast.targetId).value())][8][2] <= 0))
+                || (true && combat->hitRecoveryTicks[owner]) || targetDead)
             {
                 // Earlier effects or combat can incapacitate an admitted caster.
                 // Cancel only this launch: rolling back the tick also erases its
@@ -5853,14 +6161,15 @@ namespace TES3MP::Native
                     mBinding.mUncappedDamageFatigue, !true);
             if (!launch.succeeded && spellRecord.source && true)
             {
-                if (magicImpactCues.size() >= MaximumReplicatedMagicImpactCues)
-                    throw std::invalid_argument("Native magic failure cue capacity exhausted");
-                ESM::RefId school;
-                MWMechanics::getSpellSuccessChance(*spellRecord.source, caster, mRuntime.mStore, true, false, &school);
-                MagicImpactCue cue{uint8_t(context.identity.kind), uint8_t(cast.sourceKind), context.identity.id,
-                    context.identity.life, cast.commandId, magicVisualRecord(uint64_t(cast.sourceKind), spellEffectSource), {}, 3};
-                cue.presentation = 2; cue.school = uint8_t(ESM::MagicSchool::skillRefIdToIndex(school));
-                magicImpactCues.push_back(std::move(cue));
+                if (magicImpactCues.size() < MaximumReplicatedMagicImpactCues)
+                {
+                    ESM::RefId school;
+                    MWMechanics::getSpellSuccessChance(*spellRecord.source, caster, mRuntime.mStore, true, false, &school);
+                    MagicImpactCue cue{uint8_t(context.identity.kind), uint8_t(cast.sourceKind), context.identity.id,
+                        context.identity.life, cast.commandId, magicVisualRecord(uint64_t(cast.sourceKind), spellEffectSource), {}, 3};
+                    cue.presentation = 2; cue.school = uint8_t(ESM::MagicSchool::skillRefIdToIndex(school));
+                    magicImpactCues.push_back(std::move(cue));
+                }
             }
             if (launch.succeeded && spellRecord.source && spellRecord.source->mData.mType == ESM::Spell::ST_Power)
             {
@@ -5902,12 +6211,11 @@ namespace TES3MP::Native
                 if (const auto origin = combatPosition(owner, owner < playersCount && true
                         && playerTravelEffects(spellRecord.effects)))
                 {
-                    if (magicImpactCues.size() >= MaximumReplicatedMagicImpactCues)
-                        throw std::invalid_argument("Native magic visual cue capacity exhausted");
-                    magicImpactCues.push_back({uint8_t(context.identity.kind == 2 ? 2 : 1),
-                        uint8_t(cast.sourceKind), context.identity.id,
-                        std::max<uint64_t>(1, context.identity.life), std::max<uint64_t>(1, cast.commandId),
-                        magicVisualRecord(uint64_t(cast.sourceKind), spellEffectSource), *origin, 3});
+                    if (magicImpactCues.size() < MaximumReplicatedMagicImpactCues)
+                        magicImpactCues.push_back({uint8_t(context.identity.kind == 2 ? 2 : 1),
+                            uint8_t(cast.sourceKind), context.identity.id,
+                            std::max<uint64_t>(1, context.identity.life), std::max<uint64_t>(1, cast.commandId),
+                            magicVisualRecord(uint64_t(cast.sourceKind), spellEffectSource), *origin, 3});
                 }
             if (launch.succeeded && (cast.targetKind == MagicUseTargetKind::Door
                     || cast.targetKind == MagicUseTargetKind::Container))
@@ -5957,14 +6265,15 @@ namespace TES3MP::Native
                             return effect.mRange == range;
                         }))
                     {
-                        if (magicImpactCues.size() >= MaximumReplicatedMagicImpactCues)
-                            throw std::invalid_argument("Native magic visual cue capacity exhausted");
-                        magicImpactCues.push_back({uint8_t(context.identity.kind == 2 ? 2 : 1),
-                            uint8_t(cast.sourceKind), context.identity.id,
-                            std::max<uint64_t>(1, context.identity.life), std::max<uint64_t>(1, cast.commandId),
-                            magicVisualRecord(uint64_t(cast.sourceKind), spellEffectSource),
-                            *center, uint8_t(range)});
-                        magicImpactCues.back().actorHit = range == ESM::RT_Self || !objectTarget;
+                        if (magicImpactCues.size() < MaximumReplicatedMagicImpactCues)
+                        {
+                            magicImpactCues.push_back({uint8_t(context.identity.kind == 2 ? 2 : 1),
+                                uint8_t(cast.sourceKind), context.identity.id,
+                                std::max<uint64_t>(1, context.identity.life), std::max<uint64_t>(1, cast.commandId),
+                                magicVisualRecord(uint64_t(cast.sourceKind), spellEffectSource),
+                                *center, uint8_t(range)});
+                            magicImpactCues.back().actorHit = range == ESM::RT_Self || !objectTarget;
+                        }
                     }
                     for (size_t index = 0; index < combat->actors.size(); ++index)
                     {
@@ -5988,7 +6297,7 @@ namespace TES3MP::Native
                 }
                 combat->rng = uint32_t(std::stoul(Misc::Rng::serialize(rng)));
             }
-            if (launch.succeeded && caster.getHealth().getCurrent() > 0
+            if (launch.succeeded && combat->actors[owner][8][2] > 0
                 && (cast.targetKind != MagicUseTargetKind::Self || true)
                 && spellRecord.effects.hasRange(ESM::RT_Target))
             {
@@ -6040,19 +6349,40 @@ namespace TES3MP::Native
                 }
                 std::array<float, 3> direction{destination[0] - origin[0],
                     destination[1] - origin[1], destination[2] - origin[2]};
-                const float distance = std::sqrt(direction[0]*direction[0]
+                float distance = std::sqrt(direction[0]*direction[0]
                     + direction[1]*direction[1] + direction[2]*direction[2]);
-                if (!std::isfinite(distance) || distance < 8.f || distance > 2048.f)
-                    throw std::invalid_argument("Native target spell range invalid");
-                float speed = 0;
+                if (!std::isfinite(distance) || distance < 1e-3f)
+                {
+                    if (player)
+                    {
+                        const auto orientation = player->transform().orientation();
+                        const double turn = 2 * std::numbers::pi / 4294967296.0;
+                        const double yaw = orientation.z().value() * turn, pitch = orientation.x().value() * turn;
+                        direction = {-float(std::sin(yaw) * std::cos(pitch)),
+                            float(std::cos(yaw) * std::cos(pitch)), float(std::sin(pitch))};
+                    }
+                    else
+                    {
+                        const float yaw = victimScene(owner).mYaw;
+                        direction = {std::sin(yaw), std::cos(yaw), 0.f};
+                    }
+                    distance = 1.f;
+                }
+                float speed = 0.f;
+                size_t targetEffectCount = 0;
                 for (const auto& effect : spellRecord.effects.effects)
-                    speed += mRuntime.mStore.get<ESM::MagicEffect>().find(effect.mEffectID)->mData.mSpeed;
-                speed /= spellRecord.effects.effects.size();
+                    if (effect.mRange == ESM::RT_Target)
+                    {
+                        speed += mRuntime.mStore.get<ESM::MagicEffect>().find(effect.mEffectID)->mData.mSpeed;
+                        ++targetEffectCount;
+                    }
+                if (targetEffectCount) speed /= float(targetEffectCount);
                 speed *= mRuntime.mStore.get<ESM::GameSetting>()
                     .find("fTargetSpellMaxSpeed")->mValue.getFloat() / 30.f;
-                if (!std::isfinite(speed) || speed < 1.f || speed > 1000.f
-                    || tick.value() > UINT64_MAX - 90)
-                    throw std::invalid_argument("Native target spell speed invalid");
+                if (!std::isfinite(speed)) speed = 1.f;
+                speed = std::clamp(speed, 1.f, 1000.f);
+                if (tick.value() > UINT64_MAX - 90)
+                    throw std::invalid_argument("Native target spell deadline invalid");
                 for (float& axis : direction) axis *= speed / distance;
                 projectiles.push_back(ActorCampaignProjectile{context.identity.id, cast.sourceId,
                     cast.targetId, cast.targetKind == MagicUseTargetKind::Self ? 0 : cast.targetKind == MagicUseTargetKind::Actor
@@ -6149,6 +6479,13 @@ namespace TES3MP::Native
                 if (!hit && !timedOut && validCast)
                 {
                     pending.position = endpoint;
+                    if (pending.cell && pending.cell->asExterior())
+                    {
+                        const auto nextCell = CellId::exterior(pending.cell->asExterior()->worldspace(),
+                            int32_t(std::floor(pending.position[0] / 8192.f)),
+                            int32_t(std::floor(pending.position[1] / 8192.f)));
+                        if (worldDomain(nextCell)) pending.cell = nextCell;
+                    }
                     remaining.push_back(pending);
                 }
                 else
@@ -6226,7 +6563,7 @@ namespace TES3MP::Native
                                     })) continue;
                                 const auto position = player->transform().position();
                                 if (nearby({float(double(position.x()) / 1024),
-                                        float(double(position.y()) / 1024), float(double(position.z()) / 1024)}))
+                                        float(double(position.y()) / 1024), float(double(position.z()) / 1024) + 64.f}))
                                     select(index);
                             }
                             for (size_t index = playersCount; index < combat->actors.size(); ++index)
@@ -6235,7 +6572,8 @@ namespace TES3MP::Native
                                         ? before.mActor : combat->npcPlacements.at(index - playersCount)))
                                     || (directHit && hitIndex == index)
                                     || !recipientCurrent(index) || (pending.cell && !sharesGameplayArea(combatCell(index), *pending.cell))) continue;
-                                if (nearby(victimScene(index).mPosition)) select(index);
+                                const auto vPos = victimScene(index).mPosition;
+                                if (nearby({vPos[0], vPos[1], vPos[2] + 55.f})) select(index);
                             }
                         }
                         const auto applySelected = [&](size_t index) {
@@ -6248,10 +6586,8 @@ namespace TES3MP::Native
                         for (size_t index = 0; index < playersCount; ++index) applySelected(index);
                         combat->rng = uint32_t(std::stoul(Misc::Rng::serialize(rng)));
                     }
-                    if (hit && validCast)
+                    if (hit && validCast && magicImpactCues.size() < MaximumReplicatedMagicImpactCues)
                     {
-                        if (magicImpactCues.size() >= MaximumReplicatedMagicImpactCues)
-                            throw std::invalid_argument("Native magic visual cue capacity exhausted");
                         magicImpactCues.push_back({uint8_t(pending.casterKind == 2 ? 2 : 1), uint8_t(pending.sourceKind),
                             pending.caster, std::max<uint64_t>(1, pending.casterLife),
                             std::max<uint64_t>(1, pending.commandId),
@@ -6385,7 +6721,8 @@ namespace TES3MP::Native
                     }
                 }
             }
-            const auto hit = melee->advance(seconds);
+            const auto hit = (npcRanged && !melee->snapshot().mHit && combat->arrows.size() >= MaximumActorProjectiles)
+                ? std::optional<ESM::Weapon::AttackType>{} : melee->advance(seconds);
             if (true && hit && target && !npcRanged)
                 contact = meleeContact(players, after, target, meleeReach()) == target;
             if (hit && combat && true && npcRanged)
@@ -6411,25 +6748,22 @@ namespace TES3MP::Native
                     weapon = mRuntime.mStore.get<ESM::Weapon>().find(item->mRef.mRefID);
                 }
                 const float strength = melee->snapshot().mStrength;
-                const float capacity = attacker.getAttribute(ESM::Attribute::Strength).getModified()
-                    * mRuntime.mStore.get<ESM::GameSetting>().find("fEncumbranceStrMult")->mValue.getFloat();
-                const float weight = std::max(0.f, mRuntime.storage(mCombatNpcOwner).getWeight());
-                const float encumbrance = weight == 0 ? 0.f : capacity == 0 ? 1.f + 1e-6f : weight / capacity;
                 MWMechanics::applyFatigueLoss(attacker, mRuntime.mStore,
-                    weapon ? weapon->mData.mWeight : 0.f, strength, encumbrance);
+                    weapon ? weapon->mData.mWeight : 0.f, strength, effectiveEncumbrance(playersCount, attacker));
                 if (contact)
                 {
                     const size_t victimIndex = actor(PlayerId::fromValue(target).value());
                     auto victim = loadCombatStats(mRuntime.mStore, combat->actors[victimIndex],
-                        timedEffects, victimIndex, combatPlayers);
+                        timedEffects, victimIndex, combatPlayers, combat->players[victimIndex].werewolf);
                     if (true)
                         victim.setKnockedDown(combat->knockedDown[victimIndex]);
                     addTimedResistance(victim, timedEffects, victimIndex);
                     const auto skill = weapon ? MWMechanics::getWeaponType(weapon->mData.mType)->mSkill
                         : ESM::Skill::HandToHand;
                     const auto ptr = mRuntime.ownerPtr(mCombatNpcOwner);
-                    const int skillValue = ptr.getType() == ESM::Creature::sRecordId
-                        ? ptr.get<ESM::Creature>()->mBase->mData.mCombat : int(attacker.getSkill(skill).getModified());
+                    const auto* creature = ptr.getType() == ESM::Creature::sRecordId ? ptr.get<ESM::Creature>()->mBase : nullptr;
+                    const bool creatureAttack = creature && !(creature->mFlags & ESM::Creature::Bipedal);
+                    const int skillValue = creature ? creature->mData.mCombat : int(attacker.getSkill(skill).getModified());
                     const bool paralyzed = victim.getMagicEffects()
                         .getOrDefault(ESM::MagicEffect::Paralyze).getMagnitude() > 0;
                     const float chance = MWMechanics::getHitChance(mRuntime.mStore, attacker, victim,
@@ -6443,7 +6777,7 @@ namespace TES3MP::Native
                     bool blocked = false;
                     const bool healthUnarmed = true
                         && (victim.getKnockedDown() || paralyzed);
-                    const auto damagedStat = weapon || healthUnarmed ? MeleeDamageStat::Health : MeleeDamageStat::Fatigue;
+                    const auto damagedStat = weapon || healthUnarmed || creatureAttack ? MeleeDamageStat::Health : MeleeDamageStat::Fatigue;
                     if (success && weapon)
                     {
                         const auto& range = *hit == ESM::Weapon::AT_Chop ? weapon->mData.mChop
@@ -6458,6 +6792,8 @@ namespace TES3MP::Native
                             weapon->mData.mHealth ? float(held->mCondition) / weapon->mData.mHealth : 1.f,
                             weapon->mData.mHealth != 0, damage);
                     }
+                    else if (success && creatureAttack)
+                        damage = MWMechanics::creatureAttackDamage(*creature, *hit, strength);
                     else if (success)
                     {
                         damage = healthUnarmed
@@ -6467,6 +6803,9 @@ namespace TES3MP::Native
                                 attacker.getSkill(ESM::Skill::HandToHand).getModified(), strength);
                     }
                     const float weaponDamage = damage;
+                    if (success && weapon && victim.isWerewolf() && (weapon->mData.mFlags & ESM::Weapon::Silver))
+                        if (const auto* silverMult = gmst.search("fWereWolfSilverWeaponDamageMult"))
+                            damage *= silverMult->mValue.getFloat();
                     if (success && (!std::isfinite(damage) || damage < 0 || damage > 1'000'000))
                         throw std::invalid_argument("Native NPC melee damage invalid");
                     if (success && true)
@@ -6485,14 +6824,14 @@ namespace TES3MP::Native
                         const auto position = player->transform().position();
                         const std::array<float, 3> defenderPosition{float(double(position.x()) / 1024),
                             float(double(position.y()) / 1024), float(double(position.z()) / 1024)};
-                        const float defenderYaw = float(double(player->transform().orientation().z().value())
+                        const float defenderYaw = -float(double(std::bit_cast<int32_t>(player->transform().orientation().z().value()))
                             * (2.0 * std::numbers::pi_v<double> / 4294967296.0));
                         blocked = defendHit(victimIndex, victim, attacker, weapon, strength,
                             weapon ? weapon->mData.mWeight : 0.f, attacker.getSkill(skill).getModified(),
                             after.mPosition, defenderPosition, defenderYaw,
-                            double(player->linearVelocity().x()) * -std::sin(defenderYaw)
+                            double(player->linearVelocity().x()) * std::sin(defenderYaw)
                                 + double(player->linearVelocity().y()) * std::cos(defenderYaw) > 0,
-                            damage, rng);
+                            damage, rng, false, damagedStat, !weapon && creature != nullptr);
                         const auto applied = MWMechanics::applyHitDamage(victim,
                             {{damagedStat == MeleeDamageStat::Health ? "health" : "fatigue", damage}},
                             MWWorld::TimeStamp{});
@@ -6504,8 +6843,13 @@ namespace TES3MP::Native
                     {
                         const float multiplier = mRuntime.mStore.get<ESM::GameSetting>()
                             .find("fWeaponDamageMult")->mValue.getFloat();
-                        wear.push_back({mCombatNpcOwner, *held,
-                            MWMechanics::weaponConditionAfterHit(held->mCondition, weaponDamage, success, multiplier)});
+                        const auto prior = std::ranges::find_if(wear, [&](const auto& entry) {
+                            return entry.owner == mCombatNpcOwner && entry.slot == MWWorld::InventoryStore::Slot_CarriedRight;
+                        });
+                        const int condition = MWMechanics::weaponConditionAfterHit(
+                            prior == wear.end() ? held->mCondition : prior->condition, weaponDamage, success, multiplier);
+                        if (prior == wear.end()) wear.push_back({mCombatNpcOwner, *held, condition});
+                        else prior->condition = condition;
                     }
                     if (success && weapon && !true)
                         applyStrike(magicCaster(playersCount), *held, *weapon, attacker, victim, victimIndex, rng);
@@ -6607,9 +6951,9 @@ namespace TES3MP::Native
                 effect.ordinal = 0;
             }
         if (mBinding.mWeaponMelee && combat)
-            for (size_t index = 0; index <= playersCount; ++index)
+            for (size_t index = 0; index < combat->actors.size(); ++index)
             {
-                const size_t owner = index == playersCount ? mCombatNpcOwner : index;
+                const size_t owner = combatOwner(index);
                 if (std::ranges::none_of(wear, [owner](const auto& change) {
                         return change.owner == owner && change.condition == 0;
                     })) continue;
@@ -6621,7 +6965,7 @@ namespace TES3MP::Native
                 if (reconcileConstants(values, index, candidateCasterIdentity(index), tick.value(), mRuntime.mStore,
                         true, timedEffects, &rng, true,
                         true, true,
-                        true, index == playersCount && aiNpc, index == playersCount && aiUndead,
+                        true, actorKinds[index].first, actorKinds[index].second,
                         levitationEnabled, true,
                         true, (true && !hasStoryEncounters()), true, passiveResistance))
                     updateResources(index, previous, timedEffects, true);
@@ -6907,6 +7251,33 @@ namespace TES3MP::Native
                     }
                     movingNeighbor = true;
                 }
+                else if (!summon && !disposition.calm && !neighborFollowing[i] && !neighborLives[i].respawnTick
+                    && combat->actors[index][8][2] > 0)
+                {
+                    float nearestSummon = 2048.f * 2048.f;
+                    for (const auto& body : dynamicActors.bodies)
+                    {
+                        if (body.enemy.kind != 2 || body.enemy.id != neighbor.mActor
+                            || body.enemy.life != neighborLives[i].generation) continue;
+                        const size_t summonIdx = targetIndex(body.collision.actor);
+                        if (summonIdx == SIZE_MAX || combat->actors[summonIdx][8][2] <= 0) continue;
+                        const auto summonFrame = actorFrame(summonIdx);
+                        if (!sharesGameplayArea(actorCell(summonFrame), actorCell(neighbor))) continue;
+                        const float dx = summonFrame.mPosition[0] - neighbor.mPosition[0];
+                        const float dy = summonFrame.mPosition[1] - neighbor.mPosition[1];
+                        const float dz = summonFrame.mPosition[2] - neighbor.mPosition[2];
+                        const float dist = dx * dx + dy * dy + dz * dz;
+                        if (dist >= nearestSummon || !sceneForIndex(index).lineOfSight(
+                            {neighbor.mPosition[0], neighbor.mPosition[1], neighbor.mPosition[2] + 110.f},
+                            {summonFrame.mPosition[0], summonFrame.mPosition[1], summonFrame.mPosition[2] + 55.f})) continue;
+                        nearestSummon = dist;
+                        destinations[i] = summonFrame.mPosition;
+                        neighborTargets[i] = body.collision.actor;
+                        neighborTargetKinds[i] = 2;
+                        neighborTargetLives[i] = targetLife(summonIdx);
+                        movingNeighbor = true;
+                    }
+                }
                 auto& adjacentMovement = movements[i];
                 std::optional<float> dialogueYaw;
                 if (!neighborFollowing[i] && !neighborTargets[i] && !destinations[i] && !fleeEnemies[i]
@@ -7084,7 +7455,8 @@ namespace TES3MP::Native
                 && !combat->hitRecoveryTicks[index] && !disposition.calm && !neighborFollowing[i]
                 && !neighborFleeing[i] && neighborTargets[i]
                 && (meleeWeapon || (ranged && equippedAmmunition(values, mRuntime.mStore, *weapon, mBinding)))
-                && (!held || held->mCondition > 0)
+                && (!held || held->mCondition > 0
+                    || (weapon && !(MWMechanics::getWeaponType(weapon->mData.mType)->mFlags & ESM::WeaponType::HasHealth)))
                 && !std::ranges::any_of(dynamicActors.bodies, [&](const auto& body) {
                     return body.collision.actor == adjacent->mActor && body.casting.has_value();
                 });
@@ -7150,7 +7522,8 @@ namespace TES3MP::Native
                 const std::array<std::string_view, 3> modes{"chop", "slash", "thrust"};
                 const auto* attackWeapon = attack.weapon.empty() ? nullptr
                     : mRuntime.mStore.get<ESM::Weapon>().find(ESM::RefId::stringRefId(attack.weapon));
-                auto clip = mBinding.mNeighborMeleeSet[i](attackWeapon, ranged ? "shoot" : modes.at(attack.direction));
+                const bool attackRanged = rangedWeapon(attackWeapon, true);
+                auto clip = mBinding.mNeighborMeleeSet[i](attackWeapon, attackRanged ? "shoot" : modes.at(attack.direction));
                 if (clip.identity() != attack.identity)
                     throw std::invalid_argument("Native neighbor attack clip changed");
                 clip.restore(attack.state);
@@ -7162,43 +7535,42 @@ namespace TES3MP::Native
                     if (contactAt(attack.target) == attack.target && clip.release(strength))
                         breakInvisibility(index);
                 }
-                if (ranged && !clip.snapshot().mHit && combat->arrows.size() >= MaximumActorProjectiles) continue;
+                if (attackRanged && !clip.snapshot().mHit && combat->arrows.size() >= MaximumActorProjectiles) continue;
                 const auto hit = clip.advance(seconds);
                 attack.state = clip.snapshot();
-                if (hit && ranged)
+                if (hit && attackRanged)
                     launchActorProjectile(index, *adjacent, targetIndex(attack.target), attackWeapon, values, held,
                         clip.snapshot().mStrength, attack.action);
-                if (hit && !ranged)
+                if (hit && !attackRanged)
                 {
                     const bool contact = contactAt(attack.target) == attack.target;
                     attack.contact = contact;
                     auto attacker = loadCombatStats(mRuntime.mStore, combat->actors[index], timedEffects, index, combatPlayers);
                     const auto victimIndex = targetIndex(attack.target);
-                    auto victim = loadCombatStats(mRuntime.mStore, combat->actors[victimIndex], timedEffects, victimIndex, combatPlayers);
+                    auto victim = loadCombatStats(mRuntime.mStore, combat->actors[victimIndex], timedEffects, victimIndex, combatPlayers,
+                        victimIndex < playersCount && combat->players[victimIndex].werewolf);
                     addTimedResistance(attacker, timedEffects, index);
                     addTimedResistance(victim, timedEffects, victimIndex);
                     victim.setKnockedDown(combat->knockedDown[victimIndex]);
-                    const float capacity = attacker.getAttribute(ESM::Attribute::Strength).getModified()
-                        * mRuntime.mStore.get<ESM::GameSetting>().find("fEncumbranceStrMult")->mValue.getFloat();
-                    const float weight = std::max(0.f, mRuntime.storage(owner).getWeight());
                     MWMechanics::applyFatigueLoss(attacker, mRuntime.mStore,
                         attackWeapon ? attackWeapon->mData.mWeight : 0.f,
                         clip.snapshot().mStrength,
-                        weight == 0 ? 0.f : capacity == 0 ? 1.f + 1e-6f : weight / capacity);
+                        effectiveEncumbrance(index, attacker));
                     Misc::Rng::Generator rng{combat->rng};
                     const auto skill = attackWeapon
                         ? MWMechanics::getWeaponType(attackWeapon->mData.mType)->mSkill
                         : ESM::Skill::HandToHand;
+                    const auto actorPtr = mRuntime.ownerPtr(owner);
+                    const auto* creature = actorPtr.getType() == ESM::Creature::sRecordId ? actorPtr.get<ESM::Creature>()->mBase : nullptr;
+                    const bool creatureAttack = creature && !(creature->mFlags & ESM::Creature::Bipedal);
+                    const int skillValue = creature ? creature->mData.mCombat : int(attacker.getSkill(skill).getModified());
                     const bool paralyzed = hasParalysis(timedEffects, victimIndex);
                     const auto chance = MWMechanics::getHitChance(mRuntime.mStore, attacker, victim,
-                        int(attacker.getSkill(skill).getModified()), false, paralyzed);
+                        skillValue, false, paralyzed);
                     const bool success = contact && Misc::Rng::roll0to99(rng) < chance;
                     float damage = 0.f;
                     bool blocked = false;
                     const bool healthUnarmed = victim.getKnockedDown() || paralyzed;
-                    const auto actorPtr = mRuntime.ownerPtr(owner);
-                    const auto* creature = actorPtr.getType() == ESM::Creature::sRecordId ? actorPtr.get<ESM::Creature>()->mBase : nullptr;
-                    const bool creatureAttack = creature && !(creature->mFlags & ESM::Creature::Bipedal);
                     const auto stat = attackWeapon || healthUnarmed || creatureAttack
                         ? MeleeDamageStat::Health : MeleeDamageStat::Fatigue;
                     if (success && attackWeapon)
@@ -7225,6 +7597,9 @@ namespace TES3MP::Native
                             : MWMechanics::getUnarmedFatigueDamage(mRuntime.mStore, attacker,
                                 attacker.getSkill(ESM::Skill::HandToHand).getModified(), clip.snapshot().mStrength);
                     const float weaponDamage = damage;
+                    if (success && attackWeapon && victim.isWerewolf() && (attackWeapon->mData.mFlags & ESM::Weapon::Silver))
+                        if (const auto* silverMult = gmst.search("fWereWolfSilverWeaponDamageMult"))
+                            damage *= silverMult->mValue.getFloat();
                     if (success) damage = MWMechanics::applyKnockoutDamageMultiplier(mRuntime.mStore, victim, damage);
                     if (!std::isfinite(damage) || damage < 0 || damage > 1'000'000)
                         throw std::invalid_argument("Native neighbor attack damage invalid");
@@ -7246,12 +7621,13 @@ namespace TES3MP::Native
                             const auto* player = sharedPlayer(mBinding.mPlayers[victimIndex]);
                             const auto position = player->transform().position();
                             defenderPosition = {float(double(position.x()) / 1024), float(double(position.y()) / 1024), float(double(position.z()) / 1024)};
-                            defenderYaw = float(double(player->transform().orientation().z().value()) * (2.0 * std::numbers::pi / 4294967296.0));
+                            defenderYaw = -float(double(std::bit_cast<int32_t>(player->transform().orientation().z().value())) * (2.0 * std::numbers::pi / 4294967296.0));
                         }
                         blocked = defendHit(victimIndex, victim, attacker, attackWeapon,
                             clip.snapshot().mStrength, attackWeapon ? attackWeapon->mData.mWeight : 0.f,
                             attacker.getSkill(skill).getModified(), adjacent->mPosition,
-                            defenderPosition, defenderYaw, false, damage, rng);
+                            defenderPosition, defenderYaw, false, damage, rng, false, stat,
+                            !attackWeapon && creature != nullptr);
                         const auto applied = MWMechanics::applyHitDamage(victim,
                             {{stat == MeleeDamageStat::Health ? "health" : "fatigue", damage}}, MWWorld::TimeStamp{});
                         if (victim.getHealth().getCurrent() > 0)
@@ -7262,8 +7638,13 @@ namespace TES3MP::Native
                     {
                         const float multiplier = mRuntime.mStore.get<ESM::GameSetting>()
                             .find("fWeaponDamageMult")->mValue.getFloat();
-                        wear.push_back({owner, *held,
-                            MWMechanics::weaponConditionAfterHit(held->mCondition, weaponDamage, success, multiplier)});
+                        const auto prior = std::ranges::find_if(wear, [owner](const auto& entry) {
+                            return entry.owner == owner && entry.slot == MWWorld::InventoryStore::Slot_CarriedRight;
+                        });
+                        const int condition = MWMechanics::weaponConditionAfterHit(
+                            prior == wear.end() ? held->mCondition : prior->condition, weaponDamage, success, multiplier);
+                        if (prior == wear.end()) wear.push_back({owner, *held, condition});
+                        else prior->condition = condition;
                     }
                     if (success && attackWeapon && !true)
                         applyStrike(magicCaster(index), *held, *attackWeapon,
@@ -7378,10 +7759,29 @@ namespace TES3MP::Native
                 ++value.generation;
                 value.bornTick = tick.value();
                 value.respawnTick = 0;
+                const auto previousStats = combat->actors[index];
                 combat->actors[index] = value.spawnStats;
+                if (!combat->players[index].werewolf)
+                {
+                    for (size_t s = 0; s < ESM::Attribute::Length; ++s)
+                        combat->actors[index][s][0] = std::max(value.spawnStats[s][0], previousStats[s][0]);
+                    for (size_t s = ESM::Attribute::Length + 3; s < ActorCampaignCombat::StatCount; ++s)
+                    {
+                        combat->actors[index][s][0] = std::max(value.spawnStats[s][0], previousStats[s][0]);
+                        combat->actors[index][s][4] = previousStats[s][4];
+                    }
+                    combat->actors[index][8][0] = std::max(value.spawnStats[8][0], previousStats[8][0]);
+                    combat->actors[index][8][2] = combat->actors[index][8][0];
+                    const float magickaMult = mRuntime.mStore.get<ESM::GameSetting>().find("fPCbaseMagickaMult")->mValue.getFloat();
+                    combat->actors[index][9][0] = combat->actors[index][1][0] * magickaMult;
+                    combat->actors[index][9][2] = combat->actors[index][9][0];
+                    combat->actors[index][10][0] = combat->actors[index][0][0] + combat->actors[index][2][0]
+                        + combat->actors[index][3][0] + combat->actors[index][5][0];
+                    combat->actors[index][10][2] = combat->actors[index][10][0];
+                }
                 if (combat->players[index].werewolf)
                 {
-                    auto revived = loadCombatStats(mRuntime.mStore, combat->actors[index], timedEffects, index, combatPlayers);
+                    auto revived = loadCombatStats(mRuntime.mStore, combat->actors[index], timedEffects, index, combatPlayers, true);
                     MWMechanics::applyWerewolfStats(revived, mRuntime.mStore);
                     saveCombatStats(combat->actors[index], revived, timedEffects, index);
                 }
@@ -7431,6 +7831,15 @@ namespace TES3MP::Native
             }
         }
         processPassiveSources();
+        if (combat)
+            for (size_t index = 0; index < combat->actors.size(); ++index)
+                if (combat->actors[index][8][2] <= 0)
+                {
+                    combat->knockedDown[index] = false;
+                    combat->hitKnockdown[index] = false;
+                    combat->knockoutFrame[index] = 0;
+                    combat->hitRecoveryTicks[index] = 0;
+                }
         if (mBinding.mPersonalScripts && true && combat)
         {
             if (const auto* pState = personalState(nullptr))
@@ -7464,7 +7873,6 @@ namespace TES3MP::Native
                         = weapon ? MWMechanics::getWeaponType(weapon->mData.mType)->mSkill : ESM::Skill::HandToHand;
                     const int skillIndex = ESM::Skill::refIdToIndex(skillId);
                     if (skillIndex < 0 || skillIndex >= ESM::Skill::Length) continue;
-                    const size_t statIdx = ESM::Attribute::Length + 3 + size_t(skillIndex);
                     for (size_t pIdx = 0; pIdx < mBinding.mPlayers.size(); ++pIdx)
                     {
                         const auto pid = mBinding.mPlayers[pIdx];
@@ -7480,7 +7888,7 @@ namespace TES3MP::Native
                                           });
                                });
                         if (isMember)
-                            combat->actors[pIdx][statIdx][4] += 1.f;
+                            awardSkillUse(pIdx, skillId, 1.f);
                     }
                 }
             }
@@ -7567,7 +7975,8 @@ namespace TES3MP::Native
             };
             const auto sourceActive = [&](const SummonSourceIdentity& source) {
                 return std::ranges::any_of(timedEffects, [&](const auto& effect) {
-                    return MWMechanics::isSummoningEffect(ESM::MagicEffect::indexToRefId(int(effect.effectIndex)))
+                    return effect.magnitude > 0.f
+                        && MWMechanics::isSummoningEffect(ESM::MagicEffect::indexToRefId(int(effect.effectIndex)))
                         && sourceIdentity(effect) == source;
                 });
             };
@@ -7582,9 +7991,15 @@ namespace TES3MP::Native
             });
             for (const auto& entry : mBinding.mDynamicActors.ownership.entries)
                 if (std::ranges::find(removed, entry.actor) != removed.end())
-                    std::erase_if(timedEffects, [&](const auto& effect) {
-                        return MWMechanics::isSummoningEffect(ESM::MagicEffect::indexToRefId(int(effect.effectIndex)))
-                            && sourceIdentity(effect) == entry.source;
+                    std::erase_if(timedEffects, [&](auto& effect) {
+                        if (!MWMechanics::isSummoningEffect(ESM::MagicEffect::indexToRefId(int(effect.effectIndex)))
+                            || sourceIdentity(effect) != entry.source) return false;
+                        if (effect.sourceKind == 3 || effect.sourceKind == 5)
+                        {
+                            effect.magnitude = 0.f;
+                            return false;
+                        }
+                        return true;
                     });
             std::erase_if(actors.bodies, [&](const auto& body) {
                 return std::ranges::find(removed, body.collision.actor) != removed.end();
@@ -7601,7 +8016,7 @@ namespace TES3MP::Native
             for (const auto& effect : sources)
             {
                 const auto id = ESM::MagicEffect::indexToRefId(int(effect.effectIndex));
-                if (!MWMechanics::isSummoningEffect(id) || !living(actorIdentity(size_t(effect.actor)))) continue;
+                if (effect.magnitude <= 0.f || !MWMechanics::isSummoningEffect(id) || !living(actorIdentity(size_t(effect.actor)))) continue;
                 const auto source = sourceIdentity(effect);
                 if (actors.ownership.find(source)) continue;
                 if (!MWMechanics::getSummonedCreature(id, mRuntime.mStore).empty())
@@ -7626,7 +8041,7 @@ namespace TES3MP::Native
                 for (const auto& effect : sources)
                 {
                     const auto id = ESM::MagicEffect::indexToRefId(int(effect.effectIndex));
-                    if (!MWMechanics::isSummoningEffect(id) || !living(actorIdentity(size_t(effect.actor)))) continue;
+                    if (effect.magnitude <= 0.f || !MWMechanics::isSummoningEffect(id) || !living(actorIdentity(size_t(effect.actor)))) continue;
                     const auto source = sourceIdentity(effect);
                     if (actors.ownership.find(source)) continue;
                     const auto record = MWMechanics::getSummonedCreature(id, mRuntime.mStore);
@@ -7646,7 +8061,7 @@ namespace TES3MP::Native
                                     throw std::invalid_argument("Summon owner outside bound actor processing cell");
                                 const auto& p = player->transform().position();
                                 origin = {float(double(p.x()) / 1024), float(double(p.y()) / 1024), float(double(p.z()) / 1024)};
-                                yaw = float(double(player->transform().orientation().z().value()) * (2.0 * std::numbers::pi / 4294967296.0));
+                                yaw = -float(double(std::bit_cast<int32_t>(player->transform().orientation().z().value())) * (2.0 * std::numbers::pi / 4294967296.0));
                             }
                             else
                             {
@@ -7742,7 +8157,17 @@ namespace TES3MP::Native
                     {
                         const auto id = combat->npcPlacements[index - playersCount];
                         if (std::ranges::find(removed, id) == removed.end()) continue;
-                        std::erase_if(timedEffects, [&](const auto& effect) { return effect.actor == index; });
+                        const auto previousRemovalEffects = timedEffects;
+                        std::vector<uint8_t> beneficiaryChanged(combat->actors.size(), 0);
+                        std::erase_if(timedEffects, [&](const auto& effect) {
+                            if (effect.actor != index) return false;
+                            if (effect.beneficiary && effect.beneficiary - 1 < beneficiaryChanged.size())
+                                beneficiaryChanged[effect.beneficiary - 1] = 1;
+                            return true;
+                        });
+                        for (size_t recipient = 0; recipient < combat->actors.size(); ++recipient)
+                            if (recipient != index && beneficiaryChanged[recipient])
+                                updateResources(recipient, previousRemovalEffects, timedEffects, true);
                         for (auto& effect : timedEffects)
                         {
                             if (effect.actor > index) --effect.actor;
@@ -7873,7 +8298,14 @@ namespace TES3MP::Native
                         }, [&](unsigned count) { return Misc::Rng::rollDice(count, rng); });
                     body.frame = 0;
                 }
-                else if (body.group && (index >= playersCount ? npcAreaActive(index) : std::ranges::any_of(players.activeSessions(),
+                else if (body.group && (index >= playersCount ? [&] {
+                        const auto id = combat->npcPlacements.at(index - playersCount);
+                        const auto& liveScene = memberScene ? *memberScene : *mBinding.mNavigatingActor;
+                        if (index == playersCount) return occupiedNpc(liveScene.snapshot());
+                        const auto frames = liveScene.neighborSnapshots();
+                        const auto it = std::ranges::find(frames, id, &ActorSceneSnapshot::mActor);
+                        return it != frames.end() && occupiedNpc(*it);
+                    }() : std::ranges::any_of(players.activeSessions(),
                         [&](const auto& session) { return session.playerId() == mBinding.mPlayers[index]; })))
                     body.frame = std::min(body.frame + 1, (*bound.mBoundHits)[index].deaths[body.group - 1]);
             }
@@ -8136,7 +8568,9 @@ namespace TES3MP::Native
                     std::vector<size_t> owners;
                     for (size_t i = 0; i < values.mContainers.size() + playersCount; ++i)
                         if (transaction->membership || (transaction->loot && transaction->loot->replaces(i))
-                            || std::ranges::find(modified, i) != modified.end())
+                            || std::ranges::find(modified, i) != modified.end()
+                            || std::ranges::any_of(transaction->wear, [i](const auto& w) { return w.owner == i; })
+                            || std::ranges::any_of(transaction->charges, [i](const auto& c) { return c.owner == i; }))
                             owners.push_back(i);
                     transaction->loot = transaction->membership
                         ? mRuntime.prepareProjectileLoot(values, owners, mBinding.mStaticContainers, dynamic)

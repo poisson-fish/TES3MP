@@ -467,7 +467,12 @@ namespace TES3MP::Native
             // Shift any existing dynamic-summon combat indices past the newly inserted static actors.
             const uint64_t shiftThreshold = insertCombatAt;
             const uint64_t shiftDelta = totalNewLivingActors;
-            for (auto& ef : mTimedEffects) shiftCombatActorIndex(ef.actor, shiftThreshold, shiftDelta);
+            for (auto& ef : mTimedEffects)
+            {
+                shiftCombatActorIndex(ef.actor, shiftThreshold, shiftDelta);
+                if (ef.beneficiary && ef.beneficiary - 1 >= shiftThreshold)
+                    ef.beneficiary += shiftDelta;
+            }
             for (auto& pw : mCombat->powers) shiftCombatActorIndex(pw.actor, shiftThreshold, shiftDelta);
             for (auto& cp : mCombat->passiveCorprus) shiftCombatActorIndex(cp.actor, shiftThreshold, shiftDelta);
             for (auto& pa : mCombat->passiveApplications) shiftCombatActorIndex(pa.actor, shiftThreshold, shiftDelta);
@@ -704,10 +709,58 @@ namespace TES3MP::Native
         }
         for (const auto& body : mBinding.mDynamicActors.bodies)
             pinEngineCell(body.collision.cell);
+        {
+            const auto snap0 = mBinding.mNavigatingActor->snapshot();
+            pinWireCell(actorCell(snap0));
+            const auto nbFrames = mBinding.mNavigatingActor->neighborSnapshots();
+            for (const auto& nb : nbFrames)
+            {
+                if (DynamicActorOwnership::dynamic(nb.mActor))
+                {
+                    pinWireCell(actorCell(nb));
+                    pinPlacement(nb.mActor);
+                    continue;
+                }
+                const auto cur = actorCell(nb);
+                for (size_t c = 0; c < mBinding.mStaticContainers; ++c)
+                {
+                    if (mBinding.mContainers[c].mId.value() == nb.mActor)
+                    {
+                        if (cur != mBinding.mContainers[c].mCell)
+                        {
+                            pinWireCell(cur);
+                            pinWireCell(mBinding.mContainers[c].mCell);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
         for (const auto& flight : mProjectiles)
+        {
             if (flight.cell) pinWireCell(*flight.cell);
+            if (flight.casterKind == 2) pinPlacement(flight.caster);
+            if (flight.targetKind == 2) pinPlacement(flight.target);
+        }
         for (const auto& arrow : mCombat->arrows)
-            if (!arrow.terminal && arrow.cell) pinWireCell(*arrow.cell);
+            if (!arrow.terminal)
+            {
+                if (arrow.cell) pinWireCell(*arrow.cell);
+                if (arrow.casterKind == 2) pinPlacement(arrow.caster);
+                if (arrow.targetKind == 2) pinPlacement(arrow.target);
+            }
+        for (const auto& swing : mCombat->swings)
+            if (swing && swing->pending() && swing->target) pinPlacement(swing->target);
+        for (const auto& cast : mCombat->playerCasts)
+            if (cast && cast->targetKind == 2 && cast->target) pinPlacement(cast->target);
+        for (const auto& nbCast : mCombat->neighborCasts)
+            if (nbCast)
+            {
+                pinPlacement(nbCast->actor);
+                if (nbCast->targetKind == 2) pinPlacement(nbCast->target);
+            }
+        for (const auto& nbAtk : mCombat->neighborAttacks)
+            if (nbAtk.target && nbAtk.targetKind == 2) pinPlacement(nbAtk.target);
         for (const auto& [ch, dlg] : mActiveDialogues)
             pinPlacement(dlg.speaker);
         pinPlacement(mMeleeTarget);
@@ -1063,6 +1116,9 @@ namespace TES3MP::Native
             if (mBinding.mTeleportDoors)
                 std::erase_if(*mBinding.mTeleportDoors, [&](const auto& td) { return evictWireSet.contains(td.mCell); });
             std::erase_if(mBinding.mCrimeWitnesses, [&](const auto& cw) { return evictWireSet.contains(cw.cell); });
+            if (mCombat)
+                for (auto& social : mCombat->players)
+                    std::erase_if(social.engagements, [&](const auto& e) { return evictPlacementSet.contains(e.witness); });
             if (mBinding.mActorSelections)
                 std::erase_if(*mBinding.mActorSelections, [&](const auto& sp) { return evictedSpawnIds.contains(sp.mPlacement); });
             std::erase_if(mBinding.mQuestItemSources, [&](const auto& q) { return evictPlacementSet.contains(q.container); });
@@ -1125,6 +1181,13 @@ namespace TES3MP::Native
                 });
             };
             remapActorVec(mTimedEffects);
+            for (auto& ef : mTimedEffects)
+                if (ef.beneficiary)
+                {
+                    const size_t oldIdx = size_t(ef.beneficiary - 1);
+                    ef.beneficiary = (oldIdx < combatRemap.size() && combatRemap[oldIdx] != SIZE_MAX)
+                        ? combatRemap[oldIdx] + 1 : 0;
+                }
             remapActorVec(mCombat->powers);
             remapActorVec(mCombat->passiveCorprus);
             remapActorVec(mCombat->passiveApplications);
@@ -1820,6 +1883,39 @@ namespace TES3MP::Native
             }
         }
 
+        // Recompute 1-based absorb beneficiaries from durable (caster, casterKind, casterLife)
+        // so cell eviction/re-admission ordering changes cannot misdirect active absorbs.
+        for (auto& ef : restoredEffects)
+        {
+            const auto effId = ESM::MagicEffect::indexToRefId(int(ef.effectIndex));
+            if (!absorbStat(effId) && absorbDynamic(effId) < 0)
+            {
+                ef.beneficiary = 0;
+                continue;
+            }
+            uint64_t expected = 0;
+            if (ef.casterKind == 1)
+            {
+                for (size_t i = 0; i < playersCount; ++i)
+                    if (mBinding.mPlayers[i].value() == ef.caster
+                        && combat.playerLives[i].generation == ef.casterLife
+                        && combat.actors[i][8][2] > 0)
+                    { expected = i + 1; break; }
+            }
+            else if (ef.casterKind == 2)
+            {
+                for (size_t k = 0; k < combat.npcPlacements.size(); ++k)
+                {
+                    const size_t idx = playersCount + k;
+                    const uint64_t gen = k == 0 ? restoredPrimaryLife.generation : restoredNeighborLives[k - 1].generation;
+                    if (combat.npcPlacements[k] == ef.caster && gen == ef.casterLife && combat.actors[idx][8][2] > 0)
+                    { expected = idx + 1; break; }
+                }
+            }
+            ef.beneficiary = expected;
+        }
+        std::erase_if(combat.powers, [&](const auto& pw) { return pw.actor >= combat.actors.size(); });
+
         // Validate & stage shared script, Lua runtime, and personal scripts BEFORE installing anything.
         std::optional<SharedWorldScript::State> restoredShared;
         if (mBinding.mSharedScript)
@@ -1933,13 +2029,24 @@ namespace TES3MP::Native
         mNpcCast = save.global.primaryCast;
         mActorTick = save.global.tick;
         mActorVelocity = save.global.primaryVelocity;
-        if (save.global.primaryMelee)
+        if (save.global.primaryMelee && mMelee && save.global.primaryMelee->identity == mMelee->identity())
         {
             mMeleeTarget = save.global.primaryMelee->target;
             mMeleeContacted = save.global.primaryMelee->contact;
-            if (mMelee && save.global.primaryMelee->identity == mMelee->identity())
-                mMelee->restore(save.global.primaryMelee->state);
+            mMelee->restore(save.global.primaryMelee->state);
         }
+        else
+        {
+            mMelee = mIdleMelee;
+            mMeleeTarget = 0;
+            mMeleeContacted = false;
+        }
+        mConstantReconciled.clear();
+        mPassiveReconciled.clear();
+        mWarmInteriors.clear();
+        mActiveGeometry.clear();
+        mActiveDialogues.clear();
+        mPlayerControlBindings.clear();
         mPlayerFrames = std::move(save.playerFrames);
         if (restoredShared)
         {

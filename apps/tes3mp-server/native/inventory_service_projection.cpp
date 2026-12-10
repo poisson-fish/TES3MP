@@ -1,4 +1,5 @@
 #include "inventory_service_internal.hpp"
+#include <numeric>
 
 namespace TES3MP::Native
 {
@@ -314,7 +315,8 @@ namespace TES3MP::Native
         const auto combatRevision = CombatRevision::fromValue(std::max<uint64_t>(1,
             moving ? moving->tick : mActorTick)).value();
         const size_t selfIndex = actor(player->playerId());
-        const auto self = loadCombatStats(mRuntime.mStore, combat.actors[selfIndex], effects, selfIndex, combatPlayers);
+        const auto self = loadCombatStats(mRuntime.mStore, combat.actors[selfIndex], effects, selfIndex, combatPlayers,
+            combat.players[selfIndex].werewolf);
         const auto knockout = [&](size_t index) -> KnockoutSnapshot {
             if (!true) return {};
             return {uint8_t(combat.knockedDown[index] ? (combat.hitKnockdown[index] ? 3 : 2) : 1),
@@ -327,14 +329,28 @@ namespace TES3MP::Native
                 stats.getFatigue().getModified(), stats.getMagicka().getCurrent(),
                 stats.getMagicka().getModified(), stats.getHealth().getCurrent() <= 0, knockout(actor(id))};
         };
+        const bool inSharedScope = physicalScope(player->playerId(), candidate) == 1
+            || hasTownDeparture(player->playerId(), candidate);
+        const auto observerPos = player->transform().position();
+        const std::array<float, 3> observerPoint{float(double(observerPos.x()) / 1024),
+            float(double(observerPos.y()) / 1024), float(double(observerPos.z()) / 1024)};
+        const auto observerDistSq = [&](const std::array<float, 3>& pt) {
+            const float dx = pt[0] - observerPoint[0], dy = pt[1] - observerPoint[1], dz = pt[2] - observerPoint[2];
+            return dx * dx + dy * dy + dz * dz;
+        };
         std::vector<PlayerCombatSnapshot> others;
         for (size_t index = 0; index < playersCount; ++index)
             if (index != selfIndex)
             {
                 const auto* other = players.findPlayer(binding.mPlayers[index]);
-                if (other && physicalScope(other->playerId(), candidate) == physicalScope(player->playerId(), candidate) && sharesGameplayArea(other->transform().cell(), player->transform().cell()))
+                if (!other) continue;
+                const bool otherShared = physicalScope(other->playerId(), candidate) == 1
+                    || hasTownDeparture(other->playerId(), candidate);
+                const bool sameScope = (inSharedScope && otherShared)
+                    || physicalScope(other->playerId(), candidate) == physicalScope(player->playerId(), candidate);
+                if (sameScope && sharesGameplayArea(other->transform().cell(), player->transform().cell()))
                     others.push_back(snapshot(loadCombatStats(mRuntime.mStore, combat.actors[index],
-                        effects, index, combatPlayers), other->playerId()));
+                        effects, index, combatPlayers, combat.players[index].werewolf), other->playerId()));
             }
         std::vector<PlayerSwingSnapshot> swings;
         if (!binding.mPlayerMelee.empty() && binding.mPlayerMelee[0])
@@ -362,10 +378,12 @@ namespace TES3MP::Native
             }
         std::ranges::sort(swings, {}, &PlayerSwingSnapshot::playerId);
         std::vector<ActorCombatSnapshot> visible;
+        std::vector<float> visibleDistances;
         const auto scene = moving ? moving->snapshot() : binding.mNavigatingActor->snapshot();
-        if (physicalScope(player->playerId(), candidate) == 1 && (true || actorCell(scene) == player->transform().cell()))
+        if (inSharedScope && (true || actorCell(scene) == player->transform().cell()))
         {
-            if (sharesGameplayArea(actorCell(scene), player->transform().cell()))
+            if (sharesGameplayArea(actorCell(scene), player->transform().cell())
+                && !isDepartedActorFor(player->playerId(), scene.mActor, candidate))
             {
             const auto npc = loadCombatStats(mRuntime.mStore, combat.actors[playersCount], effects, playersCount, combatPlayers);
             visible.push_back({ActorId::fromValue(scene.mActor).value(), combatRevision,
@@ -374,6 +392,7 @@ namespace TES3MP::Native
                 npc.getMagicka().getCurrent(), npc.getMagicka().getModified(),
                 npc.getHealth().getCurrent() <= 0});
             visible.back().knockout = knockout(playersCount);
+            visibleDistances.push_back(observerDistSq(scene.mPosition));
             const auto& casting = moving ? moving->casting : mNpcCast;
             if (casting)
             {
@@ -393,7 +412,8 @@ namespace TES3MP::Native
                 {
                     if (combat.npcPlacements[i + 1] != neighbors[i].mActor)
                         throw std::invalid_argument("Native projected neighbor placement changed");
-                    if (!sharesGameplayArea(actorCell(neighbors[i]), player->transform().cell())) continue;
+                    if (!sharesGameplayArea(actorCell(neighbors[i]), player->transform().cell())
+                        || isDepartedActorFor(player->playerId(), neighbors[i].mActor, candidate)) continue;
                     const auto stats = loadCombatStats(mRuntime.mStore, combat.actors[i + playersCount + 1], effects, i + playersCount + 1, combatPlayers);
                     visible.push_back({ActorId::fromValue(neighbors[i].mActor).value(), combatRevision,
                         stats.getHealth().getCurrent(), stats.getHealth().getModified(),
@@ -401,8 +421,25 @@ namespace TES3MP::Native
                         stats.getMagicka().getCurrent(), stats.getMagicka().getModified(),
                         stats.getHealth().getCurrent() <= 0});
                     visible.back().knockout = knockout(i + playersCount + 1);
+                    visibleDistances.push_back(observerDistSq(neighbors[i].mPosition));
                 }
             }
+        }
+        if (visible.size() > MaximumCombatSnapshotActors)
+        {
+            std::vector<size_t> order(visible.size());
+            std::iota(order.begin(), order.end(), 0);
+            std::partial_sort(order.begin(), order.begin() + MaximumCombatSnapshotActors, order.end(),
+                [&](size_t a, size_t b) {
+                    if (visible[a].dead != visible[b].dead) return !visible[a].dead;
+                    if (visibleDistances[a] != visibleDistances[b]) return visibleDistances[a] < visibleDistances[b];
+                    return visible[a].actorId < visible[b].actorId;
+                });
+            std::vector<ActorCombatSnapshot> capped;
+            capped.reserve(MaximumCombatSnapshotActors);
+            for (size_t i = 0; i < MaximumCombatSnapshotActors; ++i)
+                capped.push_back(std::move(visible[order[i]]));
+            visible = std::move(capped);
         }
         std::ranges::sort(visible, {}, &ActorCombatSnapshot::actorId);
         std::vector<ActorPresentationSnapshot> presentation;
@@ -451,7 +488,8 @@ namespace TES3MP::Native
                             p.telekinesis += effect.magnitude;
                         if (true)
                             for (size_t i = 0; i < movementEffects.size(); ++i)
-                                if (effect.effectIndex == uint64_t(ESM::MagicEffect::refIdToIndex(movementEffects[i])))
+                                if ((i != 6 || combat.levitationEnabled)
+                                    && effect.effectIndex == uint64_t(ESM::MagicEffect::refIdToIndex(movementEffects[i])))
                                     p.movement[i] += effect.magnitude;
                     }
                 std::ranges::sort(p.visualEffects);
@@ -524,11 +562,17 @@ namespace TES3MP::Native
                     : true && index - (playersCount + 1) < combat.neighborCasts.size() ? combat.neighborCasts[index - (playersCount + 1)] : dynamicCast;
                 if (pending && !p.dead && p.bodyState == 1)
                 {
-                    const auto timing = (index < playersCount ? binding.mPlayerCasts[index]
-                        : index == playersCount ? *binding.mBoundCasts : binding.mDynamicCasts.at(p.id)).ranges[pending->range];
-                    p.cast = pending->cast; p.castPhase = uint8_t(pending->phase); p.castRange = uint8_t(pending->range);
-                    p.castElapsed = uint16_t(pending->elapsed); p.castRelease = uint16_t(timing.releaseTicks);
-                    p.castStop = uint16_t(timing.stopTicks);
+                    const BoundCastAnimations* castSet = index < playersCount ? &binding.mPlayerCasts[index]
+                        : index == playersCount ? (binding.mBoundCasts ? &*binding.mBoundCasts : nullptr)
+                        : (binding.mDynamicCasts.find(p.id) != binding.mDynamicCasts.end()
+                            ? &binding.mDynamicCasts.at(p.id) : nullptr);
+                    if (castSet)
+                    {
+                        const auto timing = castSet->ranges[pending->range];
+                        p.cast = pending->cast; p.castPhase = uint8_t(pending->phase); p.castRange = uint8_t(pending->range);
+                        p.castElapsed = uint16_t(pending->elapsed); p.castRelease = uint16_t(timing.releaseTicks);
+                        p.castStop = uint16_t(timing.stopTicks);
+                    }
                 }
                 presentation.push_back(std::move(p));
             }
@@ -541,17 +585,42 @@ namespace TES3MP::Native
             ESM::Skill::Unarmored, ESM::Skill::Security, ESM::Skill::Alteration,
             ESM::Skill::Conjuration, ESM::Skill::Destruction, ESM::Skill::Illusion,
             ESM::Skill::Mysticism, ESM::Skill::Restoration, ESM::Skill::Enchant};
+        const auto* selfNpc = mRuntime.ownerPtr(selfIndex).get<ESM::NPC>();
+        const auto* selfClass = selfNpc && !selfNpc->mBase->mClass.empty()
+            ? mRuntime.mStore.get<ESM::Class>().search(selfNpc->mBase->mClass) : nullptr;
+        const auto& skillGmst = mRuntime.mStore.get<ESM::GameSetting>();
+        const auto skillProgressRequirement = [&](ESM::RefId skillId) {
+            float req = 1.f + self.getSkill(skillId).getBase();
+            const auto* skill = mRuntime.mStore.get<ESM::Skill>().search(skillId);
+            if (selfClass && skill)
+            {
+                float typeFactor = skillGmst.find("fMiscSkillBonus")->mValue.getFloat();
+                const int idx = ESM::Skill::refIdToIndex(skill->mId);
+                for (const auto& pair : selfClass->mData.mSkills)
+                {
+                    if (pair[0] == idx) { typeFactor = skillGmst.find("fMinorSkillBonus")->mValue.getFloat(); break; }
+                    if (pair[1] == idx) { typeFactor = skillGmst.find("fMajorSkillBonus")->mValue.getFloat(); break; }
+                }
+                if (typeFactor > 0.f) req *= typeFactor;
+                if (skill->mData.mSpecialization == selfClass->mData.mSpecialization)
+                {
+                    const float spec = skillGmst.find("fSpecialSkillBonus")->mValue.getFloat();
+                    if (spec > 0.f) req *= spec;
+                }
+            }
+            return std::max(1.f, req);
+        };
         std::array<CombatSkillSnapshot, ReplicatedCombatSkillCount> skills{};
         for (size_t index = 0; index < skills.size(); ++index)
         {
             const auto& stat = combat.actors[selfIndex][11 + ESM::Skill::refIdToIndex(skillIds[index])];
+            const float normalized = std::clamp(stat[4] / skillProgressRequirement(skillIds[index]),
+                0.f, std::nextafter(1.f, 0.f));
             skills[index] = {static_cast<ReplicatedCombatSkill>(index),
-                self.getSkill(skillIds[index]).getModified(), stat[4]};
+                self.getSkill(skillIds[index]).getModified(), normalized};
         }
         std::vector<PhysicalProjectileSnapshot> projectiles;
         std::vector<MagicProjectileSnapshot> magicProjectiles;
-        const bool inSharedScope = physicalScope(player->playerId(), candidate) == 1
-            || hasTownDeparture(player->playerId(), candidate);
         if (inSharedScope && true && (true || actorCell(scene) == player->transform().cell()))
         {
             projectiles.reserve(combat.arrows.size());
@@ -560,6 +629,15 @@ namespace TES3MP::Native
                 projectiles.push_back({uint8_t(arrow.casterKind), uint8_t(arrow.terminal),
                     arrow.caster, arrow.casterLife, arrow.command, arrow.releaseTick, arrow.ammoRecord,
                     arrow.position, arrow.velocity});
+            if (projectiles.size() > MaximumReplicatedPhysicalProjectiles)
+            {
+                std::partial_sort(projectiles.begin(), projectiles.begin() + MaximumReplicatedPhysicalProjectiles, projectiles.end(),
+                    [&](const auto& a, const auto& b) {
+                        if ((a.terminal == 0) != (b.terminal == 0)) return a.terminal == 0;
+                        return observerDistSq(a.position) < observerDistSq(b.position);
+                    });
+                projectiles.resize(MaximumReplicatedPhysicalProjectiles);
+            }
             std::ranges::sort(projectiles, [](const auto& a, const auto& b) {
                 return std::tuple(a.casterKind, a.caster, a.casterLife, a.command)
                     < std::tuple(b.casterKind, b.caster, b.casterLife, b.command);
@@ -575,6 +653,14 @@ namespace TES3MP::Native
                     flight.caster, std::max<uint64_t>(1, flight.casterLife), flight.commandId,
                     magicVisualRecord(flight.sourceKind, flight.effectSource),
                     flight.position, {flight.step[0] * 30.f, flight.step[1] * 30.f, flight.step[2] * 30.f}});
+            if (magicProjectiles.size() > MaximumReplicatedMagicProjectiles)
+            {
+                std::partial_sort(magicProjectiles.begin(), magicProjectiles.begin() + MaximumReplicatedMagicProjectiles, magicProjectiles.end(),
+                    [&](const auto& a, const auto& b) {
+                        return observerDistSq(a.position) < observerDistSq(b.position);
+                    });
+                magicProjectiles.resize(MaximumReplicatedMagicProjectiles);
+            }
             std::ranges::sort(magicProjectiles, [](const auto& a, const auto& b) {
                 return std::tuple(a.casterKind, a.caster, a.casterLife, a.command)
                     < std::tuple(b.casterKind, b.caster, b.casterLife, b.command);
@@ -653,8 +739,9 @@ namespace TES3MP::Native
                     for (const auto& flights : {std::span<const ActorCampaignProjectile>(mProjectiles),
                             std::span<const ActorCampaignProjectile>(staged->projectiles)})
                         for (const auto& flight : flights)
-                            if (flight.caster == cue.caster && flight.commandId == cue.command && flight.cell)
-                                return !sharesGameplayArea(*flight.cell, observer->transform().cell());
+                            if (flight.casterKind == cue.casterKind && flight.caster == cue.caster
+                                && flight.commandId == cue.command && flight.cell)
+                                return !observerShared || !sharesGameplayArea(*flight.cell, observer->transform().cell());
                 }
                 return cue.casterKind == 2 ? !npcVisible(cue.caster) : !playerVisible(cue.caster);
             });

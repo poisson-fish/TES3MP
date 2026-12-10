@@ -1096,8 +1096,13 @@ namespace TES3MP::Native
         // Preserve identities throughout effect-owned operations, including
         // displaced items which later become another source's restoration link.
         InventoryStoreEquipmentContext equipContext{split, actor, owner < players ? actor : Ptr{},
-            [](const Ptr&, const ESM::RefId& script) {
-                if (!script.empty()) throw std::invalid_argument("Bound equipment scripted unequip unavailable");
+            [&](const Ptr& item, const ESM::RefId& script) {
+                if (script.empty() || owner >= players) return;
+                const auto record = inventoryItemRecord(mStore, item.getCellRef().getRefId());
+                if (!passiveScriptedItem(record) && !scriptedRangedItem(record))
+                    throw std::invalid_argument("Bound equipment scripted unequip unavailable");
+                if (mScriptLocals)
+                    item.getRefData().getLocals().setVar(mScriptLocals->declarations(mStore, script), "onpcequip", 0);
             }, [](const Ptr&) {}};
         const auto equip = [&](const Ptr& item) {
             if (!alive || werewolf || !canEquip(item)) return;
@@ -1203,8 +1208,13 @@ namespace TES3MP::Native
             }, [](const Ptr& value) { value.getCellRef() = value.getCellRef().copyWithCount(0); },
             [](ESM::RefNum) { return true; }};
         inventory.equip(slot, item, {split, actor, owner < players ? actor : Ptr{},
-            [](const Ptr&, ESM::RefId script) {
-                if (!script.empty()) throw std::invalid_argument("Equipment selection scripted unequip unavailable");
+            [&](const Ptr& unequipped, ESM::RefId script) {
+                if (script.empty() || owner >= players) return;
+                const auto record = inventoryItemRecord(mStore, unequipped.getCellRef().getRefId());
+                if (!passiveScriptedItem(record) && !scriptedRangedItem(record))
+                    throw std::invalid_argument("Equipment selection scripted unequip unavailable");
+                if (mScriptLocals)
+                    unequipped.getRefData().getLocals().setVar(mScriptLocals->declarations(mStore, script), "onpcequip", 0);
             }, [](const Ptr&) {}});
         restored.exportValues(saved);
         for (auto& value : values.mActors) value.mLastGenerated = counter;

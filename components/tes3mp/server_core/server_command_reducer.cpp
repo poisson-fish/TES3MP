@@ -1340,7 +1340,9 @@ namespace TES3MP
                                     else if (std::holds_alternative<WaitRestCommandProposal>(proposal.payload()))
                                     {
                                         requiresSpatialAdvance = false;
-                                        disposition = world && combat && actors && meleeSettings
+                                        disposition = world
+                                            && ((mNativeInventory && mNativeInventory->hasNativeCombat())
+                                                || (combat && actors && meleeSettings))
                                             ? CommandDisposition::Applied
                                             : CommandDisposition::WaitRestRejected;
                                     }

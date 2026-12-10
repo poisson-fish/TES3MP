@@ -22,6 +22,7 @@
 #include "../mwbase/mechanicsmanager.hpp"
 #include "../mwbase/windowmanager.hpp"
 #include "../mwbase/world.hpp"
+#include "../tes3mp/engine_coordinator.hpp"
 
 #include "../mwmechanics/actorutil.hpp"
 #include "../mwmechanics/creaturestats.hpp"
@@ -457,7 +458,15 @@ namespace MWGui
         }
         else if (key->type == ESM::QuickKeys::Type::HandToHand)
         {
-            store.unequipSlot(MWWorld::InventoryStore::Slot_CarriedRight);
+            const auto* multiplayer = MWBase::Environment::get().getMultiplayerCoordinator();
+            if (multiplayer && multiplayer->multiplayerState() != TES3MP::OpenMWAdapter::MultiplayerState::Idle)
+            {
+                const auto rightHand = store.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
+                if (rightHand != store.end())
+                    MWBase::Environment::get().getWindowManager()->useItem(*rightHand);
+            }
+            else
+                store.unequipSlot(MWWorld::InventoryStore::Slot_CarriedRight);
             MWBase::Environment::get().getWorld()->getPlayer().setDrawState(MWMechanics::DrawState::Weapon);
         }
 

@@ -130,8 +130,59 @@ namespace
             unsorted, selfSkills);
         const auto magicka = TES3MP::LatestWinsCombatSnapshot::create(value<TES3MP::SessionId>(1),
             TES3MP::SessionGeneration::initial(), TES3MP::ServerTick::initial(), TES3MP::CanonicalRevision::initial(),
-            value<TES3MP::PlayerId>(1), TES3MP::CombatRevision::initial(), 1.f, 1.f, 1.f, 1.f, 2.f, 1.f, false, {},
+            value<TES3MP::PlayerId>(1), TES3MP::CombatRevision::initial(), 1.f, 1.f, 1.f, 1.f, 2e6f, 1.f, false, {},
             selfSkills);
+        const std::array fortifiedActors{ TES3MP::ActorCombatSnapshot{
+            value<TES3MP::ActorId>(1), TES3MP::CombatRevision::initial(), 120.f, 100.f, 120.f, 100.f, 150.f, 100.f, false } };
+        const std::array fortifiedPlayers{ TES3MP::PlayerCombatSnapshot{
+            value<TES3MP::PlayerId>(2), TES3MP::CombatRevision::initial(), 120.f, 100.f, 120.f, 100.f, 150.f, 100.f, false } };
+        const auto fortified = TES3MP::LatestWinsCombatSnapshot::create(value<TES3MP::SessionId>(1),
+            TES3MP::SessionGeneration::initial(), TES3MP::ServerTick::initial(), TES3MP::CanonicalRevision::initial(),
+            value<TES3MP::PlayerId>(1), TES3MP::CombatRevision::initial(), 120.f, 100.f, 120.f, 100.f, 150.f, 100.f, false,
+            fortifiedActors, selfSkills, fortifiedPlayers);
+        if (!std::holds_alternative<TES3MP::LatestWinsCombatSnapshot>(fortified))
+            return false;
+        const auto decodedFortified = TES3MP::decodeLatestWinsCombatSnapshot(
+            TES3MP::encodeLatestWinsCombatSnapshot(std::get<TES3MP::LatestWinsCombatSnapshot>(fortified)));
+        if (!std::holds_alternative<TES3MP::LatestWinsCombatSnapshot>(decodedFortified)
+            || std::get<TES3MP::LatestWinsCombatSnapshot>(decodedFortified)
+                != std::get<TES3MP::LatestWinsCombatSnapshot>(fortified))
+            return false;
+        std::vector<TES3MP::ActorCombatSnapshot> crowdedActors;
+        std::vector<TES3MP::PlayerCombatSnapshot> crowdedPlayers;
+        std::vector<TES3MP::PlayerSwingSnapshot> crowdedSwings;
+        std::vector<TES3MP::ActorPresentationSnapshot> crowdedPresentation;
+        crowdedActors.reserve(TES3MP::MaximumCombatSnapshotActors);
+        crowdedPlayers.reserve(16);
+        crowdedSwings.reserve(17);
+        crowdedPresentation.reserve(TES3MP::MaximumCombatSnapshotActors + 17);
+        crowdedSwings.push_back({ value<TES3MP::PlayerId>(1) });
+        crowdedPresentation.push_back({ .id = 1, .life = 1, .kind = 1 });
+        for (std::size_t i = 0; i < 16; ++i)
+        {
+            const auto peerId = value<TES3MP::PlayerId>(i + 2);
+            crowdedPlayers.push_back({ peerId, TES3MP::CombatRevision::initial(), 50.f, 50.f, 50.f, 50.f, 50.f, 50.f, false });
+            crowdedSwings.push_back({ peerId });
+            crowdedPresentation.push_back({ .id = peerId.value(), .life = 1, .kind = 1 });
+        }
+        for (std::size_t i = 0; i < TES3MP::MaximumCombatSnapshotActors; ++i)
+        {
+            const auto actorId = value<TES3MP::ActorId>(i + 1);
+            crowdedActors.push_back({ actorId, TES3MP::CombatRevision::initial(), 50.f, 50.f, 50.f, 50.f, 50.f, 50.f, false });
+            crowdedPresentation.push_back({ .id = actorId.value(), .life = 1, .kind = 2 });
+        }
+        const auto crowded = TES3MP::LatestWinsCombatSnapshot::create(value<TES3MP::SessionId>(1),
+            TES3MP::SessionGeneration::initial(), TES3MP::ServerTick::initial(), TES3MP::CanonicalRevision::initial(),
+            value<TES3MP::PlayerId>(1), TES3MP::CombatRevision::initial(), 50.f, 50.f, 50.f, 50.f, 50.f, 50.f, false,
+            crowdedActors, selfSkills, crowdedPlayers, {}, crowdedSwings, {}, crowdedPresentation);
+        if (!std::holds_alternative<TES3MP::LatestWinsCombatSnapshot>(crowded))
+            return false;
+        const auto decodedCrowded = TES3MP::decodeLatestWinsCombatSnapshot(
+            TES3MP::encodeLatestWinsCombatSnapshot(std::get<TES3MP::LatestWinsCombatSnapshot>(crowded)));
+        if (!std::holds_alternative<TES3MP::LatestWinsCombatSnapshot>(decodedCrowded)
+            || std::get<TES3MP::LatestWinsCombatSnapshot>(decodedCrowded).presentation().size()
+                != TES3MP::MaximumCombatSnapshotActors + 17)
+            return false;
         const auto progression = TES3MP::LatestWinsCombatSnapshot::create(value<TES3MP::SessionId>(1),
             TES3MP::SessionGeneration::initial(), TES3MP::ServerTick::initial(), TES3MP::CanonicalRevision::initial(),
             value<TES3MP::PlayerId>(1), TES3MP::CombatRevision::initial(), 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, false, {},

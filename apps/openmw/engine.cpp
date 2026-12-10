@@ -285,7 +285,9 @@ bool OMW::Engine::frame(unsigned frameNumber, float frametime)
                 {
                     double hours = (frametime * mWorld->getTimeManager()->getGameTimeScale()) / 3600.0;
                     mWorld->advanceTime(hours, true);
-                    mWorld->rechargeItems(frametime, true);
+                    if (!mMultiplayerCoordinator
+                        || mMultiplayerCoordinator->multiplayerState() == TES3MP::OpenMWAdapter::MultiplayerState::Idle)
+                        mWorld->rechargeItems(frametime, true);
                 }
             }
         }

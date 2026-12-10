@@ -1951,6 +1951,122 @@ int main(int argc, char** argv)
             && timeline.sampleMagicProjectiles()[0].command == 20);
         return 0;
     }
+    if (argc == 2 && std::string_view(argv[1]) == "combat-audit")
+    {
+        // 1. Empty combat snapshot after active projectiles/poses clears stale state instead of freezing forever,
+        //    and clear() resets terminal-cue dedup while reconnect preserves it.
+        ActorPresentationTimeline timeline;
+        std::array<CombatSkillSnapshot, ReplicatedCombatSkillCount> skills{};
+        for (size_t i = 0; i < skills.size(); ++i) skills[i].skill = ReplicatedCombatSkill(i);
+        const auto sendSnapshot = [&](uint64_t tick, uint64_t gen,
+            std::span<const ActorPresentationSnapshot> poses,
+            std::span<const PhysicalProjectileSnapshot> arrows,
+            std::span<const MagicProjectileSnapshot> bolts) {
+            std::vector<ActorCombatSnapshot> actors;
+            for (const auto& p : poses)
+                if (p.kind == 2) actors.push_back(ActorCombatSnapshot{ *ActorId::fromValue(p.id) });
+            const auto created = LatestWinsCombatSnapshot::create(*SessionId::fromValue(1),
+                *SessionGeneration::fromValue(gen), *ServerTick::fromValue(tick),
+                *CanonicalRevision::fromValue(tick), *PlayerId::fromValue(1), CombatRevision::initial(),
+                100, 100, 100, 100, 100, 100, false, actors, skills, {}, {}, {}, {}, poses, arrows, bolts);
+            require(std::holds_alternative<LatestWinsCombatSnapshot>(created));
+            timeline.observe(std::get<LatestWinsCombatSnapshot>(created));
+        };
+        const auto now = [](uint64_t ns) { return MonotonicInstant::fromNanoseconds(ns); };
+        ActorPresentationSnapshot pose;
+        pose.id = 42; pose.kind = 2;
+        const std::array<ActorPresentationSnapshot, 1> poses{ pose };
+        const std::array<PhysicalProjectileSnapshot, 1> arrows{
+            PhysicalProjectileSnapshot{1, 1, 1, 1, 55, 10, "iron arrow", {0, 10, 110}, {0, 0, 0}} };
+        const std::array<MagicProjectileSnapshot, 1> bolts{
+            MagicProjectileSnapshot{1, 0, 1, 1, 56, "fireball", {0, 10, 110}, {0, 900, 0}} };
+        sendSnapshot(10, 1, poses, arrows, bolts);
+        timeline.advance(now(0));
+        require(timeline.sample(2, 42).has_value() && timeline.sampleMagicProjectiles().size() == 1
+            && timeline.sampleTerminalCues().size() == 1);
+        sendSnapshot(14, 1, {}, {}, {});
+        timeline.advance(now(500'000'000));
+        require(!timeline.sample(2, 42).has_value() && timeline.sampleProjectiles().empty()
+            && timeline.sampleMagicProjectiles().empty());
+        // Full disconnect clear() resets terminal-cue history so a new session can play the cue again.
+        timeline.clear();
+        sendSnapshot(10, 1, {}, arrows, {});
+        timeline.advance(now(600'000'000));
+        require(timeline.sampleTerminalCues().size() == 1);
+
+        // 2. Outbound queue backpressure (QueueRejected) on melee/magic must not close transport.
+        const auto endpoint = *ConnectionEndpoint::create("127.0.0.1", 25565);
+        const auto timeouts = *SessionTimeoutPolicy::create(10'000'000'000, 10'000'000'000, 10'000'000'000);
+        // Limit reliable rate burst to 1 per 1000 ms so a second command on the same frame gets QueueRejected.
+        const auto tightOutbound = *OutboundQueuePolicy::create(1, 512 * 1024, 1, 1, 1, 1'000, 1, 1, 8, 250);
+        const ReconnectConfiguration reconnect{ endpoint, timeouts, tightOutbound, testContentManifestId() };
+        auto transport = std::make_unique<IdleTransport>();
+        auto* wire = transport.get();
+        wire->acceptConnections = true;
+        auto clock = std::make_unique<Clock>();
+        auto* timer = clock.get();
+        auto runtime = std::get<std::unique_ptr<ClientSessionRuntime>>(
+            ClientSessionRuntime::create(*transport, *clock, timeouts, SessionGeneration::initial(), tightOutbound));
+        std::vector<CapabilityId> caps{ combatReplicationCapability(), authoritativeInstantMagicCapability(),
+            authoritativeTimedAreaMagicCapability() };
+        std::ranges::sort(caps);
+        auto offer = std::get<CapabilityOffer>(CapabilityOffer::create(
+            std::get<ProtocolVersionRange>(ProtocolVersionRange::create(1, 2, 2)), caps, {}));
+        require(runtime->start(endpoint, ClientHello::fromOffer(std::move(offer)),
+                    AuthenticationRequest::join(*AuthenticationMaterial::create(std::array{ std::byte{ 'o' } })))
+            == HeadlessClientResult::Accepted);
+        Input input; Presentation presentation; Status status;
+        auto coordinator = makeCoordinator(
+            std::move(transport), std::move(clock), std::move(runtime), reconnect, input, presentation, status);
+        require(static_cast<bool>(coordinator));
+        coordinator->frame(.01f);
+        timer->nanoseconds += 2'000'000'000;
+        wire->enqueue(MessageClass::SessionControl, MessageKind::ServerHello,
+            encodeServerHello(serverHello(false, false, false, false, true, 2, false, false, false, false, true)),
+            TransportChannel::ReliableOrdered);
+        coordinator->frame(.01f);
+        timer->nanoseconds += 2'000'000'000;
+        const auto generation = SessionGeneration::initial();
+        wire->enqueue(MessageClass::SessionControl, MessageKind::AuthenticationAccepted,
+            encodeAuthenticationAccepted(accepted(std::byte{ 9 })), TransportChannel::ReliableOrdered);
+        wire->enqueue(MessageClass::ReliableOperation, MessageKind::ReliableInterestBaseline,
+            encodeReliableInterestBaseline(selfBaseline(generation, false, 1, 1)), TransportChannel::ReliableOrdered);
+        wire->enqueue(MessageClass::LatestWinsSnapshot, MessageKind::LatestWinsSnapshot,
+            encodeLatestWinsSnapshot(selfSnapshot(generation, false, 1, 1)), TransportChannel::LatestWins);
+        const auto combatInit = std::get<LatestWinsCombatSnapshot>(LatestWinsCombatSnapshot::create(
+            *SessionId::fromValue(1), generation, *ServerTick::fromValue(1), *CanonicalRevision::fromValue(1),
+            *PlayerId::fromValue(1), CombatRevision::initial(), 100, 100, 100, 100, 100, 100, false, {}, skills));
+        wire->enqueue(MessageClass::LatestWinsSnapshot, MessageKind::LatestWinsCombatSnapshot,
+            encodeLatestWinsCombatSnapshot(combatInit), TransportChannel::LatestWins);
+        coordinator->frame(.01f);
+        require(coordinator->multiplayerState() == MultiplayerState::Ready);
+        // Queue a melee attack and a magic use in the same frame into the 1-token outbound queue.
+        timer->nanoseconds += 2'000'000'000;
+        const auto sentBefore = wire->sentFrames.size();
+        input.nextMelee = MeleeAttackCapture{ ActorId::fromValue(7), value<ServerTick>(1),
+            CombatRevision::initial(), CombatRevision::initial(), MeleeAttackType::Chop, 1.f };
+        input.nextMagic = MagicUseCapture{ MagicUseSourceKind::Spell, 1001, MagicUseTargetKind::Self, 0,
+            value<ServerTick>(1), CombatRevision::initial(), CombatRevision::initial(), InventoryRevision::initial() };
+        coordinator->frame(.01f);
+        require(input.meleeCalls >= 1 && input.magicCalls >= 1 && wire->sentFrames.size() == sentBefore + 1
+            && status.last != ConnectionStatus::TransportFailed
+            && coordinator->multiplayerState() == MultiplayerState::Ready);
+
+#ifdef TES3MP_ADAPTER_TEST_HAS_GNS
+        // 3. ClientLauncher::resetToIdle transitions Failed -> Idle for single-player recovery.
+        ClientProviders providers{ &input, &presentation, &status };
+        auto launcher = makeClientLauncher({ 25565, 1'000, {},
+            std::filesystem::temp_directory_path(), {}, {}, testContentManifestId(), providers });
+        require(static_cast<bool>(launcher));
+        require(launcher->connect("127.0.0.1:9"));
+        launcher->confirmGameStart(false);
+        require(launcher->multiplayerState() == MultiplayerState::Failed);
+        launcher->resetToIdle();
+        require(launcher->multiplayerState() == MultiplayerState::Idle);
+#endif
+        std::cout << "PASS combat-audit: empty presentation flush, terminal clear, QueueRejected resilience, resetToIdle\n";
+        return 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "cast-presentation")
     {
         ActorPresentationTimeline timeline;

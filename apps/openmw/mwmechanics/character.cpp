@@ -391,6 +391,7 @@ namespace MWMechanics
                 setAttackingOrSpell(false);
                 mReadyToHit = false;
                 mUpperBodyState = UpperBodyState::WeaponEquipped;
+                stats.setBlock(false);
                 return;
             }
             if (isKnockedOut() || isKnockedDown() || (isRecovery() && mCurrentHit.empty()))
@@ -1269,7 +1270,8 @@ namespace MWMechanics
 
     bool CharacterController::updateWeaponState()
     {
-        if (mAnimation->hasCommittedMelee() || mAnimation->committedKnockoutState() >= 2)
+        if (mAnimation->hasCommittedMelee() || mAnimation->hasCommittedCast()
+            || mAnimation->committedKnockoutState() >= 2)
         {
             // Input still predicts new swings between commits. A committed swing
             // cannot run the local hit/release state machine a second time.
@@ -2727,11 +2729,13 @@ namespace MWMechanics
 
     CharacterController::KillResult CharacterController::kill()
     {
-        if (mAnimation && mAnimation->committedBodyState())
+        const auto* multiplayer = MWBase::Environment::get().getMultiplayerCoordinator();
+        const bool authoritativeDeath = mPtr == getPlayer() && multiplayer && multiplayer->ownsPlayerLives();
+        if ((mAnimation && mAnimation->committedBodyState()) || authoritativeDeath)
         {
             // The timeline may still be presenting the preceding living frame.
             // A committed death freezes on starvation and finishes at its stop key.
-            if (!mAnimation->committedDeathFinished()) return Result_DeathAnimPlaying;
+            if (!mAnimation || !mAnimation->committedDeathFinished()) return Result_DeathAnimPlaying;
             auto& stats = mPtr.getClass().getCreatureStats(mPtr);
             // The server already owns death cleanup and respawn. Do not replay
             // notifyDied, spell purging or the single-player load menu locally.

@@ -547,14 +547,23 @@ namespace MWGui
 
     void HUD::updateEnemyHealthBar()
     {
-        MWWorld::Ptr enemy = MWBase::Environment::get().getWorldModel()->getPtr(mEnemyActor);
-        if (enemy.isEmpty())
+        float ratio = 0.f;
+        if (mEnemyActor.isSet())
+        {
+            MWWorld::Ptr enemy = MWBase::Environment::get().getWorldModel()->getPtr(mEnemyActor);
+            if (enemy.isEmpty())
+                return;
+            MWMechanics::CreatureStats& stats = enemy.getClass().getCreatureStats(enemy);
+            ratio = stats.getHealth().getRatio();
+        }
+        else if (mDirectEnemyHealthRatio.has_value())
+            ratio = std::clamp(*mDirectEnemyHealthRatio, 0.f, 1.f);
+        else
             return;
-        MWMechanics::CreatureStats& stats = enemy.getClass().getCreatureStats(enemy);
         mEnemyHealth->setProgressRange(100);
         // Health is usually cast to int before displaying. Actors die whenever they are < 1 health.
         // Therefore any value < 1 should show as an empty health bar. We do the same in statswindow :)
-        mEnemyHealth->setProgressPosition(static_cast<size_t>(stats.getHealth().getRatio() * 100));
+        mEnemyHealth->setProgressPosition(static_cast<size_t>(ratio * 100));
 
         static const float fNPCHealthBarFade = MWBase::Environment::get()
                                                    .getESMStore()
@@ -568,6 +577,10 @@ namespace MWGui
     void HUD::setEnemy(const MWWorld::Ptr& enemy)
     {
         mEnemyActor = enemy.getCellRef().getRefNum();
+        if (!mEnemyActor.isSet())
+            mDirectEnemyHealthRatio = enemy.getClass().getCreatureStats(enemy).getHealth().getRatio();
+        else
+            mDirectEnemyHealthRatio.reset();
         mEnemyHealthTimer = MWBase::Environment::get()
                                 .getESMStore()
                                 ->get<ESM::GameSetting>()
@@ -582,6 +595,7 @@ namespace MWGui
     void HUD::clear()
     {
         mEnemyActor = {};
+        mDirectEnemyHealthRatio.reset();
         mEnemyHealthTimer = -1;
 
         mWeaponSpellTimer = 0.f;

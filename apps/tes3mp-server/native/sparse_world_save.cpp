@@ -287,10 +287,18 @@ namespace TES3MP::Native
                     out.push_back({ u64(), u64(), u64(), u64(), u64() });
                 return out;
             }
+            uint32_t u32(uint64_t limit = UINT32_MAX)
+            {
+                const uint64_t v = u64();
+                if (v > limit) throw std::invalid_argument("Sparse save u32 field out of range");
+                return uint32_t(v);
+            }
             ActorCampaignLife life()
             {
                 ActorCampaignLife l;
                 l.generation = u64();
+                if (l.generation == 0 || l.generation > UINT32_MAX)
+                    throw std::invalid_argument("Sparse save life generation out of range");
                 l.bornTick = u64();
                 l.respawnTick = u64();
                 l.spawnStats = stats();
@@ -320,6 +328,8 @@ namespace TES3MP::Native
                 c.targetKind = u64(); c.target = u64();
                 c.range = u64(); c.elapsed = u64();
                 c.phase = u64(); c.targetLife = u64();
+                if (c.sourceKind > 1 || c.targetKind > 4 || c.range > 2 || c.phase > 5 || c.elapsed > 1800)
+                    throw std::invalid_argument("Sparse save cast fields out of range");
                 return c;
             }
             ActorCampaignCombat::NeighborAttack neighborAttack()
@@ -331,6 +341,8 @@ namespace TES3MP::Native
                 a.target = u64(); a.action = u64(); a.source = u64();
                 a.direction = u64(); a.contact = flag();
                 a.targetKind = u64(); a.targetLife = u64();
+                if (a.direction > 2 || a.targetKind > 2)
+                    throw std::invalid_argument("Sparse save neighbor attack fields out of range");
                 return a;
             }
             std::vector<ActorCampaignTimedEffect> timedEffects()
@@ -346,6 +358,8 @@ namespace TES3MP::Native
                     e.actor = u64(); e.magnitude = f32(); e.expiresTick = u64();
                     e.effectIndex = u64(); e.caster = u64(); e.source = u64();
                     e.sourceKind = u64(); e.resistance = f32();
+                    if (e.effectIndex >= ESM::MagicEffect::Length || e.sourceKind > 5)
+                        throw std::invalid_argument("Sparse save timed effect index or kind out of range");
                     e.startTick = u64(); e.durationTicks = u64();
                     e.argument = u64(); e.ordinal = u64();
                     e.casterKind = u64(); e.casterLife = u64();
@@ -558,19 +572,21 @@ namespace TES3MP::Native
 
                 p.stats = r.stats();
                 p.knockedDown = r.flag();
-                p.knockoutFrame = uint32_t(r.u64());
+                p.knockoutFrame = r.u32(1800);
                 p.hitKnockdown = r.flag();
-                p.hitRecoveryTicks = uint32_t(r.u64());
+                p.hitRecoveryTicks = r.u32(1800);
                 p.bodyAction = r.u64();
                 p.hitGroup = r.u64();
                 p.deathBody.action = r.u64();
-                p.deathBody.group = uint32_t(r.u64());
-                p.deathBody.frame = uint32_t(r.u64());
+                p.deathBody.group = r.u32(16);
+                p.deathBody.frame = r.u32(1800);
                 if (r.flag())
                 {
                     PlayerSwing s;
                     s.command = r.u64(); s.source = r.u64(); s.targetLife = r.u64();
                     s.direction = r.u64(); s.interruption = r.u64();
+                    if (s.direction > 2 || s.interruption > 4)
+                        throw std::invalid_argument("Sparse save player swing fields out of range");
                     s.strength = r.f32();
                     s.weapon = r.str(512); s.identity = r.str(512);
                     s.state = r.meleeSnap();
@@ -701,7 +717,7 @@ namespace TES3MP::Native
             if (refIdx > UINT32_MAX || refFile < INT32_MIN || refFile > INT32_MAX)
                 throw std::invalid_argument("Sparse save lastGeneratedRefNum out of range");
             g.lastGeneratedRefNum = { uint32_t(refIdx), int32_t(refFile) };
-            g.combatRng = uint32_t(r.u64());
+            g.combatRng = r.u32();
             g.powerClockMs = r.u64();
             g.levitationEnabled = r.flag();
             g.teleportingEnabled = r.flag();
@@ -778,14 +794,14 @@ namespace TES3MP::Native
                 d.life = r.life();
                 d.actorSceneImage = r.byteVec(MaximumActorSceneImageBytes);
                 d.knockedDown = r.flag();
-                d.knockoutFrame = uint32_t(r.u64());
+                d.knockoutFrame = r.u32(1800);
                 d.hitKnockdown = r.flag();
-                d.hitRecoveryTicks = uint32_t(r.u64());
+                d.hitRecoveryTicks = r.u32(1800);
                 d.bodyAction = r.u64();
                 d.hitGroup = r.u64();
                 d.deathBody.action = r.u64();
-                d.deathBody.group = uint32_t(r.u64());
-                d.deathBody.frame = uint32_t(r.u64());
+                d.deathBody.group = r.u32(16);
+                d.deathBody.frame = r.u32(1800);
                 if (r.flag()) d.attack = r.neighborAttack();
                 d.timedEffects = r.timedEffects();
                 g.dynamicActorStates.push_back(std::move(d));
@@ -950,14 +966,14 @@ namespace TES3MP::Native
             n.life = r.life();
             n.actorSceneImage = r.byteVec(MaximumActorSceneImageBytes);
             n.knockedDown = r.flag();
-            n.knockoutFrame = uint32_t(r.u64());
+            n.knockoutFrame = r.u32(1800);
             n.hitKnockdown = r.flag();
-            n.hitRecoveryTicks = uint32_t(r.u64());
+            n.hitRecoveryTicks = r.u32(1800);
             n.bodyAction = r.u64();
             n.hitGroup = r.u64();
             n.deathBody.action = r.u64();
-            n.deathBody.group = uint32_t(r.u64());
-            n.deathBody.frame = uint32_t(r.u64());
+            n.deathBody.group = r.u32(16);
+            n.deathBody.frame = r.u32(1800);
             if (r.flag()) n.cast = r.cast();
             if (r.flag()) n.attack = r.neighborAttack();
             n.timedEffects = r.timedEffects();

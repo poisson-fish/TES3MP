@@ -1219,7 +1219,9 @@ namespace TES3MP::Native
                             std::vector<size_t> owners;
                             for (size_t i = 0; i < values.mContainers.size() + playersCount; ++i)
                                 if (native->membership || (native->loot && native->loot->replaces(i))
-                                    || std::ranges::find(modified, i) != modified.end())
+                                    || std::ranges::find(modified, i) != modified.end()
+                                    || std::ranges::any_of(native->wear, [i](const auto& w) { return w.owner == i; })
+                                    || std::ranges::any_of(native->charges, [i](const auto& c) { return c.owner == i; }))
                                     owners.push_back(i);
                             native->loot = native->membership
                                 ? mRuntime.prepareProjectileLoot(values, owners, mBinding.mStaticContainers, dynamic)
@@ -1425,9 +1427,16 @@ namespace TES3MP::Native
         saveCombatStats(combat->actors[index], constructed.stats);
         combat->playerLives[index].spawnStats = combat->actors[index];
         combat->playerLives[index].spawn = players.findPlayer(player)->transform();
-        auto effects = mTimedEffects;
+        auto previousEffects = mTimedEffects;
+        std::erase_if(previousEffects, [index](const auto& effect) { return effect.actor == index; });
+        auto effects = previousEffects;
         Misc::Rng::Generator rng{combat->rng};
         const ActorCasterIdentity caster{player.value(), 1, combat->playerLives[index].generation};
+        const auto passiveResistance = [&](size_t actorIdx, ESM::RefId id, bool noMagnitude, Misc::Rng::Generator& rollRng) {
+            auto victim = loadCombatStats(mRuntime.mStore, combat->actors[actorIdx], effects, actorIdx, {combat->playerCount()});
+            addTimedResistance(victim, effects, actorIdx);
+            return MWMechanics::getEffectResistance(id, victim, 100.f, victim.getFatigueTerm(mRuntime.mStore), noMagnitude, rollRng);
+        };
         // Completion installs a body between scheduler batches. Only the 30 Hz
         // scheduler advances the actor clock; the next batch can have this same
         // lifecycle tick. Source clocks belong to the last simulated image.
@@ -1437,11 +1446,21 @@ namespace TES3MP::Native
         reconcileConstants(replacement->values(), index, caster, mActorTick, mRuntime.mStore,
             true, effects, &rng, true, true,
             true, true, true, false, combat->levitationEnabled,
-            true, true, !hasStoryEncounters(), true);
-        if (updateEffectResources(*combat, index, mRuntime.mStore, mTimedEffects, effects, true))
+            true, true, !hasStoryEncounters(), true, passiveResistance);
+        if (updateEffectResources(*combat, index, mRuntime.mStore, previousEffects, effects, true))
             throw std::invalid_argument("Character starting sources produce a dead body");
-        // Chargen fills the resulting maxima after applying the selected sources.
-        for (size_t i = 8; i < 11; ++i) combat->actors[index][i][2] = combat->actors[index][i][0] + combat->actors[index][i][1];
+        // Chargen fills the resulting maxima after applying the selected sources,
+        // without discarding starting Fortify or Drain dynamic effects.
+        for (size_t i = 8; i < 11; ++i)
+        {
+            const int dyn = int(i - 8);
+            const bool drained = std::ranges::any_of(effects, [&](const auto& e) {
+                return e.actor == index && drainDynamic(ESM::MagicEffect::indexToRefId(int(e.effectIndex))) == dyn && e.magnitude > 0;
+            });
+            if (!drained)
+                combat->actors[index][i][2] = std::max(combat->actors[index][i][2],
+                    combat->actors[index][i][0] + combat->actors[index][i][1]);
+        }
         combat->rng = uint32_t(std::stoul(Misc::Rng::serialize(rng)));
         auto prepared = std::make_unique<ActorTransaction>(*this, nullptr, nullptr, mMelee,
             mMeleeTarget, mMeleeContacted, std::move(combat), mLife, mNeighborLives, mProjectiles,

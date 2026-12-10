@@ -968,6 +968,9 @@ namespace MWMechanics
         const auto& actorClass = ptr.getClass();
         auto& inventoryStore = actorClass.getInventoryStore(ptr);
 
+        const auto* multiplayer = MWBase::Environment::get().getMultiplayerCoordinator();
+        if (multiplayer && multiplayer->multiplayerState() != TES3MP::OpenMWAdapter::MultiplayerState::Idle)
+            return;
         auto heldIter = inventoryStore.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
 
         /**
@@ -1929,7 +1932,9 @@ namespace MWMechanics
                 mSneakSkillTimer = 0.f;
 
             if (avoidedNotice && mSneakSkillTimer == 0.f)
-                player.getClass().skillUsageSucceeded(player, ESM::Skill::Sneak, ESM::Skill::Sneak_AvoidNotice);
+                if (const auto* multiplayer = MWBase::Environment::get().getMultiplayerCoordinator();
+                    !multiplayer || multiplayer->multiplayerState() == TES3MP::OpenMWAdapter::MultiplayerState::Idle)
+                    player.getClass().skillUsageSucceeded(player, ESM::Skill::Sneak, ESM::Skill::Sneak_AvoidNotice);
 
             if (!detected)
                 MWBase::Environment::get().getWindowManager()->setSneakVisibility(true);

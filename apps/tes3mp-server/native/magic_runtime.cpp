@@ -56,7 +56,7 @@ namespace TES3MP::Native
             effect.mArea = 0; effect.mDuration = 1;
         }
         if (MWMechanics::Spells::hasCorprusEffect(&spell) && !selfCorprus) return std::nullopt;
-        return prepareInstantEffects(normalized, content, true, true, specialConditions, specialConditions, false, false, false, equipmentEffects, summonEffects);
+        return prepareInstantEffects(normalized, content, true, true, specialConditions, specialConditions, true, false, false, equipmentEffects, summonEffects);
     }
     bool permanentStatEffect(ESM::RefId id)
     {
@@ -71,13 +71,14 @@ namespace TES3MP::Native
         return -1;
     }
     void applyPermanentStatEffect(MWMechanics::NpcStats& target, const ESM::ENAMstruct& effect,
-        float magnitude, const MWWorld::ESMStore& content, bool affectsBase)
+        float magnitude, const MWWorld::ESMStore& content, bool affectsBase, bool isPlayer)
     {
         const bool restore = effect.mEffectID == ESM::MagicEffect::RestoreAttribute
             || effect.mEffectID == ESM::MagicEffect::RestoreSkill;
         if (!effect.mAttribute.empty())
         {
-            const float multiplier = content.get<ESM::GameSetting>().find("fNPCbaseMagickaMult")->mValue.getFloat();
+            const float multiplier = content.get<ESM::GameSetting>()
+                .find(isPlayer ? "fPCbaseMagickaMult" : "fNPCbaseMagickaMult")->mValue.getFloat();
             if (restore) MWMechanics::modifyAttributeDamage(target, effect.mAttribute, -magnitude, multiplier);
             else MWMechanics::applyAttributeDamage(target, effect.mAttribute, magnitude, multiplier);
         }

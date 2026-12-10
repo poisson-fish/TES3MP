@@ -121,7 +121,7 @@ namespace TES3MP
         if (!std::isfinite(selfHealth) || !std::isfinite(selfMaximumHealth) || !std::isfinite(selfFatigue)
             || !std::isfinite(selfMaximumFatigue) || !std::isfinite(selfMagicka) || !std::isfinite(selfMaximumMagicka)
             || selfMaximumHealth <= 0.f || selfMaximumFatigue < 0.f || selfMaximumMagicka < 0.f || selfMagicka < -1e6f
-            || selfMagicka > selfMaximumMagicka)
+            || selfMagicka > 1e6f)
             return error(Code::InvalidFloat);
         if (actors.size() > MaximumCombatSnapshotActors)
             return error(Code::TooManyEntries, actors.size(), MaximumCombatSnapshotActors);
@@ -131,7 +131,7 @@ namespace TES3MP
                 || !std::isfinite(actors[i].fatigue) || !std::isfinite(actors[i].maximumFatigue)
                 || !std::isfinite(actors[i].magicka) || !std::isfinite(actors[i].maximumMagicka)
                 || actors[i].maximumHealth < 0.f || actors[i].maximumFatigue < 0.f || actors[i].maximumMagicka < 0.f
-                || actors[i].magicka < -1e6f || actors[i].magicka > actors[i].maximumMagicka)
+                || actors[i].magicka < -1e6f || actors[i].magicka > 1e6f)
                 return error(Code::InvalidFloat, 0, 0, i);
             if (!validKnockout(actors[i].knockout, actors[i].dead)) return error(Code::InvalidFloat, 0, 0, i);
             const auto& cast = actors[i];
@@ -154,7 +154,7 @@ namespace TES3MP
             if (!std::isfinite(player.health) || !std::isfinite(player.maximumHealth) || !std::isfinite(player.fatigue)
                 || !std::isfinite(player.maximumFatigue) || !std::isfinite(player.magicka)
                 || !std::isfinite(player.maximumMagicka) || player.maximumHealth <= 0.f || player.maximumFatigue < 0.f
-                || player.maximumMagicka < 0.f || player.magicka < -1e6f || player.magicka > player.maximumMagicka)
+                || player.maximumMagicka < 0.f || player.magicka < -1e6f || player.magicka > 1e6f)
                 return error(Code::InvalidFloat, 0, 0, i);
             if (player.playerId == self || (i && players[i - 1].playerId >= player.playerId))
                 return error(Code::EntriesNotStrictlySorted, player.playerId.value(), 0, i);
@@ -573,7 +573,11 @@ namespace TES3MP
         const auto* bytes = reinterpret_cast<const std::uint8_t*>(payload.data());
         if (!Snapshot::SizePrefixedLatestWinsCombatSnapshotBufferHasIdentifier(bytes))
             return error(Code::InvalidIdentifier);
-        auto checked = verifier(payload, LatestWinsSnapshotMaximumPayloadBytes, MaximumCombatSnapshotPlayers + 3);
+        constexpr flatbuffers::uoffset_t MaximumSnapshotTables
+            = static_cast<flatbuffers::uoffset_t>(MaximumCombatSnapshotPlayers * 2
+                + MaximumCombatSnapshotActors * 2 + MaximumReplicatedPhysicalProjectiles
+                + MaximumReplicatedMagicProjectiles + 64);
+        auto checked = verifier(payload, LatestWinsSnapshotMaximumPayloadBytes, MaximumSnapshotTables);
         if (!Snapshot::VerifySizePrefixedLatestWinsCombatSnapshotBuffer(checked))
             return error(Code::VerificationFailed);
         const auto* root = Snapshot::GetSizePrefixedLatestWinsCombatSnapshot(bytes);

@@ -430,11 +430,8 @@ namespace TES3MP::Native
                         : mRuntime.mStore.get<ESM::Weapon>().search(ESM::RefId::stringRefId(attack.weapon));
                     if (!attack.weapon.empty() && !weapon)
                         throw std::invalid_argument("Native neighbor attack weapon absent");
-                    if (attack.source && std::ranges::none_of(inventory.mObjects, [&](const auto& item) {
-                            return wireId(item.mRef.mRefNum).value() == attack.source
-                                && item.mRef.mRefID == weapon->mId;
-                        }) && !attack.state.mHit)
-                        throw std::invalid_argument("Native neighbor attack source changed");
+                    if (attack.source && !weapon)
+                        throw std::invalid_argument("Native neighbor attack source lacks weapon");
                     const std::array<std::string_view, 3> modes{"chop", "slash", "thrust"};
                     auto clip = mBinding.mNeighborMeleeSet[i](weapon, rangedWeapon(weapon, true) ? "shoot" : modes[attack.direction]);
                     if (attack.identity != clip.identity())
@@ -527,11 +524,20 @@ namespace TES3MP::Native
                             throw std::invalid_argument("Native neighbor death caster outside bound actors");
             for (const auto& pending : decoded.projectiles)
             {
+                const auto npcCasterValid = [&] {
+                    if (pending.casterKind != 2) return true;
+                    const auto it = std::ranges::find(decoded.combat->npcPlacements, pending.caster);
+                    if (it == decoded.combat->npcPlacements.end()) return false;
+                    const size_t k = size_t(it - decoded.combat->npcPlacements.begin());
+                    const size_t cIdx = playersCount + k;
+                    const auto& cLife = k == 0 ? *decoded.life : decoded.neighborLives.at(k - 1);
+                    return pending.casterLife == cLife.generation && !cLife.respawnTick
+                        && decoded.combat->actors[cIdx][8][2] > 0
+                        && pending.expiresTick >= 90 && pending.expiresTick - 90 >= cLife.bornTick
+                        && (pending.targetKind == 1 || pending.targetKind == 2);
+                };
                 if (true && (!knownCaster({pending.caster, pending.casterKind, pending.casterLife})
-                    || (pending.casterKind == 2 && (pending.casterLife != decoded.life->generation
-                        || decoded.life->respawnTick || decoded.combat->actors[playersCount][8][2] <= 0
-                        || pending.expiresTick < 90 || pending.expiresTick - 90 < decoded.life->bornTick
-                        || pending.targetKind != 1))
+                    || !npcCasterValid()
                     || (pending.targetKind == 1 && (!PlayerId::fromValue(pending.target)
                         || std::ranges::none_of(mBinding.mPlayers, [&](PlayerId player) {
                             return player.value() == pending.target && (true
@@ -796,7 +802,8 @@ namespace TES3MP::Native
                             {
                                 for (size_t i = playersCount; i < decoded.combat->actors.size(); ++i)
                                     if (effect.caster == recoveredPlacement(i)
-                                        && effect.casterLife == recoveredLife(i).generation) expected = i + 1;
+                                        && effect.casterLife == recoveredLife(i).generation
+                                        && decoded.combat->actors[i][8][2] > 0) expected = i + 1;
                             }
                             else if (effect.casterKind == 1)
                                 for (size_t i = 0; i < mBinding.mPlayers.size(); ++i)
@@ -967,7 +974,10 @@ namespace TES3MP::Native
                             for (const auto& engagement : social.engagements)
                                 if (std::ranges::none_of(mBinding.mCrimeWitnesses, [&](const auto& witness) {
                                     return witness.placement == engagement.witness;
-                                })) throw std::invalid_argument("Saved crime witness differs from content");
+                                }) && (DynamicActorOwnership::dynamic(engagement.witness)
+                                    || std::ranges::find(decoded.combat->npcPlacements, engagement.witness)
+                                        == decoded.combat->npcPlacements.end()))
+                                    throw std::invalid_argument("Saved crime witness differs from content");
                         }
                     }
                 if (decoded.combat) for (const auto& arrow : decoded.combat->arrows)
@@ -1131,39 +1141,71 @@ namespace TES3MP::Native
                     }
                     restoredMelee->restore(decoded.melee->state);
                 }
+                {
+                    const auto neighbors = mBinding.mNavigatingActor->neighborSnapshots();
+                    for (size_t i = 0; i < neighbors.size(); ++i)
+                    {
+                        const auto& attack = decoded.combat->neighborAttacks[i];
+                        if (!attack.source || attack.state.mHit) continue;
+                        const auto* weapon = mRuntime.mStore.get<ESM::Weapon>().search(ESM::RefId::stringRefId(attack.weapon));
+                        const auto found = std::ranges::find_if(mBinding.mContainers, [&](const auto& owner) {
+                            return owner.mId.value() == neighbors[i].mActor;
+                        });
+                        const auto& liveObjects = session.mContainers.at(size_t(found - mBinding.mContainers.begin())).mObjects;
+                        if (!weapon || (std::ranges::none_of(liveObjects, [&](const auto& item) {
+                                return wireId(item.mRef.mRefNum).value() == attack.source
+                                    && item.mRef.mRefID == weapon->mId;
+                            }) && std::ranges::none_of(neighborBaselines[i].mObjects, [&](const auto& item) {
+                                return wireId(item.mRef.mRefNum).value() == attack.source
+                                    && item.mRef.mRefID == weapon->mId;
+                            })))
+                            throw std::invalid_argument("Native neighbor attack source changed");
+                    }
+                }
                 if (true)
                 {
-                    for (size_t actorIndex = 0; actorIndex <= playersCount; ++actorIndex)
+                    for (size_t actorIndex = 0; actorIndex < decoded.combat->actors.size(); ++actorIndex)
                     {
                         if (actorIndex < playersCount && ((true && !mBinding.mCharacters[actorIndex])
                             || (true && decoded.combat->actors[actorIndex][8][2] <= 0))) continue;
-                        const auto& values = actorIndex == playersCount ? session.mContainers.at(mCombatNpcOwner - playersCount) : session.mActors[actorIndex];
-                        reconcileConstants(values, actorIndex, {actorIndex == playersCount
-                            ? mBinding.mNavigatingActor->actorId() : mBinding.mPlayers[actorIndex].value(),
-                            actorIndex == playersCount ? 2u : 1u,
-                            actorIndex == playersCount ? decoded.life->generation : decoded.combat->playerLives[actorIndex].generation},
+                        const size_t recOwner = recoveredOwner(actorIndex);
+                        const auto& values = actorIndex < playersCount ? session.mActors[actorIndex]
+                            : session.mContainers.at(recOwner - playersCount);
+                        const auto [isNpc, isUndead] = actorIndex < playersCount
+                            ? std::pair{false, false} : aiActorKind(mRuntime.ownerPtr(recOwner));
+                        reconcileConstants(values, actorIndex, {actorIndex >= playersCount
+                            ? recoveredPlacement(actorIndex) : mBinding.mPlayers[actorIndex].value(),
+                            actorIndex >= playersCount ? 2u : 1u,
+                            actorIndex >= playersCount ? recoveredLife(actorIndex).generation
+                                : decoded.combat->playerLives[actorIndex].generation},
                             decoded.tick, mRuntime.mStore, true, decoded.timedEffects, nullptr,
                             true, true, true,
-                            true, actorIndex == playersCount && aiNpc, actorIndex == playersCount && aiUndead,
+                            true, isNpc, isUndead,
                             true ? decoded.combat->levitationEnabled
                                 : mBinding.mLevitationEnabled, true,
                                 true, (true && !hasStoryEncounters()), true);
                     }
                 }
                 if (true || true)
-                    for (size_t actorIndex = 0; actorIndex <= playersCount; ++actorIndex)
+                    for (size_t actorIndex = 0; actorIndex < decoded.combat->actors.size(); ++actorIndex)
                         if ((actorIndex >= playersCount || !true || mBinding.mCharacters[actorIndex])
                             && (!true || actorIndex >= playersCount || decoded.combat->actors[actorIndex][8][2] > 0))
-                        reconcilePassiveActorEffects(mRuntime.ownerPtr(actorIndex == playersCount ? mCombatNpcOwner : actorIndex),
-                            actorIndex, {actorIndex == playersCount ? mBinding.mNavigatingActor->actorId()
-                                    : mBinding.mPlayers[actorIndex].value(), actorIndex == playersCount ? 2u : 1u,
-                                actorIndex == playersCount ? decoded.life->generation : decoded.combat->playerLives[actorIndex].generation}, decoded.tick,
-                            mRuntime.mStore, decoded.timedEffects, nullptr,
-                            true, true,
-                            actorIndex == playersCount && aiNpc, actorIndex == playersCount && aiUndead,
-                            true ? decoded.combat->levitationEnabled
-                                : mBinding.mLevitationEnabled, true,
+                        {
+                            const size_t recOwner = recoveredOwner(actorIndex);
+                            const auto [isNpc, isUndead] = actorIndex < playersCount
+                                ? std::pair{false, false} : aiActorKind(mRuntime.ownerPtr(recOwner));
+                            reconcilePassiveActorEffects(mRuntime.ownerPtr(recOwner),
+                                actorIndex, {actorIndex >= playersCount ? recoveredPlacement(actorIndex)
+                                        : mBinding.mPlayers[actorIndex].value(), actorIndex >= playersCount ? 2u : 1u,
+                                    actorIndex >= playersCount ? recoveredLife(actorIndex).generation
+                                        : decoded.combat->playerLives[actorIndex].generation}, decoded.tick,
+                                mRuntime.mStore, decoded.timedEffects, nullptr,
+                                true, true,
+                                isNpc, isUndead,
+                                true ? decoded.combat->levitationEnabled
+                                    : mBinding.mLevitationEnabled, true,
                                 true, (true && !hasStoryEncounters()), true, true);
+                        }
                 if (true)
                     for (size_t i = 0; i < playersCount; ++i)
                     {
@@ -1278,7 +1320,7 @@ namespace TES3MP::Native
                 };
                 if (decoded.casting) validateCast(*decoded.casting, playersCount, mCombatNpcOwner);
                 if (decoded.combat) for (size_t i = 0; i < decoded.combat->neighborCasts.size(); ++i)
-                    if (decoded.combat->neighborCasts[i]) validateCast(*decoded.combat->neighborCasts[i], i + playersCount + 1, combatOwner(i + playersCount + 1));
+                    if (decoded.combat->neighborCasts[i]) validateCast(*decoded.combat->neighborCasts[i], i + playersCount + 1, recoveredOwner(i + playersCount + 1));
                 for (const auto& body : mBinding.mDynamicActors.bodies)
                     if (body.casting)
                     {
@@ -1739,7 +1781,7 @@ namespace TES3MP::Native
     {
         const size_t playersCount = playerCount();
         if (wear.size() > mRuntime.ownerCount() * MWWorld::InventoryStore::Slots
-            || charges.size() > playersCount + MaximumActorProjectiles || (wear.empty() && charges.empty() && recoveries.empty() && !stagedValues)
+            || charges.size() > mRuntime.ownerCount() * PlainEquipmentValues::MaxItems || (wear.empty() && charges.empty() && recoveries.empty() && !stagedValues)
             || mWorld.getPtrRegistryRevision() >= std::numeric_limits<size_t>::max()
                 - wear.size() - charges.size() - recoveries.size())
             throw std::invalid_argument("Native melee weapon wear candidate invalid");

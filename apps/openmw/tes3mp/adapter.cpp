@@ -1060,7 +1060,8 @@ namespace TES3MP::OpenMWAdapter
                             interaction->targetCell, interaction->interactionOrigin, interaction->expectedRevision,
                             interaction->kind, interaction->requestedKey, interaction->requestedTool,
                             interaction->expectedInventoryRevision, interaction->expectedCombatRevision);
-                        if (queued.result != ClientRuntimeResult::Accepted || !queued.sequence)
+                        if (queued.result != ClientRuntimeResult::QueueRejected
+                            && (queued.result != ClientRuntimeResult::Accepted || !queued.sequence))
                         {
                             closeTerminal(ConnectionStatus::TransportFailed);
                             return;
@@ -1101,7 +1102,8 @@ namespace TES3MP::OpenMWAdapter
                                 transaction->stackId, transaction->count, transaction->expectedInventoryRevision,
                                 transaction->interactionOrigin, transaction->containerId, transaction->slot,
                                 transaction->expectedContainerRevision, transaction->expectedWorldItemRevision, transaction->placement);
-                        if (queued.result != ClientRuntimeResult::Accepted || !queued.sequence)
+                        if (queued.result != ClientRuntimeResult::QueueRejected
+                            && (queued.result != ClientRuntimeResult::Accepted || !queued.sequence))
                         {
                             closeTerminal(ConnectionStatus::TransportFailed);
                             return;
@@ -1116,7 +1118,8 @@ namespace TES3MP::OpenMWAdapter
                         const auto queued = mRuntime->queueMeleeAttack(attack->target, attack->sourceTick,
                             attack->expectedAttackerRevision, attack->expectedTargetRevision, attack->attackType,
                             attack->attackStrength, attack->aimPoint);
-                        if (queued.result != ClientRuntimeResult::Accepted || !queued.sequence)
+                        if (queued.result != ClientRuntimeResult::QueueRejected
+                            && (queued.result != ClientRuntimeResult::Accepted || !queued.sequence))
                         {
                             closeTerminal(ConnectionStatus::TransportFailed);
                             return;
@@ -1131,7 +1134,8 @@ namespace TES3MP::OpenMWAdapter
                         const auto queued = mRuntime->queueMagicUse(magic->sourceKind, magic->sourceId,
                             magic->targetKind, magic->targetId, magic->sourceTick, magic->expectedCasterRevision,
                             magic->expectedTargetRevision, magic->expectedInventoryRevision);
-                        if (queued.result != ClientRuntimeResult::Accepted || !queued.sequence)
+                        if (queued.result != ClientRuntimeResult::QueueRejected
+                            && (queued.result != ClientRuntimeResult::Accepted || !queued.sequence))
                         {
                             closeTerminal(ConnectionStatus::TransportFailed);
                             return;

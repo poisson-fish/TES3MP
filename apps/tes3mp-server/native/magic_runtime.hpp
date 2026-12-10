@@ -31,7 +31,7 @@ namespace TES3MP::Native
         const MWWorld::ESMStore& content, bool specialConditions = false, bool equipmentEffects = false, bool summonEffects = false);
     int fortifyDynamicStat(ESM::RefId effect);
     void applyPermanentStatEffect(MWMechanics::NpcStats& target, const ESM::ENAMstruct& effect,
-        float magnitude, const MWWorld::ESMStore& content, bool affectsBase = false);
+        float magnitude, const MWWorld::ESMStore& content, bool affectsBase = false, bool isPlayer = false);
     // Source-neutral bounded effect plan. Spell and enchantment records both
     // carry an ESM::EffectList; non-self targets require authoritative contact.
     // In V35 the composed actor tick installs timed effect instances separately.

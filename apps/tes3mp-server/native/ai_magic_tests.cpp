@@ -171,6 +171,16 @@ namespace
             condition.mEffects.mList.resize(9);
             require(!preparePersistentEffects(condition, store), "Oversized persistent source admitted");
         }
+        {
+            ESM::MagicEffect burden; burden.blank(); burden.mId = ESM::MagicEffect::Burden;
+            burden.mData.mFlags = ESM::MagicEffect::Harmful; store.insertStatic(burden);
+            auto curse = spell("burden_curse", ESM::MagicEffect::Burden, ESM::RT_Self);
+            curse.mData.mType = ESM::Spell::ST_Curse;
+            const auto plan = preparePersistentEffects(curse, store);
+            require(plan && plan->effects.size() == 1
+                && plan->effects.front().mEffectID == ESM::MagicEffect::Burden,
+                "Persistent movement effect (Burden) rejected");
+        }
         const auto ordinary = spell("ordinary", ESM::MagicEffect::DamageHealth, ESM::RT_Self);
         require(!MWMechanics::getDiseaseContactMultiplier(ordinary, caster.getMagicEffects()), "Ordinary spell became contagious");
         auto cure = ordinary; cure.mEffects.mList.front().mData.mEffectID = ESM::MagicEffect::CureCorprusDisease;
@@ -304,6 +314,18 @@ namespace
         near(*MWMechanics::rateStatDamageEffect(entry, &victim, &victim), .5f, "Stock attribute priority changed");
         entry.mEffectID = ESM::MagicEffect::DrainSkill; entry.mAttribute = {}; entry.mSkill = ESM::Skill::ShortBlade;
         near(*MWMechanics::rateStatDamageEffect(entry, &victim, nullptr), 0, "Creature rated Drain Skill");
+        // DamageAttribute Intelligence must use fPCbaseMagickaMult for players and fNPCbaseMagickaMult for NPCs.
+        setting(store, "fPCbaseMagickaMult", 1.f);
+        MWMechanics::NpcStats pcStats(store), npcStats(store);
+        initialize(pcStats); initialize(npcStats);
+        pcStats.setMagicka(MWMechanics::DynamicStat<float>(40.f));
+        npcStats.setMagicka(MWMechanics::DynamicStat<float>(80.f));
+        ESM::ENAMstruct intelDmg{}; intelDmg.mEffectID = ESM::MagicEffect::DamageAttribute;
+        intelDmg.mAttribute = ESM::Attribute::Intelligence;
+        applyPermanentStatEffect(pcStats, intelDmg, 10.f, store, false, true);
+        applyPermanentStatEffect(npcStats, intelDmg, 10.f, store, false, false);
+        near(pcStats.getMagicka().getBase(), 30.f, "Player Intelligence damage used NPC magicka multiplier");
+        near(npcStats.getMagicka().getBase(), 60.f, "NPC Intelligence damage used wrong magicka multiplier");
     }
 
     void combatModifiers()

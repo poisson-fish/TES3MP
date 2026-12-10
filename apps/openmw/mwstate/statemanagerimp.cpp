@@ -34,6 +34,7 @@
 #include "../mwbase/soundmanager.hpp"
 #include "../mwbase/windowmanager.hpp"
 #include "../mwbase/world.hpp"
+#include "../tes3mp/engine_coordinator.hpp"
 
 #include "../mwworld/cellstore.hpp"
 #include "../mwworld/class.hpp"
@@ -163,6 +164,10 @@ MWState::StateManager::State MWState::StateManager::getState() const
 
 void MWState::StateManager::newGame(bool bypass)
 {
+    if (auto* multiplayer = MWBase::Environment::get().getMultiplayerCoordinator();
+        multiplayer && multiplayer->multiplayerState() == TES3MP::OpenMWAdapter::MultiplayerState::Failed
+        && !multiplayer->gameStartRequested())
+        multiplayer->resetToIdle();
     cleanup();
 
     if (!bypass)
@@ -452,6 +457,10 @@ void MWState::StateManager::loadGame(const Character* character, const std::file
 {
     try
     {
+        if (auto* multiplayer = MWBase::Environment::get().getMultiplayerCoordinator();
+            multiplayer && multiplayer->multiplayerState() == TES3MP::OpenMWAdapter::MultiplayerState::Failed
+            && !multiplayer->gameStartRequested())
+            multiplayer->resetToIdle();
         cleanup();
 
         Log(Debug::Info) << "Reading save file " << filepath.filename();

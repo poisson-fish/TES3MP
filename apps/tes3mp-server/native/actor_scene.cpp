@@ -3088,6 +3088,11 @@ namespace TES3MP::Native
                 const auto number = attack == "slash" ? 2 : attack == "thrust" ? 3 : 1;
                 group = "attack" + std::to_string(number);
                 keys = findGroup(group);
+                if (!keys)
+                {
+                    group = "swimattack" + std::to_string(number);
+                    keys = findGroup(group);
+                }
                 if (!keys) throw std::invalid_argument("Native creature attack group absent");
             }
         // CharacterController's real-weapon fallback, using the same layered sources.

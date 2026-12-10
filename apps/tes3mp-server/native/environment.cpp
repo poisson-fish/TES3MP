@@ -157,8 +157,6 @@ namespace TES3MP::Native
     {
         require(mSunRules, "Native sunlight rules unavailable");
         const auto state = decode(world);
-        const auto selected = std::ranges::find(mRegions, region, &ESM::Region::mId);
-        require(selected != mRegions.end(), "Native sunlight region missing");
         const float hour = state.calendar.getTimeStamp().getHour();
         float risen = 0;
         if (hour > mSunriseTime && hour < mSunsetTime + mSunsetDuration)
@@ -169,6 +167,10 @@ namespace TES3MP::Native
                 risen = 1.f - (hour - mSunsetTime) / mSunsetDuration;
             else risen = 1.f;
         }
+        if (region.empty())
+            return std::clamp(std::max(mSunGlare[0] * risen, mSunBlocked * risen), 0.f, 1.f);
+        const auto selected = std::ranges::find(mRegions, region, &ESM::Region::mId);
+        require(selected != mRegions.end(), "Native sunlight region missing");
         const auto& weather = state.regions[size_t(selected - mRegions.begin())];
         float glare = mSunGlare[size_t(weather.mCurrentWeather)];
         if (weather.mNextWeather >= 0 && weather.mTransitionFactor < mSunCloudsMaximum[size_t(weather.mNextWeather)])

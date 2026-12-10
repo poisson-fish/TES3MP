@@ -671,11 +671,14 @@ void MWWorld::InventoryStore::applyAuthoritativeAppearance(std::span<const std::
         occupied[slot] = true;
         const auto item = items.emplace_back(content, record).getPtr();
         const auto allowed = item.getClass().getEquipmentSlots(item);
+        const auto itemRecord = inventoryItemRecord(content, record);
         if (std::ranges::find(allowed.first, slot) == allowed.first.end()
-            || (!item.getClass().getScript(item).empty() && !passiveScriptedItem(item))
+            || (!item.getClass().getScript(item).empty() && !passiveScriptedItem(item)
+                && !(scriptedRangedItem(itemRecord)
+                    && (slot == Slot_CarriedRight || slot == Slot_Ammunition)))
             || (!item.getClass().getEnchantment(item).empty()
-                && !inventoryItemRecord(content, record).mWhenUsed
-                && !inventoryItemRecord(content, record).mConstant))
+                && !itemRecord.mWhenUsed && !itemRecord.mConstant
+                && !itemRecord.mStrikeOnly && !itemRecord.mProjectileCastOnce))
             throw std::invalid_argument("Remote appearance has an unsupported record or slot");
         const auto current = getSlot(slot);
         if (current == end() || current->getCellRef().getRefId() != record || current->getCellRef().getCount() != 1)
@@ -701,11 +704,16 @@ void MWWorld::InventoryStore::applyAuthoritativeEquipment(
     initSlots(slots);
     for (const auto& [slot, item] : equipment)
     {
+        const auto itemRecord = content ? std::optional(inventoryItemRecord(*content, item.getCellRef().getRefId()))
+            : std::optional<InventoryItemRecord>{};
         if (slot < 0 || slot >= Slots || !item.hasLiveReference() || item.getContainerStore() != this
-            || slots[slot] != end() || (!item.getClass().getScript(item).empty() && !passiveScriptedItem(item))
+            || slots[slot] != end()
+            || (!item.getClass().getScript(item).empty() && !passiveScriptedItem(item)
+                && !(itemRecord && scriptedRangedItem(*itemRecord)
+                    && (slot == Slot_CarriedRight || slot == Slot_Ammunition)))
             || (!item.getClass().getEnchantment(item).empty()
-                && (!content || (!inventoryItemRecord(*content, item.getCellRef().getRefId()).mWhenUsed
-                    && !inventoryItemRecord(*content, item.getCellRef().getRefId()).mConstant))))
+                && (!itemRecord || (!itemRecord->mWhenUsed && !itemRecord->mConstant
+                    && !itemRecord->mStrikeOnly && !itemRecord->mProjectileCastOnce))))
             throw std::invalid_argument("Remote equipment has invalid ownership, slot or unsupported effects");
         const auto allowed = item.getClass().getEquipmentSlots(item);
         if (std::ranges::find(allowed.first, slot) == allowed.first.end() || item.getCellRef().getCount() < 1

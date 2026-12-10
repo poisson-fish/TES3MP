@@ -417,6 +417,7 @@ namespace MWRender
         bool setCommittedMelee(std::string_view group, unsigned phase, unsigned direction,
             float strength, float completion);
         bool hasCommittedMelee() const { return !mCommittedMeleeGroup.empty(); }
+        bool hasCommittedCast() const { return !mCommittedCastGroup.empty(); }
         bool setCommittedCast(bool active, unsigned range, float frame, unsigned release, unsigned stop);
         // 0 releases authority, 1 upright, 2 knockout, 3 knockdown; frame is at 30 Hz.
         bool setCommittedKnockout(unsigned state, unsigned frame);

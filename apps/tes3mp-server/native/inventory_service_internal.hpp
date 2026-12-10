@@ -140,7 +140,7 @@ namespace TES3MP::Native
         MWMechanics::NpcStats loadCombatStats(const MWWorld::ESMStore& content,
             const std::array<std::array<float, 5>, ActorCampaignCombat::StatCount>& fields,
             std::span<const ActorCampaignTimedEffect> effects = {}, size_t actor = 0,
-            CombatPlayerCount players = {});
+            CombatPlayerCount players = {}, bool werewolf = false);
         bool timedDamage(ESM::RefId id);
         bool timedRestore(ESM::RefId id);
         std::optional<CandidateCondition> equippedCandidateCondition(const PlainEquipmentValues& values,
@@ -149,8 +149,12 @@ namespace TES3MP::Native
         bool sameCondition(const ActorCampaignCombat::ConditionSource& condition,
             size_t actor, uint64_t source);
         bool corprusStatOverlay(ESM::RefId id);
+        void applySafePermanentStatEffect(MWMechanics::NpcStats& target, const ESM::ENAMstruct& effect,
+            float magnitude, const MWWorld::ESMStore& content, std::span<const ActorCampaignTimedEffect> effects,
+            size_t actor, bool affectsBase = false, bool isPlayer = false);
         void applyCorprusOnce(MWMechanics::NpcStats& target, const ActorCampaignTimedEffect& effect,
-            const MWWorld::ESMStore& content, bool uncappedFatigue);
+            const MWWorld::ESMStore& content, bool uncappedFatigue,
+            std::span<const ActorCampaignTimedEffect> effects = {}, size_t actor = 0, bool isPlayer = false);
         bool supportedTimedStatus(ESM::RefId id);
         void addTimedResistance(MWMechanics::NpcStats& stats,
             std::span<const ActorCampaignTimedEffect> effects, size_t actor);
@@ -159,12 +163,13 @@ namespace TES3MP::Native
         void stageActorEffects(const PreparedInstantEffects& plan, int range, size_t actor,
             MWMechanics::NpcStats& target, uint64_t tick, ActorCasterIdentity caster, uint64_t source,
             uint64_t sourceKind, Misc::Rng::Generator& rng, const MWWorld::ESMStore& content,
-            std::vector<ActorCampaignTimedEffect>& effects, bool lifecycle, uint64_t ordinal = 0);
+            std::vector<ActorCampaignTimedEffect>& effects, bool lifecycle, uint64_t ordinal = 0,
+            CombatPlayerCount players = {});
         InstantSpellResult resolveActorEffects(const PreparedInstantEffects& plan, int range, size_t actor,
             MWMechanics::NpcStats& target, uint64_t tick, ActorCasterIdentity caster, uint64_t source,
             uint64_t sourceKind, Misc::Rng::Generator& rng, const MWWorld::ESMStore& content,
             std::vector<ActorCampaignTimedEffect>& effects, bool lifecycle, bool uncappedDamageFatigue,
-            std::span<const uint64_t> ordinals = {});
+            std::span<const uint64_t> ordinals = {}, CombatPlayerCount players = {});
         void saveCombatStats(std::array<std::array<float, 5>, ActorCampaignCombat::StatCount>& fields,
             const MWMechanics::NpcStats& stats,
             std::span<const ActorCampaignTimedEffect> effects = {}, size_t actor = 0);

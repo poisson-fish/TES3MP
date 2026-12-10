@@ -256,14 +256,14 @@ namespace TES3MP::Native
             &InventoryServiceBinding::OrdinaryDoorPlacement::mId);
         if (found == mBinding.mDoors.end()) return false;
         const size_t index = size_t(found - mBinding.mDoors.begin());
-        if (!candidate)
+        if (!ownsAreaDoorCandidate(candidate.get()))
         {
             auto created = std::make_unique<AreaDoorTransaction>(*this);
+            created->command = std::move(candidate);
             created->image = sealInventory(mCoreImage, created->states, created->locks);
             candidate = std::move(created);
         }
-        auto* transaction = dynamic_cast<AreaDoorTransaction*>(candidate.get());
-        if (!transaction || !ownsAreaDoorCandidate(candidate.get())) return false;
+        auto* transaction = static_cast<AreaDoorTransaction*>(candidate.get());
         const auto kind = effect == ESM::MagicEffect::Lock ? OrdinaryDoor::LockMagic::Lock
             : OrdinaryDoor::LockMagic::Open;
         const auto change = mAreaDoors[index].binding.door().applyLockMagic(
@@ -297,14 +297,14 @@ namespace TES3MP::Native
                 && mRuntime.mStore.get<ESM::Container>().search(value.mBase);
         });
         if (found == mBinding.mContainers.end()) return false;
-        if (!candidate)
+        if (!ownsAreaDoorCandidate(candidate.get()))
         {
             auto created = std::make_unique<AreaDoorTransaction>(*this);
+            created->command = std::move(candidate);
             created->image = sealInventory(mCoreImage, created->states, created->locks);
             candidate = std::move(created);
         }
-        auto* transaction = dynamic_cast<AreaDoorTransaction*>(candidate.get());
-        if (!transaction || !ownsAreaDoorCandidate(candidate.get())) return false;
+        auto* transaction = static_cast<AreaDoorTransaction*>(candidate.get());
         auto& lock = transaction->locks[size_t(found - mBinding.mContainers.begin())];
         const auto next = effect == ESM::MagicEffect::Lock
             ? (MWMechanics::lockRaisesLevel(lock.level, magnitude) ? uint16_t(magnitude) : lock.level)

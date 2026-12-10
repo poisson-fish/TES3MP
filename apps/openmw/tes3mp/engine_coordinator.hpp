@@ -94,6 +94,7 @@ namespace TES3MP::OpenMWAdapter
         virtual bool submitWaitRest(std::uint8_t, WaitRestMode) noexcept { return false; }
         virtual void setGameRunning(bool) noexcept {}
         virtual void confirmGameStart(bool running) noexcept { setGameRunning(running); }
+        virtual void resetToIdle() noexcept {}
     };
 }
 

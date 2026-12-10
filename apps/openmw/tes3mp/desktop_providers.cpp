@@ -144,12 +144,19 @@ namespace TES3MP::OpenMWAdapter
             for (auto& channel : result.lightColor) channel /= float(ids.size());
             if (ids.size() > 1)
             {
-                ids.insert(ids.begin(), ESM::RefId::stringRefId("VFX_Multiple" + std::to_string(effects->mList.size())));
+                const std::size_t multiIndex = std::min<std::size_t>(ids.size(), 9);
+                const auto multiId = ESM::RefId::stringRefId("VFX_Multiple" + std::to_string(multiIndex));
+                if (store.get<ESM::Static>().search(multiId))
+                    ids.insert(ids.begin(), multiId);
                 result.particle.clear();
             }
+            const auto fallbackId = ESM::RefId::stringRefId("VFX_DefaultBolt");
             for (const auto& id : ids)
             {
-                MWWorld::ManualRef ref(store, id);
+                const auto resolvedId = store.get<ESM::Static>().search(id) ? id
+                    : (store.get<ESM::Static>().search(fallbackId) ? fallbackId : ESM::RefId{});
+                if (resolvedId.empty()) continue;
+                MWWorld::ManualRef ref(store, resolvedId);
                 const auto ptr = ref.getPtr();
                 result.models.push_back(ptr.getClass().getCorrectedModel(ptr));
             }
@@ -678,12 +685,17 @@ namespace TES3MP::OpenMWAdapter
                         return false;
                     const bool supported = presentation->captureMagicUse(spell, item, {}).has_value();
                     if (supported && !release)
-                        presentation->predictMagicCast(spell.empty() ? item.getClass().getEnchantment(item) : spell);
-                    if (!supported || !release)
-                        return supported;
-                    auto capture = presentation->captureMagicUse(spell, item, target);
-                    if (capture && !self->mImpl->pendingMagicUse)
-                        self->mImpl->pendingMagicUse = std::move(*capture);
+                    {
+                        const bool isMagicItem = spell.empty() && !item.isEmpty();
+                        if (!isMagicItem || Settings::game().mUseMagicItemAnimations)
+                            presentation->predictMagicCast(spell.empty() ? item.getClass().getEnchantment(item) : spell);
+                    }
+                    if (supported && release)
+                    {
+                        auto capture = presentation->captureMagicUse(spell, item, target);
+                        if (capture && !self->mImpl->pendingMagicUse)
+                            self->mImpl->pendingMagicUse = std::move(*capture);
+                    }
                     return true;
                 });
                 MWGui::ItemModel::setTransferInterceptor([self](MWGui::ItemModel& source, const MWGui::ItemStack& item,
@@ -729,7 +741,7 @@ namespace TES3MP::OpenMWAdapter
                         auto capture = presentation->captureSecurityAttempt(target, tool, disarm);
                         if (capture && !self->mImpl->pendingInteraction)
                             self->mImpl->pendingInteraction = std::move(*capture);
-                        return capture.has_value();
+                        return true;
                     });
                 interceptorInstalled = true;
             }
@@ -1285,14 +1297,21 @@ namespace TES3MP::OpenMWAdapter
                                 for (auto effect : active.second)
                                     animation->removeEffect(continuousVisualId(effect));
                         animation->setCommittedMelee({}, 0, 0, 0, 0);
+                        animation->setCommittedCast(false, 0, 0, 0, 0);
                         animation->setCommittedKnockout(0, 0);
+                        animation->setAlpha(1.f);
                         const auto ptr = world->getPlayerPtr();
                         setParalyzed(ptr.getClass().getCreatureStats(ptr), false);
                         auto& magic = ptr.getClass().getCreatureStats(ptr).getMagicEffects();
                         for (const auto id : {ESM::MagicEffect::Invisibility, ESM::MagicEffect::Chameleon,
                                 ESM::MagicEffect::Light, ESM::MagicEffect::NightEye,
                                 ESM::MagicEffect::DetectAnimal, ESM::MagicEffect::DetectEnchantment,
-                                ESM::MagicEffect::DetectKey, ESM::MagicEffect::Telekinesis})
+                                ESM::MagicEffect::DetectKey, ESM::MagicEffect::Telekinesis,
+                                ESM::MagicEffect::Charm, ESM::MagicEffect::WaterBreathing,
+                                ESM::MagicEffect::SwiftSwim, ESM::MagicEffect::WaterWalking,
+                                ESM::MagicEffect::Burden, ESM::MagicEffect::Feather,
+                                ESM::MagicEffect::Jump, ESM::MagicEffect::Levitate,
+                                ESM::MagicEffect::SlowFall})
                             magic.add(MWMechanics::EffectKey(id),
                                 MWMechanics::EffectParam(-magic.getOrDefault(id).getModifier()));
                         animation->setLightEffect(0.f);
@@ -2164,14 +2183,36 @@ namespace TES3MP::OpenMWAdapter
             if (!mapping || !combatSnapshot)
                 return std::nullopt;
             MagicUseCapture result;
+            const auto& store = MWBase::Environment::get().getWorld()->getStore();
             if (!spell.empty())
             {
                 const auto source = std::ranges::find_if(
                     mapping->spells, [&](const auto& value) { return refId(value.record) == spell; });
-                if (source == mapping->spells.end())
+                if (source != mapping->spells.end())
+                {
+                    result.sourceKind = MagicUseSourceKind::Spell;
+                    result.sourceId = source->id.value();
+                }
+                else if (mapping->manifest.openWorld() || !nativeItemRecords.empty())
+                {
+                    const auto* record = store.get<ESM::Spell>().search(spell);
+                    if (!record || !record->mId.is<ESM::StringRefId>()
+                        || (record->mData.mType != ESM::Spell::ST_Spell
+                            && record->mData.mType != ESM::Spell::ST_Power))
+                        return std::nullopt;
+                    std::uint64_t hash = 14695981039346656037ull;
+                    for (unsigned char c : record->mId.getRefIdString())
+                    {
+                        if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+                        if (c >= 128) return std::nullopt;
+                        hash = (hash ^ c) * 1099511628211ull;
+                    }
+                    if (!hash) return std::nullopt;
+                    result.sourceKind = MagicUseSourceKind::Spell;
+                    result.sourceId = hash;
+                }
+                else
                     return std::nullopt;
-                result.sourceKind = MagicUseSourceKind::Spell;
-                result.sourceId = source->id.value();
             }
             else
             {
@@ -2187,9 +2228,14 @@ namespace TES3MP::OpenMWAdapter
             result.expectedInventoryRevision = observedPlayerInventoryRevision.value_or(InventoryRevision::initial());
             // A focus object does not turn a Self-only source into a targeted
             // cast. Preserve the same source semantics for spells and items.
-            const auto& store = MWBase::Environment::get().getWorld()->getStore();
             const auto source = spell.empty() ? item.getClass().getEnchantment(item) : spell;
             const auto* effects = magicVisualEffects(store, uint8_t(result.sourceKind), source.serializeText());
+            const bool allowsFreeAim = effects && std::ranges::any_of(effects->mList, [](const auto& effect) {
+                return effect.mData.mRange == ESM::RT_Target || effect.mData.mRange == ESM::RT_Self;
+            });
+            const auto freeAimFallback = [&]() -> std::optional<MagicUseCapture> {
+                return allowsFreeAim ? std::optional<MagicUseCapture>(result) : std::nullopt;
+            };
             if (effects && std::ranges::all_of(effects->mList,
                     [](const auto& effect) { return effect.mData.mRange == ESM::RT_Self; }))
                 return result;
@@ -2203,19 +2249,19 @@ namespace TES3MP::OpenMWAdapter
                     const auto ref = MWWorld::localPlacedRef(placement,
                         MWBase::Environment::get().getWorld()->getContentFiles());
                     if (!ref || findActiveDoor(ref->mIndex, ref->mContentFile) != target) continue;
-                    if (!door.contactRevision) return std::nullopt;
+                    if (!door.contactRevision) return freeAimFallback();
                     result.targetKind = MagicUseTargetKind::Door;
                     result.targetId = placement;
                     result.expectedTargetRevision = CombatRevision::fromValue(door.contactRevision).value();
                     return result;
                 }
-                return std::nullopt;
+                return freeAimFallback();
             }
             if (target.getType() == ESM::Container::sRecordId)
             {
                 const auto id = containerId(target);
                 const auto contact = id ? observedContainerContacts.find(*id) : observedContainerContacts.end();
-                if (contact == observedContainerContacts.end()) return std::nullopt;
+                if (contact == observedContainerContacts.end()) return freeAimFallback();
                 result.targetKind = MagicUseTargetKind::Container;
                 result.targetId = id->value();
                 result.expectedTargetRevision = CombatRevision::fromValue(contact->second).value();
@@ -2239,7 +2285,7 @@ namespace TES3MP::OpenMWAdapter
                 const auto state
                     = std::ranges::lower_bound(combatSnapshot->actors(), id, {}, &ActorCombatSnapshot::actorId);
                 if (state == combatSnapshot->actors().end() || state->actorId != id || state->dead)
-                    return std::nullopt;
+                    return freeAimFallback();
                 result.targetKind = MagicUseTargetKind::Actor;
                 result.targetId = id.value();
                 result.expectedTargetRevision = state->combatRevision;
@@ -2253,13 +2299,13 @@ namespace TES3MP::OpenMWAdapter
                 const auto state
                     = std::ranges::lower_bound(combatSnapshot->players(), id, {}, &PlayerCombatSnapshot::playerId);
                 if (state == combatSnapshot->players().end() || state->playerId != id || state->dead)
-                    return std::nullopt;
+                    return freeAimFallback();
                 result.targetKind = MagicUseTargetKind::Player;
                 result.targetId = id.value();
                 result.expectedTargetRevision = state->combatRevision;
                 return result;
             }
-            return std::nullopt;
+            return freeAimFallback();
         }
 
         std::optional<ObjectInteractionCapture> captureSecurityAttempt(
@@ -2584,6 +2630,9 @@ namespace TES3MP::OpenMWAdapter
                 ESM::Skill::Security, ESM::Skill::Alteration, ESM::Skill::Conjuration, ESM::Skill::Destruction,
                 ESM::Skill::Illusion, ESM::Skill::Mysticism, ESM::Skill::Restoration, ESM::Skill::Enchant };
             auto& npcStats = player.getClass().getNpcStats(player);
+            const auto* playerNpc = player.get<ESM::NPC>()->mBase;
+            const auto* playerClass = playerNpc && !playerNpc->mClass.empty()
+                ? world->getStore().get<ESM::Class>().search(playerNpc->mClass) : nullptr;
             for (const auto& confirmed : snapshot.selfSkills())
             {
                 const auto index = static_cast<std::size_t>(confirmed.skill);
@@ -2591,7 +2640,11 @@ namespace TES3MP::OpenMWAdapter
                     return ProviderResult::PresentationFailed;
                 auto skill = npcStats.getSkill(skillIds[index]);
                 skill.setBase(confirmed.value);
-                skill.setProgress(confirmed.progress);
+                npcStats.setSkill(skillIds[index], skill);
+                float progress = confirmed.progress;
+                if (playerClass)
+                    progress *= npcStats.getSkillProgressRequirement(skillIds[index], *playerClass);
+                skill.setProgress(progress);
                 npcStats.setSkill(skillIds[index], skill);
             }
 
@@ -2679,6 +2732,8 @@ namespace TES3MP::OpenMWAdapter
                             ? ESM::RefId::stringRefId("Hand To Hand Hit")
                             : ESM::RefId::stringRefId("Health Damage");
                         sound->playSound3D(actor->ptr(), soundId, 1.f, 1.f);
+                        if (event.attackerPlayerId == snapshot.selfPlayerId())
+                            MWBase::Environment::get().getWindowManager()->setEnemy(actor->ptr());
                     }
                 }
                 for (const auto& event : batch.actorEvents())
@@ -2724,15 +2779,11 @@ namespace TES3MP::OpenMWAdapter
                     if (event.targetKind == MagicUseTargetKind::Actor && event.targetHealthDelta < 0.f)
                     {
                         const auto target = ActorId::fromValue(event.targetId);
-                        const auto remote = target ? std::ranges::find_if(actorRemotes,
-                                                         [&](const auto& entry) {
-                                                             return entry.second.actor && entry.second.lastObserved
-                                                                 && entry.second.lastObserved->actorId() == *target;
-                                                         })
-                                                   : actorRemotes.end();
-                        if (actorTimeline.empty() && remote != actorRemotes.end()
-                            && !replicatedActorResultAccepted(
-                                remote->second.actor->playAction(MWRender::ReplicatedActorAction::Hit)))
+                        auto* actor = target ? meleeActor(*target) : nullptr;
+                        if (actor && !event.actorCaster() && event.casterId() == snapshot.selfPlayerId().value())
+                            MWBase::Environment::get().getWindowManager()->setEnemy(actor->ptr());
+                        if (actorTimeline.empty() && actor
+                            && !replicatedActorResultAccepted(actor->playAction(MWRender::ReplicatedActorAction::Hit)))
                             return ProviderResult::PresentationFailed;
                     }
                     if (event.targetKind == MagicUseTargetKind::Player && event.targetHealthDelta < 0.f)
@@ -2764,15 +2815,9 @@ namespace TES3MP::OpenMWAdapter
                     if (event.targetKind == MagicUseTargetKind::Actor)
                     {
                         const auto target = ActorId::fromValue(event.targetId);
-                        const auto remote = target ? std::ranges::find_if(actorRemotes,
-                                                         [&](const auto& entry) {
-                                                             return entry.second.actor && entry.second.lastObserved
-                                                                 && entry.second.lastObserved->actorId() == *target;
-                                                         })
-                                                   : actorRemotes.end();
-                        if (actorTimeline.empty() && remote != actorRemotes.end()
-                            && !replicatedActorResultAccepted(
-                                remote->second.actor->playAction(MWRender::ReplicatedActorAction::Hit)))
+                        auto* actor = target ? meleeActor(*target) : nullptr;
+                        if (actorTimeline.empty() && actor
+                            && !replicatedActorResultAccepted(actor->playAction(MWRender::ReplicatedActorAction::Hit)))
                             return ProviderResult::PresentationFailed;
                     }
                     else if (event.targetKind == MagicUseTargetKind::Player)
@@ -2811,7 +2856,8 @@ namespace TES3MP::OpenMWAdapter
                         presentedReflections.push_back(std::move(key));
                     }
                     if (cue.range == 3 && cue.presentation != 2 && cue.casterKind == 1
-                        && cue.caster == snapshot.selfPlayerId().value() && predictedMagicSource == cue.record)
+                        && cue.caster == snapshot.selfPlayerId().value() && predictedMagicSource
+                        && ESM::RefId::stringRefId(*predictedMagicSource) == ESM::RefId::stringRefId(cue.record))
                     {
                         predictedMagicSource.reset();
                         continue;
@@ -2889,7 +2935,9 @@ namespace TES3MP::OpenMWAdapter
                     if (!rendering->moveEffect(effect, position, attitude))
                     {
                         const auto id = ESM::RefId::stringRefId(flight.record);
-                        const auto* weapon = world->getStore().get<ESM::Weapon>().find(id);
+                        const auto* weapon = world->getStore().get<ESM::Weapon>().search(id);
+                        if (!weapon || weapon->mModel.empty())
+                            continue;
                         const auto model = Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(weapon->mModel));
                         rendering->spawnEffect(model, {}, position, 1.f, false, false, effect, true);
                         if (!rendering->moveEffect(effect, position, attitude))
@@ -2972,8 +3020,10 @@ namespace TES3MP::OpenMWAdapter
                     if (!animation) return false;
                     const auto& p = *pose;
                     const bool dead = p.dead;
-                    if (!dead && ptr.getClass().getCreatureStats(ptr).isDead())
-                        for (const auto group : MWMechanics::DeathAnimationGroups) animation->disable(group);
+                    if (!dead)
+                        for (const auto group : MWMechanics::DeathAnimationGroups)
+                            if (animation->getInfo(group))
+                                animation->disable(group);
                     unsigned deathGroup = 0;
                     if (dead)
                     {
@@ -3128,7 +3178,7 @@ namespace TES3MP::OpenMWAdapter
                     MWRender::Animation* animation = nullptr;
                     if (kind == 1 && id == combatSnapshot->selfPlayerId().value())
                         animation = world->getAnimation(world->getPlayerPtr());
-                    if (kind == 1)
+                    else if (kind == 1)
                     {
                         for (auto& [entity, remote] : remotes)
                             if (remote.actor && remote.lastObserved && remote.lastObserved->playerId().value() == id)
@@ -3499,6 +3549,10 @@ namespace TES3MP::OpenMWAdapter
                 auto playerPtr = world->getPlayerPtr();
                 auto& inventory = playerPtr.getClass().getInventoryStore(playerPtr);
                 const bool native = !nativeItemRecords.empty();
+                std::optional<ItemStackId> preservedSelectedEnchant;
+                if (const auto selectedEnchant = inventory.getSelectedEnchantItem(); selectedEnchant != inventory.end())
+                    if (const auto* observed = observedStack(*selectedEnchant))
+                        preservedSelectedEnchant = observed->stack.stackId;
                 // Rebuilding can reuse a presentation node for a different
                 // remote stack. End any drag while its old identity still holds.
                 MWBase::Environment::get().getWindowManager()->getInventoryWindow()->cancelDrag();
@@ -3561,6 +3615,22 @@ namespace TES3MP::OpenMWAdapter
                 }
                 if (native)
                     inventory.applyAuthoritativeEquipment(slots, MWBase::Environment::get().getESMStore());
+                if (preservedSelectedEnchant)
+                {
+                    if (const auto stored = observedInventoryStacks.find(*preservedSelectedEnchant);
+                        stored != observedInventoryStacks.end() && !stored->second.container && !stored->second.ground)
+                    {
+                        auto iter = inventory.begin();
+                        for (; iter != inventory.end() && *iter != stored->second.ptr; ++iter)
+                        {
+                        }
+                        if (iter != inventory.end())
+                        {
+                            inventory.setSelectedEnchantItem(iter);
+                            MWBase::Environment::get().getWindowManager()->setSelectedEnchantItem(stored->second.ptr);
+                        }
+                    }
+                }
                 // An empty baseline has no add/equip callbacks to refresh the
                 // GUI. Notify once the complete committed inventory is installed.
                 MWBase::Environment::get().getWindowManager()->inventoryUpdated(playerPtr);

@@ -12,7 +12,9 @@
 #include <components/esm3/loadclot.hpp>
 #include <components/esm3/loadcrea.hpp>
 #include <components/esm3/loadligh.hpp>
+#include <components/esm3/loadlock.hpp>
 #include <components/esm3/loadnpc.hpp>
+#include <components/esm3/loadprob.hpp>
 #include <components/esm3/loadrace.hpp>
 #include <components/esm3/loadscpt.hpp>
 #include <components/esm3/loadweap.hpp>
@@ -552,7 +554,8 @@ namespace MWRender
                         if (armor->mData.mType == ESM::Armor::Helmet)
                             reserve(parts, ESM::PRT_Hair, 3);
                     }
-                    else if (type != ESM::Weapon::sRecordId && type != ESM::Light::sRecordId)
+                    else if (type != ESM::Weapon::sRecordId && type != ESM::Light::sRecordId
+                        && type != ESM::Lockpick::sRecordId && type != ESM::Probe::sRecordId)
                         throw BuildFailure(ReplicatedActorResult::InvalidAppearanceRecord);
                 }
             }
@@ -569,6 +572,20 @@ namespace MWRender
                             throw BuildFailure(ReplicatedActorResult::MissingAppearanceDependency);
                         attachPart(ESM::PRT_Weapon,
                             Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(weapon->mModel)));
+                    }
+                    else if (type == ESM::Lockpick::sRecordId)
+                    {
+                        const ESM::Lockpick* lockpick = store.get<ESM::Lockpick>().search(id);
+                        if (lockpick && !lockpick->mModel.empty())
+                            attachPart(ESM::PRT_Weapon,
+                                Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(lockpick->mModel)));
+                    }
+                    else if (type == ESM::Probe::sRecordId)
+                    {
+                        const ESM::Probe* probe = store.get<ESM::Probe>().search(id);
+                        if (probe && !probe->mModel.empty())
+                            attachPart(ESM::PRT_Weapon,
+                                Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(probe->mModel)));
                     }
                     else if (type == ESM::Armor::sRecordId)
                     {

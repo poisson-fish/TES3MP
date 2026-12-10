@@ -2,6 +2,7 @@
 #define OPENMW_GAME_MWGUI_HUD_H
 
 #include <memory>
+#include <optional>
 
 #include "mapwindow.hpp"
 #include "spellicons.hpp"
@@ -84,6 +85,7 @@ namespace MWGui
         std::string mSpellName;
         std::unique_ptr<SpellIcons> mSpellIcons;
         ESM::RefNum mEnemyActor;
+        std::optional<float> mDirectEnemyHealthRatio;
 
         // bottom left elements
         int mHealthManaStaminaBaseLeft, mWeapBoxBaseLeft, mSpellBoxBaseLeft, mSneakBoxBaseLeft;

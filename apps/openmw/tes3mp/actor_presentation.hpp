@@ -38,19 +38,26 @@ namespace TES3MP::OpenMWAdapter
         std::vector<PhysicalProjectileSnapshot> mPendingTerminalCues;
         std::vector<std::pair<PhysicalProjectileSnapshot, uint64_t>> mTerminalCues;
     public:
-        void clear()
+        void resetFrames()
         {
             mFrames.clear(); mLast.reset(); mStarted = false; mCursor = 0; mGeneration = 0;
             mPendingTerminalCues.clear(); mTerminalCues.clear();
+        }
+        void clear()
+        {
+            resetFrames();
+            mSeenTerminals.clear();
         }
         bool empty() const { return mFrames.empty(); }
         double tick() const { return mCursor; }
         void observe(const LatestWinsCombatSnapshot& snapshot)
         {
-            if (snapshot.presentation().empty() && snapshot.projectiles().empty()
-                && snapshot.magicProjectiles().empty()) return;
+            const bool nothingPresent = snapshot.presentation().empty() && snapshot.projectiles().empty()
+                && snapshot.magicProjectiles().empty();
+            if (nothingPresent && mFrames.empty()) return;
             const auto generation = snapshot.targetSessionGeneration().value();
-            if (generation != mGeneration) { clear(); mGeneration = generation; }
+            if (generation != mGeneration) { resetFrames(); mGeneration = generation; }
+            if (nothingPresent && mFrames.empty()) return;
             const auto tick = snapshot.serverTick().value();
             if (!mFrames.empty() && tick <= mFrames.back().tick) return;
             for (const auto& flight : snapshot.projectiles())

@@ -583,6 +583,15 @@ namespace TES3MP::OpenMWAdapter
                     mSession.reset();
                 }
             }
+            void resetToIdle() noexcept override
+            {
+                if (mState == MultiplayerState::Failed)
+                {
+                    mSession.reset();
+                    mFailure.clear();
+                    mState = MultiplayerState::Idle;
+                }
+            }
 
         private:
             bool fail(std::string message) noexcept

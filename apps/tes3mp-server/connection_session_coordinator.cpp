@@ -322,7 +322,8 @@ namespace TES3MP::ServerApp
             if (const auto* waitRest = std::get_if<WaitRestRequest>(&operation->body()))
             {
                 const auto& capabilities = state->negotiatedHello()->negotiatedCapabilities();
-                if (negotiated.major != 1 || negotiated.minor < 8 || !mWorld || !mCombat || !mActors
+                if (negotiated.major != 1 || negotiated.minor < 8 || !mWorld
+                    || !((mNativeInventory && mNativeInventory->hasNativeCombat()) || (mCombat && mActors))
                     || !std::ranges::binary_search(capabilities, worldTimeReplicationCapability())
                     || !std::ranges::binary_search(capabilities, combatReplicationCapability())
                     || !std::ranges::binary_search(capabilities, authoritativeWaitRestCapability()))

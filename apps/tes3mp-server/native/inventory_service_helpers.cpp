@@ -439,9 +439,10 @@ namespace TES3MP::Native
         MWMechanics::NpcStats loadCombatStats(const MWWorld::ESMStore& content,
             const std::array<std::array<float, 5>, ActorCampaignCombat::StatCount>& fields,
             std::span<const ActorCampaignTimedEffect> effects, size_t actor,
-            CombatPlayerCount players)
+            CombatPlayerCount players, bool werewolf)
         {
             MWMechanics::NpcStats stats(content);
+            if (werewolf) stats.setWerewolf(true);
             size_t index = 0;
             for (int i = 0; i < ESM::Attribute::Length; ++i)
             {
@@ -526,8 +527,35 @@ namespace TES3MP::Native
             return id == ESM::MagicEffect::DrainAttribute || id == ESM::MagicEffect::DrainSkill
                 || id == ESM::MagicEffect::FortifyAttribute || id == ESM::MagicEffect::FortifySkill;
         }
+        void applySafePermanentStatEffect(MWMechanics::NpcStats& target, const ESM::ENAMstruct& effect,
+            float magnitude, const MWWorld::ESMStore& content, std::span<const ActorCampaignTimedEffect> effects,
+            size_t actor, bool affectsBase, bool isPlayer)
+        {
+            if (effect.mEffectID == ESM::MagicEffect::RestoreAttribute || effect.mEffectID == ESM::MagicEffect::RestoreSkill)
+            {
+                const uint64_t arg = !effect.mAttribute.empty()
+                    ? uint64_t(ESM::Attribute::refIdToIndex(effect.mAttribute) + 1)
+                    : !effect.mSkill.empty() ? uint64_t(ESM::Skill::refIdToIndex(effect.mSkill) + 9) : 0;
+                float drained = 0.f;
+                if (arg)
+                    for (const auto& active : effects)
+                    {
+                        if (active.actor != actor || active.argument != arg) continue;
+                        const auto activeId = ESM::MagicEffect::indexToRefId(int(active.effectIndex));
+                        if (activeId == ESM::MagicEffect::DrainAttribute || activeId == ESM::MagicEffect::DrainSkill || absorbStat(activeId))
+                            drained += active.magnitude;
+                    }
+                const float currentDamage = !effect.mAttribute.empty()
+                    ? target.getAttribute(effect.mAttribute).getDamage()
+                    : target.getSkill(effect.mSkill).getDamage();
+                magnitude = std::min(magnitude, std::max(0.f, currentDamage - drained));
+                if (magnitude <= 0.f) return;
+            }
+            applyPermanentStatEffect(target, effect, magnitude, content, affectsBase, isPlayer);
+        }
         void applyCorprusOnce(MWMechanics::NpcStats& target, const ActorCampaignTimedEffect& effect,
-            const MWWorld::ESMStore& content, bool uncappedFatigue)
+            const MWWorld::ESMStore& content, bool uncappedFatigue,
+            std::span<const ActorCampaignTimedEffect> effects, size_t actor, bool isPlayer)
         {
             const auto id = ESM::MagicEffect::indexToRefId(int(effect.effectIndex));
             if (permanentStatEffect(id))
@@ -535,7 +563,8 @@ namespace TES3MP::Native
                 ESM::ENAMstruct entry{}; entry.mEffectID = id;
                 if (effect.argument <= 8) entry.mAttribute = ESM::Attribute::indexToRefId(int(effect.argument) - 1);
                 else entry.mSkill = ESM::Skill::indexToRefId(int(effect.argument) - 9);
-                applyPermanentStatEffect(target, entry, effect.magnitude, content, effect.sourceKind == 5);
+                applySafePermanentStatEffect(target, entry, effect.magnitude, content, effects, actor,
+                    effect.sourceKind == 5, isPlayer);
             }
             else if (timedDamage(id) || timedRestore(id))
             {
@@ -594,7 +623,8 @@ namespace TES3MP::Native
         void stageActorEffects(const PreparedInstantEffects& plan, int range, size_t actor,
             MWMechanics::NpcStats& target, uint64_t tick, ActorCasterIdentity caster, uint64_t source,
             uint64_t sourceKind, Misc::Rng::Generator& rng, const MWWorld::ESMStore& content,
-            std::vector<ActorCampaignTimedEffect>& effects, bool lifecycle, uint64_t ordinal)
+            std::vector<ActorCampaignTimedEffect>& effects, bool lifecycle, uint64_t ordinal,
+            CombatPlayerCount players)
         {
             if (!lifecycle)
             {
@@ -624,7 +654,7 @@ namespace TES3MP::Native
                     !effect.mAttribute.empty() ? uint64_t(ESM::Attribute::refIdToIndex(effect.mAttribute) + 1)
                         : !effect.mSkill.empty() ? uint64_t(ESM::Skill::refIdToIndex(effect.mSkill) + 9) : 0,
                     ordinal, caster.kind, caster.life});
-                if (effects.back().argument) applyEffectStats(target, content, {&effects.back(), 1}, actor, 1.f);
+                if (effects.back().argument) applyEffectStats(target, content, {&effects.back(), 1}, actor, 1.f, players);
                 if (!effects.back().argument && !timedDamage(effect.mEffectID) && !timedRestore(effect.mEffectID))
                     target.getMagicEffects().add(MWMechanics::EffectKey(effect.mEffectID),
                         MWMechanics::EffectParam(applied));
@@ -634,7 +664,7 @@ namespace TES3MP::Native
             MWMechanics::NpcStats& target, uint64_t tick, ActorCasterIdentity caster, uint64_t source,
             uint64_t sourceKind, Misc::Rng::Generator& rng, const MWWorld::ESMStore& content,
             std::vector<ActorCampaignTimedEffect>& effects, bool lifecycle, bool uncappedDamageFatigue,
-            std::span<const uint64_t> ordinals)
+            std::span<const uint64_t> ordinals, CombatPlayerCount players)
         {
             if (!lifecycle)
             {
@@ -652,7 +682,7 @@ namespace TES3MP::Native
                 const PreparedInstantEffects single{{effect}};
                 if (effect.mDuration)
                     stageActorEffects(single, range, actor, target, tick, caster, source,
-                        sourceKind, rng, content, effects, true, ordinals.empty() ? ordinal : ordinals[ordinal]);
+                        sourceKind, rng, content, effects, true, ordinals.empty() ? ordinal : ordinals[ordinal], players);
                 else
                     applyInstantEffects(single, range, target, &rng, &content, uncappedDamageFatigue);
             }
@@ -687,7 +717,8 @@ namespace TES3MP::Native
                 {
                     const size_t field = id == ESM::MagicEffect::DrainAttribute || id == ESM::MagicEffect::DrainSkill
                         || absorbStat(id) ? 3 : effect.sourceKind == 5 ? 0 : 1;
-                    fields[stat][field] -= effect.magnitude;
+                    if (field == 3) fields[stat][3] = std::max(0.f, fields[stat][3] - effect.magnitude);
+                    else fields[stat][field] -= effect.magnitude;
                 }
                 if (absorbStat(id) && effect.beneficiary == actor + 1) fields[stat][1] -= effect.magnitude;
             }
@@ -931,7 +962,17 @@ namespace TES3MP::Native
                     if (const int stat = drainDynamic(ESM::MagicEffect::indexToRefId(int(effect.effectIndex))); stat >= 0)
                         MWMechanics::restoreDynamicStat(stats, stat, effect.magnitude);
                     if (const int stat = fortifyDynamicStat(ESM::MagicEffect::indexToRefId(int(effect.effectIndex))); stat >= 0)
-                        MWMechanics::adjustDynamicStatValue(stats, stat, -effect.magnitude, true, false, &deathTime);
+                    {
+                        if (effect.sourceKind == 5)
+                        {
+                            auto value = stats.getDynamic(stat);
+                            const float cur = value.getCurrent();
+                            value.setBase(std::max(0.f, value.getBase() - effect.magnitude));
+                            value.setCurrent(cur - effect.magnitude, true, false);
+                            stats.setDynamic(stat, value, deathTime);
+                        }
+                        else MWMechanics::adjustDynamicStatValue(stats, stat, -effect.magnitude, true, false, &deathTime);
+                    }
                     if (stats.getHealth().getCurrent() <= 0)
                         death = ActorCasterIdentity{effect.caster, effect.casterKind, effect.casterLife};
                 }
@@ -948,7 +989,17 @@ namespace TES3MP::Native
                                 death = ActorCasterIdentity{effect.caster, effect.casterKind, effect.casterLife};
                         }
                     if (const int stat = fortifyDynamicStat(ESM::MagicEffect::indexToRefId(int(effect.effectIndex))); stat >= 0)
-                        MWMechanics::adjustDynamicStatValue(stats, stat, effect.magnitude, false, true);
+                    {
+                        if (effect.sourceKind == 5)
+                        {
+                            auto value = stats.getDynamic(stat);
+                            const float cur = value.getCurrent();
+                            value.setBase(std::max(0.f, value.getBase() + effect.magnitude));
+                            value.setCurrent(cur + effect.magnitude, false, true);
+                            stats.setDynamic(stat, value, deathTime);
+                        }
+                        else MWMechanics::adjustDynamicStatValue(stats, stat, effect.magnitude, false, true);
+                    }
                 }
             const auto maximumMagicka = [actor](auto effects) {
                 float sum = 0;
@@ -992,7 +1043,8 @@ namespace TES3MP::Native
             std::vector<MWMechanics::NpcStats> owned;
             owned.reserve(combat.actors.size());
             for (size_t i = 0; i < combat.actors.size(); ++i)
-                owned.push_back(loadCombatStats(content, combat.actors[i], effects, i, players));
+                owned.push_back(loadCombatStats(content, combat.actors[i], effects, i, players,
+                    i < combat.players.size() && combat.players[i].werewolf));
             std::vector<MWMechanics::NpcStats*> states;
             states.reserve(owned.size());
             for (size_t i = 0; i < owned.size(); ++i)
@@ -1016,10 +1068,7 @@ namespace TES3MP::Native
             const ESM::Spell* spell = nullptr;
             const ESM::Enchantment* enchantment = nullptr;
             if (!sourceKind || sourceKind == 4 || sourceKind == 5)
-            {
-                for (const auto& record : content.get<ESM::Spell>())
-                    if (source && spellRecordId(record.mId) == source) { spell = &record; break; }
-            }
+                spell = spellBySource(content, source);
             else if (sourceKind != 3) enchantment = enchantmentBySource(content, source);
             if (!spell && !enchantment && !(true && sourceKind == 3)) throw std::invalid_argument("Native expanded effect source missing");
             const int cost = spell ? MWMechanics::calcSpellCost(*spell, content)
@@ -1040,7 +1089,17 @@ namespace TES3MP::Native
                     MWMechanics::restoreDynamicStat(victim, stat, effect.magnitude);
                 const MWWorld::TimeStamp deathTime{};
                 if (const int stat = fortifyDynamicStat(id); stat >= 0 && victim.getHealth().getCurrent() > 0)
-                    MWMechanics::adjustDynamicStatValue(victim, stat, -effect.magnitude, true, false, &deathTime);
+                {
+                    if (effect.sourceKind == 5)
+                    {
+                        auto value = victim.getDynamic(stat);
+                        const float cur = value.getCurrent();
+                        value.setBase(std::max(0.f, value.getBase() - effect.magnitude));
+                        value.setCurrent(cur - effect.magnitude, true, false);
+                        victim.setDynamic(stat, value, deathTime);
+                    }
+                    else MWMechanics::adjustDynamicStatValue(victim, stat, -effect.magnitude, true, false, &deathTime);
+                }
                 if (id == ESM::MagicEffect::FortifyMaximumMagicka)
                     victim.recalculateMagicka(content.get<ESM::GameSetting>().find(effect.actor < players.count ? "fPCbaseMagickaMult" : "fNPCbaseMagickaMult")->mValue.getFloat());
                 if (victim.getHealth().getCurrent() <= 0)
@@ -1209,7 +1268,7 @@ namespace TES3MP::Native
                         disintegrate(recipient, effect.mEffectID, magnitude);
                     }
                     else if (permanentStatEffect(effect.mEffectID))
-                        applyPermanentStatEffect(victim, effect, magnitude, content);
+                        applySafePermanentStatEffect(victim, effect, magnitude, content, effects, recipient, false, recipient < players.count);
                     else if (absorb >= 0)
                         MWMechanics::absorbDynamicStat(victim, author < states.size() && states[author]->getHealth().getCurrent() > 0
                             ? states[author] : nullptr, absorb, magnitude, &deathTime);
@@ -1226,7 +1285,40 @@ namespace TES3MP::Native
                 else
                 {
                     const uint64_t duration = std::max(uint64_t(1), uint64_t(effect.mDuration) * 30);
-                    if (effects.size() >= MaximumActorTimedEffects || tick > UINT64_MAX - duration)
+                    const auto sameRecast = [&](const ActorCampaignTimedEffect& existing) {
+                        return sourceKind <= 2 && existing.actor == recipient && existing.source == source
+                            && existing.sourceKind == sourceKind && existing.caster == attribution.id
+                            && existing.casterKind == attribution.kind && existing.casterLife == attribution.life
+                            && existing.ordinal == ordinal;
+                    };
+                    std::vector<ActorCampaignTimedEffect> replaced;
+                    if (sourceKind <= 2)
+                        for (const auto& existing : effects)
+                            if (sameRecast(existing)) replaced.push_back(existing);
+                    const int fortify = fortifyDynamicStat(effect.mEffectID);
+                    const auto undoReplaced = [&](const ActorCampaignTimedEffect& old) {
+                        if (old.equipmentApplied && equipmentMagic)
+                        { auto removed = old; equipmentMagic(removed, true); }
+                        for (size_t i = 0; i < states.size(); ++i) applyEffectStats(*states[i], content, {&old, 1}, i, -1.f, players);
+                        const auto oldId = ESM::MagicEffect::indexToRefId(int(old.effectIndex));
+                        auto& oldVictim = *states[old.actor];
+                        if (!old.argument && !timedDamage(oldId) && !timedRestore(oldId)
+                            && oldId != ESM::MagicEffect::DisintegrateWeapon
+                            && oldId != ESM::MagicEffect::DisintegrateArmor)
+                            oldVictim.getMagicEffects().add(MWMechanics::EffectKey(oldId), MWMechanics::EffectParam(-old.magnitude));
+                        if (const int stat = drainDynamic(oldId); stat >= 0 && oldVictim.getHealth().getCurrent() > 0)
+                            MWMechanics::restoreDynamicStat(oldVictim, stat, old.magnitude);
+                        if (const int stat = fortifyDynamicStat(oldId); stat >= 0 && oldVictim.getHealth().getCurrent() > 0)
+                            MWMechanics::adjustDynamicStatValue(oldVictim, stat, -old.magnitude, true, false, &deathTime);
+                        if (oldId == ESM::MagicEffect::FortifyMaximumMagicka)
+                            oldVictim.recalculateMagicka(content.get<ESM::GameSetting>().find(old.actor < players.count ? "fPCbaseMagickaMult" : "fNPCbaseMagickaMult")->mValue.getFloat());
+                    };
+                    if (fortify < 0 && !replaced.empty())
+                    {
+                        std::erase_if(effects, sameRecast);
+                        for (const auto& old : replaced) undoReplaced(old);
+                    }
+                    if (effects.size() - (fortify >= 0 ? replaced.size() : 0) >= MaximumActorTimedEffects || tick > UINT64_MAX - duration)
                         throw std::invalid_argument("Native expanded effect capacity exhausted");
                     ActorCampaignTimedEffect active{recipient, magnitude, sourceKind == 4 ? UINT64_MAX : tick + duration,
                         uint64_t(ESM::MagicEffect::refIdToIndex(effect.mEffectID)), attribution.id, source, sourceKind,
@@ -1237,20 +1329,27 @@ namespace TES3MP::Native
                         (absorb >= 0 || absorbStat(effect.mEffectID)) && author < states.size() ? author + 1 : 0};
                     if (MWMechanics::equipmentMagicEffect(effect.mEffectID)
                         && (!equipmentMagic || !equipmentMagic(active, false))) return;
+                    const size_t priorSize = effects.size();
                     effects.push_back(active);
                     for (size_t i = 0; i < states.size(); ++i) applyEffectStats(*states[i], content, {&active, 1}, i, 1.f, players);
                     if (sourceKind == 4 && spell && MWMechanics::Spells::hasCorprusEffect(spell)
                         && (magic->mData.mFlags & ESM::MagicEffect::AppliedOnce)
                         && effect.mEffectID != ESM::MagicEffect::Corprus)
-                        applyCorprusOnce(victim, active, content, uncappedFatigue);
+                        applyCorprusOnce(victim, active, content, uncappedFatigue, effects, recipient, recipient < players.count);
                     if (!active.argument && !timedDamage(effect.mEffectID) && !timedRestore(effect.mEffectID)
                         && !disintegration)
                         victim.getMagicEffects().add(MWMechanics::EffectKey(effect.mEffectID), MWMechanics::EffectParam(magnitude));
                     if (drain >= 0) MWMechanics::adjustDynamicStatValue(victim, drain, -magnitude, true, false, &deathTime);
-                    if (const int stat = fortifyDynamicStat(effect.mEffectID); stat >= 0)
-                        MWMechanics::adjustDynamicStatValue(victim, stat, magnitude, false, true, &deathTime);
+                    if (fortify >= 0)
+                        MWMechanics::adjustDynamicStatValue(victim, fortify, magnitude, false, true, &deathTime);
                     if (effect.mEffectID == ESM::MagicEffect::FortifyMaximumMagicka)
                         victim.recalculateMagicka(content.get<ESM::GameSetting>().find(recipient < players.count ? "fPCbaseMagickaMult" : "fNPCbaseMagickaMult")->mValue.getFloat());
+                    if (fortify >= 0 && !replaced.empty())
+                    {
+                        for (size_t i = priorSize; i > 0; --i)
+                            if (sameRecast(effects[i - 1])) effects.erase(effects.begin() + ptrdiff_t(i - 1));
+                        for (const auto& old : replaced) undoReplaced(old);
+                    }
                 }
                 if (victim.getHealth().getCurrent() <= 0) result.deaths[recipient] = attribution;
             };
