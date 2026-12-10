@@ -79,10 +79,11 @@ namespace
         return std::nullopt;
     }
 
-    int sendFlags(TES3MP::TransportChannel channel)
+    int sendFlags(TES3MP::TransportChannel channel, bool immediateFlush)
     {
-        return channel == TES3MP::TransportChannel::ReliableOrdered ? k_nSteamNetworkingSend_ReliableNoNagle
-                                                                    : k_nSteamNetworkingSend_UnreliableNoDelay;
+        if (channel == TES3MP::TransportChannel::ReliableOrdered)
+            return immediateFlush ? k_nSteamNetworkingSend_ReliableNoNagle : k_nSteamNetworkingSend_Reliable;
+        return immediateFlush ? k_nSteamNetworkingSend_UnreliableNoDelay : k_nSteamNetworkingSend_Unreliable;
     }
 
     TES3MP::Detail::HappyEyeballsAttempt::TimePoint monotonicNow()
@@ -430,7 +431,7 @@ namespace
             options[4].SetInt32(k_ESteamNetworkingConfig_SendRateMin, 4 * 1024 * 1024);
             options[5].SetInt32(k_ESteamNetworkingConfig_SendRateMax, 16 * 1024 * 1024);
             options[6].SetInt32(k_ESteamNetworkingConfig_SendBufferSize, 4 * 1024 * 1024);
-            options[7].SetInt32(k_ESteamNetworkingConfig_NagleTime, 0);
+            options[7].SetInt32(k_ESteamNetworkingConfig_NagleTime, 2000);
             const HSteamListenSocket handle = SteamAPI_ISteamNetworkingSockets_CreateListenSocketIP(
                 sockets(), address, static_cast<int>(options.size()), options.data());
             if (handle == k_HSteamListenSocket_Invalid)
@@ -545,6 +546,28 @@ namespace
         TES3MP::TransportResult send(TES3MP::TransportConnectionId connection, TES3MP::TransportChannel channel,
             std::span<const std::byte> message) override
         {
+            return sendImpl(connection, channel, message, true);
+        }
+
+        TES3MP::TransportResult sendQueued(TES3MP::TransportConnectionId connection, TES3MP::TransportChannel channel,
+            std::span<const std::byte> message) override
+        {
+            return sendImpl(connection, channel, message, false);
+        }
+
+        void flush(TES3MP::TransportConnectionId connection) noexcept override
+        {
+            if (mFailed)
+                return;
+            const auto found = mConnections.find(connection);
+            if (found == mConnections.end() || found->second.incomingPending || found->second.closed)
+                return;
+            (void)SteamAPI_ISteamNetworkingSockets_FlushMessagesOnConnection(sockets(), found->second.handle);
+        }
+
+        TES3MP::TransportResult sendImpl(TES3MP::TransportConnectionId connection, TES3MP::TransportChannel channel,
+            std::span<const std::byte> message, bool immediateFlush)
+        {
             if (mFailed)
                 return TES3MP::TransportResult::RuntimeFailed;
             const auto lane = laneFor(channel);
@@ -565,7 +588,7 @@ namespace
                 return TES3MP::TransportResult::RuntimeFailed;
             std::memcpy(outgoing->m_pData, message.data(), message.size());
             outgoing->m_conn = found->second.handle;
-            outgoing->m_nFlags = sendFlags(channel);
+            outgoing->m_nFlags = sendFlags(channel, immediateFlush);
             outgoing->m_idxLane = *lane;
             int64 result = 0;
             SteamAPI_ISteamNetworkingSockets_SendMessages(sockets(), 1, &outgoing, &result, true);
@@ -1026,7 +1049,7 @@ namespace
             options[4].SetInt32(k_ESteamNetworkingConfig_SendRateMin, 4 * 1024 * 1024);
             options[5].SetInt32(k_ESteamNetworkingConfig_SendRateMax, 16 * 1024 * 1024);
             options[6].SetInt32(k_ESteamNetworkingConfig_SendBufferSize, 4 * 1024 * 1024);
-            options[7].SetInt32(k_ESteamNetworkingConfig_NagleTime, 0);
+            options[7].SetInt32(k_ESteamNetworkingConfig_NagleTime, 2000);
             const HSteamNetConnection handle = SteamAPI_ISteamNetworkingSockets_ConnectByIPAddress(
                 sockets(), address, static_cast<int>(options.size()), options.data());
             if (handle == k_HSteamNetConnection_Invalid)
@@ -1329,6 +1352,10 @@ namespace
 
         void sampleLanePressure() noexcept
         {
+            const auto now = monotonicNow();
+            if (mLastLaneSample && now - *mLastLaneSample < std::chrono::milliseconds(200))
+                return;
+            mLastLaneSample = now;
             for (const auto& [_, connection] : mConnections)
             {
                 if (connection.incomingPending)
@@ -1372,6 +1399,7 @@ namespace
         std::map<TES3MP::TransportConnectionId, TES3MP::ListenerId> mIncomingListeners;
         std::deque<TES3MP::TransportEvent> mEvents;
         std::size_t mIncomingPending = 0;
+        std::optional<TES3MP::Detail::HappyEyeballsAttempt::TimePoint> mLastLaneSample;
         TES3MP::Detail::GenerationCounter mCallbackGenerations;
         std::array<std::byte, TES3MP::AdmissionScopeIdBytes> mAdmissionScopeKey{};
         bool mAdmissionScopeKeyInitialized = false;

@@ -884,6 +884,26 @@ namespace TES3MP::Native
                 }
             return slots;
         };
+        std::vector<CellId> neighborCells;
+        std::vector<CellId> visibleCells{ visibleCell };
+        if (binding.mStreamExteriors && !area && visibleCell.asExterior())
+        {
+            for (const auto* domain : binding.worldDomains())
+            {
+                const auto* exterior = domain->mCell.asExterior();
+                if (!exterior || domain->mCell == visibleCell
+                    || exterior->worldspace() != visibleCell.asExterior()->worldspace()
+                    || std::abs(int64_t(exterior->gridX()) - visibleCell.asExterior()->gridX()) > 1
+                    || std::abs(int64_t(exterior->gridY()) - visibleCell.asExterior()->gridY()) > 1)
+                    continue;
+                neighborCells.push_back(domain->mCell);
+                visibleCells.push_back(domain->mCell);
+            }
+        }
+        const auto inVisible = [&](const CellId& cell) {
+            return std::ranges::find(visibleCells, cell) != visibleCells.end();
+        };
+
         std::vector<PublicActorEquipmentMember> actors;
         std::vector<ActorSceneSnapshot> installedFrames;
         if (actorFrames.empty() && binding.mNavigatingActor)
@@ -892,10 +912,10 @@ namespace TES3MP::Native
             installedFrames.push_back(binding.mNavigatingActor->snapshot());
             actorFrames = installedFrames;
         }
+        const auto* life = stagedCombat ? stagedCombat : mCombat ? &*mCombat : nullptr;
         for (size_t i = 0; i < binding.mContainers.size(); ++i)
         {
             const auto& shared = binding.mContainers[i];
-            const auto* life = stagedCombat ? stagedCombat : mCombat ? &*mCombat : nullptr;
             const bool deadActor = combatCorpse(shared.mId.value(), life);
             const auto frame = std::ranges::find(actorFrames, shared.mId.value(), &ActorSceneSnapshot::mActor);
             const auto selectedPosition = frame != actorFrames.end() ? std::optional(*frame)
@@ -915,8 +935,12 @@ namespace TES3MP::Native
             const bool ownerActor = mRuntime.mStore.find(shared.mBase) == ESM::NPC::sRecordId
                 || mRuntime.mStore.find(shared.mBase) == ESM::Creature::sRecordId;
             const bool corpse = i + playersCount < mRuntime.ownerCount() && initialCorpse(mRuntime.ownerPtr(i + playersCount));
-            if (visibleCell != sharedCell && !(ownerActor && !corpse && !deadActor && visibleCell == shared.mCell)) continue;
+            const bool inPrimary = (sharedCell == visibleCell);
+            const bool inNeighborhood = inPrimary || inVisible(sharedCell);
+            const bool originVisible = ownerActor && !corpse && !deadActor && inVisible(shared.mCell);
+            if (!inNeighborhood && !originVisible) continue;
             if (equipmentOnly && !deadActor && !(ownerActor && !corpse)) continue;
+            if (!inPrimary && !deadActor && !(ownerActor && !corpse)) continue;
             const auto sharedValues = values(i + playersCount);
             if (deadActor)
                 actors.push_back({shared.mId, publicSlots(sharedValues)});
@@ -927,7 +951,7 @@ namespace TES3MP::Native
                 actors.push_back({shared.mId, publicSlots(sharedValues)});
                 continue;
             }
-            if (equipmentOnly) continue;
+            if (equipmentOnly || !inPrimary) continue;
             std::vector<EquipmentBinding> slots;
             for (int slot = 0; slot < InventoryStore::Slots; ++slot)
                 if (sharedValues.mSlots[slot].isSet())
@@ -940,81 +964,76 @@ namespace TES3MP::Native
         }
         if (!equipmentOnly)
         {
-            std::vector<GroundItemInterestMember> groundItems;
-            std::vector<uint64_t> placements;
-            std::vector<GroundItemPresentation> presentation;
-            const auto* domain = worldDomain(visibleCell);
-            if (domain)
-            {
-                for (const auto& [id, ref] : domain->mPlacements) placements.push_back(id);
-                const auto state = cellWorldValues(visibleCell, world);
-                for (const auto& stack : stacks(state, mItemIds, mRuntime.mStore, domain))
+            std::optional<decltype(MWWorld::actorRecords(mRuntime.mStore))> cachedActorRecords;
+            const auto buildGroundCell = [&](CellId cell) -> std::optional<ReliableGroundItemBaseline> {
+                std::vector<GroundItemInterestMember> groundItems;
+                std::vector<uint64_t> placements;
+                std::vector<GroundItemPresentation> presentation;
+                const auto* domain = worldDomain(cell);
+                if (domain)
                 {
-                    const auto& ref = std::ranges::find_if(state.mObjects, [&](const auto& value) {
-                        return worldId(value.mRef.mRefNum, *domain) == stack.stackId;
-                    })->mRef;
-                    groundItems.push_back({stack, worldPosition(ref), WorldItemRevision::fromValue(version).value()});
-                    presentation.push_back({stack.stackId, {ref.mPos.rot[0], ref.mPos.rot[1], ref.mPos.rot[2]}, ref.mScale});
+                    for (const auto& [id, ref] : domain->mPlacements) placements.push_back(id);
+                    const auto state = cellWorldValues(cell, world);
+                    for (const auto& stack : stacks(state, mItemIds, mRuntime.mStore, domain))
+                    {
+                        const auto& ref = std::ranges::find_if(state.mObjects, [&](const auto& value) {
+                            return worldId(value.mRef.mRefNum, *domain) == stack.stackId;
+                        })->mRef;
+                        groundItems.push_back({stack, worldPosition(ref), WorldItemRevision::fromValue(version).value()});
+                        presentation.push_back({stack.stackId, {ref.mPos.rot[0], ref.mPos.rot[1], ref.mPos.rot[2]}, ref.mScale});
+                    }
                 }
-            }
-            std::optional<NativeDoorSnapshot> doorView;
-            std::vector<uint64_t> teleports;
-            if (binding.mTeleportDoors)
-                for (const auto& teleport : *binding.mTeleportDoors)
-                    if (teleport.mCell == visibleCell) teleports.push_back(teleport.mId);
-            std::ranges::sort(teleports);
-            std::vector<NativeActorSpawn> spawns = domain ? domain->mActorSpawns : std::vector<NativeActorSpawn>{};
-            if (binding.mNavigatingActor)
-            {
-                const auto records = MWWorld::actorRecords(mRuntime.mStore);
-                for (const auto& body : binding.mDynamicActors.bodies)
+                std::optional<NativeDoorSnapshot> doorView;
+                std::vector<uint64_t> teleports;
+                if (binding.mTeleportDoors)
+                    for (const auto& teleport : *binding.mTeleportDoors)
+                        if (teleport.mCell == cell) teleports.push_back(teleport.mId);
+                std::ranges::sort(teleports);
+                std::vector<NativeActorSpawn> spawns = domain ? domain->mActorSpawns : std::vector<NativeActorSpawn>{};
+                if (binding.mNavigatingActor && !binding.mDynamicActors.bodies.empty())
                 {
-                    const auto owner = std::ranges::find(binding.mContainers, body.collision.actor,
-                        [](const auto& entry) { return entry.mId.value(); });
-                    if (owner == binding.mContainers.end() || owner->mCell != visibleCell) continue;
-                    const auto record = std::ranges::find(records, body.collision.record,
-                        [](const auto& entry) { return entry.second; });
-                    if (record == records.end()) throw std::invalid_argument("Dynamic actor record absent from loadout");
-                    spawns.push_back({body.collision.actor, record->first});
+                    if (!cachedActorRecords)
+                        cachedActorRecords = MWWorld::actorRecords(mRuntime.mStore);
+                    for (const auto& body : binding.mDynamicActors.bodies)
+                    {
+                        const auto owner = std::ranges::find(binding.mContainers, body.collision.actor,
+                            [](const auto& entry) { return entry.mId.value(); });
+                        if (owner == binding.mContainers.end() || owner->mCell != cell) continue;
+                        const auto record = std::ranges::find(*cachedActorRecords, body.collision.record,
+                            [](const auto& entry) { return entry.second; });
+                        if (record == cachedActorRecords->end())
+                            throw std::invalid_argument("Dynamic actor record absent from loadout");
+                        spawns.push_back({body.collision.actor, record->first});
+                    }
+                    std::ranges::sort(spawns, {}, &NativeActorSpawn::placement);
                 }
-                std::ranges::sort(spawns, {}, &NativeActorSpawn::placement);
+                auto ground = ReliableGroundItemBaseline::create(header, cell, groundItems, placements, presentation,
+                    domain != nullptr, doorView, teleports, {}, {}, spawns);
+                if (!std::holds_alternative<ReliableGroundItemBaseline>(ground)) return std::nullopt;
+                return std::get<ReliableGroundItemBaseline>(std::move(ground));
+            };
+            auto primaryGround = buildGroundCell(visibleCell);
+            if (!primaryGround) return std::nullopt;
+            for (const auto& nbCell : neighborCells)
+            {
+                auto neighbor = buildGroundCell(nbCell);
+                if (!neighbor) return std::nullopt;
+                primaryGround->neighbors.push_back(std::move(*neighbor));
             }
-            auto ground = ReliableGroundItemBaseline::create(header, visibleCell, groundItems, placements, presentation,
-                domain != nullptr, doorView, teleports, areaDoorSnapshots(visibleCell, nullptr), {},
-                spawns);
-            if (!std::holds_alternative<ReliableGroundItemBaseline>(ground)) return std::nullopt;
-            result.groundItems.push_back(std::get<ReliableGroundItemBaseline>(std::move(ground)));
+            if (!primaryGround->neighbors.empty())
+                std::ranges::sort(primaryGround->neighbors, {}, &ReliableGroundItemBaseline::cell);
+            result.groundItems.push_back(std::move(*primaryGround));
         }
         std::vector<PublicEquipmentMember> visible;
         std::vector<PublicPlayerAppearance> appearances;
         for (size_t i = 0; i < playersCount; ++i)
             if (const auto* other = players.findPlayer(binding.mPlayers[i]);
-                other && other->transform().cell() == visibleCell)
+                other && inVisible(other->transform().cell()))
             {
                 visible.push_back({other->playerId(), publicSlots(values(i))});
                 if (binding.mNavigatingActor && binding.mCharacters[i])
                     appearances.push_back({other->playerId(), *binding.mCharacters[i]->appearance()});
             }
-        if (binding.mStreamExteriors && !area && visibleCell.asExterior())
-        {
-            for (const auto* domain : binding.worldDomains())
-            {
-                const auto* exterior = domain->mCell.asExterior();
-                if (!exterior || domain->mCell == visibleCell || exterior->worldspace() != visibleCell.asExterior()->worldspace()
-                    || std::abs(int64_t(exterior->gridX()) - visibleCell.asExterior()->gridX()) > 1
-                    || std::abs(int64_t(exterior->gridY()) - visibleCell.asExterior()->gridY()) > 1) continue;
-                auto neighbor = project(players, target, tick, revision, candidate, equipped, world, door,
-                    domain->mCell, moving, wear, charges, stagedCombat, respawn, loot, stagedBinding, actorFrames, equipmentOnly);
-                if (!neighbor || (!equipmentOnly && neighbor->groundItems.size() != 1) || !neighbor->equipment) return std::nullopt;
-                if (!equipmentOnly)
-                    result.groundItems.front().neighbors.push_back(std::move(neighbor->groundItems.front()));
-                actors.insert(actors.end(), neighbor->equipment->actors.begin(), neighbor->equipment->actors.end());
-                visible.insert(visible.end(), neighbor->equipment->members.begin(), neighbor->equipment->members.end());
-                appearances.insert(appearances.end(), neighbor->equipment->appearances.begin(), neighbor->equipment->appearances.end());
-            }
-            if (!equipmentOnly)
-                std::ranges::sort(result.groundItems.front().neighbors, {}, &ReliableGroundItemBaseline::cell);
-        }
         std::ranges::sort(visible, {}, &PublicEquipmentMember::player);
         std::ranges::sort(appearances, {}, &PublicPlayerAppearance::player);
         std::ranges::sort(actors, {}, &PublicActorEquipmentMember::actor);

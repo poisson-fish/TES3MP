@@ -7,6 +7,7 @@
 #include "native_environment_service.hpp"
 #include "tes3mp/actor_simulation.hpp"
 #include "tes3mp/combat_world.hpp"
+#include "tes3mp/compact_wire.hpp"
 #include "tes3mp/interactive_object_catalog.hpp"
 #include "tes3mp/interactive_object_world.hpp"
 #include "tes3mp/inventory_world.hpp"
@@ -93,6 +94,84 @@ namespace TES3MP::ServerApp
             WaitRestRequest request;
         };
 
+        struct ScalableObserverState
+        {
+            bool spatialSeeded = false;
+            bool inventorySeeded = false;
+            bool equipmentSeeded = false;
+            bool equipmentSyncNeeded = false;
+            std::optional<ReliablePlayerInventoryBaseline> lastPlayerInventory;
+            std::map<ContainerId, ReliableContainerInventoryBaseline> lastContainers;
+            std::map<CellId, ReliableGroundCellPatch> lastGroundCells;
+            std::uint64_t lastPhysicalScope = 1;
+            bool lastCharacterBodies = false;
+            std::vector<std::uint64_t> lastHiddenActors;
+            std::map<PlayerId, PublicEquipmentMember> lastEquipmentPlayers;
+            std::map<ContainerId, PublicActorEquipmentMember> lastEquipmentActors;
+            std::map<PlayerId, PublicPlayerAppearance> lastAppearances;
+            std::optional<std::array<CombatSkillSnapshot, ReplicatedCombatSkillCount>> lastSelfSkills;
+            std::vector<ActiveMagicEffectSnapshot> lastActiveEffects;
+
+            struct SentPlayerSpatial
+            {
+                Position3 position{ 0, 0, 0 };
+                Orientation3 orientation{ Turn32::fromValue(0), Turn32::fromValue(0), Turn32::fromValue(0) };
+                LinearVelocity3 velocity{ 0, 0, 0 };
+                LocomotionMode mode = LocomotionMode::Walk;
+                CellId cell = CellId::interior(CellSpaceId::fromValue(1).value());
+                EntityRevision entityRevision = EntityRevision::initial();
+                AuthorityEpoch authorityEpoch = AuthorityEpoch::initial();
+                std::uint8_t repeatRemaining = 0;
+                bool metadataSent = false;
+            };
+            std::map<PlayerId, SentPlayerSpatial> sentPlayers;
+
+            struct SentNpcMotion
+            {
+                std::array<float, 3> position{};
+                std::array<float, 3> velocity{};
+                float yaw = 0.f;
+                std::uint8_t repeatRemaining = 0;
+            };
+            std::map<std::uint64_t, SentNpcMotion> sentNpcMotions;
+
+            struct SentCombatVitals
+            {
+                std::uint64_t revision = 0;
+                float health = 0.f;
+                float maximumHealth = 0.f;
+                float fatigue = 0.f;
+                float maximumFatigue = 0.f;
+                float magicka = 0.f;
+                float maximumMagicka = 0.f;
+                bool dead = false;
+                KnockoutSnapshot knockout{};
+                std::uint8_t repeatRemaining = 0;
+            };
+            std::optional<SentCombatVitals> sentSelfCombat;
+            std::uint64_t lastSelfCombatTick = 0;
+            std::map<PlayerId, SentCombatVitals> sentCombatPlayers;
+            std::map<ActorId, SentCombatVitals> sentCombatActors;
+            std::map<PlayerId, std::uint8_t> pendingRemovedCombatPlayers;
+            std::map<ActorId, std::uint8_t> pendingRemovedCombatActors;
+
+            struct SentPresentation
+            {
+                ActorPresentationSnapshot snapshot;
+                std::uint8_t repeatRemaining = 0;
+            };
+            std::map<std::pair<std::uint8_t, std::uint64_t>, SentPresentation> sentPresentation;
+
+            bool lastHadProjectiles = false;
+            bool lastHadMagicProjectiles = false;
+            std::uint8_t emptyProjectileClearRepeats = 0;
+            std::uint8_t emptyMagicProjectileClearRepeats = 0;
+            std::optional<PlayerPhysicsBaseline> lastSelfPhysics;
+            std::uint8_t selfPhysicsRepeat = 0;
+            std::uint64_t lastSelfPhysicsTick = 0;
+            std::size_t trickleCursor = 0;
+        };
+
         TransportRuntime& mTransport;
         const ServerConfig& mConfig;
         std::optional<ListenerId> mListener;
@@ -106,6 +185,7 @@ namespace TES3MP::ServerApp
         std::map<std::pair<SessionId, CommandId>, RetainedDialogueChoiceResult> mDialogueChoiceResults;
         std::map<SessionId, RetainedWaitRestConsent> mWaitRestConsents;
         std::map<std::pair<uint64_t, uint64_t>, ReliablePersonalDialogue> mPersonalDialogueViews;
+        std::map<SessionId, ScalableObserverState> mScalableObservers;
         std::map<TransportConnectionId, MonotonicInstant> mRejectedCloseDeadlines;
         // Chargen may commit during a transport pump before a simulation tick is
         // due. Retain its pre-change interest until the next tick publishes it.
@@ -129,6 +209,8 @@ namespace TES3MP::ServerApp
         bool supportsWeather(TransportConnectionId connection) const noexcept;
         bool supportsWorldTime(TransportConnectionId connection) const noexcept;
         bool supportsWaitRest(TransportConnectionId connection) const noexcept;
+        bool supportsScalableWire(TransportConnectionId connection) const noexcept;
+        void markScalablePeersEquipmentDirty(SessionId changedSession) noexcept;
     };
 }
 

@@ -22,6 +22,7 @@
 #include "server_application.hpp"
 #include "server_config.hpp"
 #include "tes3mp/combat_replication.hpp"
+#include "tes3mp/compact_wire.hpp"
 #include "tes3mp/character_creation_protocol.hpp"
 #include "tes3mp/interactive_object_catalog.hpp"
 #include "tes3mp/interactive_object_replication.hpp"
@@ -1403,9 +1404,373 @@ namespace
         std::cout << "PASS save-interval: config bounds, deferred native ticks, explicit flush, and disconnect flush\n";
     }
 }
+    void scalableWireEndToEnd()
+    {
+        using namespace TES3MP::ServerApp;
+        auto parsedConfig = parseServerConfig(validConfig);
+        assert(std::holds_alternative<ServerConfig>(parsedConfig));
+        auto config = std::get<ServerConfig>(std::move(parsedConfig));
+        assert(config.maxConnections == 64);
+        config.disconnectGraceMilliseconds = 16;
+
+        FixedClock clock;
+        NullMetricSink metrics;
+        NullStructuredEventSink events;
+        Observability observability(metrics, events);
+        FakeAuthentication authentication;
+        RecordingCrypto crypto;
+        constexpr std::size_t PlayerCount = 32;
+        auto outboundPolicy = OutboundQueuePolicy{};
+        outboundPolicy.latestRateBurst = 16;
+        auto queues = OutboundQueueSet::create(outboundPolicy, 64);
+        assert(queues);
+        auto timeouts = *SessionTimeoutPolicy::create(5'000'000, 5'000'000, 5'000'000);
+
+        const std::array prototypes{
+            ItemPrototypeDeclaration{ id<ItemPrototypeId>(1), ItemCategory::Miscellaneous, 1, 1, 0, 0, 0, false,
+                std::nullopt },
+            ItemPrototypeDeclaration{ id<ItemPrototypeId>(2), ItemCategory::Miscellaneous, 1, 1, 0, 0, 0, false,
+                std::nullopt },
+        };
+        auto catalogValue = ItemPrototypeCatalog::create(config.contentManifest, prototypes);
+        assert(catalogValue);
+        auto itemCatalog = std::move(*catalogValue);
+        const auto spawnCell = CellId::interior(id<CellSpaceId>(7));
+        const CanonicalItemStack stack1{ id<ItemStackId>(10), id<ItemPrototypeId>(1), 1, 0, 0, std::nullopt };
+        const CanonicalItemStack stack2{ id<ItemStackId>(11), id<ItemPrototypeId>(2), 1, 0, 0, std::nullopt };
+        const std::array containers{
+            CanonicalContainerInventoryState{ id<ContainerId>(1), spawnCell, Position3(20, 20, 30),
+                ContainerRevision::initial(), ServerTick::initial(), 0, { stack1, stack2 } },
+            CanonicalContainerInventoryState{ id<ContainerId>(2), spawnCell, Position3(40, 20, 30),
+                ContainerRevision::initial(), ServerTick::initial(), 0, {} },
+        };
+        auto inventoryValue = CanonicalInventoryWorld::create(config.contentManifest, itemCatalog, {}, containers);
+        assert(inventoryValue);
+        auto inventory = std::move(*inventoryValue);
+
+        auto versions = std::get<ProtocolVersionRange>(ProtocolVersionRange::create(1, 3, 3));
+        const std::array caps{ inventoryReplicationCapability(), scalableWireCapability() };
+        auto offer = std::get<CapabilityOffer>(CapabilityOffer::create(versions, caps, {}));
+        ConnectionSessionCoordinator sessions(
+            clock, observability, timeouts, offer, authentication, *queues, 64, nullptr, nullptr, &inventory);
+        JoinFixture fixture;
+        ServerCommandIntakeCoordinator intake(
+            clock, observability, clock.now(), ServerTick::initial(), IngressOrdinal::initial());
+        auto lifecycle
+            = ServerLifecycleCoordinator::create(config.disconnectGraceMilliseconds * 1'000'000, fixture.reducer);
+        assert(lifecycle);
+        FakeRuntime runtime;
+        ServerApplication application(runtime, config,
+            { sessions, fixture.joins, crypto, *queues, clock, intake, fixture.reducer, *lifecycle, nullptr, nullptr,
+                nullptr, nullptr, nullptr, &itemCatalog, &inventory });
+        assert(application.start());
+
+        // 1. Connect 32 concurrent scalable clients (> old hardcoded 8-connection cap!).
+        const auto helloFrame = std::get<std::vector<std::byte>>(encodeProtocolFrame(
+            MessageClass::SessionControl, MessageKind::ClientHello, encodeClientHello(ClientHello::fromOffer(offer))));
+        std::vector<TransportConnectionId> conns;
+        conns.reserve(PlayerCount);
+        for (std::size_t i = 0; i < PlayerCount; ++i)
+        {
+            const auto conn = id<TransportConnectionId>(i + 1);
+            conns.push_back(conn);
+            runtime.events.push_back({ TransportEventKind::ConnectionAccepted, TransportFailure::None, std::nullopt,
+                std::nullopt, conn, std::nullopt, TransportSecurity::EncryptedUnauthenticated,
+                scope(static_cast<std::byte>(i + 1)) });
+            runtime.incomingByConnection[conn].push_back({ TransportChannel::ReliableOrdered, helloFrame });
+        }
+        assert(application.pump(ServerTick::initial()));
+        for (std::size_t i = 0; i < PlayerCount; ++i)
+        {
+            auto material = AuthenticationMaterial::create({});
+            const auto authFrame = std::get<std::vector<std::byte>>(
+                encodeProtocolFrame(MessageClass::SessionControl, MessageKind::AuthenticationRequest,
+                    encodeAuthenticationRequest(AuthenticationRequest::join(std::move(*material)))));
+            runtime.incomingByConnection[conns[i]].push_back({ TransportChannel::ReliableOrdered, authFrame });
+        }
+        assert(application.pump(ServerTick::initial()));
+        assert(fixture.reducer.state().activeSessions().size() == PlayerCount);
+        // Drain any remaining multi-peer join observation backlog before Tick 1.
+        for (std::size_t step = 0; step < 4; ++step)
+            for (const auto conn : conns)
+                (void)queues->pump(runtime, conn, 1 + step);
+
+        // 2. Tick 1: Player 1 takes an item from Container 1; verify:
+        //    - Every CompactWorldSnapshotChunk framed message <= 1,150 B (single UDP MTU)
+        //    - Zero legacy LatestWinsSnapshot / LatestWinsEquipmentSnapshot frames sent
+        //    - Only Player 1 receives ReliablePlayerInventoryBaseline (0 to the other 31 peers!)
+        //    - Only Container 1 (not untouched Container 2!) is sent to observers
+        runtime.sent.clear();
+        runtime.sentConnections.clear();
+        runtime.sentChannels.clear();
+        const auto s1 = *sessions.session(conns[0])->sessionId();
+        const ClientInventoryTransactionCommand take{ .sessionId = s1,
+            .sessionGeneration = SessionGeneration::initial(),
+            .commandSequence = id<CommandSequence>(1),
+            .commandId = id<CommandId>(1),
+            .observedCanonicalRevision = fixture.reducer.canonicalRevision(),
+            .kind = InventoryTransactionKind::TakeFromContainer,
+            .containerId = id<ContainerId>(1),
+            .prototypeId = id<ItemPrototypeId>(1),
+            .stackId = id<ItemStackId>(10),
+            .count = 1,
+            .expectedInventoryRevision = InventoryRevision::initial(),
+            .expectedContainerRevision = ContainerRevision::initial(),
+            .interactionOrigin = Position3(20, 20, 30) };
+        runtime.incomingByConnection[conns[0]].push_back({ TransportChannel::ReliableOrdered,
+            std::get<std::vector<std::byte>>(encodeProtocolFrame(MessageClass::ReliableOperation,
+                MessageKind::ClientInventoryTransactionCommand, encodeClientInventoryTransactionCommand(take))) });
+        clock.nanoseconds = 34'000'000;
+        assert(application.pump(id<ServerTick>(1)));
+
+        std::size_t compactChunkCount = 0;
+        std::size_t maxCompactChunkBytes = 0;
+        std::size_t totalCompactBytes = 0;
+        std::size_t legacySnapshotCount = 0;
+        std::size_t legacyEquipmentCount = 0;
+        std::size_t reliableEqCount = 0;
+        std::size_t p1InvCount = 0;
+        std::size_t otherInvCount = 0;
+        std::size_t container1Count = 0;
+        std::size_t container2Count = 0;
+        for (std::size_t i = 0; i < runtime.sent.size(); ++i)
+        {
+            const auto frame = decodeProtocolFrame(runtime.sent[i]);
+            const auto* decoded = std::get_if<DecodedFrame>(&frame);
+            assert(decoded);
+            const auto kind = decoded->messageKind();
+            if (kind == MessageKind::CompactWorldSnapshotChunk)
+            {
+                ++compactChunkCount;
+                maxCompactChunkBytes = std::max(maxCompactChunkBytes, runtime.sent[i].size());
+                totalCompactBytes += runtime.sent[i].size();
+                assert(runtime.sent[i].size() <= ProtocolFrameHeaderBytes + CompactSnapshotMaximumPayloadBytes);
+                assert(decodeCompactWorldSnapshotChunk(decoded->payload()).has_value());
+            }
+            else if (kind == MessageKind::LatestWinsSnapshot)
+                ++legacySnapshotCount;
+            else if (kind == MessageKind::LatestWinsEquipmentSnapshot)
+                ++legacyEquipmentCount;
+            else if (kind == MessageKind::ReliableEquipmentUpdate)
+            {
+                ++reliableEqCount;
+                assert(decodeReliableEquipmentUpdate(decoded->payload()).has_value());
+            }
+            else if (kind == MessageKind::ReliablePlayerInventoryBaseline)
+            {
+                if (runtime.sentConnections[i] == conns[0])
+                    ++p1InvCount;
+                else
+                    ++otherInvCount;
+            }
+            else if (kind == MessageKind::ReliableContainerInventoryBaseline)
+            {
+                auto cb = decodeReliableContainerInventoryBaseline(decoded->payload());
+                assert(std::holds_alternative<ReliableContainerInventoryBaseline>(cb));
+                const auto cid = std::get<ReliableContainerInventoryBaseline>(cb).container;
+                if (cid == id<ContainerId>(1))
+                    ++container1Count;
+                else if (cid == id<ContainerId>(2))
+                    ++container2Count;
+            }
+        }
+        assert(compactChunkCount >= PlayerCount);
+        assert(maxCompactChunkBytes <= 1150);
+        assert(legacySnapshotCount == 0 && legacyEquipmentCount == 0);
+        assert(reliableEqCount == PlayerCount); // initial seed once per observer
+        assert(p1InvCount == 1 && otherInvCount == 0);
+        assert(container1Count == PlayerCount && container2Count == 0);
+
+        // 3. Ticks 2..4: Player 1 moves (no equipment/inventory change);
+        //    Ticks 2..3 drain the 3-tick initial transition repeat; Tick 4 is
+        //    true steady state with stationary suppression + 1-peer trickle!
+        std::size_t steadyEqCount = 0;
+        std::size_t steadyCompactBytes = 0;
+        std::size_t steadyCompactChunks = 0;
+        for (std::uint64_t step = 0; step < 3; ++step)
+        {
+            runtime.sent.clear();
+            runtime.sentConnections.clear();
+            runtime.sentChannels.clear();
+            const auto* p1 = fixture.reducer.state().findPlayer(id<PlayerId>(1));
+            assert(p1);
+            const ClientCommandHeader moveHdr(s1, SessionGeneration::initial(), id<CommandSequence>(2 + step),
+                id<CommandId>(2 + step), fixture.reducer.canonicalRevision());
+            const ReliableOperationHeader moveOpHdr(
+                moveHdr, EntityPrecondition(p1->entityId(), p1->entityRevision(), p1->authorityEpoch()));
+            const auto moveOp = std::get<ReliableOperation>(ReliableOperation::create(moveOpHdr,
+                PlayerLocomotionInput(id<LocomotionInputTick>(2 + step), id<LocomotionInputSequence>(1 + step),
+                    LocomotionIntent(LocomotionMode::Walk, Turn32::fromValue(0), LinearVelocity3(1024, 0, 0)))));
+            runtime.incomingByConnection[conns[0]].push_back({ TransportChannel::ReliableOrdered,
+                std::get<std::vector<std::byte>>(encodeProtocolFrame(
+                    MessageClass::ReliableOperation, MessageKind::ReliableOperation, encodeReliableOperation(moveOp))) });
+            clock.nanoseconds = (68 + step * 34) * 1'000'000;
+            assert(application.pump(id<ServerTick>(2 + step)));
+
+            steadyEqCount = 0;
+            steadyCompactBytes = 0;
+            steadyCompactChunks = 0;
+            for (std::size_t i = 0; i < runtime.sent.size(); ++i)
+            {
+                const auto frame = decodeProtocolFrame(runtime.sent[i]);
+                const auto* decoded = std::get_if<DecodedFrame>(&frame);
+                assert(decoded);
+                if (decoded->messageKind() == MessageKind::ReliableEquipmentUpdate)
+                    ++steadyEqCount;
+                else if (decoded->messageKind() == MessageKind::CompactWorldSnapshotChunk)
+                {
+                    ++steadyCompactChunks;
+                    steadyCompactBytes += runtime.sent[i].size();
+                    assert(runtime.sent[i].size() <= 1150);
+                }
+            }
+            assert(steadyEqCount == 0);
+        }
+        assert(steadyCompactChunks == PlayerCount);
+        const std::size_t avgSteadyBytesPerPeer = steadyCompactBytes / PlayerCount;
+        assert(avgSteadyBytesPerPeer < 120);
+
+        // 4. Tick 5: Player 1 drops item on ground + Peer 2's reliable queue is SATURATED!
+        //    Verify:
+        //    - Single slow-peer queue overflow does NOT halt server (pump returns true!)
+        //    - ONLY Peer 2 is disconnected/evicted; all other 31 peers stay connected!
+        //    - Healthy peers receive compact ReliableGroundCellPatch (NOT full ReliableGroundItemBaseline)!
+        runtime.sent.clear();
+        runtime.sentConnections.clear();
+        runtime.sentChannels.clear();
+        const std::array<std::byte, 1> filler{};
+        for (std::size_t f = 0; f < OutboundQueuePolicy::MaxReliableMessages; ++f)
+            assert(queues->enqueue(conns[1], TransportChannel::ReliableOrdered, filler) == TransportResult::Accepted);
+
+        const auto invRev = inventory.findPlayer(id<PlayerId>(1))->revision;
+        const ClientInventoryTransactionCommand drop{ .sessionId = s1,
+            .sessionGeneration = SessionGeneration::initial(),
+            .commandSequence = id<CommandSequence>(5),
+            .commandId = id<CommandId>(5),
+            .observedCanonicalRevision = fixture.reducer.canonicalRevision(),
+            .kind = InventoryTransactionKind::DropItem,
+            .containerId = std::nullopt,
+            .prototypeId = id<ItemPrototypeId>(1),
+            .stackId = id<ItemStackId>(10),
+            .count = 1,
+            .expectedInventoryRevision = invRev,
+            .expectedContainerRevision = std::nullopt,
+            .interactionOrigin = fixture.reducer.state().findPlayer(id<PlayerId>(1))->transform().position() };
+        runtime.incomingByConnection[conns[0]].push_back({ TransportChannel::ReliableOrdered,
+            std::get<std::vector<std::byte>>(encodeProtocolFrame(MessageClass::ReliableOperation,
+                MessageKind::ClientInventoryTransactionCommand, encodeClientInventoryTransactionCommand(drop))) });
+        clock.nanoseconds = 170'000'000;
+        assert(application.pump(id<ServerTick>(5)));
+        assert(fixture.reducer.state().activeSessions().size() == PlayerCount - 1);
+        assert(sessions.session(conns[1]) == nullptr);
+        assert(sessions.session(conns[0]) != nullptr);
+        assert(sessions.session(conns[2]) != nullptr);
+
+        std::size_t groundPatchCount = 0;
+        std::size_t fullGroundBaselineCount = 0;
+        std::size_t p1DropInvCount = 0;
+        std::size_t otherDropInvCount = 0;
+        for (std::size_t i = 0; i < runtime.sent.size(); ++i)
+        {
+            const auto frame = decodeProtocolFrame(runtime.sent[i]);
+            const auto* decoded = std::get_if<DecodedFrame>(&frame);
+            assert(decoded);
+            if (decoded->messageKind() == MessageKind::ReliableGroundCellPatch)
+            {
+                ++groundPatchCount;
+                assert(decodeReliableGroundCellPatch(decoded->payload()).has_value());
+            }
+            else if (decoded->messageKind() == MessageKind::ReliableGroundItemBaseline)
+                ++fullGroundBaselineCount;
+            else if (decoded->messageKind() == MessageKind::ReliablePlayerInventoryBaseline)
+            {
+                if (runtime.sentConnections[i] == conns[0])
+                    ++p1DropInvCount;
+                else
+                    ++otherDropInvCount;
+            }
+        }
+        assert(groundPatchCount == PlayerCount - 1 && fullGroundBaselineCount == 0);
+        assert(p1DropInvCount == 1 && otherDropInvCount == 0);
+
+        // 5. Tick 6 (pure idle tick after Peer 2 disconnect): verify all 31 remaining
+        //    scalable peers receive a compact delta ReliableEquipmentUpdate removing Peer 2.
+        runtime.sent.clear();
+        runtime.sentConnections.clear();
+        runtime.sentChannels.clear();
+        clock.nanoseconds = 204'000'000;
+        assert(application.pump(id<ServerTick>(6)));
+        std::size_t disconnectEqDeltas = 0;
+        for (std::size_t i = 0; i < runtime.sent.size(); ++i)
+        {
+            const auto frame = decodeProtocolFrame(runtime.sent[i]);
+            const auto* decoded = std::get_if<DecodedFrame>(&frame);
+            assert(decoded);
+            if (decoded->messageKind() == MessageKind::ReliableEquipmentUpdate)
+            {
+                const auto eq = decodeReliableEquipmentUpdate(decoded->payload());
+                assert(eq && !eq->completeBaseline && eq->removedPlayers.size() == 1
+                    && eq->removedPlayers[0] == id<PlayerId>(2));
+                ++disconnectEqDeltas;
+            }
+        }
+        assert(disconnectEqDeltas == PlayerCount - 1);
+
+        // 6. Tick 7: New Player 33 joins on this non-native server (zero movement/inventory
+        //    mutations); verify all 31 existing scalable peers receive a compact delta
+        //    ReliableEquipmentUpdate carrying Player 33 on the next tick.
+        const auto conn33 = id<TransportConnectionId>(PlayerCount + 1);
+        runtime.events.push_back({ TransportEventKind::ConnectionAccepted, TransportFailure::None, std::nullopt,
+            std::nullopt, conn33, std::nullopt, TransportSecurity::EncryptedUnauthenticated,
+            scope(static_cast<std::byte>(PlayerCount + 1)) });
+        runtime.incomingByConnection[conn33].push_back({ TransportChannel::ReliableOrdered, helloFrame });
+        clock.nanoseconds = 238'000'000;
+        assert(application.pump(id<ServerTick>(7)));
+        auto mat33 = AuthenticationMaterial::create({});
+        runtime.incomingByConnection[conn33].push_back({ TransportChannel::ReliableOrdered,
+            std::get<std::vector<std::byte>>(encodeProtocolFrame(MessageClass::SessionControl,
+                MessageKind::AuthenticationRequest,
+                encodeAuthenticationRequest(AuthenticationRequest::join(std::move(*mat33))))) });
+        runtime.sent.clear();
+        runtime.sentConnections.clear();
+        runtime.sentChannels.clear();
+        clock.nanoseconds = 240'000'000;
+        assert(application.pump(id<ServerTick>(7)));
+        assert(fixture.reducer.state().activeSessions().size() == PlayerCount);
+        clock.nanoseconds = 272'000'000;
+        assert(application.pump(id<ServerTick>(8)));
+        const auto p33Id = fixture.reducer.state().findActiveSession(*sessions.session(conn33)->sessionId())->playerId();
+        std::size_t joinEqDeltas = 0;
+        for (std::size_t i = 0; i < runtime.sent.size(); ++i)
+        {
+            if (runtime.sentConnections[i] == conn33)
+                continue;
+            const auto frame = decodeProtocolFrame(runtime.sent[i]);
+            const auto* decoded = std::get_if<DecodedFrame>(&frame);
+            assert(decoded);
+            if (decoded->messageKind() == MessageKind::ReliableEquipmentUpdate)
+            {
+                const auto eq = decodeReliableEquipmentUpdate(decoded->payload());
+                assert(eq && !eq->completeBaseline
+                    && std::ranges::any_of(eq->members, [&](const auto& m) { return m.player == p33Id; }));
+                ++joinEqDeltas;
+            }
+        }
+        assert(joinEqDeltas == PlayerCount - 1);
+
+        std::cout << "PASS scalable-wire 32p: max_chunk=" << maxCompactChunkBytes
+                  << "B avg_steady_tick=" << avgSteadyBytesPerPeer
+                  << "B/peer steady_eq=0 slow_peer_isolated=ok join_disc_eq_deltas=ok\n";
+    }
+
 int main(int argc, char** argv)
 {
     using namespace TES3MP::ServerApp;
+    if (argc == 2 && std::string_view(argv[1]) == "scalable-wire")
+    {
+        scalableWireEndToEnd();
+        return 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "save-interval")
     {
         saveIntervalPersistence();
@@ -1669,8 +2034,8 @@ int main(int argc, char** argv)
             && !telemetry.takeDrainEvidence());
     }
     static_assert(Phase7ProtocolMajor == 1 && Phase7ProtocolMinimumMinor == 10 && Phase7ProtocolMaximumMinor == 10);
-    static_assert(Phase7SourceAuthenticationBurst == 4 && Phase7GlobalAuthenticationBurst == 32
-        && Phase7AuthenticationRefillMilliseconds == 1'000 && Phase7ConnectionCapacity == 8);
+    static_assert(Phase7SourceAuthenticationBurst == 8 && Phase7GlobalAuthenticationBurst == 128
+        && Phase7AuthenticationRefillMilliseconds == 1'000 && Phase7ConnectionCapacity == 64);
     static_assert(!phase7ProofDisconnectGraceAccepted(MinimumResumeTokenLifetimeMilliseconds - 1));
     static_assert(phase7ProofDisconnectGraceAccepted(MinimumResumeTokenLifetimeMilliseconds));
     static_assert(phase7ProofDisconnectGraceAccepted(MaximumResumeTokenLifetimeMilliseconds));
@@ -3547,5 +3912,6 @@ int main(int argc, char** argv)
         assert(sawActorRetaliation);
         assert(sawWeaponWear);
     }
+    scalableWireEndToEnd();
 }
 #endif

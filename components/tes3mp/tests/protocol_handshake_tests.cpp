@@ -376,8 +376,9 @@ namespace
             = std::search(oversized.begin(), oversized.end(), optionalVector.begin(), optionalVector.end());
         if (optionalPosition == oversized.end())
             return false;
-        optionalPosition[0] = std::byte{ 33 };
-        for (std::uint32_t value = 4; value <= 34; ++value)
+        constexpr auto oversizedCount = TES3MP::MaximumOptionalCapabilityCount + 1;
+        optionalPosition[0] = static_cast<std::byte>(oversizedCount & 0xffu);
+        for (std::uint32_t value = 4; value < 4u + static_cast<std::uint32_t>(oversizedCount - 2u); ++value)
         {
             for (unsigned shift = 0; shift < 32; shift += 8)
                 oversized.push_back(static_cast<std::byte>((value >> shift) & 0xff));

@@ -1,6 +1,7 @@
 #include <tes3mp/client_session.hpp>
 
 #include <algorithm>
+#include <cstdlib>
 #include <type_traits>
 #include <utility>
 
@@ -721,6 +722,7 @@ namespace TES3MP
                 || container.second.header.canonicalRevision != completedRevision;
         });
         mConfirmedGroundItemBaseline = std::move(*complete);
+        mConfirmedDoorRevision.reset();
         mPendingGroundItems.reset();
         return InventoryReplicationReceiveResult::Applied;
     }
@@ -760,11 +762,467 @@ namespace TES3MP
         return InventoryReplicationReceiveResult::Applied;
     }
 
+    bool ClientSessionStateMachine::scalableWireNegotiated() const noexcept
+    {
+        return mNegotiatedHello
+            && std::ranges::binary_search(mNegotiatedHello->negotiatedCapabilities(), scalableWireCapability());
+    }
+
+    InventoryReplicationReceiveResult ClientSessionStateMachine::receiveReliableDoorStateUpdate(
+        ReliableDoorStateUpdate update)
+    {
+        if (mState != ClientSessionState::Established)
+            return InventoryReplicationReceiveResult::NotEstablished;
+        if (!scalableWireNegotiated()
+            || !std::ranges::binary_search(
+                mNegotiatedHello->negotiatedCapabilities(), inventoryReplicationCapability()))
+            return InventoryReplicationReceiveResult::CapabilityNotNegotiated;
+        if (!mSessionId)
+            return InventoryReplicationReceiveResult::SessionNotBound;
+        if (!mConfirmedGroundItemBaseline)
+            return InventoryReplicationReceiveResult::StaleTick;
+        const auto minDoorRev = mConfirmedDoorRevision
+            ? std::max(*mConfirmedDoorRevision, mConfirmedGroundItemBaseline->header.canonicalRevision)
+            : mConfirmedGroundItemBaseline->header.canonicalRevision;
+        if (update.canonicalRevision < minDoorRev)
+            return InventoryReplicationReceiveResult::StaleTick;
+
+        std::vector<NativeDoorSnapshot>* targetDoors = nullptr;
+        const bool isPrimaryCell = (update.cell == mConfirmedGroundItemBaseline->cell);
+        if (isPrimaryCell)
+            targetDoors = &mConfirmedGroundItemBaseline->doors;
+        else
+        {
+            const auto found = std::ranges::find(
+                mConfirmedGroundItemBaseline->neighbors, update.cell, &ReliableGroundItemBaseline::cell);
+            if (found != mConfirmedGroundItemBaseline->neighbors.end())
+                targetDoors = &found->doors;
+        }
+        if (!targetDoors)
+            return InventoryReplicationReceiveResult::IdenticalDuplicate;
+
+        bool changed = false;
+        for (const auto& door : update.doors)
+        {
+            const auto it = std::ranges::lower_bound(*targetDoors, door.placement, {}, &NativeDoorSnapshot::placement);
+            if (it != targetDoors->end() && it->placement == door.placement)
+            {
+                if (*it != door)
+                {
+                    *it = door;
+                    changed = true;
+                }
+            }
+            else
+            {
+                targetDoors->insert(it, door);
+                changed = true;
+            }
+            if (isPrimaryCell && mConfirmedGroundItemBaseline->door
+                && mConfirmedGroundItemBaseline->door->placement == door.placement)
+                mConfirmedGroundItemBaseline->door = door;
+        }
+        if (update.serverTick > mConfirmedGroundItemBaseline->header.serverTick)
+            mConfirmedGroundItemBaseline->header.serverTick = update.serverTick;
+        if (!mConfirmedDoorRevision || update.canonicalRevision > *mConfirmedDoorRevision)
+            mConfirmedDoorRevision = update.canonicalRevision;
+        return changed ? InventoryReplicationReceiveResult::Applied
+                       : InventoryReplicationReceiveResult::IdenticalDuplicate;
+    }
+
+    InventoryReplicationReceiveResult ClientSessionStateMachine::receiveReliableGroundCellPatch(
+        ReliableGroundCellPatch patch)
+    {
+        if (mState != ClientSessionState::Established)
+            return InventoryReplicationReceiveResult::NotEstablished;
+        if (!scalableWireNegotiated()
+            || !std::ranges::binary_search(
+                mNegotiatedHello->negotiatedCapabilities(), inventoryReplicationCapability()))
+            return InventoryReplicationReceiveResult::CapabilityNotNegotiated;
+        if (!mSessionId)
+            return InventoryReplicationReceiveResult::SessionNotBound;
+        if (!mConfirmedGroundItemBaseline)
+            return InventoryReplicationReceiveResult::StaleTick;
+        if (patch.canonicalRevision < mConfirmedGroundItemBaseline->header.canonicalRevision)
+            return InventoryReplicationReceiveResult::StaleTick;
+
+        if (patch.cell == mConfirmedGroundItemBaseline->cell)
+        {
+            mConfirmedGroundItemBaseline->nativeWorld = patch.nativeWorld;
+            mConfirmedGroundItemBaseline->items = std::move(patch.items);
+            mConfirmedGroundItemBaseline->nativePlacements = std::move(patch.nativePlacements);
+            mConfirmedGroundItemBaseline->presentation = std::move(patch.presentation);
+            mConfirmedGroundItemBaseline->teleportDoors = std::move(patch.teleportDoors);
+            mConfirmedGroundItemBaseline->doors = std::move(patch.doors);
+            mConfirmedGroundItemBaseline->actorSpawns = std::move(patch.actorSpawns);
+            if (!mConfirmedGroundItemBaseline->doors.empty())
+                mConfirmedGroundItemBaseline->door = mConfirmedGroundItemBaseline->doors.front();
+            else
+                mConfirmedGroundItemBaseline->door.reset();
+        }
+        else
+        {
+            const auto found = std::ranges::find(
+                mConfirmedGroundItemBaseline->neighbors, patch.cell, &ReliableGroundItemBaseline::cell);
+            if (found != mConfirmedGroundItemBaseline->neighbors.end())
+            {
+                found->items = std::move(patch.items);
+                found->nativePlacements = std::move(patch.nativePlacements);
+                found->presentation = std::move(patch.presentation);
+                found->teleportDoors = std::move(patch.teleportDoors);
+                found->doors = std::move(patch.doors);
+                found->actorSpawns = std::move(patch.actorSpawns);
+            }
+            else if (sharesCellNeighborhood(patch.cell, mConfirmedGroundItemBaseline->cell))
+            {
+                ReliableGroundItemBaseline neighbor{ mConfirmedGroundItemBaseline->header, patch.cell,
+                    std::move(patch.items), std::move(patch.nativePlacements), std::move(patch.presentation),
+                    patch.nativeWorld, std::nullopt, std::move(patch.teleportDoors), std::move(patch.doors), {},
+                    std::move(patch.actorSpawns) };
+                if (!neighbor.doors.empty())
+                    neighbor.door = neighbor.doors.front();
+                const auto insertAt = std::ranges::lower_bound(
+                    mConfirmedGroundItemBaseline->neighbors, neighbor.cell, {}, &ReliableGroundItemBaseline::cell);
+                mConfirmedGroundItemBaseline->neighbors.insert(insertAt, std::move(neighbor));
+            }
+            else
+            {
+                return InventoryReplicationReceiveResult::IdenticalDuplicate;
+            }
+        }
+        if (!patch.removedContainers.empty())
+        {
+            std::erase_if(mConfirmedContainerInventoryBaselines, [&](const auto& container) {
+                return std::ranges::binary_search(patch.removedContainers, container.container);
+            });
+            std::erase_if(mPendingContainerInventories, [&](const auto& entry) {
+                return std::ranges::binary_search(patch.removedContainers, entry.first);
+            });
+        }
+        if (patch.serverTick > mConfirmedGroundItemBaseline->header.serverTick)
+            mConfirmedGroundItemBaseline->header.serverTick = patch.serverTick;
+        if (patch.canonicalRevision > mConfirmedGroundItemBaseline->header.canonicalRevision)
+            mConfirmedGroundItemBaseline->header.canonicalRevision = patch.canonicalRevision;
+        return InventoryReplicationReceiveResult::Applied;
+    }
+
+    InventoryReplicationReceiveResult ClientSessionStateMachine::receiveReliableEquipmentUpdate(
+        ReliableEquipmentUpdate update)
+    {
+        if (mState != ClientSessionState::Established)
+            return InventoryReplicationReceiveResult::NotEstablished;
+        if (!scalableWireNegotiated()
+            || !std::ranges::binary_search(
+                mNegotiatedHello->negotiatedCapabilities(), inventoryReplicationCapability()))
+            return InventoryReplicationReceiveResult::CapabilityNotNegotiated;
+        if (!mSessionId)
+            return InventoryReplicationReceiveResult::SessionNotBound;
+        if (update.characterBodies
+            && !std::ranges::binary_search(mNegotiatedHello->negotiatedCapabilities(), playerAppearanceCapability()))
+            return InventoryReplicationReceiveResult::CapabilityNotNegotiated;
+        if (mConfirmedEquipmentSnapshot
+            && update.canonicalRevision < mConfirmedEquipmentSnapshot->canonicalRevision)
+            return InventoryReplicationReceiveResult::StaleTick;
+
+        if (!mConfirmedEquipmentSnapshot)
+        {
+            mConfirmedEquipmentSnapshot = LatestWinsEquipmentSnapshot{ *mSessionId, mGeneration, update.serverTick,
+                update.canonicalRevision, {}, {}, {}, {}, update.characterBodies, {}, update.physicalScope };
+        }
+        auto& eq = *mConfirmedEquipmentSnapshot;
+        const bool scopeChanged = (eq.physicalScope != update.physicalScope);
+        eq.physicalScope = update.physicalScope;
+        eq.characterBodies = update.characterBodies;
+
+        if (update.completeBaseline)
+        {
+            eq.members = std::move(update.members);
+            std::ranges::sort(eq.members, {}, &PublicEquipmentMember::player);
+            eq.actors = std::move(update.actors);
+            std::ranges::sort(eq.actors, {}, &PublicActorEquipmentMember::actor);
+            eq.appearances = std::move(update.appearances);
+            std::ranges::sort(eq.appearances, {}, &PublicPlayerAppearance::player);
+            if (update.hiddenActorsPresent)
+            {
+                eq.hiddenActors = std::move(update.hiddenActors);
+                std::ranges::sort(eq.hiddenActors);
+            }
+            else
+            {
+                eq.hiddenActors.clear();
+            }
+            if (scopeChanged)
+                eq.motions.clear();
+        }
+        else
+        {
+            if (update.hiddenActorsPresent)
+            {
+                eq.hiddenActors = std::move(update.hiddenActors);
+                std::ranges::sort(eq.hiddenActors);
+            }
+            if (scopeChanged)
+                eq.motions.clear();
+            if (!update.removedPlayers.empty())
+            {
+                std::erase_if(eq.members, [&](const auto& m) {
+                    return std::ranges::find(update.removedPlayers, m.player) != update.removedPlayers.end();
+                });
+                std::erase_if(eq.appearances, [&](const auto& a) {
+                    return std::ranges::find(update.removedPlayers, a.player) != update.removedPlayers.end();
+                });
+            }
+            if (!update.removedActors.empty())
+            {
+                std::erase_if(eq.actors, [&](const auto& a) {
+                    return std::ranges::find(update.removedActors, a.actor) != update.removedActors.end();
+                });
+                std::erase_if(eq.motions, [&](const auto& m) {
+                    return std::ranges::any_of(update.removedActors,
+                        [&](ContainerId id) { return id.value() == m.placement; });
+                });
+            }
+            for (auto& m : update.members)
+            {
+                const auto it = std::ranges::lower_bound(eq.members, m.player, {}, &PublicEquipmentMember::player);
+                if (it != eq.members.end() && it->player == m.player)
+                    *it = std::move(m);
+                else
+                    eq.members.insert(it, std::move(m));
+            }
+            for (auto& a : update.actors)
+            {
+                const auto it = std::ranges::lower_bound(eq.actors, a.actor, {}, &PublicActorEquipmentMember::actor);
+                if (it != eq.actors.end() && it->actor == a.actor)
+                    *it = std::move(a);
+                else
+                    eq.actors.insert(it, std::move(a));
+            }
+            for (auto& app : update.appearances)
+            {
+                const auto it
+                    = std::ranges::lower_bound(eq.appearances, app.player, {}, &PublicPlayerAppearance::player);
+                if (it != eq.appearances.end() && it->player == app.player)
+                    *it = std::move(app);
+                else
+                    eq.appearances.insert(it, std::move(app));
+            }
+        }
+        if (update.serverTick > eq.serverTick)
+            eq.serverTick = update.serverTick;
+        if (update.canonicalRevision > eq.canonicalRevision)
+            eq.canonicalRevision = update.canonicalRevision;
+        return InventoryReplicationReceiveResult::Applied;
+    }
+
+    LatestWinsSnapshotReceiveResult ClientSessionStateMachine::receiveCompactWorldSpatial(ServerTick serverTick,
+        CanonicalRevision canonicalRevision, const std::optional<CompactWorldSelfHeader>& selfHeader,
+        std::span<const CompactPlayerSpatialDelta> players, std::span<const CompactNpcMotionDelta> npcMotions,
+        bool& equipmentMotionsUpdated)
+    {
+        equipmentMotionsUpdated = false;
+        if (mState != ClientSessionState::Established)
+            return LatestWinsSnapshotReceiveResult::NotEstablished;
+        if (!scalableWireNegotiated())
+            return LatestWinsSnapshotReceiveResult::TargetBindingMismatch;
+        if (!mSessionId)
+            return LatestWinsSnapshotReceiveResult::SessionNotBound;
+
+        if (mConfirmedSnapshot)
+        {
+            const auto currentRev = mConfirmedSnapshot->header().canonicalRevision();
+            if (canonicalRevision < currentRev)
+                return LatestWinsSnapshotReceiveResult::StaleTick;
+            if (canonicalRevision == currentRev && !mConfirmedSnapshot->view().entries().empty())
+            {
+                const auto selfIt = std::ranges::find(mConfirmedSnapshot->view().entries(),
+                    mConfirmedSnapshot->header().targetPlayerId(), &SpatialEntitySnapshot::playerId);
+                if (selfIt != mConfirmedSnapshot->view().entries().end() && serverTick <= selfIt->serverTick())
+                    return LatestWinsSnapshotReceiveResult::StaleTick;
+            }
+            if (selfHeader && selfHeader->acknowledgedCommandSequence)
+            {
+                const auto& currentAck = mConfirmedSnapshot->header().acknowledgedCommandSequence();
+                if (currentAck && *selfHeader->acknowledgedCommandSequence < *currentAck)
+                    return LatestWinsSnapshotReceiveResult::RegressingAcknowledgement;
+            }
+        }
+
+        // Start from cached entries (if any) and drop players no longer in observed interest.
+        std::vector<SpatialEntitySnapshot> entries;
+        if (mConfirmedSnapshot)
+        {
+            const auto existing = mConfirmedSnapshot->view().entries();
+            entries.reserve(existing.size() + players.size() + 1);
+            for (const auto& e : existing)
+            {
+                const bool isSelf = mTargetPlayerId && e.playerId() == *mTargetPlayerId;
+                const bool observed = isSelf || mObservedPlayers.empty()
+                    || std::ranges::any_of(mObservedPlayers,
+                        [&](const auto& obs) { return obs.playerId == e.playerId(); });
+                if (observed)
+                    entries.push_back(e);
+            }
+        }
+
+        const auto upsertDelta = [&](const CompactPlayerSpatialDelta& delta, bool isSelfDelta) -> bool {
+            const auto existingIt = std::ranges::find(entries, delta.playerId, &SpatialEntitySnapshot::playerId);
+            std::optional<EntityId> entityId = delta.entityId;
+            if (!entityId && existingIt != entries.end())
+                entityId = existingIt->entityId();
+            if (!entityId)
+            {
+                const auto obsIt = std::ranges::find(mObservedPlayers, delta.playerId, &ObservedPlayer::playerId);
+                if (obsIt != mObservedPlayers.end())
+                    entityId = obsIt->entityId;
+            }
+            if (!entityId && isSelfDelta)
+                entityId = mTargetEntityId;
+
+            std::optional<AppearanceId> appearanceId = delta.appearanceId;
+            if (!appearanceId && existingIt != entries.end())
+                appearanceId = existingIt->appearanceId();
+            else if (!appearanceId && entityId)
+                appearanceId = AppearanceId::fromValue(1);
+
+            std::optional<EntityRevision> entityRev = delta.entityRevision;
+            if (!entityRev && existingIt != entries.end())
+                entityRev = existingIt->entityRevision();
+            else if (!entityRev)
+                entityRev = EntityRevision::initial();
+
+            std::optional<AuthorityEpoch> epoch = delta.authorityEpoch;
+            if (!epoch && existingIt != entries.end())
+                epoch = existingIt->authorityEpoch();
+            else if (!epoch)
+                epoch = AuthorityEpoch::initial();
+
+            std::optional<CellId> cell = delta.cell;
+            if (!cell && existingIt != entries.end())
+                cell = existingIt->transform().cell();
+            else if (!cell && mConfirmedSnapshot)
+            {
+                const auto selfIt = std::ranges::find(entries,
+                    mConfirmedSnapshot->header().targetPlayerId(), &SpatialEntitySnapshot::playerId);
+                if (selfIt != entries.end())
+                    cell = selfIt->transform().cell();
+            }
+
+            if (!entityId || !appearanceId || !entityRev || !epoch || !cell)
+                return false;
+
+            SpatialEntitySnapshot updated(serverTick, delta.playerId, *entityId, *appearanceId, *entityRev, *epoch,
+                Transform(*cell, delta.position, delta.orientation), delta.linearVelocity, delta.locomotionMode);
+            if (existingIt != entries.end())
+                *existingIt = updated;
+            else
+                entries.push_back(updated);
+            return true;
+        };
+
+        std::optional<PlayerId> targetPlayer = mTargetPlayerId;
+        std::optional<EntityId> targetEntity = mTargetEntityId;
+        if (selfHeader && selfHeader->selfSpatial)
+        {
+            if (targetPlayer && *targetPlayer != selfHeader->selfSpatial->playerId)
+                return LatestWinsSnapshotReceiveResult::TargetBindingMismatch;
+            if (targetEntity && selfHeader->selfSpatial->entityId
+                && *targetEntity != *selfHeader->selfSpatial->entityId)
+                return LatestWinsSnapshotReceiveResult::TargetBindingMismatch;
+            if (!upsertDelta(*selfHeader->selfSpatial, true))
+                return LatestWinsSnapshotReceiveResult::TargetBindingMissing;
+            targetPlayer = selfHeader->selfSpatial->playerId;
+            const auto selfIt = std::ranges::find(entries, *targetPlayer, &SpatialEntitySnapshot::playerId);
+            if (selfIt == entries.end())
+                return LatestWinsSnapshotReceiveResult::TargetBindingMissing;
+            targetEntity = selfIt->entityId();
+        }
+        for (const auto& delta : players)
+        {
+            if (targetPlayer && delta.playerId == *targetPlayer)
+                continue;
+            (void)upsertDelta(delta, false);
+        }
+
+        if (!targetPlayer || !targetEntity)
+            return LatestWinsSnapshotReceiveResult::TargetBindingMissing;
+        if (mConfirmedPlayerInventoryBaseline && mConfirmedPlayerInventoryBaseline->player != *targetPlayer)
+            return LatestWinsSnapshotReceiveResult::TargetBindingMismatch;
+
+        std::ranges::sort(entries, {}, &SpatialEntitySnapshot::entityId);
+        auto viewResult = SpatialWorldView::create(entries);
+        auto* view = std::get_if<SpatialWorldView>(&viewResult);
+        if (!view)
+            return LatestWinsSnapshotReceiveResult::TargetBindingMissing;
+
+        const auto ackSeq = (selfHeader && selfHeader->acknowledgedCommandSequence)
+            ? selfHeader->acknowledgedCommandSequence
+            : (mConfirmedSnapshot ? mConfirmedSnapshot->header().acknowledgedCommandSequence() : std::nullopt);
+        const auto physics = (selfHeader && selfHeader->selfPhysics)
+            ? selfHeader->selfPhysics
+            : (mConfirmedSnapshot ? mConfirmedSnapshot->playerPhysics() : std::nullopt);
+
+        LatestWinsSnapshotHeader header(
+            *mSessionId, mGeneration, *targetPlayer, *targetEntity, canonicalRevision, ackSeq);
+        mTargetPlayerId = *targetPlayer;
+        mTargetEntityId = *targetEntity;
+        mConfirmedSnapshot = LatestWinsSnapshot(header, std::move(*view), physics);
+
+        if (mConfirmedEquipmentSnapshot)
+        {
+            auto& eq = *mConfirmedEquipmentSnapshot;
+            if (selfHeader && !selfHeader->removedCombatActors.empty())
+            {
+                const auto erased = std::erase_if(eq.motions, [&](const NativeActorMotion& m) {
+                    return std::ranges::any_of(selfHeader->removedCombatActors,
+                        [&](ActorId id) { return id.value() == m.placement; });
+                });
+                if (erased > 0)
+                    equipmentMotionsUpdated = true;
+            }
+            for (const auto& delta : npcMotions)
+            {
+                NativeActorMotion motion{ delta.placement, delta.tick, delta.position, delta.velocity, delta.yaw };
+                const auto it = std::ranges::lower_bound(eq.motions, motion.placement, {}, &NativeActorMotion::placement);
+                if (it != eq.motions.end() && it->placement == motion.placement)
+                {
+                    if (*it != motion)
+                    {
+                        *it = motion;
+                        equipmentMotionsUpdated = true;
+                    }
+                }
+                else
+                {
+                    eq.motions.insert(it, motion);
+                    equipmentMotionsUpdated = true;
+                }
+            }
+            if (equipmentMotionsUpdated)
+            {
+                if (serverTick > eq.serverTick)
+                    eq.serverTick = serverTick;
+                if (canonicalRevision > eq.canonicalRevision)
+                    eq.canonicalRevision = canonicalRevision;
+            }
+        }
+        return LatestWinsSnapshotReceiveResult::Applied;
+    }
+
     bool ClientSessionStateMachine::inventoryReplicationComplete() const noexcept
     {
         if (!mConfirmedSnapshot || !mConfirmedPlayerInventoryBaseline || !mConfirmedGroundItemBaseline
             || !mConfirmedEquipmentSnapshot)
             return false;
+        if (scalableWireNegotiated())
+        {
+            const auto baselineMin = mConfirmedInterestBaseline
+                ? mConfirmedInterestBaseline->canonicalRevision()
+                : CanonicalRevision::initial();
+            return mConfirmedGroundItemBaseline->header.canonicalRevision >= baselineMin
+                && mConfirmedEquipmentSnapshot->canonicalRevision >= baselineMin
+                && mConfirmedSnapshot->header().canonicalRevision() >= baselineMin;
+        }
         const auto revision = mConfirmedPlayerInventoryBaseline->header.canonicalRevision;
         return mConfirmedGroundItemBaseline->header.canonicalRevision == revision
             && mConfirmedEquipmentSnapshot->canonicalRevision >= revision

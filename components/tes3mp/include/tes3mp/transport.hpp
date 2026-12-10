@@ -105,9 +105,9 @@ namespace TES3MP
     struct TransportLimits
     {
         static constexpr std::size_t MaxListeners = 1;
-        static constexpr std::size_t MaxPendingAttempts = 8;
-        static constexpr std::size_t MaxConnections = 8;
-        static constexpr std::size_t MaxRetainedEvents = 128;
+        static constexpr std::size_t MaxPendingAttempts = 64;
+        static constexpr std::size_t MaxConnections = 128;
+        static constexpr std::size_t MaxRetainedEvents = 512;
         static constexpr std::size_t MaxCandidateHandlesPerAttempt = 2;
         static constexpr std::size_t MaxResolvedAddresses = 8;
 
@@ -328,6 +328,14 @@ namespace TES3MP
         virtual TransportResult cancelConnect(ConnectAttemptId attempt) = 0;
         virtual TransportResult send(
             TransportConnectionId connection, TransportChannel channel, std::span<const std::byte> message) = 0;
+        // Batched send path used by OutboundTransportQueue::pump(). Implementations
+        // that support transport-level coalescing may defer flushing until flush() is called.
+        virtual TransportResult sendQueued(
+            TransportConnectionId connection, TransportChannel channel, std::span<const std::byte> message)
+        {
+            return send(connection, channel, message);
+        }
+        virtual void flush(TransportConnectionId) noexcept {}
         virtual TransportReceiveResult receive(TransportConnectionId connection, std::span<TransportMessage> output)
             = 0;
         virtual TransportResult close(TransportConnectionId connection, TransportCloseMode mode) = 0;
@@ -373,33 +381,42 @@ namespace TES3MP
     class OutboundTransportQueue
     {
     public:
+        static constexpr std::size_t MaxPresentationPeers = 32;
+
         explicit OutboundTransportQueue(OutboundQueuePolicy policy);
         OutboundTransportQueue(OutboundQueuePolicy policy, TransportTelemetrySink& telemetry);
 
-        TransportResult enqueue(TransportChannel channel, std::span<const std::byte> message);
+        TransportResult enqueue(TransportChannel channel, std::span<const std::byte> message,
+            std::uint64_t coalesceKey = 0);
         TransportResult enqueuePair(TransportChannel firstChannel, std::span<const std::byte> first,
             TransportChannel secondChannel, std::span<const std::byte> second);
         OutboundPumpResult pump(
             TransportRuntime& runtime, TransportConnectionId connection, std::uint64_t nowMilliseconds);
         void clear() noexcept;
 
+        const OutboundQueuePolicy& policy() const noexcept { return mPolicy; }
         std::size_t reliableMessages() const noexcept { return mReliable.size(); }
         std::size_t reliableBytes() const noexcept { return mReliableBytes; }
         bool hasLatest() const noexcept
         {
             return mLatest.has_value() || mActorLatest.has_value() || mEquipmentLatest.has_value()
-                || mCombatLatest.has_value()
-                || mPresentationLatest.has_value() || mPlayerControlLatest.has_value();
+                || mCombatLatest.has_value() || !mCompactLatest.empty()
+                || mPresentationLatest.has_value() || !mKeyedPresentationLatest.empty()
+                || mPlayerControlLatest.has_value();
         }
         bool hasWorldLatest() const noexcept
         {
             return mLatest.has_value() || mActorLatest.has_value() || mEquipmentLatest.has_value()
-                || mCombatLatest.has_value();
+                || mCombatLatest.has_value() || !mCompactLatest.empty();
         }
         bool hasActorLatest() const noexcept { return mActorLatest.has_value(); }
         bool hasEquipmentLatest() const noexcept { return mEquipmentLatest.has_value(); }
         bool hasCombatLatest() const noexcept { return mCombatLatest.has_value(); }
-        bool hasPresentationLatest() const noexcept { return mPresentationLatest.has_value(); }
+        bool hasPresentationLatest() const noexcept
+        {
+            return mPresentationLatest.has_value() || !mKeyedPresentationLatest.empty();
+        }
+        void replaceCompactLatest(std::vector<std::vector<std::byte>> chunks);
 
     private:
         struct RateBucket
@@ -422,7 +439,9 @@ namespace TES3MP
         std::optional<std::vector<std::byte>> mActorLatest;
         std::optional<std::vector<std::byte>> mEquipmentLatest;
         std::optional<std::vector<std::byte>> mCombatLatest;
+        std::deque<std::vector<std::byte>> mCompactLatest;
         std::optional<std::vector<std::byte>> mPresentationLatest;
+        std::map<std::uint64_t, std::vector<std::byte>> mKeyedPresentationLatest;
         std::optional<std::vector<std::byte>> mPlayerControlLatest;
         std::size_t mReliableBytes = 0;
         RateBucket mReliableRate;
@@ -453,6 +472,12 @@ namespace TES3MP
             TransportConnectionId connection;
             TransportChannel channel;
             std::span<const std::byte> bytes;
+            std::uint64_t coalesceKey = 0;
+        };
+        struct PerConnectionAdmissionResult
+        {
+            std::vector<TransportConnectionId> failedConnections;
+            TransportResult invalidInputError = TransportResult::Accepted;
         };
         static std::optional<OutboundQueueSet> create(OutboundQueuePolicy policy, std::size_t connections);
         static std::optional<OutboundQueueSet> create(
@@ -460,11 +485,16 @@ namespace TES3MP
         TransportResult attach(TransportConnectionId connection);
         TransportResult detach(TransportConnectionId connection) noexcept;
         TransportResult enqueue(
-            TransportConnectionId connection, TransportChannel channel, std::span<const std::byte> message);
+            TransportConnectionId connection, TransportChannel channel, std::span<const std::byte> message,
+            std::uint64_t coalesceKey = 0);
         TransportResult enqueuePair(TransportConnectionId connection, TransportChannel firstChannel,
             std::span<const std::byte> first, TransportChannel secondChannel, std::span<const std::byte> second);
         TransportResult enqueuePairsAtomically(std::span<const AtomicPair> pairs);
         TransportResult enqueueMessagesAtomically(std::span<const AtomicMessage> messages);
+        // Atomic per connection: one stalled peer never blocks or aborts admission for healthy peers.
+        PerConnectionAdmissionResult enqueueMessagesPerConnection(std::span<const AtomicMessage> messages);
+        TransportResult replaceCompactLatest(
+            TransportConnectionId connection, std::vector<std::vector<std::byte>> chunks);
         std::optional<OutboundPumpResult> pump(
             TransportRuntime& runtime, TransportConnectionId connection, std::uint64_t nowMilliseconds);
         std::optional<bool> hasPending(TransportConnectionId connection) const noexcept;

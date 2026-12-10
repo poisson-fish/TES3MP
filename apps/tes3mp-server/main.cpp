@@ -388,7 +388,11 @@ int main(int argc, char** argv)
         std::cerr << TES3MP::ServerApp::describeConfigError(*error) << '\n';
         return 2;
     }
-    auto limits = TES3MP::TransportLimits::create(1, 8, 8, 128);
+    const auto connectionCapacity = std::min(config.maxConnections, TES3MP::TransportLimits::MaxConnections);
+    const auto pendingCapacity
+        = std::min<std::size_t>(TES3MP::TransportLimits::MaxPendingAttempts, std::max<std::size_t>(8, connectionCapacity));
+    auto limits = TES3MP::TransportLimits::create(
+        1, pendingCapacity, connectionCapacity, TES3MP::TransportLimits::MaxRetainedEvents);
     if (!limits)
     {
         std::cerr << "invalid compiled transport limits\n";
@@ -718,14 +722,13 @@ int main(int argc, char** argv)
         std::cerr << "native environment recovery failed: " << error.what() << '\n';
         return 2;
     }
-    // Each loop publishes world, actors, equipment and combat. A one-message
-    // burst rotates these streams at ~7 Hz despite 30 Hz commits.
+    // Allow multiple MTU-sized latest-wins chunks + legacy snapshot streams per pump.
     auto outboundPolicy = TES3MP::OutboundQueuePolicy{};
-    outboundPolicy.latestRateBurst = 4;
+    outboundPolicy.latestRateBurst = 16;
     outboundPolicy.consecutiveBlockLimit = 32;
     outboundPolicy.blockedDeadlineMilliseconds = 5000;
     auto queues = TES3MP::OutboundQueueSet::create(
-        outboundPolicy, TES3MP::ServerApp::Phase7ConnectionCapacity, queueTelemetry);
+        outboundPolicy, connectionCapacity, queueTelemetry);
     const auto timeoutNanoseconds = config.disconnectGraceMilliseconds * 1'000'000;
     auto timeouts = TES3MP::SessionTimeoutPolicy::create(timeoutNanoseconds, timeoutNanoseconds, timeoutNanoseconds);
     auto versions = std::get<TES3MP::ProtocolVersionRange>(
@@ -733,7 +736,8 @@ int main(int argc, char** argv)
             TES3MP::ServerApp::Phase7ProtocolMinimumMinor, TES3MP::ServerApp::Phase7ProtocolMaximumMinor));
     std::vector<TES3MP::CapabilityId> optionalCapabilities{ TES3MP::vrPoseCapability(),
         TES3MP::actorReplicationCapability(),
-        TES3MP::weatherReplicationCapability(), TES3MP::worldTimeReplicationCapability() };
+        TES3MP::weatherReplicationCapability(), TES3MP::worldTimeReplicationCapability(),
+        TES3MP::scalableWireCapability() };
     if (!nativeInventory || !worldContent.factionDialogue.dialogueChoices().empty())
         optionalCapabilities.push_back(TES3MP::dialogueChoiceCapability());
     if (characterContent)
@@ -889,7 +893,7 @@ int main(int argc, char** argv)
         *limiter, *joinProvider, *resumeStore, clock, playerIdentities.get());
     TES3MP::ServerApp::ConnectionSessionCoordinator sessions(clock, observability, *timeouts,
         std::get<TES3MP::CapabilityOffer>(std::move(offer)), authentication, *queues,
-        TES3MP::ServerApp::Phase7ConnectionCapacity, &actorWorld,
+        connectionCapacity, &actorWorld,
         interactiveObjectWorld ? &*interactiveObjectWorld : nullptr, inventoryWorld ? &*inventoryWorld : nullptr,
         combatContent ? &combatContent->world : nullptr, combatContent ? &combatContent->playerTemplate : nullptr,
         itemCatalog ? &*itemCatalog : nullptr, characterContent ? &*characterContent : nullptr, &worldContent.world, nativeInventory);

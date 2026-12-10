@@ -21,6 +21,8 @@ namespace TES3MP
     inline constexpr std::size_t ReliableOperationMaximumPayloadBytes = 16 * 1024;
     inline constexpr std::size_t NativeGroundMaximumPayloadBytes = 512 * 1024 - ProtocolFrameHeaderBytes;
     inline constexpr std::size_t LatestWinsSnapshotMaximumPayloadBytes = 64 * 1024;
+    // Fits within a single 1,200-byte UDP/GNS MTU including the 12-byte T3MP header.
+    inline constexpr std::size_t CompactSnapshotMaximumPayloadBytes = 1138;
     inline constexpr std::size_t PresentationSampleMaximumPayloadBytes = 1024;
 
     enum class MessageClass : std::uint8_t
@@ -65,13 +67,18 @@ namespace TES3MP
         ClientDialogueIntent = 0x0116,
         ReliablePersonalDialogue = 0x0117,
         ClientPartyCommand = 0x0118,
+        ReliableDoorStateUpdate = 0x0119,
+        ReliableEquipmentUpdate = 0x011a,
+        ReliableGroundCellPatch = 0x011b,
         LatestWinsSnapshot = 0x0200,
         LatestWinsActorSnapshot = 0x0201,
         LatestWinsEquipmentSnapshot = 0x0202,
         LatestWinsCombatSnapshot = 0x0203,
+        CompactWorldSnapshotChunk = 0x0204,
         ClientVrPoseSample = 0x0300,
         ServerVrPoseSnapshot = 0x0301,
         ClientPlayerControls = 0x0302,
+        CompactPlayerControls = 0x0303,
     };
 
     struct MessageDescriptor
@@ -125,18 +132,28 @@ namespace TES3MP
                 return MessageDescriptor{ kind, MessageClass::ReliableOperation, 2300 };
             case MessageKind::ReliableGroundItemBaseline:
                 return MessageDescriptor{ kind, MessageClass::ReliableOperation, NativeGroundMaximumPayloadBytes };
+            case MessageKind::ReliableDoorStateUpdate:
+                return MessageDescriptor{ kind, MessageClass::ReliableOperation, 4096 };
+            case MessageKind::ReliableEquipmentUpdate:
+            case MessageKind::ReliableGroundCellPatch:
+                return MessageDescriptor{ kind, MessageClass::ReliableOperation, 65536 };
             case MessageKind::LatestWinsSnapshot:
             case MessageKind::LatestWinsActorSnapshot:
             case MessageKind::LatestWinsEquipmentSnapshot:
             case MessageKind::LatestWinsCombatSnapshot:
                 return MessageDescriptor{ kind, MessageClass::LatestWinsSnapshot,
                     LatestWinsSnapshotMaximumPayloadBytes };
+            case MessageKind::CompactWorldSnapshotChunk:
+                return MessageDescriptor{ kind, MessageClass::LatestWinsSnapshot,
+                    CompactSnapshotMaximumPayloadBytes };
             case MessageKind::ClientVrPoseSample:
             case MessageKind::ServerVrPoseSnapshot:
                 return MessageDescriptor{ kind, MessageClass::PresentationSample,
                     PresentationSampleMaximumPayloadBytes };
             case MessageKind::ClientPlayerControls:
                 return MessageDescriptor{ kind, MessageClass::PlayerControlSample, PresentationSampleMaximumPayloadBytes };
+            case MessageKind::CompactPlayerControls:
+                return MessageDescriptor{ kind, MessageClass::PlayerControlSample, 256 };
         }
         return std::nullopt;
     }

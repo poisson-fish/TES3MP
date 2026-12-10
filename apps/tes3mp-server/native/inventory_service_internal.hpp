@@ -537,6 +537,14 @@ namespace TES3MP::Native
         { return bool(command) && command->changesDoorsOnly() && wear.empty() && charges.empty() && !respawn && !loot; }
         std::span<const CellId> changedDoorCells() const noexcept override
         { return command ? command->changedDoorCells() : std::span<const CellId>{}; }
+        std::span<const DirtyDoorChange> changedDoors() const noexcept override
+        { return command ? command->changedDoors() : std::span<const DirtyDoorChange>{}; }
+        bool hasAmbientInventoryMutation() const noexcept override
+        {
+            return (command && command->hasAmbientInventoryMutation()) || !wear.empty() || !charges.empty()
+                || bool(respawn) || bool(loot) || bool(membership)
+                || (personalScripts && !personalScripts->itemTransfers.empty());
+        }
         ActorSceneSnapshot snapshot() const
         {
             return actor && (!memberScene || memberScene->canInstall(*actor)) ? actor->snapshot()
@@ -722,6 +730,8 @@ namespace TES3MP::Native
         bool changesInventory() const noexcept override { return native->changesInventory(); }
         bool changesDoorsOnly() const noexcept override { return native->changesDoorsOnly(); }
         std::span<const CellId> changedDoorCells() const noexcept override { return native->changedDoorCells(); }
+        std::span<const DirtyDoorChange> changedDoors() const noexcept override { return native->changedDoors(); }
+        bool hasAmbientInventoryMutation() const noexcept override { return native->hasAmbientInventoryMutation(); }
         bool waitRestApplied() const noexcept override { return native->waitRestApplied(); }
         std::span<const NativePlayerMotion> playerMotions() const override { return motions; }
         std::span<const std::pair<PlayerId, Transform>> playerRelocations() const override

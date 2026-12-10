@@ -81,6 +81,7 @@ target_sources(tes3mp_protocol PRIVATE
     include/tes3mp/character_creation_protocol.hpp
     include/tes3mp/command_primitives.hpp
     include/tes3mp/combat_replication.hpp
+    include/tes3mp/compact_wire.hpp
     include/tes3mp/content_identity.hpp
     include/tes3mp/dialogue_choice_protocol.hpp
     include/tes3mp/interactive_object_catalog.hpp
@@ -141,6 +142,7 @@ target_sources(tes3mp_protocol PRIVATE
     server_core/character_profile.cpp
     protocol/actor_catalog.cpp
     protocol/actor_replication.cpp
+    protocol/compact_wire.cpp
     protocol/content_identity.cpp
     protocol/combat_replication.cpp
     protocol/interactive_object_catalog.cpp
@@ -799,6 +801,15 @@ set_target_properties(tes3mp_character_creation_protocol_tests PROPERTIES FOLDER
 tes3mp_enable_runtime_safety(tes3mp_character_creation_protocol_tests)
 tes3mp_verify_target_dependencies(tes3mp_character_creation_protocol_tests ALLOWED tes3mp_protocol)
 tes3mp_verify_target_includes(tes3mp_character_creation_protocol_tests
+    FORBIDDEN ${TES3MP_ENGINE_INDEPENDENT_FORBIDDEN_INCLUDES})
+
+add_executable(tes3mp_compact_wire_tests tests/compact_wire_tests.cpp)
+target_compile_features(tes3mp_compact_wire_tests PRIVATE cxx_std_20)
+target_link_libraries(tes3mp_compact_wire_tests PRIVATE tes3mp_protocol)
+set_target_properties(tes3mp_compact_wire_tests PROPERTIES FOLDER "TES3MP/Tests")
+tes3mp_enable_runtime_safety(tes3mp_compact_wire_tests)
+tes3mp_verify_target_dependencies(tes3mp_compact_wire_tests ALLOWED tes3mp_protocol)
+tes3mp_verify_target_includes(tes3mp_compact_wire_tests
     FORBIDDEN ${TES3MP_ENGINE_INDEPENDENT_FORBIDDEN_INCLUDES})
 
 add_executable(tes3mp_dialogue_choice_protocol_tests tests/dialogue_choice_protocol_tests.cpp)

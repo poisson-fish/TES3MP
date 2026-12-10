@@ -499,4 +499,220 @@ int main(int argc, char** argv)
         != HeadlessClientResult::Accepted);
     require(retry->takeUnsubmittedResumeToken().has_value());
     require(!retry->takeUnsubmittedResumeToken());
+
+    // Scalable wire client reconstruction & compact upstream controls proof.
+    {
+        FakeRuntime scalableTransport;
+        auto scCreated = ClientSessionRuntime::create(
+            scalableTransport, clock, policy, SessionGeneration::initial(), *runtimeQueuePolicy);
+        auto sc = std::get<std::unique_ptr<ClientSessionRuntime>>(std::move(scCreated));
+        auto scVersions = std::get<ProtocolVersionRange>(ProtocolVersionRange::create(1, 10, 10));
+        std::vector scCaps{ inventoryReplicationCapability(), combatReplicationCapability(),
+            playerPhysicsCapability(), scalableWireCapability() };
+        std::ranges::sort(scCaps);
+        auto scOffer = std::get<CapabilityOffer>(CapabilityOffer::create(scVersions, scCaps, {}));
+        auto scMat = AuthenticationMaterial::create({});
+        require(sc->start(endpoint, ClientHello::fromOffer(scOffer),
+                    AuthenticationRequest::join(std::move(*scMat)))
+            == HeadlessClientResult::Accepted);
+        require(sc->advance().action == ClientSessionAction::SendClientHello);
+        require(sc->flushOutbound() == ClientRuntimeResult::Accepted);
+        auto scNeg = negotiateClientHello(
+            std::get<ClientHello>(
+                decodeClientHello(std::get<DecodedFrame>(decodeProtocolFrame(scalableTransport.sent)).payload())),
+            scOffer);
+        scalableTransport.inbound.push_back({ TransportChannel::ReliableOrdered,
+            std::get<std::vector<std::byte>>(encodeProtocolFrame(MessageClass::SessionControl,
+                MessageKind::ServerHello, encodeServerHello(std::get<ServerHello>(std::move(scNeg))))) });
+        require(sc->advance().result == ClientRuntimeResult::Accepted);
+        require(sc->flushOutbound() == ClientRuntimeResult::Accepted);
+
+        const auto cell = CellId::exterior(value<CellSpaceId>(1), -2, -9);
+        auto scAcc = AuthenticationAcceptedMessage::create(resumeToken(std::byte{ 7 }),
+            MinimumResumeTokenLifetimeMilliseconds, std::nullopt, CharacterLifecycle::EstablishedCharacter,
+            CharacterProfileRevision::initial());
+        const std::array interestMembers{ InterestMember{ value<PlayerId>(1), value<EntityId>(1) },
+            InterestMember{ value<PlayerId>(2), value<EntityId>(2) } };
+        auto scInterest = std::get<ReliableInterestBaseline>(ReliableInterestBaseline::create(value<SessionId>(1),
+            SessionGeneration::initial(), value<CanonicalRevision>(1), CanonicalStateVersion::initial(),
+            value<ServerTick>(1), interestMembers));
+        const InventoryBaselineHeader invHdr{ value<SessionId>(1), SessionGeneration::initial(), value<ServerTick>(1),
+            value<CanonicalRevision>(1), 0, 1 };
+        auto scPInv = std::get<ReliablePlayerInventoryBaseline>(ReliablePlayerInventoryBaseline::create(
+            invHdr, value<PlayerId>(1), InventoryRevision::initial(), {}, {}));
+        auto scCInv = std::get<ReliableContainerInventoryBaseline>(ReliableContainerInventoryBaseline::create(invHdr,
+            value<ContainerId>(10), cell, Position3(10, 20, 30), ContainerRevision::initial(), 0, {}, {}));
+        const NativeDoorSnapshot door0{ (std::uint64_t{ 1 } << 63u) | 42u, 1u, 0.f, 0.033f, 0u, false, 0u, 1u };
+        const std::array initialDoors{ door0 };
+        auto scGround = std::get<ReliableGroundItemBaseline>(ReliableGroundItemBaseline::create(
+            invHdr, cell, {}, {}, {}, true, std::nullopt, {}, initialDoors, {}, {}));
+        ReliableEquipmentUpdate scEq;
+        scEq.serverTick = value<ServerTick>(1);
+        scEq.canonicalRevision = value<CanonicalRevision>(1);
+        scEq.completeBaseline = true;
+        PublicEquipmentMember eqM{ value<PlayerId>(1) };
+        eqM.slots[0] = value<ItemPrototypeId>(55);
+        scEq.members.push_back(eqM);
+        std::array<CombatSkillSnapshot, ReplicatedCombatSkillCount> skills{};
+        for (std::size_t i = 0; i < skills.size(); ++i)
+            skills[i] = { static_cast<ReplicatedCombatSkill>(i), 25.f, 0.1f };
+        scEq.selfSkills = skills;
+
+        scalableTransport.inbound.push_back({ TransportChannel::ReliableOrdered,
+            std::get<std::vector<std::byte>>(encodeProtocolFrame(MessageClass::SessionControl,
+                MessageKind::AuthenticationAccepted, encodeAuthenticationAccepted(*scAcc))) });
+        scalableTransport.inbound.push_back({ TransportChannel::ReliableOrdered,
+            std::get<std::vector<std::byte>>(encodeProtocolFrame(MessageClass::ReliableOperation,
+                MessageKind::ReliableInterestBaseline, encodeReliableInterestBaseline(scInterest))) });
+        scalableTransport.inbound.push_back({ TransportChannel::ReliableOrdered,
+            std::get<std::vector<std::byte>>(encodeProtocolFrame(MessageClass::ReliableOperation,
+                MessageKind::ReliablePlayerInventoryBaseline, encodeReliablePlayerInventoryBaseline(scPInv))) });
+        scalableTransport.inbound.push_back({ TransportChannel::ReliableOrdered,
+            std::get<std::vector<std::byte>>(encodeProtocolFrame(MessageClass::ReliableOperation,
+                MessageKind::ReliableContainerInventoryBaseline, encodeReliableContainerInventoryBaseline(scCInv))) });
+        scalableTransport.inbound.push_back({ TransportChannel::ReliableOrdered,
+            std::get<std::vector<std::byte>>(encodeProtocolFrame(MessageClass::ReliableOperation,
+                MessageKind::ReliableGroundItemBaseline, encodeReliableGroundItemBaseline(scGround))) });
+        scalableTransport.inbound.push_back({ TransportChannel::ReliableOrdered,
+            std::get<std::vector<std::byte>>(encodeProtocolFrame(MessageClass::ReliableOperation,
+                MessageKind::ReliableEquipmentUpdate, encodeReliableEquipmentUpdate(scEq))) });
+
+        // Send a 2-chunk CompactWorldSnapshotChunk carrying self + remote peer + NPC motion + combat.
+        CompactWorldSelfHeader sh;
+        CompactPlayerSpatialDelta selfD;
+        selfD.playerId = value<PlayerId>(1);
+        selfD.entityId = value<EntityId>(1);
+        selfD.appearanceId = value<AppearanceId>(1);
+        selfD.entityRevision = EntityRevision::initial();
+        selfD.authorityEpoch = AuthorityEpoch::initial();
+        selfD.cell = cell;
+        selfD.position = Position3(1024, 2048, 0);
+        selfD.exactLocal = true;
+        sh.selfSpatial = selfD;
+        sh.selfCombat = CompactCombatVitalsDelta{ 1, 1, 1, false, 80.f, 100.f, 90.f, 100.f, 40.f, 50.f, std::nullopt };
+
+        CompactPlayerSpatialDelta peerD;
+        peerD.playerId = value<PlayerId>(2);
+        peerD.entityId = value<EntityId>(2);
+        peerD.appearanceId = value<AppearanceId>(1);
+        peerD.entityRevision = EntityRevision::initial();
+        peerD.authorityEpoch = AuthorityEpoch::initial();
+        peerD.cell = cell;
+        peerD.position = Position3(4096, 2048, 0);
+        CompactNpcMotionDelta npcD{ (std::uint64_t{ 1 } << 63u) | 99u, 1u, { 10.f, 20.f, 0.f }, { 1.f, 0.f, 0.f }, 0.5f };
+        CompactCombatVitalsDelta peerCombat{ 1, 2, 1, false, 70.f, 100.f, 80.f, 100.f, 30.f, 50.f, std::nullopt };
+        CompactWorldSnapshotChunk c0{ value<ServerTick>(1), value<CanonicalRevision>(1), 0, 2, sh, { peerD }, {}, {},
+            {} };
+        CompactWorldSnapshotChunk c1{ value<ServerTick>(1), value<CanonicalRevision>(1), 1, 2, std::nullopt, {},
+            { npcD }, { peerCombat }, {} };
+        scalableTransport.inbound.push_back({ TransportChannel::LatestWins,
+            std::get<std::vector<std::byte>>(encodeProtocolFrame(MessageClass::LatestWinsSnapshot,
+                MessageKind::CompactWorldSnapshotChunk, encodeCompactWorldSnapshotChunk(c0))) });
+        scalableTransport.inbound.push_back({ TransportChannel::LatestWins,
+            std::get<std::vector<std::byte>>(encodeProtocolFrame(MessageClass::LatestWinsSnapshot,
+                MessageKind::CompactWorldSnapshotChunk, encodeCompactWorldSnapshotChunk(c1))) });
+
+        const auto adv1 = sc->advance();
+        require(adv1.result == ClientRuntimeResult::Accepted && adv1.snapshotApplied && adv1.equipmentSnapshotApplied
+            && adv1.combatSnapshotApplied && sc->session().stateMachine().inventoryReplicationComplete());
+        require(sc->session().stateMachine().confirmedSnapshot()->view().entries().size() == 2);
+        require(sc->session().stateMachine().confirmedEquipmentSnapshot()->motions.size() == 1);
+        require(sc->session().stateMachine().confirmedContainerInventoryBaselines().size() == 1);
+        require(sc->confirmedCombatSnapshot() && sc->confirmedCombatSnapshot()->selfHealth() == 80.f
+            && sc->confirmedCombatSnapshot()->players().size() == 1
+            && sc->confirmedCombatSnapshot()->selfSkills()[0].value == 25.f);
+
+        // Door state update must update door in-place, keep containers, and NOT set groundItemsApplied.
+        NativeDoorSnapshot door1 = door0;
+        door1.angle = 1.25f;
+        door1.direction = 1;
+        ReliableDoorStateUpdate doorUpd{ value<ServerTick>(2), value<CanonicalRevision>(2), cell, { door1 } };
+        scalableTransport.inbound.push_back({ TransportChannel::ReliableOrdered,
+            std::get<std::vector<std::byte>>(encodeProtocolFrame(MessageClass::ReliableOperation,
+                MessageKind::ReliableDoorStateUpdate, encodeReliableDoorStateUpdate(doorUpd))) });
+        const auto advDoor = sc->advance();
+        require(advDoor.result == ClientRuntimeResult::Accepted && advDoor.doorStateApplied
+            && !advDoor.groundItemsApplied
+            && sc->session().stateMachine().confirmedGroundItemBaseline()->doors[0].angle == 1.25f
+            && sc->session().stateMachine().confirmedContainerInventoryBaselines().size() == 1);
+
+        // Ground cell patch with removedContainers must prune only the removed container in-cell.
+        auto scCInv2 = std::get<ReliableContainerInventoryBaseline>(ReliableContainerInventoryBaseline::create(invHdr,
+            value<ContainerId>(11), cell, Position3(30, 20, 30), ContainerRevision::initial(), 0, {}, {}));
+        scalableTransport.inbound.push_back({ TransportChannel::ReliableOrdered,
+            std::get<std::vector<std::byte>>(encodeProtocolFrame(MessageClass::ReliableOperation,
+                MessageKind::ReliableContainerInventoryBaseline, encodeReliableContainerInventoryBaseline(scCInv2))) });
+        require(sc->advance().result == ClientRuntimeResult::Accepted
+            && sc->session().stateMachine().confirmedContainerInventoryBaselines().size() == 2);
+
+        ReliableGroundCellPatch patch;
+        patch.serverTick = value<ServerTick>(3);
+        patch.canonicalRevision = value<CanonicalRevision>(3);
+        patch.cell = cell;
+        patch.nativeWorld = true;
+        patch.doors = { door1 };
+        patch.removedContainers = { value<ContainerId>(10) };
+        scalableTransport.inbound.push_back({ TransportChannel::ReliableOrdered,
+            std::get<std::vector<std::byte>>(encodeProtocolFrame(MessageClass::ReliableOperation,
+                MessageKind::ReliableGroundCellPatch, encodeReliableGroundCellPatch(patch))) });
+        const auto advPatch = sc->advance();
+        require(advPatch.result == ClientRuntimeResult::Accepted && advPatch.groundItemsApplied
+            && sc->session().stateMachine().confirmedContainerInventoryBaselines().size() == 1
+            && sc->session().stateMachine().confirmedContainerInventoryBaselines()[0].container == value<ContainerId>(11));
+
+        // Simulate UDP loss of chunk 0 carrying removedCombatPlayers / removedCombatActors:
+        // first add combat actor 99 via compact chunk, then drop unreliable removals and send ONLY
+        // reliable ObservationBatch(Leave peer 2) + reliable EquipmentUpdate(removedActors={99}).
+        CompactCombatVitalsDelta actorCombat{ 2, (std::uint64_t{ 1 } << 63u) | 99u, 2, false, 60.f, 100.f, 80.f, 100.f,
+            20.f, 50.f, std::nullopt };
+        CompactWorldSnapshotChunk cActor{ value<ServerTick>(4), value<CanonicalRevision>(4), 0, 1, std::nullopt, {}, {},
+            { actorCombat }, {} };
+        scalableTransport.inbound.push_back({ TransportChannel::LatestWins,
+            std::get<std::vector<std::byte>>(encodeProtocolFrame(MessageClass::LatestWinsSnapshot,
+                MessageKind::CompactWorldSnapshotChunk, encodeCompactWorldSnapshotChunk(cActor))) });
+        const auto advActor = sc->advance();
+        require(advActor.result == ClientRuntimeResult::Accepted && advActor.combatSnapshotApplied
+            && sc->confirmedCombatSnapshot()->actors().size() == 1
+            && sc->confirmedCombatSnapshot()->players().size() == 1);
+
+        const std::array leaveChanges{ ObservationChange{ value<PlayerId>(2), value<EntityId>(2),
+            ObservationChangeKind::Leave } };
+        auto leaveBatch = std::get<ReliableObservationBatch>(ReliableObservationBatch::create(
+            value<SessionId>(1), SessionGeneration::initial(), value<CanonicalRevision>(4), leaveChanges));
+        ReliableEquipmentUpdate actorRemovalEq;
+        actorRemovalEq.serverTick = value<ServerTick>(4);
+        actorRemovalEq.canonicalRevision = value<CanonicalRevision>(4);
+        actorRemovalEq.completeBaseline = false;
+        actorRemovalEq.removedActors = { value<ContainerId>((std::uint64_t{ 1 } << 63u) | 99u) };
+        scalableTransport.inbound.push_back({ TransportChannel::ReliableOrdered,
+            std::get<std::vector<std::byte>>(encodeProtocolFrame(MessageClass::ReliableOperation,
+                MessageKind::ReliableObservationBatch, encodeReliableObservationBatch(leaveBatch))) });
+        scalableTransport.inbound.push_back({ TransportChannel::ReliableOrdered,
+            std::get<std::vector<std::byte>>(encodeProtocolFrame(MessageClass::ReliableOperation,
+                MessageKind::ReliableEquipmentUpdate, encodeReliableEquipmentUpdate(actorRemovalEq))) });
+        const auto advPrune = sc->advance();
+        require(advPrune.result == ClientRuntimeResult::Accepted && advPrune.combatSnapshotApplied
+            && sc->confirmedCombatSnapshot()->players().empty()
+            && sc->confirmedCombatSnapshot()->actors().empty()
+            && sc->confirmedCombatSnapshot()->presentation().size() == 1
+            && sc->session().stateMachine().confirmedEquipmentSnapshot()->members.size() == 1);
+
+        // Upstream PlayerMovementControls must emit CompactPlayerControls with redundant unacked samples!
+        const PlayerMovementControls ctrl{ 0, 1024, 0, Turn32::fromValue(0), false, 0, 0 };
+        const LocomotionIntent li(
+            LocomotionMode::Run, Turn32::fromValue(0x1000u), LinearVelocity3(0, 0, 0), std::nullopt, std::nullopt, ctrl);
+        require(sc->queueLocomotionIntent(li).result == ClientRuntimeResult::Accepted);
+        require(sc->flushOutbound() == ClientRuntimeResult::Accepted);
+        const auto f1 = decodeProtocolFrame(scalableTransport.sent);
+        require(std::holds_alternative<DecodedFrame>(f1)
+            && std::get<DecodedFrame>(f1).messageKind() == MessageKind::CompactPlayerControls
+            && scalableTransport.sent.size() <= 44);
+        require(sc->queueLocomotionIntent(li).result == ClientRuntimeResult::Accepted);
+        require(sc->flushOutbound() == ClientRuntimeResult::Accepted);
+        const auto f2 = decodeProtocolFrame(scalableTransport.sent);
+        require(std::holds_alternative<DecodedFrame>(f2)
+            && std::get<DecodedFrame>(f2).messageKind() == MessageKind::CompactPlayerControls);
+        const auto decodedCtrl = decodeCompactPlayerControls(std::get<DecodedFrame>(f2).payload());
+        require(decodedCtrl && decodedCtrl->samples.size() == 2 && scalableTransport.sent.size() <= 62);
+    }
 }

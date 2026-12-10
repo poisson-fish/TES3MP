@@ -24,6 +24,13 @@ namespace TES3MP
         PlayerPhysicsBaseline physics;
     };
 
+    struct DirtyDoorChange
+    {
+        CellId cell;
+        NativeDoorSnapshot door;
+        friend bool operator==(const DirtyDoorChange&, const DirtyDoorChange&) noexcept = default;
+    };
+
     class PreparedNativeInventory
     {
     public:
@@ -36,6 +43,8 @@ namespace TES3MP
         virtual bool changesInventory() const noexcept { return true; }
         virtual bool changesDoorsOnly() const noexcept { return false; }
         virtual std::span<const CellId> changedDoorCells() const noexcept { return {}; }
+        virtual std::span<const DirtyDoorChange> changedDoors() const noexcept { return {}; }
+        virtual bool hasAmbientInventoryMutation() const noexcept { return false; }
         virtual bool waitRestApplied() const noexcept { return false; }
         virtual std::optional<std::pair<PlayerId, std::uint64_t>> requestedPlayerRespawn() const { return {}; }
         virtual CanonicalDurabilityResult commit(const NativeInventoryCommit& durability) noexcept = 0;

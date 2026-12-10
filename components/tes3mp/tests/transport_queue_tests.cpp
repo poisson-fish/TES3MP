@@ -388,6 +388,65 @@ namespace
             && check(slow.reliableMessages() == 0 && !slow.hasLatest(), "eviction retained queued bytes");
     }
 
+    bool scalableQueueAndPerPeerIsolation()
+    {
+        auto smallPolicy = policy();
+        smallPolicy.reliableMessages = 2;
+        smallPolicy.latestRateBurst = 8;
+        smallPolicy.sendAttemptsPerPump = 16;
+        auto queues = TES3MP::OutboundQueueSet::create(smallPolicy, 4);
+        if (!check(queues.has_value(), "scalable queue set creation failed"))
+            return false;
+        const auto slowPeer = TES3MP::TransportConnectionId::initial();
+        const auto healthyPeer = *slowPeer.next();
+        if (!check(queues->attach(slowPeer) == TES3MP::TransportResult::Accepted
+                && queues->attach(healthyPeer) == TES3MP::TransportResult::Accepted,
+                "scalable queue attach failed"))
+            return false;
+        const auto a = bytes(1), b = bytes(2), c = bytes(3), d = bytes(4);
+        // Fill slowPeer's reliable queue to capacity (2).
+        if (!check(queues->enqueue(slowPeer, TES3MP::TransportChannel::ReliableOrdered, a)
+                == TES3MP::TransportResult::Accepted
+                && queues->enqueue(slowPeer, TES3MP::TransportChannel::ReliableOrdered, b)
+                    == TES3MP::TransportResult::Accepted,
+                "failed to fill slow peer queue"))
+            return false;
+        // Per-connection admission must fail slowPeer while admitting healthyPeer.
+        const std::array batch{
+            TES3MP::OutboundQueueSet::AtomicMessage{ slowPeer, TES3MP::TransportChannel::ReliableOrdered, c },
+            TES3MP::OutboundQueueSet::AtomicMessage{ healthyPeer, TES3MP::TransportChannel::ReliableOrdered, d },
+            TES3MP::OutboundQueueSet::AtomicMessage{ healthyPeer, TES3MP::TransportChannel::PresentationLatest, a, 101 },
+            TES3MP::OutboundQueueSet::AtomicMessage{ healthyPeer, TES3MP::TransportChannel::PresentationLatest, b, 102 },
+            TES3MP::OutboundQueueSet::AtomicMessage{ healthyPeer, TES3MP::TransportChannel::PresentationLatest, c, 101 },
+        };
+        const auto admitted = queues->enqueueMessagesPerConnection(batch);
+        if (!check(admitted.invalidInputError == TES3MP::TransportResult::Accepted
+                && admitted.failedConnections.size() == 1 && admitted.failedConnections[0] == slowPeer,
+                "per-connection admission did not isolate slow peer"))
+            return false;
+        // Replace compact multi-chunk latest-wins with newer tick chunks.
+        std::vector<std::vector<std::byte>> oldChunks{ std::vector<std::byte>(a.begin(), a.end()),
+            std::vector<std::byte>(b.begin(), b.end()) };
+        std::vector<std::vector<std::byte>> newChunks{ std::vector<std::byte>(c.begin(), c.end()),
+            std::vector<std::byte>(d.begin(), d.end()) };
+        if (!check(queues->replaceCompactLatest(healthyPeer, std::move(oldChunks)) == TES3MP::TransportResult::Accepted
+                && queues->replaceCompactLatest(healthyPeer, std::move(newChunks)) == TES3MP::TransportResult::Accepted,
+                "replaceCompactLatest failed"))
+            return false;
+        FakeRuntime runtime;
+        const auto pumped = queues->pump(runtime, healthyPeer, 0);
+        if (!check(pumped == TES3MP::OutboundPumpResult::Progress && runtime.sent.size() == 5,
+                "healthy peer did not drain reliable + 2 compact chunks + 2 distinct VR peers"))
+            return false;
+        // Verify reliable (d), 2 new compact chunks (c, d), and 2 distinct VR peer poses (c for key 101, b for key 102).
+        return check(runtime.sent[0].channel == TES3MP::TransportChannel::ReliableOrdered && runtime.sent[0].bytes == d
+            && runtime.sent[1].channel == TES3MP::TransportChannel::LatestWins && runtime.sent[1].bytes == c
+            && runtime.sent[2].channel == TES3MP::TransportChannel::LatestWins && runtime.sent[2].bytes == d
+            && runtime.sent[3].channel == TES3MP::TransportChannel::PresentationLatest && runtime.sent[3].bytes == c
+            && runtime.sent[4].channel == TES3MP::TransportChannel::PresentationLatest && runtime.sent[4].bytes == b,
+            "drained order or coalescing for scalable queue features did not match");
+    }
+
     bool telemetryIsExactBoundedAndIsolated()
     {
         RecordingSink sink;
@@ -457,7 +516,8 @@ int main(int argc, char** argv)
             && actorAndPlayerLatestAreCoalescedSeparatelyAndDrainFairly() && presentationIsCoalescedAndIndependent()
             && gameplayLatestFamiliesSurviveAtomicAdmissionAndDrainFairly()
             && pairAdmissionIsAtomic() && limitsRateAndTime() && multiConnectionAdmissionIsAtomic()
-            && isolatedSlowPeerEviction() && telemetryIsExactBoundedAndIsolated()
+            && isolatedSlowPeerEviction() && scalableQueueAndPerPeerIsolation()
+            && telemetryIsExactBoundedAndIsolated()
         ? 0
         : 1;
 }

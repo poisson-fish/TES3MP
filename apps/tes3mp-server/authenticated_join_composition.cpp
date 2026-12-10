@@ -144,7 +144,14 @@ namespace TES3MP::ServerApp
                     const bool capable = targetSession && targetSession->negotiatedHello()
                         && std::ranges::binary_search(targetSession->negotiatedHello()->negotiatedCapabilities(),
                             inventoryReplicationCapability());
-                    if (!connection || !capable)
+                    const bool targetScalable = targetSession && targetSession->negotiatedHello()
+                        && std::ranges::binary_search(
+                            targetSession->negotiatedHello()->negotiatedCapabilities(), scalableWireCapability());
+                    // Scalable observers do not need their own private inventory,
+                    // containers, or 9-cell ground baselines re-broadcast whenever
+                    // another player joins; the next tick delivers the new peer's
+                    // equipment/appearance delta if they share an area.
+                    if (!connection || !capable || targetScalable)
                         continue;
                     auto delivery = mNativeInventory
                         ? mNativeInventory->projectInventory(after, target.sessionId(), tick, revision)

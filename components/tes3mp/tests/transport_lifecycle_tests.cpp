@@ -52,15 +52,17 @@ namespace
 
     bool limitAndIdentityContract()
     {
-        const auto limits = TES3MP::TransportLimits::create(1, 8, 8, 128);
+        using L = TES3MP::TransportLimits;
+        const auto limits = L::create(L::MaxListeners, L::MaxPendingAttempts, L::MaxConnections, L::MaxRetainedEvents);
         const auto listener = TES3MP::ListenerId::initial();
         const auto attempt = TES3MP::ConnectAttemptId::initial();
         const auto connection = TES3MP::TransportConnectionId::initial();
-        return check(limits.has_value(), "approved hard-ceiling profile rejected")
-            && check(!TES3MP::TransportLimits::create(2, 8, 8, 128), "listener ceiling exceeded")
-            && check(!TES3MP::TransportLimits::create(1, 9, 8, 128), "attempt ceiling exceeded")
-            && check(!TES3MP::TransportLimits::create(1, 8, 9, 128), "connection ceiling exceeded")
-            && check(!TES3MP::TransportLimits::create(1, 8, 8, 129), "event ceiling exceeded")
+        return check(limits.has_value() && L::MaxConnections >= 64 && L::MaxPendingAttempts >= 64,
+                   "approved hard-ceiling profile rejected")
+            && check(!L::create(L::MaxListeners + 1, 8, 8, 128), "listener ceiling exceeded")
+            && check(!L::create(1, L::MaxPendingAttempts + 1, 8, 128), "attempt ceiling exceeded")
+            && check(!L::create(1, 8, L::MaxConnections + 1, 128), "connection ceiling exceeded")
+            && check(!L::create(1, 8, 8, L::MaxRetainedEvents + 1), "event ceiling exceeded")
             && check(listener.value() == 1 && attempt.value() == 1 && connection.value() == 1,
                 "owned identities do not start at one")
             && check(listener.next() && listener.next()->value() == 2, "owned identity is not monotonic");
@@ -83,7 +85,7 @@ namespace
                 "presentation sample is not mapped to its isolated latest-wins channel")
             && check(!TES3MP::transportChannelFor(invalidClass), "unknown message class acquired a channel")
             && check(TES3MP::maximumTransportMessageBytes(TransportChannel::ReliableOrdered)
-                    == TES3MP::ProtocolFrameHeaderBytes + TES3MP::ReliableOperationMaximumPayloadBytes,
+                    == TES3MP::ProtocolFrameHeaderBytes + TES3MP::NativeGroundMaximumPayloadBytes,
                 "reliable channel maximum does not match the protocol frame budget")
             && check(TES3MP::maximumTransportMessageBytes(TransportChannel::LatestWins)
                     == TES3MP::ProtocolFrameHeaderBytes + TES3MP::LatestWinsSnapshotMaximumPayloadBytes,

@@ -51,6 +51,28 @@ independent of OpenMW, rendering, OpenXR, OS and public transport types:
   retired from [area_doors.cpp](../../apps/tes3mp-server/native/area_doors.cpp) and
   [inventory_service_cells.cpp](../../apps/tes3mp-server/native/inventory_service_cells.cpp)
   and rejected on load.
+- **Scalable wire protocol & 32–64 player transport capacity (`ScalableWireCapability = 43`):**
+  [compact_wire.hpp](../../components/tes3mp/include/tes3mp/compact_wire.hpp) /
+  [compact_wire.cpp](../../components/tes3mp/protocol/compact_wire.cpp) add
+  capability-gated `CompactPlayerControls` (1–3 redundant unacked inputs),
+  scoped `ReliableDoorStateUpdate` (~40 B) and single-cell `ReliableGroundCellPatch`
+  (with in-cell `removedContainers`), event-driven sparse `ReliableEquipmentUpdate`
+  (equipment, appearances, `selfSkills`, `activeEffects`), and shared once-per-tick
+  distance-tiered (30/15/5 Hz, 3-tick repeats + round-robin spatial/combat/presentation
+  trickles + 2 Hz `selfPhysics`/`selfCombat` refresh) MTU-chunked (`<= 1,150 B` framed)
+  `CompactWorldSnapshotChunk`s reconstructed with reliable combat cross-pruning inside
+  [client_session.cpp](../../components/tes3mp/client_session/client_session.cpp)
+  and [client_session_runtime.cpp](../../components/tes3mp/client_session/client_session_runtime.cpp).
+  [transport.hpp](../../components/tes3mp/include/tes3mp/transport.hpp) /
+  [transport.cpp](../../components/tes3mp/transport/transport.cpp) /
+  [transport_gns.cpp](../../components/tes3mp/transport/transport_gns.cpp) lift
+  connection limits (`max_connections` default 64, ceiling 128), remove per-tick
+  queue deep copies, isolate stalled slow-peer evictions per connection, throttle
+  `sampleLanePressure()` to 5 Hz, and batch GNS sends with explicit `flush()`;
+  [inventory_service_projection.cpp](../../apps/tes3mp-server/native/inventory_service_projection.cpp)
+  uses single-pass exterior neighborhood projection and
+  [authenticated_join_composition.cpp](../../apps/tes3mp-server/authenticated_join_composition.cpp)
+  suppresses O(N) join-time full inventory broadcasts to existing scalable peers.
 
 ## Verified evidence
 
@@ -81,9 +103,20 @@ independent of OpenMW, rendering, OpenXR, OS and public transport types:
     exact inventories without duplication, and Alice crossing back to regroup with Bob
     inside Arrille's Tradehouse with verified peer appearance rendering.
 - **Focused regressions (`EXIT=0`):** `tes3mp_native_world_script_tests content-admission`
-  (`build/logs/m6-content-admission.log`), `tes3mp_server_app_tests`
-  (`build/logs/m6-reverify-server-app-tests.log`),
-  `tes3mp_canonical_persistence_file_tests` (`build/logs/m6-persistence-file-tests.log`).
+  (`build/logs/m6-content-admission.log`), `tes3mp_server_app_tests` including
+  32-player `scalable-wire` (max chunk `1,053 B`, steady `101 B/peer`, `0`
+  steady-state equipment updates, slow-peer isolation, join/expiration equipment
+  deltas; `build/logs/wire-hardening-server-full.log`),
+  `tes3mp_compact_wire_tests` (64-player hub `1,595 B` across 2 MTU chunks +
+  `removedContainers`; `build/logs/wire-hardening-compact.log`),
+  `tes3mp_headless_client_tests` (including dropped-UDP reliable pruning +
+  in-cell container removal; `build/logs/wire-hardening-headless.log`),
+  `openmw_tes3mp_adapter_tests snapshot-publications`
+  (`build/logs/wire-hardening-adapter.log`), `tes3mp_transport_queue_tests` /
+  `tes3mp_transport_lifecycle_tests` / `tes3mp_transport_gns_tests` /
+  `tes3mp_protocol_frame_tests` / `tes3mp_protocol_handshake_tests` /
+  `tes3mp_combat_interest_projection_tests`, and `tes3mp_canonical_persistence_file_tests`
+  (`build/logs/m6-persistence-file-tests.log`).
 - **Doc gates:** `test_active_document_set_stays_small_and_unambiguous`
   (`build/logs/docs-budget.log`) and `test_active_local_links_resolve`
   (`build/logs/docs-links.log`).

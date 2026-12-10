@@ -43,7 +43,8 @@ namespace TES3MP::OpenMWAdapter
             magicEffectVisualLoopsCapability(), playerLifeReplicationCapability(),
             committedDeathPresentationCapability(), spellApplicationPresentationCapability(),
             extendedSpellSourcesCapability(), playerAppearanceCapability(), playerRespawnCapability(),
-            playerPhysicsCapability(), ambientPresentationCapability(), personalDialogueCapability(), storyEncounterCapability(), storyRelocationCapability() };
+            playerPhysicsCapability(), ambientPresentationCapability(), personalDialogueCapability(),
+            storyEncounterCapability(), storyRelocationCapability(), scalableWireCapability() };
         std::ranges::sort(optional);
         optional.erase(std::unique(optional.begin(), optional.end()), optional.end());
         auto offer = std::get<CapabilityOffer>(
@@ -60,6 +61,11 @@ namespace TES3MP::OpenMWAdapter
         {
             const auto& hello = runtime.session().stateMachine().negotiatedHello();
             return hello && std::ranges::binary_search(hello->negotiatedCapabilities(), nativeDoorCapability());
+        }
+
+        bool scalableWireNegotiated(const ClientSessionRuntime& runtime) noexcept
+        {
+            return runtime.session().stateMachine().scalableWireNegotiated();
         }
 
         bool poseNegotiated(const ClientSessionRuntime& runtime) noexcept
@@ -509,6 +515,7 @@ namespace TES3MP::OpenMWAdapter
                             return body.player == snapshot->header().targetPlayerId()
                                 && profile->profile.appearance() == body.appearance;
                         }));
+                    const bool scalable = scalableWireNegotiated(*mRuntime);
                     const bool installedImageReady = state.interestBaselineComplete() && interest && self
                         && bodyReady
                         && snapshot->header().canonicalRevision() >= revision
@@ -516,10 +523,14 @@ namespace TES3MP::OpenMWAdapter
                             && inventory && ground && gear && ground->cell == self->transform().cell()
                             && (!mAwaitingResync || mResyncInventory)
                             && inventory->header.canonicalRevision >= revision
-                            && inventory->header.canonicalRevision >= interest->canonicalRevision()
-                            && inventory->header.canonicalRevision <= snapshot->header().canonicalRevision()
-                            && ground->header.canonicalRevision == inventory->header.canonicalRevision
-                            && gear->canonicalRevision >= inventory->header.canonicalRevision))
+                            && ground->header.canonicalRevision >= revision
+                            && ground->header.canonicalRevision >= interest->canonicalRevision()
+                            && (scalable
+                                ? (gear->canonicalRevision >= revision)
+                                : (inventory->header.canonicalRevision >= interest->canonicalRevision()
+                                    && inventory->header.canonicalRevision <= snapshot->header().canonicalRevision()
+                                    && ground->header.canonicalRevision == inventory->header.canonicalRevision
+                                    && gear->canonicalRevision >= inventory->header.canonicalRevision))))
                         && (!combatNegotiated(*mRuntime) || (combat && combat->canonicalRevision() >= revision))
                         && (!actorsNegotiated(*mRuntime) || (actors && state.actorInterestBaselineComplete()
                             && actors->canonicalRevision() >= revision
@@ -612,14 +623,18 @@ namespace TES3MP::OpenMWAdapter
                             const auto& equip = mRuntime->session().stateMachine().confirmedEquipmentSnapshot();
                             const auto& interest = mRuntime->session().stateMachine().confirmedInterestBaseline();
                             const auto* self = selfEntry(*snapshot);
+                            const bool scalable = scalableWireNegotiated(*mRuntime);
                             const bool destinationInventoryReady = inv && ground && equip && interest && self
                                 && ground->cell == self->transform().cell()
-                                && inv->header.canonicalRevision >= interest->canonicalRevision()
-                                && ground->header.canonicalRevision == inv->header.canonicalRevision
-                                && equip->canonicalRevision >= inv->header.canonicalRevision
+                                && ground->header.canonicalRevision >= interest->canonicalRevision()
+                                && (scalable
+                                    ? (equip->canonicalRevision >= interest->canonicalRevision())
+                                    : (inv->header.canonicalRevision >= interest->canonicalRevision()
+                                        && ground->header.canonicalRevision == inv->header.canonicalRevision
+                                        && equip->canonicalRevision >= inv->header.canonicalRevision))
                                 && mRuntime->session().stateMachine().inventoryReplicationComplete();
                             mMinimumInventoryRevision = destinationInventoryReady
-                                ? inv->header.canonicalRevision
+                                ? (scalable ? ground->header.canonicalRevision : inv->header.canonicalRevision)
                                 : snapshot->header().canonicalRevision();
                             // A delayed spatial snapshot can be newer than the
                             // destination's one-shot inventory baseline. Request
@@ -629,7 +644,7 @@ namespace TES3MP::OpenMWAdapter
                             // before requesting a full resync.
                             const bool destinationInventoryStale = inv && ground && self
                                 && ground->cell == self->transform().cell()
-                                && ground->header.canonicalRevision == inv->header.canonicalRevision
+                                && (scalable || ground->header.canonicalRevision == inv->header.canonicalRevision)
                                 && ground->header.canonicalRevision < snapshot->header().canonicalRevision();
                             if (inventoryNegotiated(*mRuntime) && !destinationInventoryReady && !mAwaitingResync)
                             {
@@ -659,12 +674,19 @@ namespace TES3MP::OpenMWAdapter
                     const auto& equip = mRuntime->session().stateMachine().confirmedEquipmentSnapshot();
                     const auto& interest = mRuntime->session().stateMachine().confirmedInterestBaseline();
                     const auto* self = selfEntry(*snapshot);
+                    const bool scalable = scalableWireNegotiated(*mRuntime);
                     const bool destinationInventoryReady = inv && ground && equip && interest && self
                         && ground->cell == self->transform().cell()
-                        && inv->header.canonicalRevision >= interest->canonicalRevision()
-                        && ground->header.canonicalRevision == inv->header.canonicalRevision
-                        && equip->canonicalRevision >= inv->header.canonicalRevision
-                        && (!mMinimumInventoryRevision || inv->header.canonicalRevision >= *mMinimumInventoryRevision)
+                        && ground->header.canonicalRevision >= interest->canonicalRevision()
+                        && (scalable
+                            ? (equip->canonicalRevision >= interest->canonicalRevision()
+                                && (!mMinimumInventoryRevision
+                                    || ground->header.canonicalRevision >= *mMinimumInventoryRevision))
+                            : (inv->header.canonicalRevision >= interest->canonicalRevision()
+                                && ground->header.canonicalRevision == inv->header.canonicalRevision
+                                && equip->canonicalRevision >= inv->header.canonicalRevision
+                                && (!mMinimumInventoryRevision
+                                    || inv->header.canonicalRevision >= *mMinimumInventoryRevision)))
                         && mRuntime->session().stateMachine().inventoryReplicationComplete();
                     if (destinationInventoryReady || mAwaitingResync)
                         mPendingDiscontinuityResyncAt.reset();
@@ -763,12 +785,32 @@ namespace TES3MP::OpenMWAdapter
                         return;
                     }
                 }
+                const bool scalableInv = scalableWireNegotiated(*mRuntime);
+                std::optional<CanonicalRevision> effectiveInvRev;
+                if (playerInventory && groundItems)
+                {
+                    if (scalableInv)
+                    {
+                        CanonicalRevision maxRev = std::max(
+                            playerInventory->header.canonicalRevision, groundItems->header.canonicalRevision);
+                        for (const auto& container :
+                            mRuntime->session().stateMachine().confirmedContainerInventoryBaselines())
+                        {
+                            if (container.header.canonicalRevision > maxRev)
+                                maxRev = container.header.canonicalRevision;
+                        }
+                        effectiveInvRev = maxRev;
+                    }
+                    else
+                    {
+                        effectiveInvRev = playerInventory->header.canonicalRevision;
+                    }
+                }
                 const bool inventoryBaselineChanged = mPresentationBootstrapPending
                     || advanced.inventoryReplicationCompleted || advanced.playerInventoryApplied
                     || advanced.containerInventoryApplied || advanced.groundItemsApplied;
-                const bool pendingUnappliedInventory = playerInventory && groundItems
-                    && (!mAppliedInventoryRevision
-                        || *mAppliedInventoryRevision != playerInventory->header.canonicalRevision
+                const bool pendingUnappliedInventory = effectiveInvRev && groundItems
+                    && (!mAppliedInventoryRevision || *mAppliedInventoryRevision != *effectiveInvRev
                         || mAppliedInventoryCell != groundItems->cell);
                 if (mGameRunning
                     && (inventoryBaselineChanged
@@ -778,12 +820,16 @@ namespace TES3MP::OpenMWAdapter
                     && !mPendingCellTransition && !mDeferredCellTransition && !captured.transition && playerInventory
                     && groundItems && equipment && playerBaseline && snapshot
                     && selfEntry(*snapshot) && groundItems->cell == selfEntry(*snapshot)->transform().cell()
-                    && playerInventory->header.canonicalRevision >= playerBaseline->canonicalRevision()
-                    && playerInventory->header.canonicalRevision <= snapshot->header().canonicalRevision()
-                    && groundItems->header.canonicalRevision == playerInventory->header.canonicalRevision
-                    && equipment->canonicalRevision >= playerInventory->header.canonicalRevision
-                    && (!mMinimumInventoryRevision
-                        || playerInventory->header.canonicalRevision >= *mMinimumInventoryRevision)
+                    && (scalableInv
+                        ? (groundItems->header.canonicalRevision >= playerBaseline->canonicalRevision()
+                            && equipment->canonicalRevision >= playerBaseline->canonicalRevision()
+                            && (!mMinimumInventoryRevision || *effectiveInvRev >= *mMinimumInventoryRevision))
+                        : (playerInventory->header.canonicalRevision >= playerBaseline->canonicalRevision()
+                            && playerInventory->header.canonicalRevision <= snapshot->header().canonicalRevision()
+                            && groundItems->header.canonicalRevision == playerInventory->header.canonicalRevision
+                            && equipment->canonicalRevision >= playerInventory->header.canonicalRevision
+                            && (!mMinimumInventoryRevision
+                                || playerInventory->header.canonicalRevision >= *mMinimumInventoryRevision)))
                     && (!mAwaitingResync || mResyncInventory)
                     && mRuntime->session().stateMachine().inventoryReplicationComplete())
                 {
@@ -795,7 +841,7 @@ namespace TES3MP::OpenMWAdapter
                         closeForProviderFailure(applied);
                         return;
                     }
-                    mAppliedInventoryRevision = playerInventory->header.canonicalRevision;
+                    mAppliedInventoryRevision = *effectiveInvRev;
                     mAppliedInventoryCell = groundItems->cell;
                     mPendingDiscontinuityResyncAt.reset();
                 }
@@ -803,7 +849,7 @@ namespace TES3MP::OpenMWAdapter
                 // images. Door motion must not starve behind newer private inventory,
                 // equipment or movement revisions while a door is swinging.
                 if (mGameRunning && groundItems && groundItems->nativeWorld && snapshot && playerBaseline
-                    && (mPresentationBootstrapPending || advanced.groundItemsApplied
+                    && (mPresentationBootstrapPending || advanced.groundItemsApplied || advanced.doorStateApplied
                         || advanced.baselineCompleted || advanced.snapshotApplied)
                     && !mPendingCellTransition && !mDeferredCellTransition && !captured.transition
                     && selfEntry(*snapshot) && groundItems->cell == selfEntry(*snapshot)->transform().cell()

@@ -356,7 +356,8 @@ namespace TES3MP
         mPlayerControlRate.tokens = policy.latestRateBurst;
     }
 
-    TransportResult OutboundTransportQueue::enqueue(TransportChannel channel, std::span<const std::byte> message)
+    TransportResult OutboundTransportQueue::enqueue(
+        TransportChannel channel, std::span<const std::byte> message, std::uint64_t coalesceKey)
     {
         const auto maximum = maximumTransportMessageBytes(channel);
         if (!maximum)
@@ -371,6 +372,28 @@ namespace TES3MP
         {
             count(TransportTelemetryKind::Rejected, channel, 1, StableNetworkReason::ProtocolViolation);
             return TransportResult::MessageTooLarge;
+        }
+        if (channel == TransportChannel::PresentationLatest && coalesceKey != 0)
+        {
+            auto existing = mKeyedPresentationLatest.find(coalesceKey);
+            if (existing != mKeyedPresentationLatest.end())
+            {
+                count(TransportTelemetryKind::Coalesced, channel);
+                existing->second.assign(message.begin(), message.end());
+            }
+            else
+            {
+                if (mKeyedPresentationLatest.size() >= MaxPresentationPeers)
+                {
+                    mKeyedPresentationLatest.erase(mKeyedPresentationLatest.begin());
+                    count(TransportTelemetryKind::Coalesced, channel);
+                }
+                mKeyedPresentationLatest.emplace(
+                    coalesceKey, std::vector<std::byte>(message.begin(), message.end()));
+            }
+            count(TransportTelemetryKind::Admitted, channel);
+            queueGauges();
+            return TransportResult::Accepted;
         }
         if (channel == TransportChannel::LatestWins || channel == TransportChannel::PresentationLatest
             || channel == TransportChannel::PlayerControlLatest)
@@ -400,6 +423,22 @@ namespace TES3MP
         count(TransportTelemetryKind::Admitted, channel);
         queueGauges();
         return TransportResult::Accepted;
+    }
+
+    void OutboundTransportQueue::replaceCompactLatest(std::vector<std::vector<std::byte>> chunks)
+    {
+        if (chunks.empty())
+            return;
+        if (!mCompactLatest.empty())
+            count(TransportTelemetryKind::Coalesced, TransportChannel::LatestWins, mCompactLatest.size());
+        mCompactLatest.clear();
+        for (auto& chunk : chunks)
+        {
+            count(TransportTelemetryKind::Submitted, TransportChannel::LatestWins);
+            mCompactLatest.push_back(std::move(chunk));
+            count(TransportTelemetryKind::Admitted, TransportChannel::LatestWins);
+        }
+        queueGauges();
     }
 
     TransportResult OutboundTransportQueue::enqueuePair(TransportChannel firstChannel, std::span<const std::byte> first,
@@ -539,7 +578,7 @@ namespace TES3MP
                 && burstAttempts < burstLimit && mReliableRate.tokens != 0)
             {
                 const TransportResult result
-                    = runtime.send(connection, TransportChannel::ReliableOrdered, mReliable.front());
+                    = runtime.sendQueued(connection, TransportChannel::ReliableOrdered, mReliable.front());
                 ++attempts;
                 ++burstAttempts;
                 --mReliableRate.tokens;
@@ -561,12 +600,16 @@ namespace TES3MP
             return true;
         };
         if (!sendReliable(mPolicy.reliableBurstBeforeLatest))
+        {
+            if (progressed)
+                runtime.flush(connection);
             return OutboundPumpResult::TransportFailed;
+        }
 
         const auto sendLatest = [&](std::optional<std::vector<std::byte>>& slot) {
             if (!slot || attempts >= mPolicy.sendAttemptsPerPump || mLatestRate.tokens == 0)
                 return OutboundPumpResult::Idle;
-            const TransportResult result = runtime.send(connection, TransportChannel::LatestWins, *slot);
+            const TransportResult result = runtime.sendQueued(connection, TransportChannel::LatestWins, *slot);
             ++attempts;
             --mLatestRate.tokens;
             if (result == TransportResult::Accepted)
@@ -580,6 +623,29 @@ namespace TES3MP
             count(TransportTelemetryKind::WouldBlock, TransportChannel::LatestWins);
             return OutboundPumpResult::Blocked;
         };
+        while (!mCompactLatest.empty() && attempts < mPolicy.sendAttemptsPerPump && mLatestRate.tokens != 0)
+        {
+            const TransportResult result
+                = runtime.sendQueued(connection, TransportChannel::LatestWins, mCompactLatest.front());
+            ++attempts;
+            --mLatestRate.tokens;
+            if (result == TransportResult::Accepted)
+            {
+                mCompactLatest.pop_front();
+                progressed = true;
+            }
+            else if (result == TransportResult::WouldBlock)
+            {
+                count(TransportTelemetryKind::WouldBlock, TransportChannel::LatestWins);
+                break;
+            }
+            else
+            {
+                if (progressed)
+                    runtime.flush(connection);
+                return OutboundPumpResult::TransportFailed;
+            }
+        }
         std::array<std::optional<std::vector<std::byte>>*, 4> worldLatest{
             &mLatest, &mActorLatest, &mEquipmentLatest, &mCombatLatest
         };
@@ -591,7 +657,11 @@ namespace TES3MP
             const auto index = (firstLatest + offset) % worldLatest.size();
             const auto result = sendLatest(*worldLatest[index]);
             if (result == OutboundPumpResult::TransportFailed)
+            {
+                if (progressed)
+                    runtime.flush(connection);
                 return result;
+            }
             if (result == OutboundPumpResult::Idle)
                 continue;
             mNextWorldLatest = (index + 1) % worldLatest.size();
@@ -601,7 +671,8 @@ namespace TES3MP
 
         if (mPlayerControlLatest && attempts < mPolicy.sendAttemptsPerPump && mPlayerControlRate.tokens != 0)
         {
-            const auto result = runtime.send(connection, TransportChannel::PlayerControlLatest, *mPlayerControlLatest);
+            const auto result
+                = runtime.sendQueued(connection, TransportChannel::PlayerControlLatest, *mPlayerControlLatest);
             ++attempts;
             --mPlayerControlRate.tokens;
             if (result == TransportResult::Accepted)
@@ -609,13 +680,18 @@ namespace TES3MP
                 mPlayerControlLatest.reset();
                 progressed = true;
             }
-            else if (result != TransportResult::WouldBlock) return OutboundPumpResult::TransportFailed;
+            else if (result != TransportResult::WouldBlock)
+            {
+                if (progressed)
+                    runtime.flush(connection);
+                return OutboundPumpResult::TransportFailed;
+            }
             else count(TransportTelemetryKind::WouldBlock, TransportChannel::PlayerControlLatest);
         }
         if (mPresentationLatest && attempts < mPolicy.sendAttemptsPerPump && mPresentationRate.tokens != 0)
         {
             const TransportResult result
-                = runtime.send(connection, TransportChannel::PresentationLatest, *mPresentationLatest);
+                = runtime.sendQueued(connection, TransportChannel::PresentationLatest, *mPresentationLatest);
             ++attempts;
             --mPresentationRate.tokens;
             if (result == TransportResult::Accepted)
@@ -624,15 +700,50 @@ namespace TES3MP
                 progressed = true;
             }
             else if (result != TransportResult::WouldBlock)
+            {
+                if (progressed)
+                    runtime.flush(connection);
                 return OutboundPumpResult::TransportFailed;
+            }
             else
                 count(TransportTelemetryKind::WouldBlock, TransportChannel::PresentationLatest);
+        }
+        while (!mKeyedPresentationLatest.empty() && attempts < mPolicy.sendAttemptsPerPump
+            && mPresentationRate.tokens != 0)
+        {
+            auto it = mKeyedPresentationLatest.begin();
+            const TransportResult result
+                = runtime.sendQueued(connection, TransportChannel::PresentationLatest, it->second);
+            ++attempts;
+            --mPresentationRate.tokens;
+            if (result == TransportResult::Accepted)
+            {
+                mKeyedPresentationLatest.erase(it);
+                progressed = true;
+            }
+            else if (result == TransportResult::WouldBlock)
+            {
+                count(TransportTelemetryKind::WouldBlock, TransportChannel::PresentationLatest);
+                break;
+            }
+            else
+            {
+                if (progressed)
+                    runtime.flush(connection);
+                return OutboundPumpResult::TransportFailed;
+            }
         }
 
         // The initial burst reserves an early opportunity for latest-state
         // traffic. Spend the remaining bounded budget on reliable backlog.
         if (!sendReliable(mPolicy.sendAttemptsPerPump))
+        {
+            if (progressed)
+                runtime.flush(connection);
             return OutboundPumpResult::TransportFailed;
+        }
+        if (progressed)
+            runtime.flush(connection);
 
         if (reliableBlocked)
         {
@@ -659,8 +770,7 @@ namespace TES3MP
             queueGauges();
             return OutboundPumpResult::Progress;
         }
-        return mReliable.empty() && !mLatest && !mActorLatest && !mEquipmentLatest && !mCombatLatest
-                && !mPresentationLatest && !mPlayerControlLatest
+        return mReliable.empty() && !hasLatest()
             ? OutboundPumpResult::Idle
             : OutboundPumpResult::Blocked;
     }
@@ -672,7 +782,9 @@ namespace TES3MP
         mActorLatest.reset();
         mEquipmentLatest.reset();
         mCombatLatest.reset();
+        mCompactLatest.clear();
         mPresentationLatest.reset();
+        mKeyedPresentationLatest.clear();
         mPlayerControlLatest.reset();
         mReliableBytes = 0;
         mFirstReliableBlock.reset();
@@ -702,15 +814,23 @@ namespace TES3MP
     {
         gauge(TransportTelemetryKind::QueuedMessages, TransportChannel::ReliableOrdered, mReliable.size());
         gauge(TransportTelemetryKind::QueuedBytes, TransportChannel::ReliableOrdered, mReliableBytes);
+        std::size_t compactBytes = 0;
+        for (const auto& chunk : mCompactLatest)
+            compactBytes += chunk.size();
+        std::size_t keyedPresentationBytes = 0;
+        for (const auto& [_, frame] : mKeyedPresentationLatest)
+            keyedPresentationBytes += frame.size();
         gauge(TransportTelemetryKind::QueuedMessages, TransportChannel::LatestWins,
-            (mLatest ? 1 : 0) + (mActorLatest ? 1 : 0) + (mEquipmentLatest ? 1 : 0) + (mCombatLatest ? 1 : 0));
+            (mLatest ? 1 : 0) + (mActorLatest ? 1 : 0) + (mEquipmentLatest ? 1 : 0) + (mCombatLatest ? 1 : 0)
+                + mCompactLatest.size());
         gauge(TransportTelemetryKind::QueuedBytes, TransportChannel::LatestWins,
             (mLatest ? mLatest->size() : 0) + (mActorLatest ? mActorLatest->size() : 0)
-                + (mEquipmentLatest ? mEquipmentLatest->size() : 0) + (mCombatLatest ? mCombatLatest->size() : 0));
-        gauge(
-            TransportTelemetryKind::QueuedMessages, TransportChannel::PresentationLatest, mPresentationLatest ? 1 : 0);
+                + (mEquipmentLatest ? mEquipmentLatest->size() : 0) + (mCombatLatest ? mCombatLatest->size() : 0)
+                + compactBytes);
+        gauge(TransportTelemetryKind::QueuedMessages, TransportChannel::PresentationLatest,
+            (mPresentationLatest ? 1 : 0) + mKeyedPresentationLatest.size());
         gauge(TransportTelemetryKind::QueuedBytes, TransportChannel::PresentationLatest,
-            mPresentationLatest ? mPresentationLatest->size() : 0);
+            (mPresentationLatest ? mPresentationLatest->size() : 0) + keyedPresentationBytes);
         gauge(TransportTelemetryKind::QueuedMessages, TransportChannel::PlayerControlLatest, mPlayerControlLatest ? 1 : 0);
         gauge(TransportTelemetryKind::QueuedBytes, TransportChannel::PlayerControlLatest,
             mPlayerControlLatest ? mPlayerControlLatest->size() : 0);
@@ -747,10 +867,31 @@ namespace TES3MP
     }
 
     TransportResult OutboundQueueSet::enqueue(
-        TransportConnectionId connection, TransportChannel channel, std::span<const std::byte> message)
+        TransportConnectionId connection, TransportChannel channel, std::span<const std::byte> message,
+        std::uint64_t coalesceKey)
     {
         const auto found = mQueues.find(connection);
-        return found == mQueues.end() ? TransportResult::UnknownId : found->second.enqueue(channel, message);
+        return found == mQueues.end() ? TransportResult::UnknownId : found->second.enqueue(channel, message, coalesceKey);
+    }
+
+    TransportResult OutboundQueueSet::replaceCompactLatest(
+        TransportConnectionId connection, std::vector<std::vector<std::byte>> chunks)
+    {
+        const auto found = mQueues.find(connection);
+        if (found == mQueues.end())
+            return TransportResult::UnknownId;
+        const auto maximum = maximumTransportMessageBytes(TransportChannel::LatestWins);
+        if (!maximum || chunks.empty())
+            return TransportResult::InvalidInput;
+        for (const auto& chunk : chunks)
+        {
+            if (chunk.empty())
+                return TransportResult::InvalidInput;
+            if (chunk.size() > *maximum)
+                return TransportResult::MessageTooLarge;
+        }
+        found->second.replaceCompactLatest(std::move(chunks));
+        return TransportResult::Accepted;
     }
 
     TransportResult OutboundQueueSet::enqueuePair(TransportConnectionId connection, TransportChannel firstChannel,
@@ -788,27 +929,120 @@ namespace TES3MP
 
     TransportResult OutboundQueueSet::enqueueMessagesAtomically(std::span<const AtomicMessage> messages)
     {
-        constexpr std::size_t MaximumAtomicMessagesPerConnection = OutboundQueuePolicy::MaxReliableMessages + 5;
+        constexpr std::size_t MaximumAtomicMessagesPerConnection = OutboundQueuePolicy::MaxReliableMessages + 16;
         if (messages.empty() || messages.size() > mConnectionLimit * MaximumAtomicMessagesPerConnection)
             return TransportResult::InvalidInput;
-        std::map<TransportConnectionId, OutboundTransportQueue> staged;
+        struct PreflightBudget
+        {
+            OutboundTransportQueue* queue = nullptr;
+            std::size_t addedReliableMessages = 0;
+            std::size_t addedReliableBytes = 0;
+        };
+        std::map<TransportConnectionId, PreflightBudget> budgets;
         for (const auto& message : messages)
         {
-            auto target = staged.find(message.connection);
-            if (target == staged.end())
+            const auto maximum = maximumTransportMessageBytes(message.channel);
+            if (!maximum || message.bytes.empty())
+                return TransportResult::InvalidInput;
+            if (message.bytes.size() > *maximum)
+                return TransportResult::MessageTooLarge;
+            auto target = budgets.find(message.connection);
+            if (target == budgets.end())
             {
                 const auto existing = mQueues.find(message.connection);
                 if (existing == mQueues.end())
                     return TransportResult::UnknownId;
-                target = staged.emplace(message.connection, existing->second).first;
+                target = budgets.emplace(message.connection, PreflightBudget{ &existing->second, 0, 0 }).first;
             }
-            const auto result = target->second.enqueue(message.channel, message.bytes);
+            if (message.channel == TransportChannel::ReliableOrdered)
+            {
+                const auto& queue = *target->second.queue;
+                const auto& policy = queue.policy();
+                const std::size_t totalMessages = queue.reliableMessages() + target->second.addedReliableMessages;
+                const std::size_t totalBytes = queue.reliableBytes() + target->second.addedReliableBytes;
+                if (totalMessages >= policy.reliableMessages
+                    || message.bytes.size() > policy.reliableBytes - totalBytes)
+                    return TransportResult::WouldBlock;
+                ++target->second.addedReliableMessages;
+                target->second.addedReliableBytes += message.bytes.size();
+            }
+        }
+        for (const auto& message : messages)
+        {
+            const auto result
+                = budgets.at(message.connection).queue->enqueue(message.channel, message.bytes, message.coalesceKey);
             if (result != TransportResult::Accepted)
                 return result;
         }
-        for (auto& [connection, queue] : staged)
-            mQueues.find(connection)->second = std::move(queue);
         return TransportResult::Accepted;
+    }
+
+    OutboundQueueSet::PerConnectionAdmissionResult OutboundQueueSet::enqueueMessagesPerConnection(
+        std::span<const AtomicMessage> messages)
+    {
+        PerConnectionAdmissionResult result;
+        if (messages.empty())
+            return result;
+        struct ConnectionBudget
+        {
+            OutboundTransportQueue* queue = nullptr;
+            std::size_t addedReliableMessages = 0;
+            std::size_t addedReliableBytes = 0;
+            bool failed = false;
+        };
+        std::map<TransportConnectionId, ConnectionBudget> budgets;
+        for (const auto& message : messages)
+        {
+            const auto maximum = maximumTransportMessageBytes(message.channel);
+            if (!maximum || message.bytes.empty())
+            {
+                result.invalidInputError = TransportResult::InvalidInput;
+                return result;
+            }
+            if (message.bytes.size() > *maximum)
+            {
+                result.invalidInputError = TransportResult::MessageTooLarge;
+                return result;
+            }
+            auto target = budgets.find(message.connection);
+            if (target == budgets.end())
+            {
+                const auto existing = mQueues.find(message.connection);
+                if (existing == mQueues.end())
+                {
+                    target = budgets.emplace(message.connection, ConnectionBudget{ nullptr, 0, 0, true }).first;
+                    result.failedConnections.push_back(message.connection);
+                    continue;
+                }
+                target = budgets.emplace(message.connection, ConnectionBudget{ &existing->second, 0, 0, false }).first;
+            }
+            if (target->second.failed)
+                continue;
+            if (message.channel == TransportChannel::ReliableOrdered)
+            {
+                const auto& queue = *target->second.queue;
+                const auto& policy = queue.policy();
+                const std::size_t totalMessages = queue.reliableMessages() + target->second.addedReliableMessages;
+                const std::size_t totalBytes = queue.reliableBytes() + target->second.addedReliableBytes;
+                if (totalMessages >= policy.reliableMessages
+                    || message.bytes.size() > policy.reliableBytes - totalBytes)
+                {
+                    target->second.failed = true;
+                    result.failedConnections.push_back(message.connection);
+                    continue;
+                }
+                ++target->second.addedReliableMessages;
+                target->second.addedReliableBytes += message.bytes.size();
+            }
+        }
+        for (const auto& message : messages)
+        {
+            auto& budget = budgets.at(message.connection);
+            if (budget.failed || !budget.queue)
+                continue;
+            (void)budget.queue->enqueue(message.channel, message.bytes, message.coalesceKey);
+        }
+        return result;
     }
 
     std::optional<OutboundPumpResult> OutboundQueueSet::pump(

@@ -191,6 +191,7 @@ namespace TES3MP::Native
         std::vector<bool> avoid;
         std::vector<ContainerLock> locks;
         std::vector<CellId> doorCells;
+        std::vector<DirtyDoorChange> dirtyDoors;
         bool locksChanged = false;
         bool consumed = false;
         explicit AreaDoorTransaction(InventoryService& owner) : service(owner), before(owner.mImage)
@@ -202,10 +203,29 @@ namespace TES3MP::Native
         bool changesDoorsOnly() const noexcept override
         { return !command && !locksChanged && !doorCells.empty(); }
         std::span<const CellId> changedDoorCells() const noexcept override { return doorCells; }
+        std::span<const DirtyDoorChange> changedDoors() const noexcept override { return dirtyDoors; }
+        bool hasAmbientInventoryMutation() const noexcept override
+        { return locksChanged || (command && command->hasAmbientInventoryMutation()); }
         void noteDoorCell(CellId cell)
         {
             if (std::ranges::find(doorCells, cell) == doorCells.end())
                 doorCells.push_back(cell);
+        }
+        void noteDirtyDoor(size_t index)
+        {
+            const auto cell = service.mBinding.mDoors[index].mCell;
+            noteDoorCell(cell);
+            const auto& state = *states[index];
+            NativeDoorSnapshot snap{ service.mBinding.mDoors[index].mId, motions[index], state.mPosition.rot[2],
+                service.mDoorStepSeconds, uint8_t(state.mDoorState), blocked[index], uint16_t(state.mRef.mLockLevel),
+                doorContactRevision(state) };
+            const auto existing = std::ranges::find_if(dirtyDoors, [&](const DirtyDoorChange& entry) {
+                return entry.door.placement == snap.placement;
+            });
+            if (existing != dirtyDoors.end())
+                existing->door = snap;
+            else
+                dirtyDoors.push_back({ cell, snap });
         }
         CanonicalDurabilityResult commit(const NativeInventoryCommit& persist) noexcept override
         {
@@ -281,7 +301,7 @@ namespace TES3MP::Native
             if (transaction->motions[index] == std::numeric_limits<uint64_t>::max()) return false;
             transaction->states[index] = std::make_shared<const ESM::DoorState>(change.mState);
             ++transaction->motions[index];
-            transaction->noteDoorCell(mBinding.mDoors[index].mCell);
+            transaction->noteDirtyDoor(index);
             transaction->image = sealInventory(mCoreImage, transaction->states, transaction->locks);
         }
         return true;
@@ -366,7 +386,7 @@ namespace TES3MP::Native
             result->blocked[i] = !activation && blocked && state.mDoorState != 0;
             result->states[i] = std::make_shared<const ESM::DoorState>(std::move(next.mState));
             result->motions[i] += uint64_t(activation);
-            result->noteDoorCell(cell);
+            result->noteDirtyDoor(i);
             changed = true;
         }
         if (!changed) return {};

@@ -569,8 +569,9 @@ namespace
         if (!check(!concurrent && concurrent.failure == TES3MP::TransportFactoryFailure::RuntimeAlreadyActive,
                 "concurrent runtime did not return its stable factory failure"))
             return false;
+        constexpr std::size_t ConfiguredPendingAttempts = 8;
         std::vector<TES3MP::ConnectAttemptId> attempts;
-        for (std::size_t index = 0; index < TES3MP::TransportLimits::MaxPendingAttempts; ++index)
+        for (std::size_t index = 0; index < ConfiguredPendingAttempts; ++index)
         {
             const auto endpoint
                 = TES3MP::ConnectionEndpoint::create("127.0.0.1", static_cast<std::uint16_t>(9 + index));

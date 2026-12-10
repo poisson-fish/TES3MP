@@ -10,9 +10,12 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdio>
+#include <deque>
 #include <iterator>
 #include <ranges>
+#include <set>
 
 namespace TES3MP::ServerApp
 {
@@ -36,6 +39,112 @@ namespace TES3MP::ServerApp
                 return std::max<std::uint64_t>(1, (milliseconds + tickMilliseconds - 1) / tickMilliseconds);
             };
             return { ticksFor(1000), ticksFor(30000), static_cast<float>(tickMilliseconds) / 1000.f, difficulty };
+        }
+
+        bool playerInventorySameContent(
+            const ReliablePlayerInventoryBaseline& a, const ReliablePlayerInventoryBaseline& b) noexcept
+        {
+            return a.player == b.player && a.revision == b.revision && a.stacks == b.stacks
+                && a.equipment == b.equipment;
+        }
+
+        bool containerSameContent(
+            const ReliableContainerInventoryBaseline& a, const ReliableContainerInventoryBaseline& b) noexcept
+        {
+            return a.container == b.container && a.cell == b.cell && a.position == b.position
+                && a.revision == b.revision && a.capacityWeight == b.capacityWeight && a.stacks == b.stacks
+                && a.equipment == b.equipment && a.lockLevel == b.lockLevel && a.contactRevision == b.contactRevision;
+        }
+
+        ReliableGroundCellPatch groundPatchFromBaseline(
+            const ReliableGroundItemBaseline& g, ServerTick tick, CanonicalRevision revision)
+        {
+            return ReliableGroundCellPatch{ tick, revision, g.cell, g.nativeWorld, g.items, g.nativePlacements,
+                g.presentation, g.teleportDoors, g.doors, g.actorSpawns };
+        }
+
+        bool groundPatchSameContent(const ReliableGroundCellPatch& a, const ReliableGroundCellPatch& b) noexcept
+        {
+            return a.cell == b.cell && a.nativeWorld == b.nativeWorld && a.items == b.items
+                && a.nativePlacements == b.nativePlacements && a.presentation == b.presentation
+                && a.teleportDoors == b.teleportDoors && a.doors == b.doors && a.actorSpawns == b.actorSpawns;
+        }
+
+        bool isDefaultIdlePresentation(const ActorPresentationSnapshot& p) noexcept
+        {
+            const bool zeroVis = std::ranges::all_of(p.visibility, [](float v) { return v == 0.f; });
+            const bool zeroMov = std::ranges::all_of(p.movement, [](float v) { return v == 0.f; });
+            return p.phase == 0 && p.action == 0 && p.bodyState <= 1 && p.bodyAction == 0 && p.bodyStop == 0
+                && p.cast == 0 && p.castPhase == 0 && p.chargeState == 0 && p.hitGroup == 0 && !p.werewolf && !p.dead
+                && p.drawState == 0 && p.telekinesis == 0.f && p.visualEffects.empty() && p.group.empty() && zeroVis
+                && zeroMov;
+        }
+
+        bool isActiveCombatPresentation(const ActorPresentationSnapshot& p) noexcept
+        {
+            return p.phase != 0 || p.cast != 0 || p.chargeState != 0 || p.bodyState >= 2 || p.dead;
+        }
+
+        bool sharesExtendedExteriorRing(CellId a, CellId b) noexcept
+        {
+            if (sharesCellNeighborhood(a, b))
+                return true;
+            const auto* ea = a.asExterior();
+            const auto* eb = b.asExterior();
+            if (!ea || !eb || ea->worldspace() != eb->worldspace())
+                return false;
+            const auto dx = std::abs(static_cast<std::int64_t>(ea->gridX()) - static_cast<std::int64_t>(eb->gridX()));
+            const auto dy = std::abs(static_cast<std::int64_t>(ea->gridY()) - static_cast<std::int64_t>(eb->gridY()));
+            return dx <= 2 && dy <= 2;
+        }
+
+        double distanceGameUnitsSq(Position3 a, Position3 b) noexcept
+        {
+            constexpr double invScale = 1.0 / 1024.0;
+            const double dx = static_cast<double>(a.x() - b.x()) * invScale;
+            const double dy = static_cast<double>(a.y() - b.y()) * invScale;
+            const double dz = static_cast<double>(a.z() - b.z()) * invScale;
+            return dx * dx + dy * dy + dz * dz;
+        }
+
+        double distanceGameUnitsSq(Position3 a, const std::array<float, 3>& b) noexcept
+        {
+            constexpr double invScale = 1.0 / 1024.0;
+            const double dx = static_cast<double>(a.x()) * invScale - static_cast<double>(b[0]);
+            const double dy = static_cast<double>(a.y()) * invScale - static_cast<double>(b[1]);
+            const double dz = static_cast<double>(a.z()) * invScale - static_cast<double>(b[2]);
+            return dx * dx + dy * dy + dz * dz;
+        }
+
+        bool tierAllowsTick(double distSq, bool highPriority, std::uint64_t tickValue, std::uint64_t entityKey) noexcept
+        {
+            constexpr double NearSq = 2048.0 * 2048.0;
+            constexpr double MidSq = 6144.0 * 6144.0;
+            if (highPriority || distSq < NearSq)
+                return true;
+            if (distSq < MidSq)
+                return ((tickValue + entityKey) % 2u) == 0u;
+            return ((tickValue + entityKey) % 6u) == 0u;
+        }
+
+        CompactCombatVitalsDelta fullVitalsDelta(std::uint8_t kind, std::uint64_t id, std::uint64_t rev,
+            float health, float maxHealth, float fatigue, float maxFatigue, float magicka, float maxMagicka, bool dead,
+            const KnockoutSnapshot& knockout)
+        {
+            CompactCombatVitalsDelta d;
+            d.kind = kind;
+            d.id = id;
+            d.combatRevision = rev;
+            d.dead = dead;
+            d.health = health;
+            d.maximumHealth = maxHealth;
+            d.fatigue = fatigue;
+            d.maximumFatigue = maxFatigue;
+            d.magicka = magicka;
+            d.maximumMagicka = maxMagicka;
+            if (knockout.state != 0 || knockout.frame != 0.f || knockout.paralyzed)
+                d.knockout = knockout;
+            return d;
         }
     }
 
@@ -157,6 +266,35 @@ namespace TES3MP::ServerApp
             && std::ranges::binary_search(hello->negotiatedCapabilities(), authoritativeWaitRestCapability());
     }
 
+    bool ServerApplication::supportsScalableWire(TransportConnectionId connection) const noexcept
+    {
+        if (!mWiring)
+            return false;
+        const auto* session = mWiring->sessions.session(connection);
+        if (!session || session->state() != ServerSessionState::Established || !session->sessionId())
+            return false;
+        const auto& hello = session->negotiatedHello();
+        return hello && std::ranges::binary_search(hello->negotiatedCapabilities(), scalableWireCapability());
+    }
+
+    void ServerApplication::markScalablePeersEquipmentDirty(SessionId changedSession) noexcept
+    {
+        if (!mWiring)
+            return;
+        const auto& state = mWiring->reducer.state();
+        const bool neighborhoods = mWiring->nativeInventory && mWiring->nativeInventory->streamsPlayerAreas();
+        for (const auto& target : state.activeSessions())
+        {
+            if (target.sessionId() == changedSession)
+                continue;
+            const auto conn = mWiring->sessions.connectionForSession(target.sessionId());
+            if (!conn || !supportsScalableWire(*conn) || !supportsInventory(*conn))
+                continue;
+            if (sharesInterest(state, target.sessionId(), changedSession, neighborhoods, mWiring->nativeInventory))
+                mScalableObservers[target.sessionId()].equipmentSyncNeeded = true;
+        }
+    }
+
     bool ServerApplication::start() noexcept
     {
         if (mRunning || mListener)
@@ -194,6 +332,7 @@ namespace TES3MP::ServerApp
             {
                 mLatestPoses.erase(*session->sessionId());
                 mLatestControls.erase(*session->sessionId());
+                mScalableObservers.erase(*session->sessionId());
             }
             (void)mWiring->sessions.close(connection);
         }
@@ -278,6 +417,9 @@ namespace TES3MP::ServerApp
         }
         if (!mWiring->lifecycle.commit(lifecycle->id))
             return false;
+        for (const auto& [targetConn, delivery] : routed)
+            if (supportsScalableWire(targetConn) && supportsInventory(targetConn))
+                mScalableObservers[delivery.targetSession].equipmentSyncNeeded = true;
         if (mWiring->nativeInventory && mWiring->nativeInventory->hasActorMotion())
             std::fprintf(stderr, "native actor disconnect committed: tick=%llu active_sessions=%zu\n",
                 static_cast<unsigned long long>(tick.value()), mWiring->reducer.state().activeSessions().size());
@@ -288,6 +430,7 @@ namespace TES3MP::ServerApp
         {
             mLatestPoses.erase(session);
             mLatestControls.erase(session);
+            mScalableObservers.erase(session);
         }
         return true;
     }
@@ -303,7 +446,65 @@ namespace TES3MP::ServerApp
                 session->negotiatedHello()->negotiatedCapabilities(), playerPhysicsCapability())) return false;
         const auto decoded = decodeProtocolFrame(message.bytes);
         const auto* frame = std::get_if<DecodedFrame>(&decoded);
-        if (!frame || frame->messageKind() != MessageKind::ClientPlayerControls) return false;
+        if (!frame) return false;
+        const auto& canonical = mWiring->reducer.state();
+        if (frame->messageKind() == MessageKind::CompactPlayerControls)
+        {
+            if (!supportsScalableWire(connection)) return false;
+            const auto compact = decodeCompactPlayerControls(frame->payload());
+            if (!compact || compact->samples.empty()) return false;
+            const auto* progress = canonical.findActiveSession(*session->sessionId());
+            const auto* player = progress ? canonical.findPlayer(progress->playerId()) : nullptr;
+            if (!player || progress->sessionGeneration() != session->generation()) return false;
+            // Controls already in flight across a teleport/respawn are harmless.
+            if (player->authorityEpoch().value() != compact->expectedAuthorityEpoch) return true;
+            const auto* profile = mWiring->joins.characterProfile(player->playerId());
+            if (!profile || profile->lifecycle() != CharacterLifecycle::EstablishedCharacter) return false;
+            const auto obsRev = CanonicalRevision::fromValue(compact->observedCanonicalRevision);
+            if (!obsRev) return false;
+
+            const auto previous = mLatestControls.find(*session->sessionId());
+            const std::uint64_t priorSeq
+                = previous != mLatestControls.end()
+                ? previous->second.sample.header().commandHeader().commandSequence().value()
+                : 0u;
+            const std::uint64_t priorTick
+                = previous != mLatestControls.end()
+                ? std::get<PlayerLocomotionInput>(previous->second.sample.body()).inputTick().value()
+                : 0u;
+
+            // Samples are ordered oldest -> newest (1..3 redundant unacked inputs).
+            // Pick the newest valid sample with sequence > priorSeq.
+            const CompactControlInput* chosen = nullptr;
+            for (const auto& s : compact->samples)
+            {
+                if (s.inputSequence > priorSeq)
+                    chosen = &s;
+            }
+            if (!chosen)
+                return true; // Duplicate or out-of-order stale sample.
+            if (previous != mLatestControls.end() && chosen->inputTick <= priorTick)
+                return false;
+            if (previous == mLatestControls.end() && mLatestControls.size() >= canonical.players().size())
+                return false;
+
+            const auto seq = CommandSequence::fromValue(chosen->inputSequence);
+            const auto cmd = CommandId::fromValue(chosen->inputSequence);
+            const auto inTick = LocomotionInputTick::fromValue(chosen->inputTick);
+            const auto inSeq = LocomotionInputSequence::fromValue(chosen->inputSequence);
+            if (!seq || !cmd || !inTick || !inSeq) return false;
+            const ClientCommandHeader header(*session->sessionId(), session->generation(), *seq, *cmd, *obsRev);
+            const EntityPrecondition precond(player->entityId(), player->entityRevision(), player->authorityEpoch());
+            const PlayerLocomotionInput input(*inTick, *inSeq,
+                LocomotionIntent(chosen->mode, chosen->rootFacing, LinearVelocity3(0, 0, 0), std::nullopt,
+                    std::nullopt, chosen->controls));
+            auto created = ReliableOperation::create(ReliableOperationHeader(header, precond), input);
+            auto* op = std::get_if<ReliableOperation>(&created);
+            if (!op) return false;
+            mLatestControls.insert_or_assign(*session->sessionId(), RetainedControls{ std::move(*op), true });
+            return true;
+        }
+        if (frame->messageKind() != MessageKind::ClientPlayerControls) return false;
         auto payload = decodeReliableOperation(frame->payload());
         auto* sample = std::get_if<ReliableOperation>(&payload);
         if (!sample || !sample->header().entityPrecondition()) return false;
@@ -312,7 +513,6 @@ namespace TES3MP::ServerApp
         if (!input || !input->intent().controls() || header.sessionId() != *session->sessionId()
             || header.sessionGeneration() != session->generation()
             || header.commandSequence().value() != input->inputSequence().value()) return false;
-        const auto& canonical = mWiring->reducer.state();
         const auto* progress = canonical.findActiveSession(header.sessionId());
         const auto* player = progress ? canonical.findPlayer(progress->playerId()) : nullptr;
         if (!player || progress->sessionGeneration() != header.sessionGeneration()
@@ -399,7 +599,8 @@ namespace TES3MP::ServerApp
             if (!bytes)
                 return false;
             ownedFrames.emplace_back(std::move(*bytes));
-            messages.push_back({ targetConnection, TransportChannel::PresentationLatest, ownedFrames.back() });
+            messages.push_back({ targetConnection, TransportChannel::PresentationLatest, ownedFrames.back(),
+                sourcePlayer->playerId().value() });
         }
         if (!messages.empty() && mWiring->queues.enqueueMessagesAtomically(messages) != TransportResult::Accepted)
             return false;
@@ -623,6 +824,8 @@ namespace TES3MP::ServerApp
             (void)session->rollbackPreparedResume();
             return false;
         }
+        mScalableObservers.erase(*session->sessionId());
+        markScalablePeersEquipmentDirty(*session->sessionId());
         return session->finalizePreparedResume();
     }
 
@@ -756,7 +959,10 @@ namespace TES3MP::ServerApp
                 return false;
             if (wantWorldTime && !appendWorldTimeMessage(frames, messages, connection, *worldTimeDelivery))
                 return false;
-            return mWiring->queues.enqueueMessagesAtomically(messages) == TransportResult::Accepted;
+            if (mWiring->queues.enqueueMessagesAtomically(messages) != TransportResult::Accepted)
+                return false;
+            mScalableObservers.erase(request->sessionId());
+            return true;
         }
         catch (...)
         {
@@ -817,8 +1023,12 @@ namespace TES3MP::ServerApp
             const auto expiredSession = lifecycle->session;
             if (!mWiring->lifecycle.commit(lifecycle->id) || !mWiring->joins.releasePrincipal(lifecycle->principal))
                 return false;
+            for (const auto& [targetConn, delivery] : routed)
+                if (supportsScalableWire(targetConn) && supportsInventory(targetConn))
+                    mScalableObservers[delivery.targetSession].equipmentSyncNeeded = true;
             std::erase_if(mDialogueChoiceResults,
                 [expiredSession](const auto& entry) { return entry.first.first == expiredSession; });
+            mScalableObservers.erase(expiredSession);
         }
     }
 
@@ -1001,6 +1211,7 @@ namespace TES3MP::ServerApp
                             closed = true;
                             break;
                         }
+                        markScalablePeersEquipmentDirty(*joined->sessionId());
                     }
                     else if (dispatched == ConnectionSessionResult::ResumePrepared)
                     {
@@ -1044,6 +1255,7 @@ namespace TES3MP::ServerApp
                         (void)failConnection(connection, "lifecycle registration failed");
                         continue;
                     }
+                    markScalablePeersEquipmentDirty(*session->sessionId());
                 }
                 else if (advanced == ConnectionSessionResult::ResumePrepared && !resumeConnection(connection, tick))
                 {
@@ -1118,6 +1330,7 @@ namespace TES3MP::ServerApp
             return false;
         }
         mHasOverdueTicks = pumpedCommands.dueTickLag() > 1;
+        std::vector<TransportConnectionId> admissionEvictions;
         for (const auto& batch : pumpedCommands.batches())
         {
             ServerScriptPumpResult pumpedScripts;
@@ -1130,6 +1343,7 @@ namespace TES3MP::ServerApp
                     return false;
                 }
             }
+            const bool hadDirectMutation = mDirectMutationBase.has_value();
             const auto before = mDirectMutationBase ? *mDirectMutationBase : mWiring->reducer.state();
             const auto revisionBefore = mDirectMutationBaseRevision.value_or(mWiring->reducer.canonicalRevision());
             if (mWiring->nativeInventory) mWiring->nativeInventory->synchronizeCells(mWiring->reducer.state());
@@ -1217,8 +1431,35 @@ namespace TES3MP::ServerApp
             }
             const bool doorsOnly = prepared.candidateNativeInventory()
                 && prepared.candidateNativeInventory()->changesDoorsOnly();
-            bool refreshInventoryBaselines = prepared.candidateNativeInventory()
-                && prepared.candidateNativeInventory()->changesInventory() && !doorsOnly;
+            bool refreshInventoryBaselines = (prepared.candidateNativeInventory()
+                && prepared.candidateNativeInventory()->changesInventory() && !doorsOnly)
+                || hadDirectMutation;
+            bool fullInventoryScopeUnknown = hadDirectMutation
+                || (prepared.candidateNativeInventory()
+                    && prepared.candidateNativeInventory()->hasAmbientInventoryMutation());
+            std::vector<PlayerId> hintedDirtyPlayers;
+            std::vector<ContainerId> hintedDirtyContainers;
+            std::vector<CellId> hintedDirtyCells;
+            bool hintedGroundDirty = false;
+            const auto addHintPlayer = [&](PlayerId pid) {
+                if (std::ranges::find(hintedDirtyPlayers, pid) == hintedDirtyPlayers.end())
+                    hintedDirtyPlayers.push_back(pid);
+                if (const auto* p = prepared.candidateState().findPlayer(pid))
+                    if (std::ranges::find(hintedDirtyCells, p->transform().cell()) == hintedDirtyCells.end())
+                        hintedDirtyCells.push_back(p->transform().cell());
+            };
+            const auto addHintCell = [&](CellId c) {
+                if (std::ranges::find(hintedDirtyCells, c) == hintedDirtyCells.end())
+                    hintedDirtyCells.push_back(c);
+            };
+            if (prepared.candidateNativeInventory())
+            {
+                for (const auto& [pid, dest] : prepared.candidateNativeInventory()->playerRelocations())
+                {
+                    addHintPlayer(pid);
+                    addHintCell(dest.cell());
+                }
+            }
             auto dialogueChoiceResultsCandidate = mDialogueChoiceResults;
             std::erase_if(dialogueChoiceResultsCandidate, [&prepared](const auto& entry) {
                 const auto* active = prepared.candidateState().findActiveSession(entry.first.first);
@@ -1235,15 +1476,41 @@ namespace TES3MP::ServerApp
                 if (interaction && dispositions[index].disposition() == CommandDisposition::Applied
                     && (interaction->kind() == ObjectInteractionKind::PickLock
                         || interaction->kind() == ObjectInteractionKind::DisarmTrap))
+                {
                     refreshInventoryBaselines = true;
-                if (std::holds_alternative<InventoryCommandProposal>(commands[index].proposal().payload()))
+                    addHintCell(interaction->cell());
+                    if (const auto* sess = prepared.candidateState().findActiveSession(commands[index].proposal().sessionId()))
+                        addHintPlayer(sess->playerId());
+                }
+                if (const auto* invCmd = std::get_if<InventoryCommandProposal>(&commands[index].proposal().payload()))
+                {
                     refreshInventoryBaselines = true;
-                if (std::holds_alternative<MeleeAttackCommandProposal>(commands[index].proposal().payload())
-                    && dispositions[index].disposition() == CommandDisposition::Applied)
+                    addHintPlayer(invCmd->command().player);
+                    if (invCmd->command().containerId)
+                    {
+                        if (std::ranges::find(hintedDirtyContainers, *invCmd->command().containerId)
+                            == hintedDirtyContainers.end())
+                            hintedDirtyContainers.push_back(*invCmd->command().containerId);
+                    }
+                    if (invCmd->command().kind == InventoryTransactionKind::DropItem
+                        || invCmd->command().kind == InventoryTransactionKind::PickupItem)
+                        hintedGroundDirty = true;
+                }
+                if (const auto* meleeCmd = std::get_if<MeleeAttackCommandProposal>(&commands[index].proposal().payload());
+                    meleeCmd && dispositions[index].disposition() == CommandDisposition::Applied)
+                {
                     refreshInventoryBaselines = true;
+                    if (const auto* sess = prepared.candidateState().findActiveSession(commands[index].proposal().sessionId()))
+                        addHintPlayer(sess->playerId());
+                    if (meleeCmd->command().targetPlayerId)
+                        addHintPlayer(*meleeCmd->command().targetPlayerId);
+                }
                 if (std::holds_alternative<MagicUseCommandProposal>(commands[index].proposal().payload())
                     && dispositions[index].disposition() == CommandDisposition::Applied)
+                {
                     refreshInventoryBaselines = true;
+                    fullInventoryScopeUnknown = true;
+                }
                 const auto* dialogue
                     = std::get_if<DialogueChoiceCommandProposal>(&commands[index].proposal().payload());
                 if (!dialogue)
@@ -1393,22 +1660,22 @@ namespace TES3MP::ServerApp
                 const auto changedDoors = prepared.candidateNativeInventory()
                     ? prepared.candidateNativeInventory()->changedDoorCells()
                     : std::span<const CellId>{};
+                const auto dirtyDoorEntries = prepared.candidateNativeInventory()
+                    ? prepared.candidateNativeInventory()->changedDoors()
+                    : std::span<const DirtyDoorChange>{};
                 const auto seesChangedDoor = [&](const CellId& viewerCell) {
                     if (changedDoors.empty())
                         return false;
                     for (const auto& doorCell : changedDoors)
                     {
-                        if (doorCell == viewerCell)
-                            return true;
-                        const auto* viewerExt = viewerCell.asExterior();
-                        const auto* doorExt = doorCell.asExterior();
-                        if (viewerExt && doorExt && viewerExt->worldspace() == doorExt->worldspace()
-                            && std::abs(static_cast<std::int64_t>(viewerExt->gridX()) - doorExt->gridX()) <= 1
-                            && std::abs(static_cast<std::int64_t>(viewerExt->gridY()) - doorExt->gridY()) <= 1)
+                        if (sharesCellNeighborhood(viewerCell, doorCell))
                             return true;
                     }
                     return false;
                 };
+                if (refreshInventoryBaselines && hintedDirtyPlayers.empty() && hintedDirtyCells.empty())
+                    fullInventoryScopeUnknown = true;
+                std::set<TransportConnectionId> changedCellConnections;
                 if (mWiring->inventory || mWiring->nativeInventory)
                     for (const auto& target : prepared.candidateState().activeSessions())
                     {
@@ -1418,16 +1685,54 @@ namespace TES3MP::ServerApp
                         const auto* newPlayer = prepared.candidateState().findPlayer(target.playerId());
                         const bool changedCell
                             = oldPlayer && newPlayer && oldPlayer->transform().cell() != newPlayer->transform().cell();
+                        if (changedCell && connection)
+                            changedCellConnections.insert(*connection);
                         const bool doorRefreshForSession
                             = doorsOnly && newPlayer && seesChangedDoor(newPlayer->transform().cell());
-                        if (!connection || !newPlayer
-                            || (!changedCell && !refreshInventoryBaselines && !doorRefreshForSession
-                                && !(mWiring->nativeInventory && mWiring->nativeInventory->hasActorMotion()))
-                            || !supportsInventory(*connection))
+                        if (!connection || !newPlayer || !supportsInventory(*connection))
                             continue;
-                        const bool equipmentOnly = !changedCell && !refreshInventoryBaselines && !doorRefreshForSession
-                            && mWiring->nativeInventory && mWiring->nativeInventory->hasActorMotion();
-                        const bool groundDoorsOnly = !changedCell && !refreshInventoryBaselines && doorRefreshForSession;
+                        const bool scalable = supportsScalableWire(*connection);
+                        const auto obsIt = scalable ? mScalableObservers.find(target.sessionId()) : mScalableObservers.end();
+                        const bool invSeeded = (obsIt != mScalableObservers.end() && obsIt->second.inventorySeeded);
+
+                        // For scalable peers:
+                        // 1) Pure swinging doors with dirtyDoorEntries NEVER need projectInventory;
+                        //    they receive a shared ~40 B ReliableDoorStateUpdate!
+                        // 2) Pure scoped inventory commands skip projectInventory completely for
+                        //    observers outside the affected player/neighborhood!
+                        bool needsFullInventoryProject = changedCell;
+                        if (refreshInventoryBaselines && !changedCell)
+                        {
+                            if (!scalable || fullInventoryScopeUnknown || !invSeeded)
+                            {
+                                needsFullInventoryProject = true;
+                            }
+                            else
+                            {
+                                const bool playerAffected = std::ranges::find(hintedDirtyPlayers, target.playerId())
+                                    != hintedDirtyPlayers.end();
+                                const bool borderSensitive = hintedGroundDirty || !hintedDirtyContainers.empty();
+                                const bool areaAffected = std::ranges::any_of(hintedDirtyCells, [&](const CellId& c) {
+                                    return borderSensitive
+                                        ? sharesExtendedExteriorRing(newPlayer->transform().cell(), c)
+                                        : sharesCellNeighborhood(newPlayer->transform().cell(), c);
+                                });
+                                needsFullInventoryProject = playerAffected || areaAffected;
+                            }
+                        }
+                        if (doorRefreshForSession && (!scalable || dirtyDoorEntries.empty()))
+                            needsFullInventoryProject = true;
+
+                        const bool needsEquipmentSync = scalable && obsIt != mScalableObservers.end()
+                            && obsIt->second.equipmentSyncNeeded;
+                        const bool needsEquipmentMotion = (mWiring->nativeInventory
+                            && mWiring->nativeInventory->hasActorMotion()) || needsEquipmentSync;
+                        if (!needsFullInventoryProject && !needsEquipmentMotion)
+                            continue;
+
+                        const bool equipmentOnly = !needsFullInventoryProject;
+                        const bool groundDoorsOnly = !changedCell && !refreshInventoryBaselines && doorRefreshForSession
+                            && !scalable;
                         auto baseline = mWiring->nativeInventory
                             ? (equipmentOnly
                                 ? mWiring->nativeInventory->projectEquipmentMotion(prepared.candidateState(), target.sessionId(),
@@ -1446,8 +1751,45 @@ namespace TES3MP::ServerApp
                         { baseline->playerInventory.clear(); baseline->containers.clear(); baseline->groundItems.clear(); }
                         else if (groundDoorsOnly)
                         { baseline->containers.clear(); }
+                        if (scalable && obsIt != mScalableObservers.end())
+                            obsIt->second.equipmentSyncNeeded = false;
                         inventoryBaselines.emplace_back(*connection, std::move(*baseline));
                     }
+            }
+            // Coalesced equipment sync for scalable observers whose peer set changed
+            // (e.g. a join/disconnect/resume on a non-native server or idle tick).
+            if (mWiring->inventory || mWiring->nativeInventory)
+            {
+                for (const auto& target : prepared.candidateState().activeSessions())
+                {
+                    const auto connection = mWiring->sessions.connectionForSession(target.sessionId());
+                    if (!connection || !supportsScalableWire(*connection) || !supportsInventory(*connection))
+                        continue;
+                    const auto obsIt = mScalableObservers.find(target.sessionId());
+                    if (obsIt == mScalableObservers.end() || !obsIt->second.equipmentSyncNeeded)
+                        continue;
+                    obsIt->second.equipmentSyncNeeded = false;
+                    const bool alreadyProjected = std::ranges::any_of(
+                        inventoryBaselines, [&](const auto& entry) { return entry.first == *connection; });
+                    if (alreadyProjected)
+                        continue;
+                    auto baseline = mWiring->nativeInventory
+                        ? mWiring->nativeInventory->projectEquipmentMotion(prepared.candidateState(),
+                            target.sessionId(), batch.scheduledTick().value(), prepared.candidateRevision(),
+                            prepared.candidateNativeInventory())
+                        : projectInventoryInterestBaseline(prepared.candidateState(),
+                            prepared.candidateInventory() ? *prepared.candidateInventory() : *mWiring->inventory,
+                            target.sessionId(), batch.scheduledTick().value(), prepared.candidateRevision());
+                    if (!baseline)
+                    {
+                        mFailure = "scalable join equipment projection failed";
+                        return false;
+                    }
+                    baseline->playerInventory.clear();
+                    baseline->containers.clear();
+                    baseline->groundItems.clear();
+                    inventoryBaselines.emplace_back(*connection, std::move(*baseline));
+                }
             }
             std::optional<CanonicalCombatWorld> combatCandidate;
             std::optional<CanonicalInventoryWorld> combatInventoryCandidate;
@@ -1661,6 +2003,7 @@ namespace TES3MP::ServerApp
             }
             if (combatInventoryCandidate)
             {
+                fullInventoryScopeUnknown = true;
                 for (const auto& target : prepared.candidateState().activeSessions())
                 {
                     const auto connection = mWiring->sessions.connectionForSession(target.sessionId());
@@ -1796,13 +2139,1144 @@ namespace TES3MP::ServerApp
                         }
                     }
                 }
-            if (!admitCombinedInterestTickAtomically(mWiring->queues, routed, routedViews, actorBaselines, actorViews,
-                    objectBaselines, inventoryBaselines, combatViews, combatEvents, dialogueChoiceResults,
-                    weatherUpdates, worldTimeUpdates, ambient, personal))
+            bool anyScalablePeer = false;
+            for (const auto& target : prepared.candidateState().activeSessions())
             {
-                mFailure = changedObjectCells.empty() ? "tick output admission failed"
-                                                      : "interactive object output admission failed";
-                return false;
+                const auto conn = mWiring->sessions.connectionForSession(target.sessionId());
+                if (conn && supportsScalableWire(*conn))
+                {
+                    anyScalablePeer = true;
+                    break;
+                }
+            }
+            if (!anyScalablePeer && !mWiring->nativeInventory)
+            {
+                if (!admitCombinedInterestTickAtomically(mWiring->queues, routed, routedViews, actorBaselines,
+                        actorViews, objectBaselines, inventoryBaselines, combatViews, combatEvents,
+                        dialogueChoiceResults, weatherUpdates, worldTimeUpdates, ambient, personal))
+                {
+                    mFailure = changedObjectCells.empty() ? "tick output admission failed"
+                                                          : "interactive object output admission failed";
+                    return false;
+                }
+            }
+            else
+            {
+                const ServerTick tickNow = batch.scheduledTick().value();
+                const CanonicalRevision revNow = prepared.candidateRevision();
+                const auto dirtyDoorEntries = prepared.candidateNativeInventory()
+                    ? prepared.candidateNativeInventory()->changedDoors()
+                    : std::span<const DirtyDoorChange>{};
+
+                // Track per-connection cell change (needed for cell-boundary full ground/equipment sync).
+                std::set<TransportConnectionId> scalableChangedCells;
+                for (const auto& target : prepared.candidateState().activeSessions())
+                {
+                    const auto conn = mWiring->sessions.connectionForSession(target.sessionId());
+                    if (!conn || !supportsScalableWire(*conn))
+                        continue;
+                    const auto* oldSession = before.findActiveSession(target.sessionId());
+                    const auto* oldPlayer = oldSession ? before.findPlayer(oldSession->playerId()) : nullptr;
+                    const auto* newPlayer = prepared.candidateState().findPlayer(target.playerId());
+                    if (oldPlayer && newPlayer && oldPlayer->transform().cell() != newPlayer->transform().cell())
+                        scalableChangedCells.insert(*conn);
+                }
+
+                // Build quick per-connection lookups for routedViews, inventoryBaselines, combatViews.
+                std::map<TransportConnectionId, const LatestWinsSnapshot*> viewsByConn;
+                for (const auto& [conn, view] : routedViews)
+                    viewsByConn[conn] = &view;
+                std::map<TransportConnectionId, const InventoryInterestDelivery*> invByConn;
+                for (const auto& [conn, inv] : inventoryBaselines)
+                    invByConn[conn] = &inv;
+                std::map<TransportConnectionId, const LatestWinsCombatSnapshot*> combatByConn;
+                for (const auto& [conn, combat] : combatViews)
+                    combatByConn[conn] = &combat;
+
+                // -----------------------------------------------------------------
+                // Shared once-per-tick pre-encoded door update frames (per cell)
+                // and pre-encoded entity slices (shared across all 64 observers).
+                // -----------------------------------------------------------------
+                std::map<CellId, std::vector<NativeDoorSnapshot>> dirtyDoorsByCell;
+                for (const auto& entry : dirtyDoorEntries)
+                    dirtyDoorsByCell[entry.cell].push_back(entry.door);
+                std::map<CellId, std::vector<std::byte>> sharedDoorFrames;
+                for (auto& [cell, doorList] : dirtyDoorsByCell)
+                {
+                    std::ranges::sort(doorList, {}, &NativeDoorSnapshot::placement);
+                    const auto payload
+                        = encodeReliableDoorStateUpdate(ReliableDoorStateUpdate{ tickNow, revNow, cell, doorList });
+                    auto framed = encodeProtocolFrame(
+                        MessageClass::ReliableOperation, MessageKind::ReliableDoorStateUpdate, payload);
+                    if (auto* bytes = std::get_if<std::vector<std::byte>>(&framed))
+                        sharedDoorFrames.emplace(cell, std::move(*bytes));
+                }
+
+                // Shared memoized per-entity slices (encoded at most ONCE per tick for the whole server).
+                std::map<PlayerId, PreEncodedSlice> sharedPlayerNoMeta;
+                std::map<PlayerId, PreEncodedSlice> sharedPlayerWithMeta;
+                const auto getSharedPlayerSlice
+                    = [&](const SpatialEntitySnapshot& entry, bool includeMeta) -> std::span<const std::byte> {
+                    auto& cache = includeMeta ? sharedPlayerWithMeta : sharedPlayerNoMeta;
+                    auto it = cache.find(entry.playerId());
+                    if (it == cache.end())
+                    {
+                        CompactPlayerSpatialDelta d;
+                        d.playerId = entry.playerId();
+                        if (includeMeta)
+                        {
+                            d.entityId = entry.entityId();
+                            d.appearanceId = entry.appearanceId();
+                            d.entityRevision = entry.entityRevision();
+                            d.authorityEpoch = entry.authorityEpoch();
+                            d.cell = entry.transform().cell();
+                        }
+                        d.position = entry.transform().position();
+                        d.orientation = entry.transform().orientation();
+                        d.linearVelocity = entry.linearVelocity();
+                        d.locomotionMode = entry.locomotionMode();
+                        d.exactLocal = false;
+                        it = cache.emplace(entry.playerId(), encodeCompactPlayerSpatialSlice(d)).first;
+                    }
+                    return it->second;
+                };
+
+                std::map<std::uint64_t, PreEncodedSlice> sharedNpcMotion;
+                const auto getSharedNpcMotionSlice
+                    = [&](const NativeActorMotion& m) -> std::span<const std::byte> {
+                    auto it = sharedNpcMotion.find(m.placement);
+                    if (it == sharedNpcMotion.end())
+                    {
+                        CompactNpcMotionDelta d{ m.placement, m.tick, m.position, m.velocity, m.yaw };
+                        it = sharedNpcMotion.emplace(m.placement, encodeCompactNpcMotionSlice(d, tickNow)).first;
+                    }
+                    return it->second;
+                };
+
+                std::map<PlayerId, PreEncodedSlice> sharedCombatPlayer;
+                const auto getSharedCombatPlayerSlice
+                    = [&](const PlayerCombatSnapshot& p) -> std::span<const std::byte> {
+                    auto it = sharedCombatPlayer.find(p.playerId);
+                    if (it == sharedCombatPlayer.end())
+                    {
+                        const auto d = fullVitalsDelta(1, p.playerId.value(), p.combatRevision.value(), p.health,
+                            p.maximumHealth, p.fatigue, p.maximumFatigue, p.magicka, p.maximumMagicka, p.dead,
+                            p.knockout);
+                        it = sharedCombatPlayer.emplace(p.playerId, encodeCompactCombatVitalsSlice(d, tickNow)).first;
+                    }
+                    return it->second;
+                };
+
+                std::map<ActorId, PreEncodedSlice> sharedCombatActor;
+                const auto getSharedCombatActorSlice
+                    = [&](const ActorCombatSnapshot& a) -> std::span<const std::byte> {
+                    auto it = sharedCombatActor.find(a.actorId);
+                    if (it == sharedCombatActor.end())
+                    {
+                        const auto d = fullVitalsDelta(2, a.actorId.value(), a.combatRevision.value(), a.health,
+                            a.maximumHealth, a.fatigue, a.maximumFatigue, a.magicka, a.maximumMagicka, a.dead,
+                            a.knockout);
+                        it = sharedCombatActor.emplace(a.actorId, encodeCompactCombatVitalsSlice(d, tickNow)).first;
+                    }
+                    return it->second;
+                };
+
+                std::map<std::tuple<std::uint8_t, std::uint64_t, bool>, PreEncodedSlice> sharedPresentation;
+                const auto getSharedPresentationSlice
+                    = [&](const ActorPresentationSnapshot& p, bool resetToIdle) -> std::span<const std::byte> {
+                    const auto key = std::tuple{ p.kind, p.id, resetToIdle };
+                    auto it = sharedPresentation.find(key);
+                    if (it == sharedPresentation.end())
+                    {
+                        CompactPresentationDelta d{ resetToIdle, p };
+                        it = sharedPresentation.emplace(key, encodeCompactPresentationSlice(d)).first;
+                    }
+                    return it->second;
+                };
+
+                std::deque<std::vector<std::byte>> ownedFrames;
+                std::vector<std::vector<std::byte>> helperFrames;
+                std::size_t helperCapacity = worldTimeUpdates.size();
+                for (const auto& [conn, delivery] : weatherUpdates)
+                {
+                    (void)conn;
+                    helperCapacity += delivery.chunks.size();
+                }
+                for (const auto& [conn, inv] : inventoryBaselines)
+                {
+                    if (!supportsScalableWire(conn))
+                        helperCapacity
+                            += inv.playerInventory.size() + inv.containers.size() + inv.groundItems.size() + 1;
+                }
+                helperFrames.reserve(helperCapacity);
+                std::vector<OutboundQueueSet::AtomicMessage> allMessages;
+                std::vector<std::pair<TransportConnectionId, std::vector<std::vector<std::byte>>>> compactLatest;
+
+                const auto addFramed = [&](TransportConnectionId conn, TransportChannel channel,
+                                           MessageClass msgClass, MessageKind kind, std::vector<std::byte> payload) {
+                    auto frame = encodeProtocolFrame(msgClass, kind, payload);
+                    auto* bytes = std::get_if<std::vector<std::byte>>(&frame);
+                    if (!bytes)
+                        return false;
+                    ownedFrames.push_back(std::move(*bytes));
+                    allMessages.push_back({ conn, channel, ownedFrames.back() });
+                    return true;
+                };
+
+                // 1. Common reliable lanes (identical for legacy and scalable sessions).
+                for (const auto& [conn, delivery] : routed)
+                    if (!addFramed(conn, TransportChannel::ReliableOrdered, MessageClass::ReliableOperation,
+                            MessageKind::ReliableObservationBatch,
+                            encodeReliableObservationBatch(delivery.observations)))
+                        return false;
+                for (const auto& [conn, delivery] : actorBaselines)
+                {
+                    if (!addFramed(conn, TransportChannel::ReliableOrdered, MessageClass::ReliableOperation,
+                            MessageKind::ReliableActorInterestBaseline,
+                            encodeReliableActorInterestBaseline(delivery.baseline))
+                        || !addFramed(conn, TransportChannel::LatestWins, MessageClass::LatestWinsSnapshot,
+                            MessageKind::LatestWinsActorSnapshot, encodeLatestWinsActorSnapshot(delivery.view)))
+                        return false;
+                }
+                for (const auto& [conn, view] : actorViews)
+                    if (!addFramed(conn, TransportChannel::LatestWins, MessageClass::LatestWinsSnapshot,
+                            MessageKind::LatestWinsActorSnapshot, encodeLatestWinsActorSnapshot(view)))
+                        return false;
+                for (const auto& [conn, delivery] : objectBaselines)
+                    if (!addFramed(conn, TransportChannel::ReliableOrdered, MessageClass::ReliableOperation,
+                            MessageKind::ReliableInteractiveObjectInterestBaseline,
+                            encodeReliableInteractiveObjectInterestBaseline(delivery.baseline)))
+                        return false;
+                for (const auto& [conn, events] : combatEvents)
+                {
+                    const bool gameplay = !events.events().empty() || !events.actorEvents().empty()
+                        || !events.magicEvents().empty() || !events.magicEffectEvents().empty();
+                    if (!gameplay && events.magicImpactCues().empty())
+                        continue;
+                    auto payload = encodeReliableCombatEventBatch(events);
+                    if (payload.size() <= ReliableOperationMaximumPayloadBytes)
+                    {
+                        if (!addFramed(conn, TransportChannel::ReliableOrdered, MessageClass::ReliableOperation,
+                                MessageKind::ReliableCombatEventBatch, std::move(payload)))
+                            return false;
+                        continue;
+                    }
+                    const auto emit = [&](std::span<const MagicImpactCue> cues, bool includeGameplay) {
+                        const auto built = ReliableCombatEventBatch::create(events.targetSessionId(),
+                            events.targetSessionGeneration(), events.serverTick(), events.canonicalRevision(),
+                            includeGameplay ? events.events() : std::span<const MeleeCombatEvent>{},
+                            includeGameplay ? events.actorEvents() : std::span<const ActorMeleeCombatEvent>{},
+                            includeGameplay ? events.magicEvents() : std::span<const MagicUseCombatEvent>{},
+                            includeGameplay ? events.magicEffectEvents() : std::span<const MagicEffectCombatEvent>{},
+                            cues);
+                        const auto* chunk = std::get_if<ReliableCombatEventBatch>(&built);
+                        return chunk
+                            && addFramed(conn, TransportChannel::ReliableOrdered, MessageClass::ReliableOperation,
+                                MessageKind::ReliableCombatEventBatch, encodeReliableCombatEventBatch(*chunk));
+                    };
+                    if (gameplay && !emit({}, true))
+                        return false;
+                    for (std::size_t offset = 0; offset < events.magicImpactCues().size(); offset += 32)
+                        if (!emit(events.magicImpactCues().subspan(
+                                      offset, std::min<std::size_t>(32, events.magicImpactCues().size() - offset)),
+                                false))
+                            return false;
+                }
+                for (const auto& [conn, dlgResult] : dialogueChoiceResults)
+                    if (!addFramed(conn, TransportChannel::ReliableOrdered, MessageClass::ReliableOperation,
+                            MessageKind::ReliableDialogueChoiceResult, encodeReliableDialogueChoiceResult(dlgResult)))
+                        return false;
+                for (const auto& [conn, delivery] : weatherUpdates)
+                    if (!appendWeatherMessages(helperFrames, allMessages, conn, delivery))
+                        return false;
+                for (const auto& [conn, state] : worldTimeUpdates)
+                    if (!appendWorldTimeMessage(helperFrames, allMessages, conn, state))
+                        return false;
+                for (const auto& [conn, amb] : ambient)
+                    if (!validAmbientBatch(amb)
+                        || !addFramed(conn, TransportChannel::ReliableOrdered, MessageClass::ReliableOperation,
+                            MessageKind::ReliableAmbientBatch, encodeReliableAmbientBatch(amb)))
+                        return false;
+                for (const auto& [conn, view] : personal)
+                    if (!validPersonalDialogue(view)
+                        || !addFramed(conn, TransportChannel::ReliableOrdered, MessageClass::ReliableOperation,
+                            MessageKind::ReliablePersonalDialogue, encodeReliablePersonalDialogue(view)))
+                        return false;
+
+                // 2. Legacy sessions: preserve exact existing LatestWinsSnapshot / Inventory / Combat wire frames.
+                for (const auto& [conn, view] : routedViews)
+                    if (!supportsScalableWire(conn))
+                        if (!addFramed(conn, TransportChannel::LatestWins, MessageClass::LatestWinsSnapshot,
+                                MessageKind::LatestWinsSnapshot, encodeLatestWinsSnapshot(view)))
+                            return false;
+                for (const auto& [conn, inv] : inventoryBaselines)
+                    if (!supportsScalableWire(conn))
+                        if (!appendInventoryInterestMessages(helperFrames, allMessages, conn, inv))
+                            return false;
+                for (const auto& [conn, combat] : combatViews)
+                    if (!supportsScalableWire(conn))
+                        if (!addFramed(conn, TransportChannel::LatestWins, MessageClass::LatestWinsSnapshot,
+                                MessageKind::LatestWinsCombatSnapshot, encodeLatestWinsCombatSnapshot(combat)))
+                            return false;
+
+                // 3. Scalable sessions: shared doors, scoped inventory/container/ground patches,
+                //    event-driven ReliableEquipmentUpdate, and shared distance-tiered MTU chunks.
+                for (const auto& target : prepared.candidateState().activeSessions())
+                {
+                    const auto connOpt = mWiring->sessions.connectionForSession(target.sessionId());
+                    if (!connOpt || !supportsScalableWire(*connOpt))
+                        continue;
+                    const TransportConnectionId conn = *connOpt;
+                    const auto* selfPlayer = prepared.candidateState().findPlayer(target.playerId());
+                    if (!selfPlayer)
+                        continue;
+                    auto& obs = mScalableObservers[target.sessionId()];
+                    const bool changedCell = scalableChangedCells.contains(conn);
+                    const auto viewIt = viewsByConn.find(conn);
+                    const LatestWinsSnapshot* view = viewIt != viewsByConn.end() ? viewIt->second : nullptr;
+                    const auto invIt = invByConn.find(conn);
+                    const InventoryInterestDelivery* inv = invIt != invByConn.end() ? invIt->second : nullptr;
+                    const auto combatIt = combatByConn.find(conn);
+                    const LatestWinsCombatSnapshot* combat = combatIt != combatByConn.end() ? combatIt->second : nullptr;
+
+                    // 3a. Shared ~40 B ReliableDoorStateUpdate (when doors changed and no full cell ground sent).
+                    const bool hasFullGroundInInv = inv && !inv->groundItems.empty();
+                    if (!sharedDoorFrames.empty() && !changedCell && !hasFullGroundInInv && supportsInventory(conn))
+                    {
+                        for (const auto& [doorCell, doorFrame] : sharedDoorFrames)
+                        {
+                            if (!sharesCellNeighborhood(selfPlayer->transform().cell(), doorCell))
+                                continue;
+                            allMessages.push_back({ conn, TransportChannel::ReliableOrdered, doorFrame });
+                            if (auto gcIt = obs.lastGroundCells.find(doorCell); gcIt != obs.lastGroundCells.end())
+                            {
+                                for (const auto& d : dirtyDoorsByCell.at(doorCell))
+                                {
+                                    auto dit = std::ranges::lower_bound(
+                                        gcIt->second.doors, d.placement, {}, &NativeDoorSnapshot::placement);
+                                    if (dit != gcIt->second.doors.end() && dit->placement == d.placement)
+                                        *dit = d;
+                                    else
+                                        gcIt->second.doors.insert(dit, d);
+                                }
+                            }
+                        }
+                    }
+
+                    // 3b. Scoped player inventory, container, and single-cell ground deltas.
+                    if (inv && (!inv->playerInventory.empty() || !inv->containers.empty() || !inv->groundItems.empty()))
+                    {
+                        // Player inventory: only send if stacks/equipment/revision actually changed.
+                        if (!inv->playerInventory.empty())
+                        {
+                            const auto& pi = inv->playerInventory.front();
+                            const bool shouldSendPi = (obs.inventorySeeded
+                                    ? (!obs.lastPlayerInventory || !playerInventorySameContent(*obs.lastPlayerInventory, pi))
+                                    : (fullInventoryScopeUnknown || changedCell
+                                        || std::ranges::find(hintedDirtyPlayers, target.playerId())
+                                            != hintedDirtyPlayers.end()));
+                            if (shouldSendPi)
+                            {
+                                for (const auto& chunk : inv->playerInventory)
+                                    if (!addFramed(conn, TransportChannel::ReliableOrdered,
+                                            MessageClass::ReliableOperation,
+                                            MessageKind::ReliablePlayerInventoryBaseline,
+                                            encodeReliablePlayerInventoryBaseline(chunk)))
+                                        return false;
+                            }
+                            if (inv->playerInventory.size() == 1)
+                                obs.lastPlayerInventory = pi;
+                            else
+                                obs.lastPlayerInventory.reset();
+                        }
+
+                        // Containers: full set on cell change; otherwise only changed/new containers
+                        // plus reliable removal notices for despawned in-cell containers.
+                        std::vector<ContainerId> removedContainers;
+                        if (changedCell)
+                        {
+                            obs.lastContainers.clear();
+                            for (const auto& c : inv->containers)
+                            {
+                                if (!addFramed(conn, TransportChannel::ReliableOrdered, MessageClass::ReliableOperation,
+                                        MessageKind::ReliableContainerInventoryBaseline,
+                                        encodeReliableContainerInventoryBaseline(c)))
+                                    return false;
+                                if (c.header.chunkCount == 1)
+                                    obs.lastContainers.insert_or_assign(c.container, c);
+                            }
+                        }
+                        else
+                        {
+                            std::set<ContainerId> curContainers;
+                            for (const auto& c : inv->containers)
+                            {
+                                curContainers.insert(c.container);
+                                const auto prevIt = obs.lastContainers.find(c.container);
+                                const bool changed = (prevIt != obs.lastContainers.end())
+                                    ? !containerSameContent(prevIt->second, c)
+                                    : (!obs.inventorySeeded
+                                            ? (fullInventoryScopeUnknown
+                                                || std::ranges::find(hintedDirtyContainers, c.container)
+                                                    != hintedDirtyContainers.end())
+                                            : true);
+                                if (changed)
+                                {
+                                    if (!addFramed(conn, TransportChannel::ReliableOrdered,
+                                            MessageClass::ReliableOperation,
+                                            MessageKind::ReliableContainerInventoryBaseline,
+                                            encodeReliableContainerInventoryBaseline(c)))
+                                        return false;
+                                }
+                                if (c.header.chunkCount == 1)
+                                    obs.lastContainers.insert_or_assign(c.container, c);
+                            }
+                            if (obs.inventorySeeded)
+                            {
+                                for (auto it = obs.lastContainers.begin(); it != obs.lastContainers.end();)
+                                {
+                                    if (!curContainers.contains(it->first))
+                                    {
+                                        removedContainers.push_back(it->first);
+                                        it = obs.lastContainers.erase(it);
+                                    }
+                                    else
+                                        ++it;
+                                }
+                                std::ranges::sort(removedContainers);
+                            }
+                        }
+
+                        // Ground items: full baseline on cell change; otherwise single-cell ReliableGroundCellPatch!
+                        if (!inv->groundItems.empty())
+                        {
+                            const auto& primary = inv->groundItems.front();
+                            if (changedCell || inv->groundItems.size() > 1)
+                            {
+                                obs.lastGroundCells.clear();
+                                for (const auto& g : inv->groundItems)
+                                    if (!addFramed(conn, TransportChannel::ReliableOrdered,
+                                            MessageClass::ReliableOperation, MessageKind::ReliableGroundItemBaseline,
+                                            encodeReliableGroundItemBaseline(g)))
+                                        return false;
+                                if (inv->groundItems.size() == 1)
+                                {
+                                    obs.lastGroundCells.insert_or_assign(
+                                        primary.cell, groundPatchFromBaseline(primary, tickNow, revNow));
+                                    for (const auto& nb : primary.neighbors)
+                                        obs.lastGroundCells.insert_or_assign(
+                                            nb.cell, groundPatchFromBaseline(nb, tickNow, revNow));
+                                }
+                            }
+                            else
+                            {
+                                const auto maybeSendCellPatch
+                                    = [&](const ReliableGroundItemBaseline& cellBaseline, bool attachRemoved) {
+                                          auto patch = groundPatchFromBaseline(cellBaseline, tickNow, revNow);
+                                          if (attachRemoved && !removedContainers.empty())
+                                              patch.removedContainers = removedContainers;
+                                          const auto prevIt = obs.lastGroundCells.find(patch.cell);
+                                          const bool contentChanged = (prevIt != obs.lastGroundCells.end())
+                                              ? !groundPatchSameContent(prevIt->second, patch)
+                                              : (!obs.inventorySeeded
+                                                      ? (fullInventoryScopeUnknown || hintedGroundDirty
+                                                          || !dirtyDoorEntries.empty())
+                                                      : true);
+                                          const bool changed = contentChanged || !patch.removedContainers.empty();
+                                          if (changed)
+                                          {
+                                              auto encoded = encodeReliableGroundCellPatch(patch);
+                                              if (encoded.empty())
+                                                  return false;
+                                              if (!addFramed(conn, TransportChannel::ReliableOrdered,
+                                                      MessageClass::ReliableOperation,
+                                                      MessageKind::ReliableGroundCellPatch, std::move(encoded)))
+                                                  return false;
+                                          }
+                                          patch.removedContainers.clear();
+                                          obs.lastGroundCells.insert_or_assign(patch.cell, std::move(patch));
+                                          return true;
+                                      };
+                                if (!maybeSendCellPatch(primary, true))
+                                    return false;
+                                for (const auto& nb : primary.neighbors)
+                                    if (!maybeSendCellPatch(nb, false))
+                                        return false;
+                            }
+                        }
+                        else if (!removedContainers.empty())
+                        {
+                            if (const auto gcIt = obs.lastGroundCells.find(selfPlayer->transform().cell());
+                                gcIt != obs.lastGroundCells.end())
+                            {
+                                auto patch = gcIt->second;
+                                patch.serverTick = tickNow;
+                                patch.canonicalRevision = revNow;
+                                patch.removedContainers = std::move(removedContainers);
+                                auto encoded = encodeReliableGroundCellPatch(patch);
+                                if (encoded.empty()
+                                    || !addFramed(conn, TransportChannel::ReliableOrdered,
+                                        MessageClass::ReliableOperation, MessageKind::ReliableGroundCellPatch,
+                                        std::move(encoded)))
+                                    return false;
+                            }
+                        }
+                        obs.inventorySeeded = true;
+                    }
+
+                    // 3c. Event-driven ReliableEquipmentUpdate (equipment, appearance, hiddenActors,
+                    //     physicalScope, selfSkills, activeEffects) — 0 B/s steady state!
+                    if ((inv && inv->equipment) || combat)
+                    {
+                        const bool hasEquipmentPayload = (inv && inv->equipment.has_value());
+                        const bool sendComplete = hasEquipmentPayload && (!obs.equipmentSeeded || changedCell);
+                        ReliableEquipmentUpdate eqDelta;
+                        eqDelta.serverTick = tickNow;
+                        eqDelta.canonicalRevision = revNow;
+                        eqDelta.completeBaseline = sendComplete;
+                        bool anyEqChange = sendComplete;
+
+                        if (hasEquipmentPayload)
+                        {
+                            const auto& eq = *inv->equipment;
+                            eqDelta.characterBodies = eq.characterBodies;
+                            eqDelta.physicalScope = eq.physicalScope;
+                            if (sendComplete)
+                            {
+                                eqDelta.hiddenActorsPresent = !eq.hiddenActors.empty();
+                                eqDelta.hiddenActors = eq.hiddenActors;
+                                eqDelta.members = eq.members;
+                                eqDelta.actors = eq.actors;
+                                eqDelta.appearances = eq.appearances;
+                                obs.lastCharacterBodies = eq.characterBodies;
+                                obs.lastPhysicalScope = eq.physicalScope;
+                                obs.lastHiddenActors = eq.hiddenActors;
+                                obs.lastEquipmentPlayers.clear();
+                                for (const auto& m : eq.members)
+                                    obs.lastEquipmentPlayers.insert_or_assign(m.player, m);
+                                obs.lastEquipmentActors.clear();
+                                for (const auto& a : eq.actors)
+                                    obs.lastEquipmentActors.insert_or_assign(a.actor, a);
+                                obs.lastAppearances.clear();
+                                for (const auto& a : eq.appearances)
+                                    obs.lastAppearances.insert_or_assign(a.player, a);
+                            }
+                            else
+                            {
+                                if (eq.characterBodies != obs.lastCharacterBodies
+                                    || eq.physicalScope != obs.lastPhysicalScope)
+                                {
+                                    anyEqChange = true;
+                                    obs.lastCharacterBodies = eq.characterBodies;
+                                    obs.lastPhysicalScope = eq.physicalScope;
+                                }
+                                if (eq.hiddenActors != obs.lastHiddenActors)
+                                {
+                                    anyEqChange = true;
+                                    eqDelta.hiddenActorsPresent = true;
+                                    eqDelta.hiddenActors = eq.hiddenActors;
+                                    obs.lastHiddenActors = eq.hiddenActors;
+                                }
+                                std::set<PlayerId> curPlayers;
+                                for (const auto& m : eq.members)
+                                {
+                                    curPlayers.insert(m.player);
+                                    const auto it = obs.lastEquipmentPlayers.find(m.player);
+                                    if (it == obs.lastEquipmentPlayers.end() || it->second != m)
+                                    {
+                                        eqDelta.members.push_back(m);
+                                        obs.lastEquipmentPlayers.insert_or_assign(m.player, m);
+                                        anyEqChange = true;
+                                    }
+                                }
+                                for (auto it = obs.lastEquipmentPlayers.begin(); it != obs.lastEquipmentPlayers.end();)
+                                {
+                                    if (!curPlayers.contains(it->first))
+                                    {
+                                        eqDelta.removedPlayers.push_back(it->first);
+                                        obs.lastAppearances.erase(it->first);
+                                        it = obs.lastEquipmentPlayers.erase(it);
+                                        anyEqChange = true;
+                                    }
+                                    else
+                                        ++it;
+                                }
+                                for (const auto& a : eq.appearances)
+                                {
+                                    const auto it = obs.lastAppearances.find(a.player);
+                                    if (it == obs.lastAppearances.end() || it->second != a)
+                                    {
+                                        eqDelta.appearances.push_back(a);
+                                        obs.lastAppearances.insert_or_assign(a.player, a);
+                                        anyEqChange = true;
+                                    }
+                                }
+                                std::set<ContainerId> curActors;
+                                for (const auto& a : eq.actors)
+                                {
+                                    curActors.insert(a.actor);
+                                    const auto it = obs.lastEquipmentActors.find(a.actor);
+                                    if (it == obs.lastEquipmentActors.end() || it->second != a)
+                                    {
+                                        eqDelta.actors.push_back(a);
+                                        obs.lastEquipmentActors.insert_or_assign(a.actor, a);
+                                        anyEqChange = true;
+                                    }
+                                }
+                                for (auto it = obs.lastEquipmentActors.begin(); it != obs.lastEquipmentActors.end();)
+                                {
+                                    if (!curActors.contains(it->first))
+                                    {
+                                        eqDelta.removedActors.push_back(it->first);
+                                        it = obs.lastEquipmentActors.erase(it);
+                                        anyEqChange = true;
+                                    }
+                                    else
+                                        ++it;
+                                }
+                            }
+                        }
+                        else
+                        {
+                            eqDelta.characterBodies = obs.lastCharacterBodies;
+                            eqDelta.physicalScope = obs.lastPhysicalScope;
+                        }
+
+                        if (combat)
+                        {
+                            if (combat->selfSkills().size() == ReplicatedCombatSkillCount)
+                            {
+                                std::array<CombatSkillSnapshot, ReplicatedCombatSkillCount> skills{};
+                                std::ranges::copy(combat->selfSkills(), skills.begin());
+                                if (sendComplete || !obs.lastSelfSkills || *obs.lastSelfSkills != skills)
+                                {
+                                    eqDelta.selfSkills = skills;
+                                    obs.lastSelfSkills = skills;
+                                    anyEqChange = true;
+                                }
+                            }
+                            std::vector<ActiveMagicEffectSnapshot> effects(
+                                combat->activeEffects().begin(), combat->activeEffects().end());
+                            if (sendComplete || effects != obs.lastActiveEffects)
+                            {
+                                eqDelta.activeEffects = effects;
+                                obs.lastActiveEffects = std::move(effects);
+                                anyEqChange = true;
+                            }
+                        }
+
+                        if (anyEqChange && supportsInventory(conn))
+                        {
+                            auto encoded = encodeReliableEquipmentUpdate(eqDelta);
+                            if (encoded.empty())
+                                return false;
+                            if (!addFramed(conn, TransportChannel::ReliableOrdered, MessageClass::ReliableOperation,
+                                    MessageKind::ReliableEquipmentUpdate, std::move(encoded)))
+                                return false;
+                            if (hasEquipmentPayload)
+                                obs.equipmentSeeded = true;
+                        }
+                    }
+
+                    // 3d. Shared once-per-tick distance-tiered MTU-chunked CompactWorldSnapshotChunk!
+                    if (view || combat || (inv && inv->equipment && !inv->equipment->motions.empty()))
+                    {
+                        const Position3 observerPos = selfPlayer->transform().position();
+                        CompactWorldSelfHeader selfHeader;
+                        bool hasSelfHeaderContent = false;
+                        std::vector<std::span<const std::byte>> playerSpans;
+                        std::vector<std::span<const std::byte>> npcSpans;
+                        std::vector<std::span<const std::byte>> combatSpans;
+                        std::vector<std::span<const std::byte>> presSpans;
+
+                        // Active-combat lookup for priority tiering (combatants stay 30 Hz).
+                        std::set<std::pair<std::uint8_t, std::uint64_t>> highPriorityEntities;
+                        if (combat)
+                        {
+                            for (const auto& p : combat->presentation())
+                                if (isActiveCombatPresentation(p))
+                                    highPriorityEntities.insert({ p.kind, p.id });
+                        }
+
+                        if (view)
+                        {
+                            if (view->header().acknowledgedCommandSequence())
+                            {
+                                selfHeader.acknowledgedCommandSequence = view->header().acknowledgedCommandSequence();
+                                hasSelfHeaderContent = true;
+                            }
+                            if (view->playerPhysics())
+                            {
+                                const bool physicsChanged = !obs.spatialSeeded || obs.lastSelfPhysics != view->playerPhysics();
+                                const bool physicsPeriodic = tickNow.value() >= obs.lastSelfPhysicsTick + 15u;
+                                if (physicsChanged || obs.selfPhysicsRepeat > 0 || physicsPeriodic)
+                                {
+                                    selfHeader.selfPhysics = view->playerPhysics();
+                                    obs.lastSelfPhysics = view->playerPhysics();
+                                    obs.lastSelfPhysicsTick = tickNow.value();
+                                    obs.selfPhysicsRepeat = physicsChanged ? 2u
+                                        : static_cast<std::uint8_t>(
+                                              obs.selfPhysicsRepeat > 0 ? obs.selfPhysicsRepeat - 1u : 0u);
+                                    hasSelfHeaderContent = true;
+                                }
+                            }
+                            std::set<PlayerId> curVisiblePlayers;
+                            std::vector<const SpatialEntitySnapshot*> stationaryPeers;
+                            for (const auto& entry : view->view().entries())
+                            {
+                                if (entry.playerId() == target.playerId())
+                                {
+                                    CompactPlayerSpatialDelta selfDelta;
+                                    selfDelta.playerId = entry.playerId();
+                                    auto& sent = obs.sentPlayers[entry.playerId()];
+                                    const bool needMeta = !obs.spatialSeeded || !sent.metadataSent
+                                        || sent.cell != entry.transform().cell()
+                                        || sent.entityRevision != entry.entityRevision()
+                                        || sent.authorityEpoch != entry.authorityEpoch();
+                                    if (needMeta)
+                                    {
+                                        selfDelta.entityId = entry.entityId();
+                                        selfDelta.appearanceId = entry.appearanceId();
+                                        selfDelta.entityRevision = entry.entityRevision();
+                                        selfDelta.authorityEpoch = entry.authorityEpoch();
+                                        selfDelta.cell = entry.transform().cell();
+                                    }
+                                    selfDelta.position = entry.transform().position();
+                                    selfDelta.orientation = entry.transform().orientation();
+                                    selfDelta.linearVelocity = entry.linearVelocity();
+                                    selfDelta.locomotionMode = entry.locomotionMode();
+                                    selfDelta.exactLocal = true;
+                                    selfHeader.selfSpatial = selfDelta;
+                                    hasSelfHeaderContent = true;
+                                    sent = { selfDelta.position, selfDelta.orientation, selfDelta.linearVelocity,
+                                        selfDelta.locomotionMode, entry.transform().cell(), entry.entityRevision(),
+                                        entry.authorityEpoch(), 0, true };
+                                    continue;
+                                }
+
+                                curVisiblePlayers.insert(entry.playerId());
+                                const auto prevIt = obs.sentPlayers.find(entry.playerId());
+                                const bool isNew = (prevIt == obs.sentPlayers.end() || !prevIt->second.metadataSent);
+                                const bool metaChanged = isNew
+                                    || prevIt->second.cell != entry.transform().cell()
+                                    || prevIt->second.entityRevision != entry.entityRevision()
+                                    || prevIt->second.authorityEpoch != entry.authorityEpoch();
+                                const bool moved = isNew
+                                    || prevIt->second.position != entry.transform().position()
+                                    || prevIt->second.orientation != entry.transform().orientation()
+                                    || prevIt->second.velocity != entry.linearVelocity()
+                                    || prevIt->second.mode != entry.locomotionMode();
+
+                                const double distSq = distanceGameUnitsSq(observerPos, entry.transform().position());
+                                const bool highPrio
+                                    = highPriorityEntities.contains({ 1, entry.playerId().value() });
+
+                                bool sendPeer = false;
+                                if (metaChanged)
+                                {
+                                    sendPeer = true;
+                                }
+                                else if (moved)
+                                {
+                                    sendPeer = tierAllowsTick(distSq, highPrio, tickNow.value(), entry.playerId().value());
+                                }
+                                else if (prevIt->second.repeatRemaining > 0)
+                                {
+                                    sendPeer = true;
+                                }
+                                else
+                                {
+                                    stationaryPeers.push_back(&entry);
+                                }
+
+                                if (sendPeer)
+                                {
+                                    playerSpans.push_back(getSharedPlayerSlice(entry, metaChanged));
+                                    auto& sent = obs.sentPlayers[entry.playerId()];
+                                    const bool stopped = (entry.linearVelocity() == LinearVelocity3(0, 0, 0));
+                                    const std::uint8_t nextRepeat = metaChanged ? 2u
+                                        : (moved ? (stopped ? 2u : 0u)
+                                                 : static_cast<std::uint8_t>(
+                                                       sent.repeatRemaining > 0 ? sent.repeatRemaining - 1u : 0u));
+                                    sent = { entry.transform().position(), entry.transform().orientation(),
+                                        entry.linearVelocity(), entry.locomotionMode(), entry.transform().cell(),
+                                        entry.entityRevision(), entry.authorityEpoch(), nextRepeat, true };
+                                }
+                            }
+                            // Round-robin self-healing trickle: 1 stationary peer per tick.
+                            if (!stationaryPeers.empty())
+                            {
+                                const auto* tricklePeer
+                                    = stationaryPeers[obs.trickleCursor % stationaryPeers.size()];
+                                playerSpans.push_back(getSharedPlayerSlice(*tricklePeer, false));
+                            }
+                            for (auto it = obs.sentPlayers.begin(); it != obs.sentPlayers.end();)
+                            {
+                                if (it->first != target.playerId() && !curVisiblePlayers.contains(it->first))
+                                    it = obs.sentPlayers.erase(it);
+                                else
+                                    ++it;
+                            }
+                        }
+
+                        // NPC motions: distance-tiered + stationary suppression + 3-tick stop repeat + trickle.
+                        if (inv && inv->equipment)
+                        {
+                            std::set<std::uint64_t> curNpcs;
+                            std::vector<const NativeActorMotion*> stationaryNpcs;
+                            for (const auto& m : inv->equipment->motions)
+                            {
+                                curNpcs.insert(m.placement);
+                                const auto prevIt = obs.sentNpcMotions.find(m.placement);
+                                const bool isNew = (prevIt == obs.sentNpcMotions.end());
+                                const bool moved = isNew || prevIt->second.position != m.position
+                                    || prevIt->second.velocity != m.velocity || prevIt->second.yaw != m.yaw;
+                                const double distSq = distanceGameUnitsSq(observerPos, m.position);
+                                const bool highPrio = highPriorityEntities.contains({ 2, m.placement });
+
+                                bool sendNpc = false;
+                                if (isNew)
+                                    sendNpc = true;
+                                else if (moved)
+                                    sendNpc = tierAllowsTick(distSq, highPrio, tickNow.value(), m.placement);
+                                else if (prevIt->second.repeatRemaining > 0)
+                                    sendNpc = true;
+                                else
+                                    stationaryNpcs.push_back(&m);
+
+                                if (sendNpc)
+                                {
+                                    npcSpans.push_back(getSharedNpcMotionSlice(m));
+                                    auto& sent = obs.sentNpcMotions[m.placement];
+                                    const bool stopped
+                                        = (m.velocity[0] == 0.f && m.velocity[1] == 0.f && m.velocity[2] == 0.f);
+                                    const std::uint8_t nextRepeat = isNew ? 2u
+                                        : (moved ? (stopped ? 2u : 0u)
+                                                 : static_cast<std::uint8_t>(
+                                                       sent.repeatRemaining > 0 ? sent.repeatRemaining - 1u : 0u));
+                                    sent = { m.position, m.velocity, m.yaw, nextRepeat };
+                                }
+                            }
+                            if (!stationaryNpcs.empty())
+                            {
+                                const auto* trickleNpc = stationaryNpcs[obs.trickleCursor % stationaryNpcs.size()];
+                                npcSpans.push_back(getSharedNpcMotionSlice(*trickleNpc));
+                            }
+                            for (auto it = obs.sentNpcMotions.begin(); it != obs.sentNpcMotions.end();)
+                            {
+                                if (!curNpcs.contains(it->first))
+                                    it = obs.sentNpcMotions.erase(it);
+                                else
+                                    ++it;
+                            }
+                        }
+
+                        // Combat vitals + sparse presentation + projectiles.
+                        if (combat)
+                        {
+                            const auto vitalsChanged = [](const ScalableObserverState::SentCombatVitals& prev,
+                                                           std::uint64_t rev, float h, float mh, float f, float mf,
+                                                           float m, float mm, bool dead, const KnockoutSnapshot& ko) {
+                                return prev.revision != rev || prev.health != h || prev.maximumHealth != mh
+                                    || prev.fatigue != f || prev.maximumFatigue != mf || prev.magicka != m
+                                    || prev.maximumMagicka != mm || prev.dead != dead || prev.knockout != ko;
+                            };
+
+                            // Self combat vitals (3-tick repeat on change + 2 Hz self-healing refresh)
+                            const bool selfNew = !obs.sentSelfCombat.has_value();
+                            const bool selfChanged = selfNew
+                                || vitalsChanged(*obs.sentSelfCombat, combat->selfCombatRevision().value(),
+                                    combat->selfHealth(), combat->selfMaximumHealth(), combat->selfFatigue(),
+                                    combat->selfMaximumFatigue(), combat->selfMagicka(), combat->selfMaximumMagicka(),
+                                    combat->selfDead(), combat->selfKnockout());
+                            const bool selfPeriodic = tickNow.value() >= obs.lastSelfCombatTick + 15u;
+                            if (selfChanged || (!selfNew && obs.sentSelfCombat->repeatRemaining > 0) || selfPeriodic)
+                            {
+                                selfHeader.selfCombat = fullVitalsDelta(1, target.playerId().value(),
+                                    combat->selfCombatRevision().value(), combat->selfHealth(),
+                                    combat->selfMaximumHealth(), combat->selfFatigue(), combat->selfMaximumFatigue(),
+                                    combat->selfMagicka(), combat->selfMaximumMagicka(), combat->selfDead(),
+                                    combat->selfKnockout());
+                                hasSelfHeaderContent = true;
+                                const std::uint8_t nextRep = selfChanged ? 2u
+                                    : static_cast<std::uint8_t>(
+                                          (!selfNew && obs.sentSelfCombat->repeatRemaining > 0)
+                                              ? obs.sentSelfCombat->repeatRemaining - 1u
+                                              : 0u);
+                                obs.sentSelfCombat = { combat->selfCombatRevision().value(), combat->selfHealth(),
+                                    combat->selfMaximumHealth(), combat->selfFatigue(), combat->selfMaximumFatigue(),
+                                    combat->selfMagicka(), combat->selfMaximumMagicka(), combat->selfDead(),
+                                    combat->selfKnockout(), nextRep };
+                                obs.lastSelfCombatTick = tickNow.value();
+                            }
+
+                            // Remote combat players (3-tick repeat + 1/tick round-robin trickle + 3-tick removal repeat)
+                            std::set<PlayerId> curCombatPlayers;
+                            std::vector<const PlayerCombatSnapshot*> unchangedCombatPlayers;
+                            for (const auto& p : combat->players())
+                            {
+                                curCombatPlayers.insert(p.playerId);
+                                obs.pendingRemovedCombatPlayers.erase(p.playerId);
+                                const auto prevIt = obs.sentCombatPlayers.find(p.playerId);
+                                const bool isNew = (prevIt == obs.sentCombatPlayers.end());
+                                const bool changed = isNew
+                                    || vitalsChanged(prevIt->second, p.combatRevision.value(), p.health,
+                                        p.maximumHealth, p.fatigue, p.maximumFatigue, p.magicka, p.maximumMagicka,
+                                        p.dead, p.knockout);
+                                if (changed || prevIt->second.repeatRemaining > 0)
+                                {
+                                    combatSpans.push_back(getSharedCombatPlayerSlice(p));
+                                    const std::uint8_t nextRep = changed ? 2u
+                                        : static_cast<std::uint8_t>(
+                                              prevIt->second.repeatRemaining > 0
+                                                  ? prevIt->second.repeatRemaining - 1u
+                                                  : 0u);
+                                    obs.sentCombatPlayers[p.playerId] = { p.combatRevision.value(), p.health,
+                                        p.maximumHealth, p.fatigue, p.maximumFatigue, p.magicka, p.maximumMagicka,
+                                        p.dead, p.knockout, nextRep };
+                                }
+                                else
+                                {
+                                    unchangedCombatPlayers.push_back(&p);
+                                }
+                            }
+                            if (!unchangedCombatPlayers.empty())
+                            {
+                                const auto* trickleCp
+                                    = unchangedCombatPlayers[obs.trickleCursor % unchangedCombatPlayers.size()];
+                                combatSpans.push_back(getSharedCombatPlayerSlice(*trickleCp));
+                            }
+                            for (auto it = obs.sentCombatPlayers.begin(); it != obs.sentCombatPlayers.end();)
+                            {
+                                if (!curCombatPlayers.contains(it->first))
+                                {
+                                    obs.pendingRemovedCombatPlayers[it->first] = 3u;
+                                    obs.sentPresentation.erase({ 1, it->first.value() });
+                                    it = obs.sentCombatPlayers.erase(it);
+                                }
+                                else
+                                    ++it;
+                            }
+                            for (auto it = obs.pendingRemovedCombatPlayers.begin();
+                                 it != obs.pendingRemovedCombatPlayers.end();)
+                            {
+                                selfHeader.removedCombatPlayers.push_back(it->first);
+                                hasSelfHeaderContent = true;
+                                if (it->second <= 1u)
+                                    it = obs.pendingRemovedCombatPlayers.erase(it);
+                                else
+                                {
+                                    --it->second;
+                                    ++it;
+                                }
+                            }
+
+                            // Combat actors (3-tick repeat + 1/tick round-robin trickle + 3-tick removal repeat)
+                            std::set<ActorId> curCombatActors;
+                            std::vector<const ActorCombatSnapshot*> unchangedCombatActors;
+                            for (const auto& a : combat->actors())
+                            {
+                                curCombatActors.insert(a.actorId);
+                                obs.pendingRemovedCombatActors.erase(a.actorId);
+                                const auto prevIt = obs.sentCombatActors.find(a.actorId);
+                                const bool isNew = (prevIt == obs.sentCombatActors.end());
+                                const bool changed = isNew
+                                    || vitalsChanged(prevIt->second, a.combatRevision.value(), a.health,
+                                        a.maximumHealth, a.fatigue, a.maximumFatigue, a.magicka, a.maximumMagicka,
+                                        a.dead, a.knockout);
+                                if (changed || prevIt->second.repeatRemaining > 0)
+                                {
+                                    combatSpans.push_back(getSharedCombatActorSlice(a));
+                                    const std::uint8_t nextRep = changed ? 2u
+                                        : static_cast<std::uint8_t>(
+                                              prevIt->second.repeatRemaining > 0
+                                                  ? prevIt->second.repeatRemaining - 1u
+                                                  : 0u);
+                                    obs.sentCombatActors[a.actorId] = { a.combatRevision.value(), a.health,
+                                        a.maximumHealth, a.fatigue, a.maximumFatigue, a.magicka, a.maximumMagicka,
+                                        a.dead, a.knockout, nextRep };
+                                }
+                                else
+                                {
+                                    unchangedCombatActors.push_back(&a);
+                                }
+                            }
+                            if (!unchangedCombatActors.empty())
+                            {
+                                const auto* trickleCa
+                                    = unchangedCombatActors[obs.trickleCursor % unchangedCombatActors.size()];
+                                combatSpans.push_back(getSharedCombatActorSlice(*trickleCa));
+                            }
+                            for (auto it = obs.sentCombatActors.begin(); it != obs.sentCombatActors.end();)
+                            {
+                                if (!curCombatActors.contains(it->first))
+                                {
+                                    obs.pendingRemovedCombatActors[it->first] = 3u;
+                                    obs.sentPresentation.erase({ 2, it->first.value() });
+                                    it = obs.sentCombatActors.erase(it);
+                                }
+                                else
+                                    ++it;
+                            }
+                            for (auto it = obs.pendingRemovedCombatActors.begin();
+                                 it != obs.pendingRemovedCombatActors.end();)
+                            {
+                                selfHeader.removedCombatActors.push_back(it->first);
+                                hasSelfHeaderContent = true;
+                                if (it->second <= 1u)
+                                    it = obs.pendingRemovedCombatActors.erase(it);
+                                else
+                                {
+                                    --it->second;
+                                    ++it;
+                                }
+                            }
+
+                            // Sparse/dirty-only presentation deltas + 1/tick self-healing trickle
+                            // (recovers dropped resetToIdle or life-generation bumps across burst loss).
+                            std::set<std::pair<std::uint8_t, std::uint64_t>> curPresKeys;
+                            std::vector<std::pair<const ActorPresentationSnapshot*, bool>> unchangedPres;
+                            for (const auto& p : combat->presentation())
+                            {
+                                const auto key = std::pair{ p.kind, p.id };
+                                curPresKeys.insert(key);
+                                const bool idle = isDefaultIdlePresentation(p);
+                                const auto prevIt = obs.sentPresentation.find(key);
+                                const bool isNew = (prevIt == obs.sentPresentation.end());
+                                if (isNew && idle && p.life == 1 && !p.movementOwned)
+                                {
+                                    // Client synthesizes default idle {kind, id, life=1}; omit from initial wire!
+                                    obs.sentPresentation[key] = { p, 0 };
+                                    unchangedPres.emplace_back(&p, true);
+                                    continue;
+                                }
+                                const bool changed = isNew || prevIt->second.snapshot != p;
+                                if (changed || prevIt->second.repeatRemaining > 0)
+                                {
+                                    const bool resetToIdle = idle && !isNew;
+                                    presSpans.push_back(getSharedPresentationSlice(p, resetToIdle));
+                                    const std::uint8_t nextRep = changed ? 2u
+                                        : static_cast<std::uint8_t>(
+                                              prevIt->second.repeatRemaining > 0
+                                                  ? prevIt->second.repeatRemaining - 1u
+                                                  : 0u);
+                                    obs.sentPresentation[key] = { p, nextRep };
+                                }
+                                else
+                                {
+                                    unchangedPres.emplace_back(&p, idle);
+                                }
+                            }
+                            if (!unchangedPres.empty())
+                            {
+                                const auto& [tricklePres, trickleReset]
+                                    = unchangedPres[obs.trickleCursor % unchangedPres.size()];
+                                presSpans.push_back(getSharedPresentationSlice(*tricklePres, trickleReset));
+                            }
+                            for (auto it = obs.sentPresentation.begin(); it != obs.sentPresentation.end();)
+                            {
+                                if (!curPresKeys.contains(it->first))
+                                    it = obs.sentPresentation.erase(it);
+                                else
+                                    ++it;
+                            }
+
+                            // Projectiles: omit steady empty lists, but repeat empty-clear for 3 ticks
+                            // after the last active projectile ends so UDP loss never leaves a stuck projectile.
+                            if (!combat->projectiles().empty())
+                            {
+                                selfHeader.projectilesPresent = true;
+                                selfHeader.projectiles.assign(
+                                    combat->projectiles().begin(), combat->projectiles().end());
+                                obs.lastHadProjectiles = true;
+                                obs.emptyProjectileClearRepeats = 0;
+                                hasSelfHeaderContent = true;
+                            }
+                            else if (obs.lastHadProjectiles || obs.emptyProjectileClearRepeats > 0)
+                            {
+                                selfHeader.projectilesPresent = true;
+                                selfHeader.projectiles.clear();
+                                obs.emptyProjectileClearRepeats = obs.lastHadProjectiles
+                                    ? 2u
+                                    : static_cast<std::uint8_t>(obs.emptyProjectileClearRepeats - 1u);
+                                obs.lastHadProjectiles = false;
+                                hasSelfHeaderContent = true;
+                            }
+                            if (!combat->magicProjectiles().empty())
+                            {
+                                selfHeader.magicProjectilesPresent = true;
+                                selfHeader.magicProjectiles.assign(
+                                    combat->magicProjectiles().begin(), combat->magicProjectiles().end());
+                                obs.lastHadMagicProjectiles = true;
+                                obs.emptyMagicProjectileClearRepeats = 0;
+                                hasSelfHeaderContent = true;
+                            }
+                            else if (obs.lastHadMagicProjectiles || obs.emptyMagicProjectileClearRepeats > 0)
+                            {
+                                selfHeader.magicProjectilesPresent = true;
+                                selfHeader.magicProjectiles.clear();
+                                obs.emptyMagicProjectileClearRepeats = obs.lastHadMagicProjectiles
+                                    ? 2u
+                                    : static_cast<std::uint8_t>(obs.emptyMagicProjectileClearRepeats - 1u);
+                                obs.lastHadMagicProjectiles = false;
+                                hasSelfHeaderContent = true;
+                            }
+                        }
+
+                        ++obs.trickleCursor;
+                        if (hasSelfHeaderContent || !playerSpans.empty() || !npcSpans.empty() || !combatSpans.empty()
+                            || !presSpans.empty())
+                        {
+                            const std::optional<CompactWorldSelfHeader> optSelf
+                                = hasSelfHeaderContent ? std::optional(std::move(selfHeader)) : std::nullopt;
+                            auto chunkPayloads = packCompactWorldSnapshotChunks(tickNow, revNow, optSelf, playerSpans,
+                                npcSpans, combatSpans, presSpans);
+                            std::vector<std::vector<std::byte>> framedChunks;
+                            framedChunks.reserve(chunkPayloads.size());
+                            for (const auto& payload : chunkPayloads)
+                            {
+                                auto framed = encodeProtocolFrame(MessageClass::LatestWinsSnapshot,
+                                    MessageKind::CompactWorldSnapshotChunk, payload);
+                                auto* bytes = std::get_if<std::vector<std::byte>>(&framed);
+                                if (!bytes)
+                                    return false;
+                                framedChunks.push_back(std::move(*bytes));
+                            }
+                            if (!framedChunks.empty())
+                                compactLatest.emplace_back(conn, std::move(framedChunks));
+                        }
+                        if (view)
+                            obs.spatialSeeded = true;
+                    }
+                }
+
+                // 4. Per-connection admission: isolate stalled slow peers instead of crashing the server!
+                const auto admitted = mWiring->queues.enqueueMessagesPerConnection(allMessages);
+                if (!admitted.failedConnections.empty())
+                {
+                    bool allLegacyNonNative = !mWiring->nativeInventory;
+                    for (const auto failedConn : admitted.failedConnections)
+                    {
+                        if (supportsScalableWire(failedConn))
+                            allLegacyNonNative = false;
+                    }
+                    if (allLegacyNonNative && !changedObjectCells.empty())
+                    {
+                        mFailure = "interactive object output admission failed";
+                        return false;
+                    }
+                    for (const auto failedConn : admitted.failedConnections)
+                    {
+                        if (std::ranges::find(admissionEvictions, failedConn) == admissionEvictions.end())
+                            admissionEvictions.push_back(failedConn);
+                    }
+                }
+                for (auto& [conn, framedChunks] : compactLatest)
+                {
+                    if (std::ranges::find(admitted.failedConnections, conn) != admitted.failedConnections.end())
+                        continue;
+                    (void)mWiring->queues.replaceCompactLatest(conn, std::move(framedChunks));
+                }
             }
             const bool committed = mWiring->reducer.commit(std::move(prepared), commandWorlds);
             if (!committed)
@@ -1830,9 +3304,11 @@ namespace TES3MP::ServerApp
             mFailure = "melee contact history capture failed";
             return false;
         }
-        std::vector<TransportConnectionId> sendFailures;
+        std::vector<TransportConnectionId> sendFailures = std::move(admissionEvictions);
         for (const auto connection : mWiring->sessions.connections())
         {
+            if (std::ranges::find(sendFailures, connection) != sendFailures.end())
+                continue;
             const auto now = mWiring->clock.now().nanoseconds() / 1'000'000;
             const auto pumped = mWiring->queues.pump(mTransport, connection, now);
             if (!pumped || *pumped == OutboundPumpResult::TransportFailed || *pumped == OutboundPumpResult::InvalidTime
@@ -1916,6 +3392,7 @@ namespace TES3MP::ServerApp
         const auto shutDown = mTransport.shutdown();
         mLatestPoses.clear();
         mLatestControls.clear();
+        mScalableObservers.clear();
         mRejectedCloseDeadlines.clear();
         success = success && (shutDown == TransportResult::Accepted || shutDown == TransportResult::AlreadyFinalized);
         if (!success)

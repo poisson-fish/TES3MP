@@ -151,6 +151,33 @@ namespace TES3MP
         return mState->receiveReliableGroundItemBaseline(std::move(baseline));
     }
 
+    InventoryReplicationReceiveResult HeadlessClientSession::receiveReliableDoorStateUpdate(
+        ReliableDoorStateUpdate update)
+    {
+        return mState->receiveReliableDoorStateUpdate(std::move(update));
+    }
+
+    InventoryReplicationReceiveResult HeadlessClientSession::receiveReliableGroundCellPatch(
+        ReliableGroundCellPatch patch)
+    {
+        return mState->receiveReliableGroundCellPatch(std::move(patch));
+    }
+
+    InventoryReplicationReceiveResult HeadlessClientSession::receiveReliableEquipmentUpdate(
+        ReliableEquipmentUpdate update)
+    {
+        return mState->receiveReliableEquipmentUpdate(std::move(update));
+    }
+
+    LatestWinsSnapshotReceiveResult HeadlessClientSession::receiveCompactWorldSpatial(ServerTick serverTick,
+        CanonicalRevision canonicalRevision, const std::optional<CompactWorldSelfHeader>& selfHeader,
+        std::span<const CompactPlayerSpatialDelta> players, std::span<const CompactNpcMotionDelta> npcMotions,
+        bool& equipmentMotionsUpdated)
+    {
+        return mState->receiveCompactWorldSpatial(
+            serverTick, canonicalRevision, selfHeader, players, npcMotions, equipmentMotionsUpdated);
+    }
+
     InventoryReplicationReceiveResult HeadlessClientSession::receiveLatestWinsEquipmentSnapshot(
         LatestWinsEquipmentSnapshot snapshot)
     {

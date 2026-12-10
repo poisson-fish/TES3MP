@@ -7,6 +7,7 @@
 #include "character_creation_protocol.hpp"
 #include "client_locomotion.hpp"
 #include "combat_replication.hpp"
+#include "compact_wire.hpp"
 #include "dialogue_choice_protocol.hpp"
 #include "headless_client_session.hpp"
 #include "interactive_object_replication.hpp"
@@ -29,6 +30,7 @@ namespace TES3MP
         AuthenticationRejectedMessage, LatestWinsSnapshot, ReliableObservationBatch, ReliableInterestBaseline,
         LatestWinsActorSnapshot, ReliableActorInterestBaseline, ReliableInteractiveObjectInterestBaseline,
         ReliablePlayerInventoryBaseline, ReliableContainerInventoryBaseline, ReliableGroundItemBaseline,
+        ReliableDoorStateUpdate, ReliableEquipmentUpdate, ReliableGroundCellPatch, CompactWorldSnapshotChunk,
         LatestWinsEquipmentSnapshot, LatestWinsCombatSnapshot, ReliableCombatEventBatch, ReliableCharacterProfile,
         ReliableDialogueChoiceResult, ReliableWeatherState, ReliableWorldTimeState, ServerVrPoseSnapshot,
         ReliableAmbientBatch, ReliablePersonalDialogue>;
@@ -69,6 +71,7 @@ namespace TES3MP
         bool playerInventoryApplied = false;
         bool containerInventoryApplied = false;
         bool groundItemsApplied = false;
+        bool doorStateApplied = false;
         bool equipmentSnapshotApplied = false;
         bool inventoryReplicationCompleted = false;
         bool combatSnapshotApplied = false;
@@ -173,6 +176,31 @@ namespace TES3MP
             std::unique_ptr<HeadlessClientSession> session, OutboundQueuePolicy outboundPolicy) noexcept;
         ClientRuntimeDrainResult fail(ClientRuntimeResult result) noexcept;
         ClientRuntimeQueueResult queueReliable(ReliableOperationBody body);
+        struct PendingCompactTick
+        {
+            ServerTick serverTick = ServerTick::initial();
+            CanonicalRevision canonicalRevision = CanonicalRevision::initial();
+            std::uint8_t chunkCount = 1;
+            std::uint8_t ageFrames = 0;
+            std::vector<std::optional<CompactWorldSnapshotChunk>> chunks;
+        };
+        struct CachedSelfCombat
+        {
+            CombatRevision combatRevision = CombatRevision::initial();
+            float health = 0.f;
+            float maximumHealth = 0.f;
+            float fatigue = 0.f;
+            float maximumFatigue = 0.f;
+            float magicka = 0.f;
+            float maximumMagicka = 0.f;
+            bool dead = false;
+            KnockoutSnapshot knockout;
+        };
+        void resetCompactCaches() noexcept;
+        void seedCompactCombatFromSnapshot(const LatestWinsCombatSnapshot& snapshot);
+        bool commitCompactTick(PendingCompactTick& pending, ClientRuntimeAdvanceResult& result);
+        void publishCompactCombatIfReady(ServerTick tick, CanonicalRevision revision,
+            ClientRuntimeAdvanceResult& result, bool forceSameVersion = false);
 
         TransportRuntime& mTransport;
         MonotonicClock& mClock;
@@ -209,7 +237,21 @@ namespace TES3MP
         std::optional<LocomotionInputTick> mLastLocomotionInputTick;
         std::optional<LocomotionInputSequence> mLastLocomotionInputSequence;
         std::optional<SessionGeneration> mLastRetainedControlGeneration;
+        MessageKind mLastRetainedControlKind = MessageKind::ClientPlayerControls;
         std::vector<std::byte> mLastRetainedControlPayload;
+        std::vector<CompactControlInput> mRecentCompactControls;
+        std::optional<PendingCompactTick> mPendingCompactTick;
+        std::optional<std::pair<CanonicalRevision, ServerTick>> mLastAppliedCompactTick;
+        std::optional<CachedSelfCombat> mCompactSelfCombat;
+        std::vector<ActorCombatSnapshot> mCompactCombatActors;
+        std::vector<PlayerCombatSnapshot> mCompactCombatPlayers;
+        std::vector<ActorPresentationSnapshot> mCompactPresentation;
+        std::vector<PhysicalProjectileSnapshot> mCompactProjectiles;
+        std::vector<MagicProjectileSnapshot> mCompactMagicProjectiles;
+        std::array<CombatSkillSnapshot, ReplicatedCombatSkillCount> mCompactSelfSkills{};
+        bool mCompactSelfSkillsInitialized = false;
+        std::vector<ActiveMagicEffectSnapshot> mCompactActiveEffects;
+        std::optional<std::pair<ServerTick, CanonicalRevision>> mPendingReliableCombatVersion;
         std::optional<LatestWinsCombatSnapshot> mCombatSnapshot;
         std::optional<ReliableAmbientBatch> mLastAmbient;
         std::vector<ReliablePersonalDialogue> mPersonalDialogue;

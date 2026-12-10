@@ -55,6 +55,7 @@ namespace TES3MP
         mAuthenticationRejection.reset();
         mProtocolRejection.reset();
         mPendingAuthenticationSnapshots.clear();
+        resetCompactCaches();
         mMayAcceptPlayerCredential = authentication.kind() == AuthenticationCredentialKind::JoinPassword
             && !authentication.hasPlayerCredential();
         mClientHello.emplace(std::move(hello));
@@ -114,12 +115,24 @@ namespace TES3MP
                     || std::holds_alternative<LatestWinsActorSnapshot>(message)
                     || std::holds_alternative<LatestWinsEquipmentSnapshot>(message)
                     || std::holds_alternative<LatestWinsCombatSnapshot>(message)
+                    || std::holds_alternative<CompactWorldSnapshotChunk>(message)
                     || std::holds_alternative<ServerVrPoseSnapshot>(message)))
             {
-                const auto pending = std::ranges::find_if(mPendingAuthenticationSnapshots,
-                    [&](const auto& value) { return value.index() == message.index(); });
+                const auto pending = std::ranges::find_if(mPendingAuthenticationSnapshots, [&](const auto& value) {
+                    if (value.index() != message.index())
+                        return false;
+                    if (const auto* incomingChunk = std::get_if<CompactWorldSnapshotChunk>(&message))
+                    {
+                        const auto* existingChunk = std::get_if<CompactWorldSnapshotChunk>(&value);
+                        return existingChunk && existingChunk->chunkIndex == incomingChunk->chunkIndex;
+                    }
+                    return true;
+                });
                 if (pending == mPendingAuthenticationSnapshots.end())
-                    mPendingAuthenticationSnapshots.push_back(std::move(message));
+                {
+                    if (mPendingAuthenticationSnapshots.size() < MaximumCompactSnapshotChunks + 5)
+                        mPendingAuthenticationSnapshots.push_back(std::move(message));
+                }
                 else
                     *pending = std::move(message);
                 continue;
@@ -260,12 +273,30 @@ namespace TES3MP
                     mPendingObservations.emplace_back(std::move(*observation));
                     continue;
                 }
+                const auto obsRev = observation->canonicalRevision();
                 const auto applied = mSession->receiveReliableObservationBatch(std::move(*observation));
                 if (applied != ReliableObservationReceiveResult::Applied
                     && applied != ReliableObservationReceiveResult::IdenticalDuplicate)
                     return reject();
                 result.observationApplied
                     = result.observationApplied || applied == ReliableObservationReceiveResult::Applied;
+                if (applied == ReliableObservationReceiveResult::Applied
+                    && mSession->stateMachine().scalableWireNegotiated() && mCompactSelfCombat)
+                {
+                    const auto observed = mSession->stateMachine().observedPlayers();
+                    const auto erased = std::erase_if(mCompactCombatPlayers, [&](const PlayerCombatSnapshot& p) {
+                        return std::ranges::none_of(
+                            observed, [&](const ObservedPlayer& o) { return o.playerId == p.playerId; });
+                    });
+                    if (erased > 0)
+                    {
+                        const auto tick = mCombatSnapshot ? mCombatSnapshot->serverTick() : ServerTick::initial();
+                        const auto rev = mCombatSnapshot
+                            ? std::max(obsRev, mCombatSnapshot->canonicalRevision())
+                            : obsRev;
+                        mPendingReliableCombatVersion = std::pair{ tick, rev };
+                    }
+                }
             }
             else if (auto* baseline = std::get_if<ReliableInterestBaseline>(&message))
             {
@@ -276,12 +307,30 @@ namespace TES3MP
                         != ClientSessionBindingResult::Bound)
                         return reject();
                 }
+                const auto baseTick = baseline->serverTick();
+                const auto baseRev = baseline->canonicalRevision();
                 const auto applied = mSession->receiveReliableInterestBaseline(std::move(*baseline));
                 if (applied != ReliableInterestBaselineReceiveResult::Applied
                     && applied != ReliableInterestBaselineReceiveResult::IdenticalDuplicate)
                     return reject();
                 result.baselineApplied
                     = result.baselineApplied || applied == ReliableInterestBaselineReceiveResult::Applied;
+                if (applied == ReliableInterestBaselineReceiveResult::Applied
+                    && mSession->stateMachine().scalableWireNegotiated() && mCompactSelfCombat)
+                {
+                    const auto observed = mSession->stateMachine().observedPlayers();
+                    const auto erased = std::erase_if(mCompactCombatPlayers, [&](const PlayerCombatSnapshot& p) {
+                        return std::ranges::none_of(
+                            observed, [&](const ObservedPlayer& o) { return o.playerId == p.playerId; });
+                    });
+                    if (erased > 0)
+                    {
+                        const auto tick = mCombatSnapshot ? std::max(baseTick, mCombatSnapshot->serverTick()) : baseTick;
+                        const auto rev
+                            = mCombatSnapshot ? std::max(baseRev, mCombatSnapshot->canonicalRevision()) : baseRev;
+                        mPendingReliableCombatVersion = std::pair{ tick, rev };
+                    }
+                }
                 if (mResyncPending)
                     mResyncPlayerBaselineObserved = true;
                 if (mSession->stateMachine().interestBaselineComplete())
@@ -435,6 +484,131 @@ namespace TES3MP
                         && (!wasComplete || (mResyncPending && mResyncInventoryObserved))
                         && mSession->stateMachine().inventoryReplicationComplete());
             }
+            else if (auto* doorUpdate = std::get_if<ReliableDoorStateUpdate>(&message))
+            {
+                const auto applied = mSession->receiveReliableDoorStateUpdate(std::move(*doorUpdate));
+                if (applied != InventoryReplicationReceiveResult::Applied
+                    && applied != InventoryReplicationReceiveResult::IdenticalDuplicate
+                    && applied != InventoryReplicationReceiveResult::StaleTick)
+                    return reject(unsigned(applied));
+                result.doorStateApplied
+                    = result.doorStateApplied || applied == InventoryReplicationReceiveResult::Applied;
+            }
+            else if (auto* groundPatch = std::get_if<ReliableGroundCellPatch>(&message))
+            {
+                const auto applied = mSession->receiveReliableGroundCellPatch(std::move(*groundPatch));
+                if (applied != InventoryReplicationReceiveResult::Applied
+                    && applied != InventoryReplicationReceiveResult::IdenticalDuplicate
+                    && applied != InventoryReplicationReceiveResult::StaleTick)
+                    return reject(unsigned(applied));
+                result.groundItemsApplied
+                    = result.groundItemsApplied || applied == InventoryReplicationReceiveResult::Applied;
+            }
+            else if (auto* equipmentUpdate = std::get_if<ReliableEquipmentUpdate>(&message))
+            {
+                const bool wasComplete = mSession->stateMachine().inventoryReplicationComplete();
+                const auto eqTick = equipmentUpdate->serverTick;
+                const auto eqRev = equipmentUpdate->canonicalRevision;
+                auto incomingSkills = equipmentUpdate->selfSkills;
+                auto incomingEffects = equipmentUpdate->activeEffects;
+                auto removedPlayers = equipmentUpdate->removedPlayers;
+                auto removedActors = equipmentUpdate->removedActors;
+                const auto applied = mSession->receiveReliableEquipmentUpdate(std::move(*equipmentUpdate));
+                if (applied != InventoryReplicationReceiveResult::Applied
+                    && applied != InventoryReplicationReceiveResult::IdenticalDuplicate
+                    && applied != InventoryReplicationReceiveResult::StaleTick)
+                    return reject(unsigned(applied));
+                result.equipmentSnapshotApplied
+                    = result.equipmentSnapshotApplied || applied == InventoryReplicationReceiveResult::Applied;
+                bool reliableCombatChanged = false;
+                if (incomingSkills)
+                {
+                    mCompactSelfSkills = *incomingSkills;
+                    mCompactSelfSkillsInitialized = true;
+                    reliableCombatChanged = true;
+                }
+                if (incomingEffects)
+                {
+                    mCompactActiveEffects = std::move(*incomingEffects);
+                    reliableCombatChanged = true;
+                }
+                if (applied == InventoryReplicationReceiveResult::Applied && !removedPlayers.empty())
+                {
+                    const auto erased = std::erase_if(mCompactCombatPlayers, [&](const PlayerCombatSnapshot& p) {
+                        return std::ranges::find(removedPlayers, p.playerId) != removedPlayers.end();
+                    });
+                    std::erase_if(mCompactPresentation, [&](const ActorPresentationSnapshot& p) {
+                        return p.kind == 1
+                            && std::ranges::any_of(
+                                removedPlayers, [&](PlayerId id) { return id.value() == p.id; });
+                    });
+                    if (erased > 0)
+                        reliableCombatChanged = true;
+                }
+                if (applied == InventoryReplicationReceiveResult::Applied && !removedActors.empty())
+                {
+                    const auto erased = std::erase_if(mCompactCombatActors, [&](const ActorCombatSnapshot& a) {
+                        return std::ranges::any_of(
+                            removedActors, [&](ContainerId id) { return id.value() == a.actorId.value(); });
+                    });
+                    std::erase_if(mCompactPresentation, [&](const ActorPresentationSnapshot& p) {
+                        return p.kind == 2
+                            && std::ranges::any_of(
+                                removedActors, [&](ContainerId id) { return id.value() == p.id; });
+                    });
+                    if (erased > 0)
+                        reliableCombatChanged = true;
+                }
+                if (reliableCombatChanged)
+                    mPendingReliableCombatVersion = std::pair{ eqTick, eqRev };
+                if (mResyncPending && applied != InventoryReplicationReceiveResult::StaleTick)
+                {
+                    mResyncEquipmentObserved = true;
+                    mResyncInventoryObserved = mResyncPlayerInventoryObserved && mResyncGroundItemsObserved;
+                }
+                result.inventoryReplicationCompleted = result.inventoryReplicationCompleted
+                    || (applied != InventoryReplicationReceiveResult::StaleTick
+                        && (!wasComplete || (mResyncPending && mResyncInventoryObserved))
+                        && mSession->stateMachine().inventoryReplicationComplete());
+            }
+            else if (auto* chunk = std::get_if<CompactWorldSnapshotChunk>(&message))
+            {
+                if (!mSession->stateMachine().scalableWireNegotiated())
+                    return reject();
+                if (!mSession->stateMachine().sessionId())
+                    continue;
+                const auto key = std::pair{ chunk->canonicalRevision, chunk->serverTick };
+                if (mLastAppliedCompactTick && key <= *mLastAppliedCompactTick)
+                    continue;
+                if (mPendingCompactTick
+                    && (mPendingCompactTick->canonicalRevision != chunk->canonicalRevision
+                        || mPendingCompactTick->serverTick != chunk->serverTick
+                        || mPendingCompactTick->chunkCount != chunk->chunkCount))
+                {
+                    const auto pendingKey
+                        = std::pair{ mPendingCompactTick->canonicalRevision, mPendingCompactTick->serverTick };
+                    if (key < pendingKey)
+                        continue;
+                    if (!commitCompactTick(*mPendingCompactTick, result))
+                        return reject();
+                    mPendingCompactTick.reset();
+                }
+                if (!mPendingCompactTick)
+                {
+                    mPendingCompactTick = PendingCompactTick{ chunk->serverTick, chunk->canonicalRevision,
+                        chunk->chunkCount, 0,
+                        std::vector<std::optional<CompactWorldSnapshotChunk>>(chunk->chunkCount) };
+                }
+                if (chunk->chunkIndex < mPendingCompactTick->chunks.size())
+                    mPendingCompactTick->chunks[chunk->chunkIndex] = std::move(*chunk);
+                if (std::ranges::all_of(
+                        mPendingCompactTick->chunks, [](const auto& slot) { return slot.has_value(); }))
+                {
+                    if (!commitCompactTick(*mPendingCompactTick, result))
+                        return reject();
+                    mPendingCompactTick.reset();
+                }
+            }
             else if (auto* equipment = std::get_if<LatestWinsEquipmentSnapshot>(&message))
             {
                 const bool wasComplete = mSession->stateMachine().inventoryReplicationComplete();
@@ -521,6 +695,8 @@ namespace TES3MP
                     return reject();
                 result.combatSnapshotApplied = !mCombatSnapshot || *combat != *mCombatSnapshot;
                 mCombatSnapshot = std::move(*combat);
+                if (mSession->stateMachine().scalableWireNegotiated())
+                    seedCompactCombatFromSnapshot(*mCombatSnapshot);
                 if (mResyncPending)
                     mResyncCombatObserved = true;
             }
@@ -601,6 +777,29 @@ namespace TES3MP
                 result.poseSnapshots.emplace_back(std::move(*pose));
             }
         }
+        if (mPendingCompactTick)
+        {
+            if (mPendingCompactTick->ageFrames >= 1)
+            {
+                if (!commitCompactTick(*mPendingCompactTick, result))
+                    return reject();
+                mPendingCompactTick.reset();
+            }
+            else
+            {
+                ++mPendingCompactTick->ageFrames;
+            }
+        }
+        if (mPendingReliableCombatVersion)
+        {
+            const auto [relTick, relRev] = *mPendingReliableCombatVersion;
+            mPendingReliableCombatVersion.reset();
+            const auto effectiveTick
+                = mCombatSnapshot ? std::max(relTick, mCombatSnapshot->serverTick()) : relTick;
+            const auto effectiveRev
+                = mCombatSnapshot ? std::max(relRev, mCombatSnapshot->canonicalRevision()) : relRev;
+            publishCompactCombatIfReady(effectiveTick, effectiveRev, result, true);
+        }
         if (mResyncPending && mResyncPlayerBaselineObserved && mSession->stateMachine().interestBaselineComplete()
             && (!negotiated(mSession->stateMachine(), actorReplicationCapability())
                 || (mResyncActorBaselineObserved && mSession->stateMachine().actorInterestBaselineComplete()))
@@ -664,8 +863,7 @@ namespace TES3MP
         {
             if (intent.controls() && !mLastRetainedControlPayload.empty() && mLastRetainedControlGeneration
                 && *mLastRetainedControlGeneration == snapshot->header().targetSessionGeneration())
-                (void)queue(MessageClass::PlayerControlSample, MessageKind::ClientPlayerControls,
-                    mLastRetainedControlPayload);
+                (void)queue(MessageClass::PlayerControlSample, mLastRetainedControlKind, mLastRetainedControlPayload);
             return { intent.controls() ? ClientRuntimeResult::QueueRejected : ClientRuntimeResult::NotConnected,
                 std::nullopt };
         }
@@ -689,6 +887,7 @@ namespace TES3MP
         const PlayerLocomotionInput input(*inputTick, *inputSequence, intent);
         ClientRuntimeQueueResult queued{ClientRuntimeResult::EncodeRejected, std::nullopt};
         std::vector<std::byte> encodedControls;
+        MessageKind encodedControlKind = MessageKind::ClientPlayerControls;
         if (intent.controls())
         {
             if (!negotiated(mSession->stateMachine(), playerPhysicsCapability())
@@ -697,17 +896,43 @@ namespace TES3MP
             const auto sequence = CommandSequence::fromValue(inputSequence->value());
             const auto command = CommandId::fromValue(inputSequence->value());
             if (!sequence || !command) return queued;
-            const auto header = ClientCommandHeader(*mSession->stateMachine().sessionId(),
-                snapshot->header().targetSessionGeneration(), *sequence, *command, snapshot->header().canonicalRevision());
-            auto operation = ReliableOperation::create(ReliableOperationHeader(header,
-                EntityPrecondition(self->entityId(), self->entityRevision(), self->authorityEpoch())), input);
-            const auto* value = std::get_if<ReliableOperation>(&operation);
-            if (!value) return queued;
-            // Reuse the bounded owned locomotion payload, on its own sample lane.
-            encodedControls = encodeReliableOperation(*value);
-            const auto result = queue(MessageClass::PlayerControlSample, MessageKind::ClientPlayerControls,
-                encodedControls);
-            queued = {result, result == ClientRuntimeResult::Accepted ? sequence : std::nullopt};
+            if (mSession->stateMachine().scalableWireNegotiated()
+                && inputSequence->value() <= std::numeric_limits<std::uint32_t>::max()
+                && inputTick->value() <= std::numeric_limits<std::uint32_t>::max())
+            {
+                auto samples = mRecentCompactControls;
+                samples.push_back(CompactControlInput{ static_cast<std::uint32_t>(inputSequence->value()),
+                    static_cast<std::uint32_t>(inputTick->value()), intent.mode(), intent.rootFacing(),
+                    *intent.controls() });
+                while (samples.size() > MaximumCompactControlSamples)
+                    samples.erase(samples.begin());
+                CompactPlayerControls compact{ snapshot->header().canonicalRevision().value(),
+                    self->authorityEpoch().value(), std::move(samples) };
+                encodedControls = encodeCompactPlayerControls(compact);
+                if (encodedControls.empty())
+                    return queued;
+                encodedControlKind = MessageKind::CompactPlayerControls;
+                const auto result
+                    = queue(MessageClass::PlayerControlSample, encodedControlKind, encodedControls);
+                if (result == ClientRuntimeResult::Accepted)
+                    mRecentCompactControls = std::move(compact.samples);
+                queued = { result, result == ClientRuntimeResult::Accepted ? sequence : std::nullopt };
+            }
+            else
+            {
+                const auto header = ClientCommandHeader(*mSession->stateMachine().sessionId(),
+                    snapshot->header().targetSessionGeneration(), *sequence, *command,
+                    snapshot->header().canonicalRevision());
+                auto operation = ReliableOperation::create(ReliableOperationHeader(header,
+                    EntityPrecondition(self->entityId(), self->entityRevision(), self->authorityEpoch())), input);
+                const auto* value = std::get_if<ReliableOperation>(&operation);
+                if (!value) return queued;
+                // Reuse the bounded owned locomotion payload, on its own sample lane.
+                encodedControls = encodeReliableOperation(*value);
+                encodedControlKind = MessageKind::ClientPlayerControls;
+                const auto result = queue(MessageClass::PlayerControlSample, encodedControlKind, encodedControls);
+                queued = {result, result == ClientRuntimeResult::Accepted ? sequence : std::nullopt};
+            }
         }
         else queued = queueReliable(ReliableOperationBody(input));
         if (queued.result == ClientRuntimeResult::Accepted
@@ -720,6 +945,7 @@ namespace TES3MP
             if (!encodedControls.empty())
             {
                 mLastRetainedControlGeneration = snapshot->header().targetSessionGeneration();
+                mLastRetainedControlKind = encodedControlKind;
                 mLastRetainedControlPayload = std::move(encodedControls);
             }
         }
@@ -734,6 +960,7 @@ namespace TES3MP
             mLocomotionHistory.clear();
             mLastRetainedControlGeneration.reset();
             mLastRetainedControlPayload.clear();
+            mRecentCompactControls.clear();
         }
         return queued;
     }
@@ -1018,10 +1245,16 @@ namespace TES3MP
             : snapshot->header().acknowledgedCommandSequence();
         const auto reconciled = mLocomotionHistory.reconcile(*self, acknowledgement, hardDiscontinuity,
             snapshot->playerPhysics());
+        if (acknowledgement)
+        {
+            std::erase_if(mRecentCompactControls,
+                [&](const CompactControlInput& sample) { return sample.inputSequence <= acknowledgement->value(); });
+        }
         if (mLocomotionHistory.size() == 0)
         {
             mLastRetainedControlGeneration.reset();
             mLastRetainedControlPayload.clear();
+            mRecentCompactControls.clear();
         }
         return reconciled;
     }
@@ -1133,6 +1366,7 @@ namespace TES3MP
         mLocomotionHistory.clear();
         mLastRetainedControlGeneration.reset();
         mLastRetainedControlPayload.clear();
+        resetCompactCaches();
         mSession->close();
         return { result, ClientSessionAction::SessionClosed };
     }
@@ -1303,6 +1537,42 @@ namespace TES3MP
                         return fail(ClientRuntimeResult::ProtocolRejected);
                     break;
                 }
+                case MessageKind::ReliableDoorStateUpdate:
+                {
+                    auto value = decodeReliableDoorStateUpdate(frame->payload());
+                    if (value)
+                        result.messages.emplace_back(std::move(*value));
+                    else
+                        return fail(ClientRuntimeResult::ProtocolRejected);
+                    break;
+                }
+                case MessageKind::ReliableEquipmentUpdate:
+                {
+                    auto value = decodeReliableEquipmentUpdate(frame->payload());
+                    if (value)
+                        result.messages.emplace_back(std::move(*value));
+                    else
+                        return fail(ClientRuntimeResult::ProtocolRejected);
+                    break;
+                }
+                case MessageKind::ReliableGroundCellPatch:
+                {
+                    auto value = decodeReliableGroundCellPatch(frame->payload());
+                    if (value)
+                        result.messages.emplace_back(std::move(*value));
+                    else
+                        return fail(ClientRuntimeResult::ProtocolRejected);
+                    break;
+                }
+                case MessageKind::CompactWorldSnapshotChunk:
+                {
+                    auto value = decodeCompactWorldSnapshotChunk(frame->payload());
+                    if (value)
+                        result.messages.emplace_back(std::move(*value));
+                    else
+                        return fail(ClientRuntimeResult::ProtocolRejected);
+                    break;
+                }
                 case MessageKind::LatestWinsEquipmentSnapshot:
                 {
                     auto value = decodeLatestWinsEquipmentSnapshot(frame->payload());
@@ -1436,8 +1706,385 @@ namespace TES3MP
         mLocomotionHistory.clear();
         mLastRetainedControlGeneration.reset();
         mLastRetainedControlPayload.clear();
+        resetCompactCaches();
         mPendingCharacterProfile.reset();
         return mSession->close(mode);
+    }
+
+    void ClientSessionRuntime::resetCompactCaches() noexcept
+    {
+        mLastRetainedControlKind = MessageKind::ClientPlayerControls;
+        mRecentCompactControls.clear();
+        mPendingCompactTick.reset();
+        mLastAppliedCompactTick.reset();
+        mCompactSelfCombat.reset();
+        mCompactCombatActors.clear();
+        mCompactCombatPlayers.clear();
+        mCompactPresentation.clear();
+        mCompactProjectiles.clear();
+        mCompactMagicProjectiles.clear();
+        mCompactSelfSkillsInitialized = false;
+        for (std::size_t i = 0; i < mCompactSelfSkills.size(); ++i)
+            mCompactSelfSkills[i] = CombatSkillSnapshot{ static_cast<ReplicatedCombatSkill>(i), 0.f, 0.f };
+        mCompactActiveEffects.clear();
+        mPendingReliableCombatVersion.reset();
+    }
+
+    void ClientSessionRuntime::seedCompactCombatFromSnapshot(const LatestWinsCombatSnapshot& snapshot)
+    {
+        mCompactSelfCombat = CachedSelfCombat{ snapshot.selfCombatRevision(), snapshot.selfHealth(),
+            snapshot.selfMaximumHealth(), snapshot.selfFatigue(), snapshot.selfMaximumFatigue(),
+            snapshot.selfMagicka(), snapshot.selfMaximumMagicka(), snapshot.selfDead(), snapshot.selfKnockout() };
+        mCompactCombatActors.assign(snapshot.actors().begin(), snapshot.actors().end());
+        mCompactCombatPlayers.assign(snapshot.players().begin(), snapshot.players().end());
+        mCompactPresentation.assign(snapshot.presentation().begin(), snapshot.presentation().end());
+        mCompactProjectiles.assign(snapshot.projectiles().begin(), snapshot.projectiles().end());
+        mCompactMagicProjectiles.assign(snapshot.magicProjectiles().begin(), snapshot.magicProjectiles().end());
+        if (snapshot.selfSkills().size() == mCompactSelfSkills.size())
+        {
+            std::ranges::copy(snapshot.selfSkills(), mCompactSelfSkills.begin());
+            mCompactSelfSkillsInitialized = true;
+        }
+        mCompactActiveEffects.assign(snapshot.activeEffects().begin(), snapshot.activeEffects().end());
+    }
+
+    bool ClientSessionRuntime::commitCompactTick(PendingCompactTick& pending, ClientRuntimeAdvanceResult& result)
+    {
+        const auto wasInterestComplete = mSession->stateMachine().interestBaselineComplete();
+        const auto wasInvComplete = mSession->stateMachine().inventoryReplicationComplete();
+        std::optional<CompactWorldSelfHeader> selfHeader;
+        std::vector<CompactPlayerSpatialDelta> players;
+        std::vector<CompactNpcMotionDelta> npcMotions;
+        std::vector<CompactCombatVitalsDelta> combatDeltas;
+        std::vector<CompactPresentationDelta> presentationDeltas;
+        for (auto& slot : pending.chunks)
+        {
+            if (!slot)
+                continue;
+            if (slot->selfHeader && !selfHeader)
+                selfHeader = std::move(slot->selfHeader);
+            players.insert(players.end(), std::make_move_iterator(slot->players.begin()),
+                std::make_move_iterator(slot->players.end()));
+            npcMotions.insert(npcMotions.end(), std::make_move_iterator(slot->npcMotions.begin()),
+                std::make_move_iterator(slot->npcMotions.end()));
+            combatDeltas.insert(combatDeltas.end(), std::make_move_iterator(slot->combatDeltas.begin()),
+                std::make_move_iterator(slot->combatDeltas.end()));
+            presentationDeltas.insert(presentationDeltas.end(),
+                std::make_move_iterator(slot->presentationDeltas.begin()),
+                std::make_move_iterator(slot->presentationDeltas.end()));
+        }
+
+        bool equipmentMotionsUpdated = false;
+        const auto spatialApplied = mSession->receiveCompactWorldSpatial(pending.serverTick, pending.canonicalRevision,
+            selfHeader, players, npcMotions, equipmentMotionsUpdated);
+        if (spatialApplied != LatestWinsSnapshotReceiveResult::Applied
+            && spatialApplied != LatestWinsSnapshotReceiveResult::IdenticalDuplicate
+            && spatialApplied != LatestWinsSnapshotReceiveResult::StaleTick)
+            return false;
+
+        mLastAppliedCompactTick = std::pair{ pending.canonicalRevision, pending.serverTick };
+        result.snapshotApplied
+            = result.snapshotApplied || spatialApplied == LatestWinsSnapshotReceiveResult::Applied;
+        result.equipmentSnapshotApplied = result.equipmentSnapshotApplied || equipmentMotionsUpdated;
+
+        if (mPendingCharacterProfile && mSession->stateMachine().confirmedSnapshot())
+        {
+            const auto sessionId = mSession->stateMachine().sessionId();
+            const auto& confirmed = mSession->stateMachine().confirmedSnapshot();
+            if (!sessionId || !confirmed || mPendingCharacterProfile->targetSessionId != *sessionId
+                || mPendingCharacterProfile->targetSessionGeneration != mSession->stateMachine().generation()
+                || mPendingCharacterProfile->playerId != confirmed->header().targetPlayerId()
+                || mPendingCharacterProfile->profile.revision() < mCharacterProfileRevision)
+                return false;
+            mCharacterLifecycle = mPendingCharacterProfile->profile.lifecycle();
+            mCharacterProfileRevision = mPendingCharacterProfile->profile.revision();
+            mCharacterProfile = std::move(mPendingCharacterProfile);
+            mPendingCharacterProfile.reset();
+            result.characterProfileApplied = true;
+        }
+        for (auto& pendingObs : mPendingObservations)
+        {
+            const auto observed = mSession->receiveReliableObservationBatch(std::move(pendingObs));
+            if (observed != ReliableObservationReceiveResult::Applied
+                && observed != ReliableObservationReceiveResult::IdenticalDuplicate)
+                return false;
+            result.observationApplied = true;
+        }
+        mPendingObservations.clear();
+        if (!wasInterestComplete && mSession->stateMachine().interestBaselineComplete())
+            result.baselineCompleted = true;
+        if (mResyncPending && mResyncPlayerBaselineObserved && mSession->stateMachine().interestBaselineComplete())
+            result.baselineCompleted = true;
+        if (!wasInvComplete && mSession->stateMachine().inventoryReplicationComplete())
+            result.inventoryReplicationCompleted = true;
+
+        if (negotiated(mSession->stateMachine(), combatReplicationCapability())
+            && mSession->stateMachine().confirmedSnapshot())
+        {
+            const auto selfPlayerId = mSession->stateMachine().confirmedSnapshot()->header().targetPlayerId();
+            const auto applySelfCombat = [&](const CompactCombatVitalsDelta& delta) {
+                const auto rev = CombatRevision::fromValue(delta.combatRevision);
+                if (!rev)
+                    return;
+                if (!mCompactSelfCombat)
+                {
+                    mCompactSelfCombat = CachedSelfCombat{ *rev, delta.health.value_or(1.f),
+                        std::max(1.f, delta.maximumHealth.value_or(delta.health.value_or(1.f))),
+                        delta.fatigue.value_or(0.f), std::max(0.f, delta.maximumFatigue.value_or(0.f)),
+                        delta.magicka.value_or(0.f), std::max(0.f, delta.maximumMagicka.value_or(0.f)), delta.dead,
+                        delta.knockout.value_or(KnockoutSnapshot{}) };
+                    return;
+                }
+                mCompactSelfCombat->combatRevision = *rev;
+                mCompactSelfCombat->dead = delta.dead;
+                if (delta.health)
+                    mCompactSelfCombat->health = *delta.health;
+                if (delta.maximumHealth && *delta.maximumHealth > 0.f)
+                    mCompactSelfCombat->maximumHealth = *delta.maximumHealth;
+                if (delta.fatigue)
+                    mCompactSelfCombat->fatigue = *delta.fatigue;
+                if (delta.maximumFatigue)
+                    mCompactSelfCombat->maximumFatigue = *delta.maximumFatigue;
+                if (delta.magicka)
+                    mCompactSelfCombat->magicka = *delta.magicka;
+                if (delta.maximumMagicka)
+                    mCompactSelfCombat->maximumMagicka = *delta.maximumMagicka;
+                if (delta.knockout)
+                    mCompactSelfCombat->knockout = *delta.knockout;
+                else if (delta.dead)
+                    mCompactSelfCombat->knockout = {};
+            };
+
+            if (selfHeader)
+            {
+                if (selfHeader->selfCombat)
+                    applySelfCombat(*selfHeader->selfCombat);
+                if (!selfHeader->removedCombatPlayers.empty())
+                {
+                    std::erase_if(mCompactCombatPlayers, [&](const PlayerCombatSnapshot& p) {
+                        return std::ranges::find(selfHeader->removedCombatPlayers, p.playerId)
+                            != selfHeader->removedCombatPlayers.end();
+                    });
+                    std::erase_if(mCompactPresentation, [&](const ActorPresentationSnapshot& p) {
+                        return p.kind == 1
+                            && std::ranges::any_of(selfHeader->removedCombatPlayers,
+                                [&](PlayerId id) { return id.value() == p.id; });
+                    });
+                }
+                if (!selfHeader->removedCombatActors.empty())
+                {
+                    std::erase_if(mCompactCombatActors, [&](const ActorCombatSnapshot& a) {
+                        return std::ranges::find(selfHeader->removedCombatActors, a.actorId)
+                            != selfHeader->removedCombatActors.end();
+                    });
+                    std::erase_if(mCompactPresentation, [&](const ActorPresentationSnapshot& p) {
+                        return p.kind == 2
+                            && std::ranges::any_of(selfHeader->removedCombatActors,
+                                [&](ActorId id) { return id.value() == p.id; });
+                    });
+                }
+                if (selfHeader->projectilesPresent)
+                    mCompactProjectiles = std::move(selfHeader->projectiles);
+                if (selfHeader->magicProjectilesPresent)
+                    mCompactMagicProjectiles = std::move(selfHeader->magicProjectiles);
+            }
+
+            for (const auto& delta : combatDeltas)
+            {
+                const auto rev = CombatRevision::fromValue(delta.combatRevision);
+                if (!rev)
+                    continue;
+                if (delta.kind == 1)
+                {
+                    const auto pid = PlayerId::fromValue(delta.id);
+                    if (!pid)
+                        continue;
+                    if (*pid == selfPlayerId)
+                    {
+                        applySelfCombat(delta);
+                        continue;
+                    }
+                    const auto it
+                        = std::ranges::lower_bound(mCompactCombatPlayers, *pid, {}, &PlayerCombatSnapshot::playerId);
+                    if (it != mCompactCombatPlayers.end() && it->playerId == *pid)
+                    {
+                        it->combatRevision = *rev;
+                        it->dead = delta.dead;
+                        if (delta.health)
+                            it->health = *delta.health;
+                        if (delta.maximumHealth && *delta.maximumHealth > 0.f)
+                            it->maximumHealth = *delta.maximumHealth;
+                        if (delta.fatigue)
+                            it->fatigue = *delta.fatigue;
+                        if (delta.maximumFatigue)
+                            it->maximumFatigue = *delta.maximumFatigue;
+                        if (delta.magicka)
+                            it->magicka = *delta.magicka;
+                        if (delta.maximumMagicka)
+                            it->maximumMagicka = *delta.maximumMagicka;
+                        if (delta.knockout)
+                            it->knockout = *delta.knockout;
+                        else if (delta.dead)
+                            it->knockout = {};
+                    }
+                    else
+                    {
+                        PlayerCombatSnapshot created{ *pid, *rev, delta.health.value_or(1.f),
+                            std::max(1.f, delta.maximumHealth.value_or(delta.health.value_or(1.f))),
+                            delta.fatigue.value_or(0.f), std::max(0.f, delta.maximumFatigue.value_or(0.f)),
+                            delta.magicka.value_or(0.f), std::max(0.f, delta.maximumMagicka.value_or(0.f)), delta.dead,
+                            delta.knockout.value_or(KnockoutSnapshot{}) };
+                        mCompactCombatPlayers.insert(it, created);
+                    }
+                }
+                else if (delta.kind == 2)
+                {
+                    const auto aid = ActorId::fromValue(delta.id);
+                    if (!aid)
+                        continue;
+                    const auto it
+                        = std::ranges::lower_bound(mCompactCombatActors, *aid, {}, &ActorCombatSnapshot::actorId);
+                    if (it != mCompactCombatActors.end() && it->actorId == *aid)
+                    {
+                        it->combatRevision = *rev;
+                        it->dead = delta.dead;
+                        if (delta.health)
+                            it->health = *delta.health;
+                        if (delta.maximumHealth && *delta.maximumHealth > 0.f)
+                            it->maximumHealth = *delta.maximumHealth;
+                        if (delta.fatigue)
+                            it->fatigue = *delta.fatigue;
+                        if (delta.maximumFatigue)
+                            it->maximumFatigue = *delta.maximumFatigue;
+                        if (delta.magicka)
+                            it->magicka = *delta.magicka;
+                        if (delta.maximumMagicka)
+                            it->maximumMagicka = *delta.maximumMagicka;
+                        if (delta.knockout)
+                            it->knockout = *delta.knockout;
+                        else if (delta.dead)
+                            it->knockout = {};
+                    }
+                    else
+                    {
+                        ActorCombatSnapshot created{ *aid, *rev, delta.health.value_or(1.f),
+                            std::max(1.f, delta.maximumHealth.value_or(delta.health.value_or(1.f))),
+                            delta.fatigue.value_or(0.f), std::max(0.f, delta.maximumFatigue.value_or(0.f)),
+                            delta.magicka.value_or(0.f), std::max(0.f, delta.maximumMagicka.value_or(0.f)), delta.dead,
+                            0, 0, 0, 0, 0, 0, delta.knockout.value_or(KnockoutSnapshot{}) };
+                        mCompactCombatActors.insert(it, created);
+                    }
+                }
+            }
+
+            const auto presKey = [](const ActorPresentationSnapshot& p) { return std::pair(p.kind, p.id); };
+            for (auto& delta : presentationDeltas)
+            {
+                const auto key = presKey(delta.snapshot);
+                const auto it = std::ranges::lower_bound(mCompactPresentation, key, {}, presKey);
+                if (it != mCompactPresentation.end() && presKey(*it) == key)
+                    *it = delta.snapshot;
+                else
+                    mCompactPresentation.insert(it, delta.snapshot);
+                if (delta.snapshot.kind == 2)
+                {
+                    if (const auto aid = ActorId::fromValue(delta.snapshot.id))
+                    {
+                        const auto ait
+                            = std::ranges::lower_bound(mCompactCombatActors, *aid, {}, &ActorCombatSnapshot::actorId);
+                        if (ait != mCompactCombatActors.end() && ait->actorId == *aid)
+                        {
+                            ait->castId = delta.snapshot.cast;
+                            ait->castPhase = delta.snapshot.castPhase;
+                            ait->castRange = delta.snapshot.castRange;
+                            ait->castElapsed = delta.snapshot.castElapsed;
+                            ait->castRelease = delta.snapshot.castRelease;
+                            ait->castStop = delta.snapshot.castStop;
+                        }
+                    }
+                }
+            }
+
+            publishCompactCombatIfReady(pending.serverTick, pending.canonicalRevision, result);
+        }
+        return true;
+    }
+
+    void ClientSessionRuntime::publishCompactCombatIfReady(
+        ServerTick tick, CanonicalRevision revision, ClientRuntimeAdvanceResult& result, bool forceSameVersion)
+    {
+        const auto sessionId = mSession->stateMachine().sessionId();
+        const auto& confirmed = mSession->stateMachine().confirmedSnapshot();
+        if (!sessionId || !confirmed || !mCompactSelfCombat || mCompactSelfCombat->maximumHealth <= 0.f)
+            return;
+        if (mSession->stateMachine().confirmedInterestBaseline())
+        {
+            const auto observed = mSession->stateMachine().observedPlayers();
+            std::erase_if(mCompactCombatPlayers, [&](const PlayerCombatSnapshot& p) {
+                return std::ranges::none_of(
+                    observed, [&](const ObservedPlayer& o) { return o.playerId == p.playerId; });
+            });
+        }
+        if (!mCompactSelfSkillsInitialized)
+        {
+            for (std::size_t i = 0; i < mCompactSelfSkills.size(); ++i)
+                mCompactSelfSkills[i] = CombatSkillSnapshot{ static_cast<ReplicatedCombatSkill>(i), 0.f, 0.f };
+        }
+        const auto selfPlayerId = confirmed->header().targetPlayerId();
+        const auto presKey = [](const ActorPresentationSnapshot& p) { return std::pair(p.kind, p.id); };
+
+        // Prune orphaned presentation entries and guarantee one entry per active combat entity.
+        std::erase_if(mCompactPresentation, [&](const ActorPresentationSnapshot& p) {
+            if (p.kind == 1)
+            {
+                if (p.id == selfPlayerId.value())
+                    return false;
+                return std::ranges::none_of(
+                    mCompactCombatPlayers, [&](const auto& v) { return v.playerId.value() == p.id; });
+            }
+            return std::ranges::none_of(mCompactCombatActors, [&](const auto& v) { return v.actorId.value() == p.id; });
+        });
+        const auto ensurePres = [&](std::uint8_t kind, std::uint64_t id, bool dead) {
+            const auto key = std::pair(kind, id);
+            const auto it = std::ranges::lower_bound(mCompactPresentation, key, {}, presKey);
+            if (it == mCompactPresentation.end() || presKey(*it) != key)
+            {
+                ActorPresentationSnapshot idle;
+                idle.kind = kind;
+                idle.id = id;
+                idle.life = 1;
+                idle.dead = dead;
+                mCompactPresentation.insert(it, idle);
+            }
+        };
+        ensurePres(1, selfPlayerId.value(), mCompactSelfCombat->dead);
+        for (const auto& p : mCompactCombatPlayers)
+            ensurePres(1, p.playerId.value(), p.dead);
+        for (const auto& a : mCompactCombatActors)
+            ensurePres(2, a.actorId.value(), a.dead);
+
+        auto created = LatestWinsCombatSnapshot::create(*sessionId, mSession->stateMachine().generation(), tick,
+            revision, selfPlayerId, mCompactSelfCombat->combatRevision, mCompactSelfCombat->health,
+            mCompactSelfCombat->maximumHealth, mCompactSelfCombat->fatigue, mCompactSelfCombat->maximumFatigue,
+            mCompactSelfCombat->magicka, mCompactSelfCombat->maximumMagicka, mCompactSelfCombat->dead,
+            mCompactCombatActors, mCompactSelfSkills, mCompactCombatPlayers, mCompactActiveEffects, {},
+            mCompactSelfCombat->knockout, mCompactPresentation, mCompactProjectiles, mCompactMagicProjectiles);
+        if (auto* snap = std::get_if<LatestWinsCombatSnapshot>(&created))
+        {
+            if (mCombatSnapshot && (snap->serverTick() < mCombatSnapshot->serverTick()
+                || snap->canonicalRevision() < mCombatSnapshot->canonicalRevision()))
+                return;
+            if (mCombatSnapshot && snap->serverTick() == mCombatSnapshot->serverTick()
+                && snap->canonicalRevision() == mCombatSnapshot->canonicalRevision())
+            {
+                if (!forceSameVersion || *snap == *mCombatSnapshot)
+                    return;
+            }
+            result.combatSnapshotApplied = true;
+            mCombatSnapshot = std::move(*snap);
+            if (mResyncPending)
+                mResyncCombatObserved = true;
+        }
     }
 
     std::optional<PlayerCredential> ClientSessionRuntime::takePlayerCredential() noexcept

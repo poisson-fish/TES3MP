@@ -1021,9 +1021,13 @@ namespace TES3MP
                                                 .expectedCombatRevision = interaction->expectedCombatRevision(),
                                             };
                                             ObjectInteractionValidationContext validation;
+                                            std::vector<KeyPrototypeId> verifiedKeys;
                                             if (prepared.mInventory)
-                                                validation.verifiedPlayerKeys
+                                            {
+                                                verifiedKeys
                                                     = prepared.mInventory->collectVerifiedKeys(session->playerId());
+                                                validation.verifiedPlayerKeys = verifiedKeys;
+                                            }
                                             const bool securityAttempt
                                                 = interaction->kind() == ObjectInteractionKind::PickLock
                                                 || interaction->kind() == ObjectInteractionKind::DisarmTrap;

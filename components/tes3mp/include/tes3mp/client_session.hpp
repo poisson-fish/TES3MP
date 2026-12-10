@@ -2,6 +2,7 @@
 #define TES3MP_CLIENT_SESSION_HPP
 
 #include "actor_replication.hpp"
+#include "compact_wire.hpp"
 #include "interactive_object_replication.hpp"
 #include "inventory_replication.hpp"
 #include "monotonic_clock.hpp"
@@ -259,6 +260,13 @@ namespace TES3MP
         InventoryReplicationReceiveResult receiveReliableContainerInventoryBaseline(
             ReliableContainerInventoryBaseline baseline);
         InventoryReplicationReceiveResult receiveReliableGroundItemBaseline(ReliableGroundItemBaseline baseline);
+        InventoryReplicationReceiveResult receiveReliableDoorStateUpdate(ReliableDoorStateUpdate update);
+        InventoryReplicationReceiveResult receiveReliableGroundCellPatch(ReliableGroundCellPatch patch);
+        InventoryReplicationReceiveResult receiveReliableEquipmentUpdate(ReliableEquipmentUpdate update);
+        LatestWinsSnapshotReceiveResult receiveCompactWorldSpatial(ServerTick serverTick,
+            CanonicalRevision canonicalRevision, const std::optional<CompactWorldSelfHeader>& selfHeader,
+            std::span<const CompactPlayerSpatialDelta> players, std::span<const CompactNpcMotionDelta> npcMotions,
+            bool& equipmentMotionsUpdated);
         InventoryReplicationReceiveResult receiveLatestWinsEquipmentSnapshot(LatestWinsEquipmentSnapshot snapshot);
         WeatherReplicationReceiveResult receiveReliableWeatherState(ReliableWeatherState state);
         WorldTimeReplicationReceiveResult receiveReliableWorldTimeState(ReliableWorldTimeState state);
@@ -323,6 +331,7 @@ namespace TES3MP
             return mConfirmedEquipmentSnapshot;
         }
         bool inventoryReplicationComplete() const noexcept;
+        bool scalableWireNegotiated() const noexcept;
         std::span<const WeatherRegionSnapshot> confirmedWeather() const noexcept { return mConfirmedWeather; }
         std::optional<ServerTick> confirmedWeatherServerTick() const noexcept { return mWeatherServerTick; }
         bool weatherBaselineComplete() const noexcept { return mWeatherBaselineComplete; }
@@ -388,6 +397,7 @@ namespace TES3MP
         std::optional<ReliablePlayerInventoryBaseline> mConfirmedPlayerInventoryBaseline;
         std::vector<ReliableContainerInventoryBaseline> mConfirmedContainerInventoryBaselines;
         std::optional<ReliableGroundItemBaseline> mConfirmedGroundItemBaseline;
+        std::optional<CanonicalRevision> mConfirmedDoorRevision;
         std::optional<LatestWinsEquipmentSnapshot> mConfirmedEquipmentSnapshot;
         struct PendingWeatherState
         {
