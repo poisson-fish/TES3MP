@@ -59,6 +59,9 @@ namespace MWRender
 
         // Ephemeral remote replicas: visible as actors, but never traversed by picking/activation rays.
         Mask_ReplicatedActor = (1 << 21),
+
+        // Character preview RTTs that must remain active even when the main world scene is disabled (e.g. main menu).
+        Mask_CharacterPreview = (1 << 22),
     };
 
     // Defines masks to remove when using ToggleWorld command

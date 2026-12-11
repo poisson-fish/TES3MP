@@ -23,6 +23,7 @@ namespace TES3MP
     inline constexpr std::size_t CharacterSkillCount = 27;
     inline constexpr std::size_t MaximumStartingSpells = 64;
     inline constexpr std::size_t MaximumStartingItems = 64;
+    inline constexpr std::size_t MaximumCompletionQuestItems = 8;
     inline constexpr std::size_t MaximumCharacterSelections = 256;
     inline constexpr std::size_t MaximumRaceAppearances = 8192;
     inline constexpr std::size_t MaximumCharacterAppearances = 65536;
@@ -198,7 +199,11 @@ namespace TES3MP
     struct SetCharacterAppearance { CharacterAppearance appearance; friend bool operator==(const SetCharacterAppearance&, const SetCharacterAppearance&) = default; };
     struct SetCharacterClass { CharacterClass characterClass; friend bool operator==(const SetCharacterClass&, const SetCharacterClass&) = default; };
     struct SetCharacterBirthsign { BirthsignRecordId birthsign; friend bool operator==(const SetCharacterBirthsign&, const SetCharacterBirthsign&) = default; };
-    struct CompleteCharacterCreation { friend constexpr bool operator==(CompleteCharacterCreation, CompleteCharacterCreation) = default; };
+    struct CompleteCharacterCreation
+    {
+        std::vector<ItemPrototypeId> acquiredQuestItems;
+        friend bool operator==(const CompleteCharacterCreation&, const CompleteCharacterCreation&) = default;
+    };
     using CharacterCreationChoice = std::variant<SetCharacterName, SetCharacterAppearance,
         SetCharacterClass, SetCharacterBirthsign, CompleteCharacterCreation>;
 

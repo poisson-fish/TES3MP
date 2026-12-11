@@ -34,7 +34,9 @@ through flight, timed/passive effects, diseases, wear, death and respawn. Paymen
 at release; death cancels active flights. Abilities/constants share ordered non-rerolling
 rolls; bound equipment owns temporary identities and acyclic restoration links; summons
 retain acyclic owner/source/life links and never respawn. Player deaths increment life
-generation, preserve ordinary inventory/social/Mark state and reject stale-life requests.
+generation, clear that player's provoked `engagements` (and clear bounty/crime disposition
+on Guard kills when `clear_bounty_on_guard_death` is enabled, default `true`), preserve
+ordinary inventory/social/Mark state and reject stale-life requests.
 
 **Movement, travel and AI.** Stock physics commits water, landing/drowning damage,
 paralysis and levitation rules. Intervention, Mark/Recall, Lock/Open and soul capture

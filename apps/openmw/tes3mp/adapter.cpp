@@ -218,6 +218,8 @@ namespace TES3MP::OpenMWAdapter
                     }
                     mResumeToken = std::move(token);
                     mTokenDeadline = *deadline;
+                    if (mRuntime->characterLifecycle() != CharacterLifecycle::EstablishedCharacter)
+                        mStartedInCharacterCreation = true;
                     if (mResuming)
                         mResumeDeadline.reset();
                 }
@@ -347,6 +349,7 @@ namespace TES3MP::OpenMWAdapter
                         mMinimumInventoryRevision = revision;
                         mMinimumEstablishedSnapshotRevision.reset();
                         mCharacterInstallationDeadline.reset();
+                        mStartedInCharacterCreation = false;
                         // Replay retained lanes even if their delivery preceded the profile.
                         mPresentationBootstrapPending = true;
                     }
@@ -875,8 +878,15 @@ namespace TES3MP::OpenMWAdapter
                 return mReady ? MultiplayerState::Ready : MultiplayerState::Connecting;
             }
 
-            bool ownsPlayerLives() const noexcept override { return mReady && !mClosed; }
-            bool ownsPlayerMovement() const noexcept override { return mRuntime && !mClosed; }
+            bool ownsPlayerLives() const noexcept override
+            {
+                return mReady && !mClosed && characterLifecycle() == CharacterLifecycle::EstablishedCharacter;
+            }
+            bool ownsPlayerMovement() const noexcept override
+            {
+                return mRuntime && !mClosed
+                    && (!mReady || characterLifecycle() == CharacterLifecycle::EstablishedCharacter);
+            }
             bool canRespawn() const noexcept override
             {
                 if (!mRuntime || !mReady || mClosed || mResuming || !mGameRunning || mPendingRespawn) return false;
@@ -899,7 +909,7 @@ namespace TES3MP::OpenMWAdapter
             CharacterLifecycle characterLifecycle() const noexcept override
             {
                 if (mRuntime && mRuntime->characterLifecycle() == CharacterLifecycle::EstablishedCharacter
-                    && mMinimumEstablishedSnapshotRevision)
+                    && mMinimumEstablishedSnapshotRevision && mStartedInCharacterCreation)
                     return CharacterLifecycle::CreatingCharacter;
                 return mRuntime ? mRuntime->characterLifecycle() : CharacterLifecycle::NewCharacter;
             }
@@ -942,7 +952,8 @@ namespace TES3MP::OpenMWAdapter
 
             bool ownsPersonalDialogue() const noexcept override
             {
-                return mRuntime && mRuntime->session().stateMachine().negotiatedHello().has_value();
+                return mRuntime && mRuntime->session().stateMachine().negotiatedHello().has_value()
+                    && characterLifecycle() == CharacterLifecycle::EstablishedCharacter;
             }
             std::span<const ReliablePersonalDialogue> personalDialogue() const noexcept override
             {
@@ -1167,6 +1178,7 @@ namespace TES3MP::OpenMWAdapter
                 mCharacterInstallationDeadline.reset();
                 mInstalledCharacterProfileRevision.reset();
                 mPendingCharacterCompletionRevision.reset();
+                mStartedInCharacterCreation = false;
                 mReady = false;
                 mResuming = true;
                 mAttemptGeneration = *nextGeneration;
@@ -1333,6 +1345,7 @@ namespace TES3MP::OpenMWAdapter
             std::optional<MonotonicInstant> mCharacterInstallationDeadline;
             std::optional<CharacterProfileRevision> mInstalledCharacterProfileRevision;
             std::optional<CanonicalRevision> mPendingCharacterCompletionRevision;
+            bool mStartedInCharacterCreation = false;
             struct PendingPersonal
             {
                 DialogueIntent intent;

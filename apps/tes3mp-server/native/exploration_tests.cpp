@@ -2730,6 +2730,10 @@ namespace
         require(race && cls && sign, "Character creation catalog choices unavailable");
 
         std::vector<PersistedPlayerIdentity> persistedRecords;
+        const auto ringProto = ItemPrototypeId::fromValue(
+            MWWorld::inventoryRecordId(ESM::RefId::stringRefId("ring_keley"))).value();
+        const auto shirtProto = ItemPrototypeId::fromValue(
+            MWWorld::inventoryRecordId(ESM::RefId::stringRefId("common_shirt_01"))).value();
         for (size_t i = 0; i < 2; ++i)
         {
             auto profile = CharacterProfile::fresh();
@@ -2738,7 +2742,7 @@ namespace
                 SetCharacterAppearance{race->appearances.front()},
                 SetCharacterClass{CharacterClass{cls->id}},
                 SetCharacterBirthsign{*sign},
-                CompleteCharacterCreation{}
+                CompleteCharacterCreation{{ringProto}}
             };
             for (const auto& choice : choices)
             {
@@ -2746,12 +2750,171 @@ namespace
                 require(std::holds_alternative<CharacterProfile>(next), "Dynamic chargen choice failed");
                 profile = std::get<CharacterProfile>(std::move(next));
             }
-            auto done = host->service().prepareCharacterCompletion(authority, id<PlayerId>(i + 1), profile, id<ServerTick>(tick));
+            // Non-quest items must be rejected atomically on character completion.
+            const std::array<ItemPrototypeId, 1> invalidQuestItems{shirtProto};
+            require(!host->service().prepareCharacterCompletion(
+                authority, id<PlayerId>(i + 1), profile, id<ServerTick>(tick), invalidQuestItems),
+                "Non-quest item unexpectedly accepted during character completion");
+            const std::array<ItemPrototypeId, 1> acquiredRing{ringProto};
+            auto done = host->service().prepareCharacterCompletion(
+                authority, id<PlayerId>(i + 1), profile, id<ServerTick>(tick), acquiredRing);
             require(done && done->commit([](auto) { return CanonicalDurabilityResult::Committed; })
                 == CanonicalDurabilityResult::Committed, "Dynamic character completion commit failed");
             CredentialDigest digest; digest.bytes.fill(std::byte(i + 51));
             persistedRecords.push_back({{id<PlayerId>(i + 1), id<EntityId>(i + 1), id<AppearanceId>(4), manifestId},
                 digest, entities[i], std::move(profile), i ? "FreshBob" : "FreshAlice"});
+        }
+
+        const auto playerHasRing = [&](uint64_t s) -> bool {
+            const auto inv = host->service().projectInventory(authority, id<SessionId>(s), id<ServerTick>(tick), id<CanonicalRevision>(tick));
+            if (!inv || inv->playerInventory.empty()) return false;
+            return std::ranges::any_of(inv->playerInventory.front().stacks, [&](const auto& st) {
+                return st.prototypeId == ringProto && st.count == 1;
+            });
+        };
+        require(playerHasRing(1) && playerHasRing(2),
+            "Both dynamically enrolled players must receive their per-player Fargoth's Ring on completion");
+
+        // Enroll Player 3 without chargen ring, verify barrel still holds ring_keley,
+        // Player 3 CAN take ring_keley from the barrel, and Player 1 CANNOT take a 2nd copy from the same valid spot.
+        require(host->service().enrollPlayer(id<PlayerId>(3)), "Player 3 dynamic enrollment failed");
+        entities.emplace_back(id<PlayerId>(3), id<EntityId>(3), id<AppearanceId>(4),
+            toTransform(seydaExt, spotPos[0] + 240.f, spotPos[1] + 220.f, spotPos[2] + 8.f),
+            LinearVelocity3(0, 0, 0), EntityRevision::initial(), AuthorityEpoch::initial(), id<ServerTick>(tick));
+        sessions.emplace_back(id<SessionId>(3), SessionGeneration::initial(), id<PlayerId>(3), id<EntityId>(3), std::nullopt);
+        authority = std::get<CanonicalServerState>(createCanonicalServerState(entities, sessions));
+        {
+            auto profile3 = CharacterProfile::fresh();
+            const std::array<CharacterCreationChoice, 5> choices3{
+                SetCharacterName{"FreshCarol"},
+                SetCharacterAppearance{race->appearances.front()},
+                SetCharacterClass{CharacterClass{cls->id}},
+                SetCharacterBirthsign{*sign},
+                CompleteCharacterCreation{}
+            };
+            for (const auto& choice : choices3)
+            {
+                auto next = applyCharacterCreation(profile3, *catalog, {profile3.revision(), choice});
+                require(std::holds_alternative<CharacterProfile>(next), "Player 3 chargen choice failed");
+                profile3 = std::get<CharacterProfile>(std::move(next));
+            }
+            auto done3 = host->service().prepareCharacterCompletion(
+                authority, id<PlayerId>(3), profile3, id<ServerTick>(tick));
+            require(done3 && done3->commit([](auto) { return CanonicalDurabilityResult::Committed; })
+                == CanonicalDurabilityResult::Committed, "Player 3 completion commit failed");
+            CredentialDigest digest3; digest3.bytes.fill(std::byte(53));
+            persistedRecords.push_back({{id<PlayerId>(3), id<EntityId>(3), id<AppearanceId>(4), manifestId},
+                digest3, entities[2], std::move(profile3), "FreshCarol"});
+        }
+        require(!playerHasRing(3), "Player 3 completed without ring_keley and must not receive it yet");
+
+        std::optional<ContainerId> barrelId;
+        std::optional<Position3> barrelWirePos;
+        {
+            const auto inv1 = host->service().projectInventory(authority, id<SessionId>(1), id<ServerTick>(tick), id<CanonicalRevision>(tick));
+            require(bool(inv1), "Player 1 inventory projection missing");
+            for (const auto& cont : inv1->containers)
+                for (const auto& st : cont.stacks)
+                    if (st.prototypeId == ringProto && st.count == 1)
+                    {
+                        barrelId = cont.container;
+                        barrelWirePos = cont.position;
+                    }
+        }
+        require(barrelId && barrelWirePos, "chargen barrel fatigue must retain ring_keley after Players 1 & 2 acquired it");
+        const auto nearBarrel = toTransform(seydaExt,
+            float(double(barrelWirePos->x()) / 1024.0) + 32.f,
+            float(double(barrelWirePos->y()) / 1024.0),
+            float(double(barrelWirePos->z()) / 1024.0) + 12.f);
+        uint64_t nextCmd = 1;
+        const auto tryTakeRing = [&](uint64_t player) -> bool {
+            entities[player - 1] = CanonicalPlayerEntityState(id<PlayerId>(player), id<EntityId>(player), id<AppearanceId>(4),
+                nearBarrel, LinearVelocity3(0, 0, 0), EntityRevision::initial(), AuthorityEpoch::initial(), id<ServerTick>(tick));
+            authority = std::get<CanonicalServerState>(createCanonicalServerState(entities, sessions));
+            host->service().synchronizeCells(authority);
+            const auto proj = host->service().projectInventory(authority, id<SessionId>(player), id<ServerTick>(tick), id<CanonicalRevision>(tick));
+            require(bool(proj) && !proj->playerInventory.empty(), "Barrel take projection missing");
+            const auto contIt = std::ranges::find(proj->containers, *barrelId, &ReliableContainerInventoryBaseline::container);
+            require(contIt != proj->containers.end(), "chargen barrel fatigue absent from projection");
+            const auto stIt = std::ranges::find(contIt->stacks, ringProto, &CanonicalItemStack::prototypeId);
+            require(stIt != contIt->stacks.end() && stIt->count == 1, "ring_keley absent from chargen barrel fatigue");
+            const uint64_t seq = nextCmd++;
+            InventoryTransactionCommand take{
+                id<PlayerId>(player), InventoryTransactionKind::TakeFromContainer, *barrelId,
+                ringProto, stIt->stackId, 1, std::nullopt, proj->playerInventory.front().revision,
+                contIt->revision, std::nullopt, nearBarrel.position(), std::nullopt};
+            ServerCommandProposal prop(id<SessionId>(player), SessionGeneration::initial(),
+                id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
+                EntityPrecondition(id<EntityId>(player), EntityRevision::initial(), AuthorityEpoch::initial()),
+                InventoryCommandProposal(take));
+            auto staged = host->service().prepareInventory(authority, prop);
+            if (!staged) return false;
+            auto tickPrepared = host->service().prepareNativeTick(
+                authority, id<ServerTick>(tick), 1.f / 30.f, std::move(staged), &envWorld);
+            require(tickPrepared && tickPrepared->commit([](auto) { return CanonicalDurabilityResult::Committed; })
+                == CanonicalDurabilityResult::Committed, "Quest ring take commit failed");
+            ++tick;
+            return true;
+        };
+        require(tryTakeRing(3) && playerHasRing(3),
+            "Player 3 without chargen ring must be able to acquire ring_keley from chargen barrel fatigue");
+        require(!tryTakeRing(1),
+            "Duplicate Fargoth's Ring pickup from barrel must be rejected after chargen acquisition");
+
+        // Verify Player 1 can immediately turn in their chargen-acquired Fargoth's Ring to Fargoth!
+        {
+            uint64_t fargothIdentity = 0;
+            for (const auto& a : content.placedActors(seydaEngine))
+                if (a.mRef.mRefID == ESM::RefId::stringRefId("fargoth"))
+                {
+                    fargothIdentity = a.mIdentity;
+                    break;
+                }
+            require(fargothIdentity != 0, "Fargoth RefNum unavailable");
+            entities[0] = CanonicalPlayerEntityState(id<PlayerId>(1), id<EntityId>(1), id<AppearanceId>(4),
+                toTransform(seydaExt, spotPos[0] + 36.f, spotPos[1], spotPos[2] + 4.f),
+                LinearVelocity3(0, 0, 0), EntityRevision::initial(), AuthorityEpoch::initial(), id<ServerTick>(tick));
+            authority = std::get<CanonicalServerState>(createCanonicalServerState(entities, sessions));
+            host->service().synchronizeCells(authority);
+            const auto views = host->service().projectPersonalDialogue(
+                authority, id<SessionId>(1), id<ServerTick>(tick), id<CanonicalRevision>(tick));
+            uint64_t ringStory = 0;
+            for (const auto& v : views)
+                for (const auto& t : v.topics)
+                    if (Misc::StringUtils::ciEqual(t, "ring")) ringStory = v.story;
+            require(ringStory != 0, "MS_FargothRing story missing for dynamically enrolled Player 1");
+            const auto talkFargoth = [&](int32_t choice) {
+                const auto curViews = host->service().projectPersonalDialogue(
+                    authority, id<SessionId>(1), id<ServerTick>(tick), id<CanonicalRevision>(tick));
+                const auto vIt = std::ranges::find(curViews, ringStory, &ReliablePersonalDialogue::story);
+                require(vIt != curViews.end(), "Fargoth story view missing");
+                const uint64_t seq = nextCmd++;
+                ClientDialogueIntent di{id<SessionId>(1), SessionGeneration::initial(),
+                    id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
+                    DialogueIntent{ringStory, fargothIdentity, 1, vIt->revision, "ring", choice}};
+                ServerCommandProposal prop(id<SessionId>(1), SessionGeneration::initial(),
+                    id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
+                    EntityPrecondition(id<EntityId>(1), EntityRevision::initial(), AuthorityEpoch::initial()),
+                    DialogueIntentCommandProposal{di});
+                std::unique_ptr<PreparedNativeInventory> staged;
+                require(host->service().appendDialogueIntent(authority, prop, staged, &envWorld),
+                    "Fargoth ring dialogue rejected for chargen-acquired ring");
+                auto tickPrepared = host->service().prepareNativeTick(
+                    authority, id<ServerTick>(tick), 1.f / 30.f, std::move(staged), &envWorld);
+                require(tickPrepared && tickPrepared->commit([](auto) { return CanonicalDurabilityResult::Committed; })
+                    == CanonicalDurabilityResult::Committed, "Fargoth ring dialogue commit failed");
+                ++tick;
+            };
+            talkFargoth(-1);
+            talkFargoth(2);
+            const auto afterViews = host->service().projectPersonalDialogue(
+                authority, id<SessionId>(1), id<ServerTick>(tick), id<CanonicalRevision>(tick));
+            const auto vIt = std::ranges::find(afterViews, ringStory, &ReliablePersonalDialogue::story);
+            require(vIt != afterViews.end()
+                && std::ranges::any_of(vIt->quests, [](const auto& q) {
+                    return Misc::StringUtils::ciEqual(q.topic, "MS_FargothRing") && q.index == 100;
+                }) && !playerHasRing(1) && playerHasRing(2) && playerHasRing(3),
+                "Player 1 Fargoth ring turn-in failed or disturbed Players 2 & 3");
         }
 
         host->service().synchronizeCells(authority);
@@ -2769,7 +2932,8 @@ namespace
         auto restartedRegistry = std::get<std::unique_ptr<PlayerIdentityRegistry>>(
             PlayerIdentityRegistry::create(*crypto, storage, persistedRecords));
         host = std::make_unique<InventoryHost>(descriptor, manifest, *restartedRegistry, *crypto, savedBytes);
-        require(host->service().hasEnrolledPlayer(id<PlayerId>(1)) && host->service().hasEnrolledPlayer(id<PlayerId>(2)),
+        require(host->service().hasEnrolledPlayer(id<PlayerId>(1)) && host->service().hasEnrolledPlayer(id<PlayerId>(2))
+            && host->service().hasEnrolledPlayer(id<PlayerId>(3)),
             "Restarted host missing dynamically enrolled players");
         host->service().synchronizeCells(authority);
         for (int i = 0; i < 3; ++i)
@@ -2779,13 +2943,429 @@ namespace
                 == CanonicalDurabilityResult::Committed, "Post-restart native tick failed");
             ++tick;
         }
-        for (uint64_t s : {1, 2})
+        for (uint64_t s : {1, 2, 3})
         {
             auto inv = host->service().projectInventory(authority, id<SessionId>(s), id<ServerTick>(tick), id<CanonicalRevision>(tick));
             auto comb = host->service().projectCombat(authority, id<SessionId>(s), id<ServerTick>(tick), id<CanonicalRevision>(tick));
             require(bool(inv) && bool(comb), "Post-restart projection failed");
+            if (s == 1)
+                require(!playerHasRing(s), "Post-restart Player 1 unexpectedly regained turned-in ring");
+            else
+                require(playerHasRing(s), "Post-restart dynamically enrolled player lost Fargoth's Ring");
         }
         std::cout << "PASS exploration-dynamic-player-enrollment: 0-player boot, rollback, dynamic 2-player join/chargen, and sparse restart verified\n";
+    }
+
+    void checkDeathHostilityReset(const std::filesystem::path& scratch,
+        const std::filesystem::path& config, const std::filesystem::path& settings)
+    {
+        if (std::filesystem::exists(scratch)) std::filesystem::remove_all(scratch);
+        require(std::filesystem::create_directories(scratch), "Death-hostility scratch creation failed");
+        const auto extCell = [](int32_t x, int32_t y) {
+            return CellId::exterior(id<CellSpaceId>(MWWorld::DefaultExteriorCellSpaceId), x, y);
+        };
+        const auto configArg = config.string();
+        const char* loadoutArgs[]{"death-hostility-reset", "--config", configArg.c_str()};
+        Loadout content(readLoadoutOptions(3, loadoutArgs));
+        const auto& store = content.store();
+
+        const auto seydaExt = extCell(-2, -9);
+        const auto seydaEngine = ESM::RefId::esm3ExteriorCell(-2, -9);
+        struct PlacedSpot { uint64_t identity = 0; std::array<float, 3> pos{}; };
+        PlacedSpot guardSpot{};
+        for (const auto& a : content.placedActors(seydaEngine))
+            if (const auto* npc = store.get<ESM::NPC>().search(a.mRef.mRefID);
+                npc && npc->mClass == "Guard" && npc->mAiData.mFight < 80
+                && !Misc::StringUtils::ciEqual(a.mRef.mRefID.getRefIdString(), "chargen dock guard")
+                && !Misc::StringUtils::ciEqual(a.mRef.mRefID.getRefIdString(), "chargen boat guard 1")
+                && !Misc::StringUtils::ciEqual(a.mRef.mRefID.getRefIdString(), "chargen boat guard 2"))
+            {
+                guardSpot = {a.mIdentity, {a.mRef.mPos.pos[0], a.mRef.mPos.pos[1], a.mRef.mPos.pos[2]}};
+                break;
+            }
+        require(guardSpot.identity != 0, "Expected Seyda Neen Guard placement absent");
+
+        std::string meleeWeapon;
+        for (const auto& w : store.get<ESM::Weapon>())
+            if (w.mData.mType == ESM::Weapon::LongBladeOneHand && !w.mModel.empty()
+                && w.mScript.empty() && w.mEnchant.empty() && w.mData.mSlash[1] >= 12)
+            { meleeWeapon = w.mId.getRefIdString(); break; }
+        require(!meleeWeapon.empty(), "Expected stock one-handed long blade absent");
+
+        const auto manifest = ContentManifest::createOpenWorld(testContentManifestId(),
+            id<CellSpaceId>(MWWorld::DefaultExteriorCellSpaceId), id<AppearanceId>(4), testMovementProfile()).value();
+        const auto manifestId = manifest.id();
+
+        const auto descriptor = scratch / "native.txt";
+        {
+            std::ofstream out(descriptor);
+            out << "native-runtime-1\nmanifest ";
+            for (auto byte : manifestId.bytes())
+                out << std::hex << std::setw(2) << std::setfill('0') << std::to_integer<unsigned>(byte);
+            out << std::dec << "\nconfig " << std::quoted(config.string())
+                << "\nplayers auto\nactors \"player\"\nloot 1 0\n"
+                << "exterior -2 -9\ndoors auto\ncell exterior:1:-2:-9\nareas auto\n"
+                << "actors auto " << std::quoted(settings.string()) << "\nrespawn 27000\n"
+                << "authored_ai 1\nstarting_items 1\n"
+                << std::quoted(meleeWeapon) << " 1 " << int(MWWorld::InventoryStore::Slot_CarriedRight) << "\n";
+        }
+
+        const auto toTransform = [](CellId cell, float x, float y, float z) {
+            const auto zero = Turn32::fromValue(0);
+            return Transform(cell,
+                Position3(std::llround(double(x) * 1024), std::llround(double(y) * 1024), std::llround(double(z) * 1024)),
+                Orientation3(zero, zero, zero));
+        };
+
+        std::vector<CanonicalPlayerEntityState> entities;
+        std::vector<CanonicalSessionProgress> sessions;
+        entities.emplace_back(id<PlayerId>(1), id<EntityId>(1), id<AppearanceId>(4),
+            toTransform(seydaExt, guardSpot.pos[0] + 64.f, guardSpot.pos[1], guardSpot.pos[2] + 8.f),
+            LinearVelocity3(0, 0, 0), EntityRevision::initial(), AuthorityEpoch::initial(), ServerTick::initial());
+        entities.emplace_back(id<PlayerId>(2), id<EntityId>(2), id<AppearanceId>(4),
+            toTransform(seydaExt, guardSpot.pos[0] - 72.f, guardSpot.pos[1], guardSpot.pos[2] + 8.f),
+            LinearVelocity3(0, 0, 0), EntityRevision::initial(), AuthorityEpoch::initial(), ServerTick::initial());
+        for (uint64_t i : {1, 2})
+            sessions.emplace_back(id<SessionId>(i), SessionGeneration::initial(), id<PlayerId>(i), id<EntityId>(i), std::nullopt);
+        auto authority = std::get<CanonicalServerState>(createCanonicalServerState(entities, sessions));
+        auto crypto = makeProductionCredentialCrypto(); require(bool(crypto), "Crypto unavailable");
+        struct Storage : PlayerIdentityPersistence
+        { bool replace(std::span<const PersistedPlayerIdentity>) noexcept override { return true; } } storage;
+        std::vector<PersistedPlayerIdentity> records;
+        for (uint64_t i : {1, 2})
+        {
+            CredentialDigest digest; digest.bytes.fill(std::byte(i + 95));
+            records.push_back({{id<PlayerId>(i), id<EntityId>(i), id<AppearanceId>(4), manifestId}, digest,
+                std::nullopt, CharacterProfile::fresh()});
+        }
+        auto freshRegistry = std::get<std::unique_ptr<PlayerIdentityRegistry>>(
+            PlayerIdentityRegistry::create(*crypto, storage, records));
+        auto host = std::make_unique<InventoryHost>(
+            descriptor, manifest, *freshRegistry, *crypto, std::span<const std::byte>{}, true);
+
+        const auto catalog = host->characterContent(manifestId, entities[0].transform(), entities[0].transform());
+        require(bool(catalog), "Death-hostility catalog unavailable");
+        const CharacterRaceDefinition* race = nullptr;
+        for (const auto& value : store.get<ESM::Race>())
+            if (auto rid = characterRecordId(value.mId.getRefIdString()))
+                if (auto found = catalog->find(id<RaceRecordId>(*rid)); found && !found->appearances.empty())
+                { race = found; break; }
+        const CharacterClassDefinition* cls = nullptr;
+        for (const auto& value : store.get<ESM::Class>())
+            if (Misc::StringUtils::ciEqual(value.mId.getRefIdString(), "sorcerer"))
+                if (auto cid = characterRecordId(value.mId.getRefIdString()))
+                    if (auto found = catalog->find(id<ClassRecordId>(*cid))) { cls = found; break; }
+        std::optional<BirthsignRecordId> sign;
+        for (const auto& value : store.get<ESM::BirthSign>())
+            if (auto bid = characterRecordId(value.mId.getRefIdString()))
+                if (catalog->find(id<BirthsignRecordId>(*bid))) { sign = id<BirthsignRecordId>(*bid); break; }
+        require(race && cls && sign, "Death-hostility character choices unavailable");
+        for (size_t i = 0; i < 2; ++i)
+        {
+            auto profile = CharacterProfile::fresh();
+            const std::array<CharacterCreationChoice, 5> choices{
+                SetCharacterName{i ? "GuardBob" : "GuardAlice"},
+                SetCharacterAppearance{race->appearances.front()},
+                SetCharacterClass{CharacterClass{cls->id}},
+                SetCharacterBirthsign{*sign},
+                CompleteCharacterCreation{}
+            };
+            for (const auto& choice : choices)
+            {
+                auto next = applyCharacterCreation(profile, *catalog, {profile.revision(), choice});
+                require(std::holds_alternative<CharacterProfile>(next), "Death-hostility chargen failed");
+                profile = std::get<CharacterProfile>(std::move(next));
+            }
+            auto done = host->service().prepareCharacterCompletion(authority, id<PlayerId>(i + 1), profile, id<ServerTick>(1));
+            require(done && done->commit([](auto) { return CanonicalDurabilityResult::Committed; })
+                == CanonicalDurabilityResult::Committed, "Death-hostility character commit failed");
+            records[i].characterProfile = std::move(profile);
+            records[i].savedPlayer = entities[i];
+        }
+        auto registry = std::get<std::unique_ptr<PlayerIdentityRegistry>>(
+            PlayerIdentityRegistry::create(*crypto, storage, records));
+
+        CanonicalWorldTimeState initTime;
+        initTime.daysPassed = 1; initTime.day = 16; initTime.month = 7; initTime.year = 427;
+        initTime.millisecondsSinceMidnight = 12 * 3600 * 1000;
+        auto baseWorld = CanonicalWorldState::create(initTime).value();
+        auto worldState = host->environment()->advance(host->environment()->initialize(baseWorld), id<ServerTick>(1));
+        uint64_t tick = 2, cmdSeq = 1;
+        host->service().synchronizeCells(authority);
+
+        const auto syncPos = [&](uint64_t playerNum, const Transform& dest) {
+            const size_t idx = playerNum - 1;
+            entities[idx] = CanonicalPlayerEntityState(entities[idx].playerId(), entities[idx].entityId(),
+                entities[idx].appearanceId(), dest, LinearVelocity3(0, 0, 0),
+                entities[idx].entityRevision(), *entities[idx].authorityEpoch().next(), id<ServerTick>(tick));
+            authority = std::get<CanonicalServerState>(createCanonicalServerState(entities, sessions));
+            host->service().synchronizeCells(authority);
+        };
+        const auto stepTick = [&](std::unique_ptr<PreparedNativeInventory> cmd = {},
+            std::vector<ReliableCombatEventBatch>* outEvents = nullptr) {
+            const auto nextWorld = host->environment()->advance(worldState, id<ServerTick>(tick));
+            auto step = host->service().prepareNativeTick(
+                authority, id<ServerTick>(tick), 1.f / 30, std::move(cmd), &nextWorld);
+            require(bool(step), "Death-hostility tick failed to prepare");
+            if (outEvents)
+                for (const auto& s : authority.activeSessions())
+                    if (auto batch = host->service().projectCombatEvents(
+                            authority, s.sessionId(), id<ServerTick>(tick), id<CanonicalRevision>(tick), step.get()))
+                        outEvents->push_back(std::move(*batch));
+            const auto motions = step->playerMotions();
+            const auto relocs = step->playerRelocations();
+            require(step->commit([](auto) { return CanonicalDurabilityResult::Committed; })
+                == CanonicalDurabilityResult::Committed, "Death-hostility tick failed to commit");
+            worldState = nextWorld;
+            for (const auto& motion : motions)
+            {
+                const size_t idx = motion.player.value() - 1;
+                entities[idx] = std::get<CanonicalPlayerEntityState>(advanceCanonicalSpatialState(
+                    entities[idx], id<ServerTick>(tick), motion.root, motion.velocity, motion.mode));
+            }
+            for (const auto& [pid, dest] : relocs)
+            {
+                const size_t idx = pid.value() - 1;
+                entities[idx] = CanonicalPlayerEntityState(entities[idx].playerId(), entities[idx].entityId(),
+                    entities[idx].appearanceId(), dest, LinearVelocity3(0, 0, 0),
+                    entities[idx].entityRevision(), *entities[idx].authorityEpoch().next(), id<ServerTick>(tick));
+            }
+            authority = std::get<CanonicalServerState>(createCanonicalServerState(entities, sessions));
+            host->service().synchronizeCells(authority);
+            ++tick;
+        };
+        const auto applySocial = [&](std::span<const InventoryService::PlayerSocialAction> actions) {
+            const auto nextWorld = host->environment()->advance(worldState, id<ServerTick>(tick));
+            auto& svc = dynamic_cast<InventoryService&>(host->service());
+            auto step = svc.prepareNativeTick(authority, id<ServerTick>(tick), 1.f / 30, {}, {}, &nextWorld, {}, actions);
+            require(bool(step) && step->commit([](auto) { return CanonicalDurabilityResult::Committed; })
+                == CanonicalDurabilityResult::Committed, "Death-hostility social tick failed");
+            worldState = nextWorld;
+            ++tick;
+        };
+        const auto makeSwing = [&](uint64_t player, std::optional<ActorId> target,
+            std::optional<PlayerId> targetPlayer = std::nullopt) {
+            const auto* plr = authority.findPlayer(id<PlayerId>(player));
+            const uint64_t seq = cmdSeq++;
+            ClientMeleeAttackCommand cmd{id<SessionId>(player), SessionGeneration::initial(),
+                id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
+                target, id<ServerTick>(tick), id<CombatRevision>(tick), id<CombatRevision>(tick),
+                MeleeAttackType::Slash, 0.8f, std::nullopt, targetPlayer};
+            return ServerCommandProposal(id<SessionId>(player), SessionGeneration::initial(),
+                cmd.commandSequence, cmd.commandId, cmd.observedCanonicalRevision,
+                EntityPrecondition(plr->entityId(), plr->entityRevision(), plr->authorityEpoch()),
+                MeleeAttackCommandProposal(cmd));
+        };
+        const auto decodeSave = [&] {
+            const auto img = host->service().inventoryImage();
+            return decodeSparseWorldSave(std::span<const char>(reinterpret_cast<const char*>(img.data()), img.size()));
+        };
+        const auto hasEngagement = [](const auto& p, uint64_t witness) {
+            return std::ranges::any_of(p.ai.engagements, [&](const auto& e) { return e.witness == witness; });
+        };
+        const auto respawnAlice = [&] {
+            const auto saveBefore = decodeSave();
+            const uint64_t lifeGen = saveBefore.players[0].life.generation;
+            const auto* plr = authority.findPlayer(id<PlayerId>(1));
+            const uint64_t seq = cmdSeq++;
+            ServerCommandProposal prop(id<SessionId>(1), SessionGeneration::initial(),
+                id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
+                EntityPrecondition(plr->entityId(), plr->entityRevision(), plr->authorityEpoch()),
+                PlayerRespawnCommandProposal(PlayerRespawnRequest{lifeGen}));
+            auto tx = host->service().preparePlayerRespawn(authority, prop);
+            require(bool(tx), "Alice PlayerRespawn request rejected");
+            stepTick(std::move(tx));
+            const auto saveAfter = decodeSave();
+            require(saveAfter.players[0].life.generation == lifeGen + 1 && !saveAfter.players[0].life.respawnTick
+                && saveAfter.players[0].stats[8][2] > 0, "Alice did not revive cleanly on respawn");
+        };
+
+        const auto liveNpcPos = [&](uint64_t npcId, const std::array<float, 3>& fallback) -> std::array<float, 3> {
+            const auto& svc = dynamic_cast<const InventoryService&>(host->service());
+            const auto& scene = svc.actorCollisionScene();
+            if (scene.actorId() == npcId)
+                return scene.snapshot().mPosition;
+            for (const auto& nb : scene.neighborSnapshots())
+                if (nb.mActor == npcId)
+                    return nb.mPosition;
+            return fallback;
+        };
+
+        // 1. Both Alice and Bob provoke the Seyda Neen Guard; then seed high bounty + crime disposition on Alice.
+        stepTick();
+        auto provokeGuard = [&](uint64_t playerNum) {
+            for (int attempt = 0; attempt < 15; ++attempt)
+            {
+                if (hasEngagement(decodeSave().players[playerNum - 1], guardSpot.identity)) return;
+                const auto gPos = liveNpcPos(guardSpot.identity, guardSpot.pos);
+                const float side = playerNum == 1 ? 44.f : -44.f;
+                syncPos(playerNum, toTransform(seydaExt, gPos[0] + side, gPos[1], gPos[2] + 4.f));
+                stepTick();
+                auto tx = host->service().prepareMeleeAttack(authority,
+                    makeSwing(playerNum, id<ActorId>(guardSpot.identity)), id<ServerTick>(tick));
+                if (tx) stepTick(std::move(tx));
+                for (int i = 0; i < 30 && !hasEngagement(decodeSave().players[playerNum - 1], guardSpot.identity); ++i)
+                    stepTick();
+            }
+            require(hasEngagement(decodeSave().players[playerNum - 1], guardSpot.identity),
+                "Provoking guard did not register engagement");
+        };
+        provokeGuard(1);
+        provokeGuard(2);
+        {
+            const std::array<InventoryService::PlayerSocialAction, 2> actions{{
+                {id<PlayerId>(1), InventoryService::PlayerSocialAction::Kind::ReportCrime, {}, 5000},
+                {id<PlayerId>(1), InventoryService::PlayerSocialAction::Kind::SetCrimeDisposition, {}, -40}
+            }};
+            applySocial(actions);
+        }
+        // Keep Alice next to the Guard and move Bob back so the Guard prioritizes Alice while keeping Bob's engagement active.
+        {
+            const auto gPos = liveNpcPos(guardSpot.identity, guardSpot.pos);
+            syncPos(1, toTransform(seydaExt, gPos[0] + 44.f, gPos[1], gPos[2] + 4.f));
+            syncPos(2, toTransform(seydaExt, gPos[0] - 600.f, gPos[1], gPos[2] + 8.f));
+        }
+        {
+            const auto preDeath = decodeSave();
+            require(hasEngagement(preDeath.players[0], guardSpot.identity)
+                && hasEngagement(preDeath.players[1], guardSpot.identity)
+                && preDeath.players[0].ai.bounty >= 5000
+                && preDeath.players[0].ai.crimeDisposition == -40,
+                "Expected pre-death engagements and bounty absent");
+        }
+
+        // 2. Let the Guard kill Alice (default clearBountyOnGuardDeath = true).
+        for (int i = 0; i < 600 && !decodeSave().players[0].life.respawnTick; ++i)
+            stepTick();
+        {
+            const auto afterGuardDeath = decodeSave();
+            require(afterGuardDeath.players[0].life.respawnTick != 0
+                && !afterGuardDeath.players[0].life.deaths.empty()
+                && afterGuardDeath.players[0].life.deaths.back().killerKind == 2
+                && afterGuardDeath.players[0].life.deaths.back().killer == guardSpot.identity,
+                "Seyda Neen Guard did not kill Alice");
+            require(afterGuardDeath.players[0].ai.engagements.empty(),
+                "Alice engagements were not cleared on death");
+            require(afterGuardDeath.players[0].ai.bounty == 0
+                && afterGuardDeath.players[0].ai.crimeDisposition == 0,
+                "Guard kill did not clear Alice bounty/crimeDisposition when enabled");
+            require(hasEngagement(afterGuardDeath.players[1], guardSpot.identity),
+                "Co-op isolation broken: Alice death cleared Bob's guard engagement");
+        }
+
+        // 3. Respawn Alice next to the Guard: Guard must NOT attack Alice again!
+        respawnAlice();
+        {
+            const auto gPos = liveNpcPos(guardSpot.identity, guardSpot.pos);
+            syncPos(1, toTransform(seydaExt, gPos[0] + 44.f, gPos[1], gPos[2] + 4.f));
+            syncPos(2, toTransform(seydaExt, gPos[0] - 3000.f, gPos[1], gPos[2] + 8.f));
+        }
+        const float respawnedHealth = decodeSave().players[0].stats[8][2];
+        for (int i = 0; i < 90; ++i)
+        {
+            std::vector<ReliableCombatEventBatch> events;
+            stepTick({}, &events);
+            for (const auto& batch : events)
+                for (const auto& ev : batch.actorEvents())
+                    require(!(ev.attackerActorId.value() == guardSpot.identity && ev.targetPlayerId == id<PlayerId>(1)),
+                        "Guard continued attacking Alice after death and respawn");
+        }
+        require(decodeSave().players[0].stats[8][2] >= respawnedHealth
+            && decodeSave().players[0].ai.engagements.empty(),
+            "Alice took damage or re-entered engagement with Guard after respawn");
+
+        // 4. Non-guard death (Bob kills Alice in PvP) with clearBountyOnGuardDeath = true:
+        //    clears Alice's engagements, preserves Alice's bounty and crimeDisposition!
+        {
+            const std::array<InventoryService::PlayerSocialAction, 2> actions{{
+                {id<PlayerId>(1), InventoryService::PlayerSocialAction::Kind::ReportCrime, {}, 200},
+                {id<PlayerId>(1), InventoryService::PlayerSocialAction::Kind::SetCrimeDisposition, {}, -10}
+            }};
+            applySocial(actions);
+        }
+        provokeGuard(1);
+        syncPos(2, toTransform(seydaExt, entities[0].transform().position().x() / 1024.f + 48.f,
+            entities[0].transform().position().y() / 1024.f,
+            entities[0].transform().position().z() / 1024.f));
+        // Move Alice & Bob away from the Guard so Bob delivers the killing blow cleanly.
+        syncPos(1, toTransform(seydaExt, guardSpot.pos[0] + 1200.f, guardSpot.pos[1], guardSpot.pos[2] + 8.f));
+        syncPos(2, toTransform(seydaExt, guardSpot.pos[0] + 1248.f, guardSpot.pos[1], guardSpot.pos[2] + 8.f));
+        for (int round = 0; round < 30 && !decodeSave().players[0].life.respawnTick; ++round)
+        {
+            auto tx = host->service().prepareMeleeAttack(authority,
+                makeSwing(2, std::nullopt, id<PlayerId>(1)), id<ServerTick>(tick));
+            if (tx) stepTick(std::move(tx));
+            for (int i = 0; i < 25 && !decodeSave().players[0].life.respawnTick; ++i)
+                stepTick();
+        }
+        {
+            const auto afterPvpDeath = decodeSave();
+            require(afterPvpDeath.players[0].life.respawnTick != 0
+                && afterPvpDeath.players[0].life.deaths.back().killerKind == 1
+                && afterPvpDeath.players[0].life.deaths.back().killer == 2,
+                "Bob did not kill Alice in PvP");
+            require(afterPvpDeath.players[0].ai.engagements.empty(),
+                "Non-guard death did not clear Alice's provoked guard engagements");
+            require(afterPvpDeath.players[0].ai.bounty == 200
+                && afterPvpDeath.players[0].ai.crimeDisposition == -10,
+                "Non-guard death unexpectedly cleared Alice's bounty or crimeDisposition");
+        }
+        respawnAlice();
+
+        // 5. Restart with clearBountyOnGuardDeath = false: Guard kill clears engagements, preserves bounty/crimeDisposition!
+        {
+            const auto gPos = liveNpcPos(guardSpot.identity, guardSpot.pos);
+            syncPos(1, toTransform(seydaExt, gPos[0] + 44.f, gPos[1], gPos[2] + 4.f));
+            syncPos(2, toTransform(seydaExt, gPos[0] - 3000.f, gPos[1], gPos[2] + 8.f));
+        }
+        stepTick();
+        const auto savedBytes = std::vector<std::byte>(
+            host->service().inventoryImage().begin(), host->service().inventoryImage().end());
+        host = std::make_unique<InventoryHost>(
+            descriptor, manifest, *registry, *crypto, savedBytes, /*clearBountyOnGuardDeath=*/false);
+        host->service().synchronizeCells(authority);
+        provokeGuard(1);
+        {
+            const std::array<InventoryService::PlayerSocialAction, 3> actions{{
+                {id<PlayerId>(1), InventoryService::PlayerSocialAction::Kind::ClearBounty, {}, 0},
+                {id<PlayerId>(1), InventoryService::PlayerSocialAction::Kind::ReportCrime, {}, 40},
+                {id<PlayerId>(1), InventoryService::PlayerSocialAction::Kind::SetCrimeDisposition, {}, -5}
+            }};
+            applySocial(actions);
+        }
+        for (int i = 0; i < 600 && !decodeSave().players[0].life.respawnTick; ++i)
+            stepTick();
+        {
+            const auto afterDisabledGuardDeath = decodeSave();
+            require(afterDisabledGuardDeath.players[0].life.respawnTick != 0
+                && afterDisabledGuardDeath.players[0].life.deaths.back().killerKind == 2
+                && afterDisabledGuardDeath.players[0].life.deaths.back().killer == guardSpot.identity,
+                "Guard did not kill Alice when clearBountyOnGuardDeath=false");
+            require(afterDisabledGuardDeath.players[0].ai.engagements.empty(),
+                "Alice engagements were not cleared when clearBountyOnGuardDeath=false");
+            require(afterDisabledGuardDeath.players[0].ai.bounty == 40
+                && afterDisabledGuardDeath.players[0].ai.crimeDisposition == -5,
+                "clearBountyOnGuardDeath=false unexpectedly cleared bounty or crimeDisposition");
+        }
+        respawnAlice();
+        {
+            const auto gPos = liveNpcPos(guardSpot.identity, guardSpot.pos);
+            syncPos(1, toTransform(seydaExt, gPos[0] + 44.f, gPos[1], gPos[2] + 4.f));
+        }
+        const float respawnedHealth2 = decodeSave().players[0].stats[8][2];
+        for (int i = 0; i < 60; ++i)
+        {
+            std::vector<ReliableCombatEventBatch> events;
+            stepTick({}, &events);
+            for (const auto& batch : events)
+                for (const auto& ev : batch.actorEvents())
+                    require(!(ev.attackerActorId.value() == guardSpot.identity && ev.targetPlayerId == id<PlayerId>(1)),
+                        "Guard kept attacking after respawn with clearBountyOnGuardDeath=false");
+        }
+        require(decodeSave().players[0].stats[8][2] >= respawnedHealth2,
+            "Alice took damage after respawn with clearBountyOnGuardDeath=false");
+        std::cout << "PASS exploration-death-hostility-reset: guard kill clears engagements & configurable bounty, "
+                  << "preserves co-op peer engagements and non-guard bounties, and stops post-respawn aggro\n";
     }
 }
 
@@ -2839,4 +3419,8 @@ TES3MP_TEST_CASE("native.integration.exploration.summon_spells")
 TES3MP_TEST_CASE("native.integration.exploration.dynamic_player_enrollment")
 {
     runExplorationCase("dynamic-player-enrollment", checkDynamicPlayerEnrollment);
+}
+TES3MP_TEST_CASE("native.integration.exploration.death_hostility_reset")
+{
+    runExplorationCase("death-hostility-reset", checkDeathHostilityReset);
 }

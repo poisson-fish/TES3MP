@@ -148,9 +148,11 @@ namespace MWGui
         bool mPendingMale = false;
         bool mProfileAppearanceApplied = false;
         bool mProfileAppearanceRejected = false;
+        bool mSilentProfileAppearance = false;
 
         bool multiplayerChargen() const noexcept;
         bool canUseProfileAppearance() const noexcept;
+        bool submitProfileAppearance(bool silent);
         bool submitCharacterChoice(TES3MP::CharacterCreationChoice choice, PendingCharacterChoice pending) noexcept;
         void applyConfirmedCharacterChoice();
         void applyResumedCharacterProfile();

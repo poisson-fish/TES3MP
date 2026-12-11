@@ -303,6 +303,7 @@ namespace TES3MP
         std::optional<PlayerId> mTargetPlayerId;
         std::optional<EntityId> mTargetEntityId;
         std::optional<LatestWinsSnapshot> mConfirmedSnapshot;
+        bool mConfirmedSnapshotFromCompact = false;
         std::optional<ReliableObservationBatch> mConfirmedObservationBatch;
         std::optional<ReliableInterestBaseline> mConfirmedInterestBaseline;
         std::vector<ObservedPlayer> mObservedPlayers;

@@ -62,7 +62,8 @@ namespace TES3MP
         }
 
         bool hasCommandOnlyDefaults(const Protocol::Schema::CharacterCreation::ClientCharacterCreationCommand& value,
-            bool allowName, bool allowAppearance, bool allowClass, bool allowCustom, bool allowBirthsign) noexcept
+            bool allowName, bool allowAppearance, bool allowClass, bool allowCustom, bool allowBirthsign,
+            bool allowComplete = false) noexcept
         {
             return (allowName || value.name() == nullptr)
                 && (allowAppearance || (value.race_id() == 0 && value.head_id() == 0 && value.hair_id() == 0))
@@ -70,7 +71,8 @@ namespace TES3MP
                 && (allowCustom || (value.custom_class_name() == nullptr
                     && value.custom_class_description() == nullptr && value.favored_attributes() == nullptr
                     && value.minor_skills() == nullptr && value.major_skills() == nullptr))
-                && (allowBirthsign || value.birthsign_id() == 0);
+                && (allowBirthsign || value.birthsign_id() == 0)
+                && (allowComplete || value.acquired_quest_items() == nullptr);
         }
 
         template <class T> std::optional<T> strong(std::uint64_t value) noexcept { return T::fromValue(value); }
@@ -127,6 +129,7 @@ namespace TES3MP
         flatbuffers::FlatBufferBuilder builder;
         flatbuffers::Offset<flatbuffers::String> name, customName, customDescription;
         flatbuffers::Offset<flatbuffers::Vector<std::uint8_t>> attributes, minor, major;
+        flatbuffers::Offset<flatbuffers::Vector<std::uint64_t>> acquiredQuestItems;
         S::CommandKind kind = S::CommandKind::Unknown;
         std::uint64_t race = 0, head = 0, hair = 0, classId = 0, birthsign = 0;
         auto sex = S::CharacterSex::Female;
@@ -156,7 +159,18 @@ namespace TES3MP
         }
         else if (const auto* choice = std::get_if<SetCharacterBirthsign>(&value.command.choice))
         { kind = S::CommandKind::SetBirthsign; birthsign = choice->birthsign.value(); }
-        else kind = S::CommandKind::Complete;
+        else
+        {
+            kind = S::CommandKind::Complete;
+            const auto& complete = std::get<CompleteCharacterCreation>(value.command.choice);
+            if (!complete.acquiredQuestItems.empty())
+            {
+                std::vector<std::uint64_t> items;
+                items.reserve(complete.acquiredQuestItems.size());
+                for (const auto item : complete.acquiredQuestItems) items.push_back(item.value());
+                acquiredQuestItems = builder.CreateVector(items);
+            }
+        }
         S::ClientCharacterCreationCommandBuilder root(builder);
         root.add_session_id(value.sessionId.value()); root.add_session_generation(value.sessionGeneration.value());
         root.add_command_sequence(value.commandSequence.value()); root.add_command_id(value.commandId.value());
@@ -170,6 +184,7 @@ namespace TES3MP
         if (attributes.o) root.add_favored_attributes(attributes);
         if (minor.o) root.add_minor_skills(minor); if (major.o) root.add_major_skills(major);
         root.add_birthsign_id(birthsign);
+        if (acquiredQuestItems.o) root.add_acquired_quest_items(acquiredQuestItems);
         const auto offset = root.Finish();
         S::FinishSizePrefixedClientCharacterCreationCommandBuffer(builder, offset);
         return take(builder);
@@ -245,9 +260,30 @@ namespace TES3MP
                 choice = SetCharacterBirthsign{ *id }; break;
             }
             case S::CommandKind::Complete:
-                if (!hasCommandOnlyDefaults(*value, false, false, false, false, false))
+            {
+                if (!hasCommandOnlyDefaults(*value, false, false, false, false, false, true))
                     return error(CharacterProtocolErrorCode::UnexpectedField);
-                choice = CompleteCharacterCreation{}; break;
+                CompleteCharacterCreation complete;
+                if (const auto* questItems = value->acquired_quest_items())
+                {
+                    if (questItems->size() > MaximumCompletionQuestItems)
+                        return error(CharacterProtocolErrorCode::InvalidVectorSize,
+                            questItems->size(), MaximumCompletionQuestItems);
+                    complete.acquiredQuestItems.reserve(questItems->size());
+                    for (std::size_t i = 0; i < questItems->size(); ++i)
+                    {
+                        auto prototype = strong<ItemPrototypeId>(copyScalar(questItems, i));
+                        if (!prototype)
+                            return error(CharacterProtocolErrorCode::InvalidStrongValue);
+                        for (const auto existing : complete.acquiredQuestItems)
+                            if (existing == *prototype)
+                                return error(CharacterProtocolErrorCode::InvalidInventory);
+                        complete.acquiredQuestItems.push_back(*prototype);
+                    }
+                }
+                choice = std::move(complete);
+                break;
+            }
             default: return error(CharacterProtocolErrorCode::UnknownCommandKind,
                 static_cast<std::size_t>(value->kind()));
         }

@@ -243,7 +243,7 @@ namespace TES3MP
             const auto incomingTick = snapshot.header().canonicalRevision();
             if (incomingTick < currentTick)
                 return LatestWinsSnapshotReceiveResult::StaleTick;
-            if (incomingTick == currentTick)
+            if (incomingTick == currentTick && !mConfirmedSnapshotFromCompact)
             {
                 // A resync may resample the same committed view at another
                 // server tick. Only sampling time may differ at this revision.
@@ -271,6 +271,7 @@ namespace TES3MP
         mTargetPlayerId = snapshot.header().targetPlayerId();
         mTargetEntityId = snapshot.header().targetEntityId();
         mConfirmedSnapshot = std::move(snapshot);
+        mConfirmedSnapshotFromCompact = false;
         return LatestWinsSnapshotReceiveResult::Applied;
     }
 
@@ -975,7 +976,9 @@ namespace TES3MP
         }
 
         if (!targetPlayer || !targetEntity)
-            return LatestWinsSnapshotReceiveResult::TargetBindingMissing;
+            return (!mConfirmedSnapshot && (!selfHeader || !selfHeader->selfSpatial))
+                ? LatestWinsSnapshotReceiveResult::StaleTick
+                : LatestWinsSnapshotReceiveResult::TargetBindingMissing;
         if (mConfirmedPlayerInventoryBaseline && mConfirmedPlayerInventoryBaseline->player != *targetPlayer)
             return LatestWinsSnapshotReceiveResult::TargetBindingMismatch;
 
@@ -997,6 +1000,7 @@ namespace TES3MP
         mTargetPlayerId = *targetPlayer;
         mTargetEntityId = *targetEntity;
         mConfirmedSnapshot = LatestWinsSnapshot(header, std::move(*view), physics);
+        mConfirmedSnapshotFromCompact = true;
 
         if (mConfirmedEquipmentSnapshot)
         {

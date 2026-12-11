@@ -329,8 +329,15 @@ namespace TES3MP
         }
         else
         {
+            const auto& complete = std::get<CompleteCharacterCreation>(command.choice);
             if (phase != CharacterCreationPhase::AwaitingReview) return CharacterProfileError::WrongPhase;
             if (!completeSelections(name, appearance, selectedClass, birthsign)) return CharacterProfileError::Incomplete;
+            if (complete.acquiredQuestItems.size() > MaximumCompletionQuestItems)
+                return CharacterProfileError::InvalidInitialState;
+            for (std::size_t i = 0; i < complete.acquiredQuestItems.size(); ++i)
+                for (std::size_t j = i + 1; j < complete.acquiredQuestItems.size(); ++j)
+                    if (complete.acquiredQuestItems[i] == complete.acquiredQuestItems[j])
+                        return CharacterProfileError::InvalidInitialState;
             phase = CharacterCreationPhase::Complete;
             completing = true;
         }

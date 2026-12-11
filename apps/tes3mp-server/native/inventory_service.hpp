@@ -195,6 +195,7 @@ namespace TES3MP::Native
         bool mEnchantedWeaponsAreMagical = false;
         bool mUncappedDamageFatigue = false;
         uint64_t mNpcRespawnDelayTicks = 27'000;
+        bool mClearBountyOnGuardDeath = true;
         float mNavigationSpeed = 120;
         std::function<void(bool, const DynamicActorSet&, const ActorSceneWorld&)> mNavigationActivity;
         std::function<void(const std::vector<bool>&, const DynamicActorSet&,
@@ -560,7 +561,8 @@ namespace TES3MP::Native
         std::unique_ptr<PreparedNativeInventory> preparePlayerRespawn(
             const CanonicalServerState&, const ServerCommandProposal&) override;
         std::unique_ptr<PreparedNativeInventory> prepareCharacterCompletion(
-            const CanonicalServerState& players, PlayerId player, const CharacterProfile& profile, ServerTick tick) override;
+            const CanonicalServerState& players, PlayerId player, const CharacterProfile& profile, ServerTick tick,
+            std::span<const ItemPrototypeId> acquiredQuestItems = {}) override;
         std::unique_ptr<PreparedNativeInventory> prepareInventory(
             const CanonicalServerState& players, const ServerCommandProposal& command) override;
         std::unique_ptr<PreparedNativeInventory> prepareMeleeAttack(

@@ -205,10 +205,19 @@ namespace
         const auto equipment = checked<LatestWinsEquipmentSnapshot>(LatestWinsEquipmentSnapshot::create(
             value<SessionId>(1), SessionGeneration::initial(), value<ServerTick>(1), CanonicalRevision::initial(),
             {}, std::span(&actor, 1), std::span(&motion, 1)));
+        std::array<CombatSkillSnapshot, ReplicatedCombatSkillCount> earlySkills{};
+        for (std::size_t i = 0; i < earlySkills.size(); ++i)
+            earlySkills[i] = { static_cast<ReplicatedCombatSkill>(i), 5.f, 0.f };
+        const auto combat = checked<LatestWinsCombatSnapshot>(LatestWinsCombatSnapshot::create(
+            value<SessionId>(1), SessionGeneration::initial(), value<ServerTick>(1), CanonicalRevision::initial(),
+            value<PlayerId>(1), CombatRevision::initial(), 50.f, 50.f, 100.f, 100.f, 50.f, 50.f, false, {}, earlySkills));
+        receive(MessageClass::LatestWinsSnapshot, MessageKind::LatestWinsCombatSnapshot,
+            encodeLatestWinsCombatSnapshot(combat), TransportChannel::LatestWins);
         receive(MessageClass::LatestWinsSnapshot, MessageKind::LatestWinsEquipmentSnapshot,
             encodeLatestWinsEquipmentSnapshot(equipment), TransportChannel::LatestWins);
         const auto early = client->advance();
         require(early.result == ClientRuntimeResult::Accepted && !early.equipmentSnapshotApplied
+            && !early.combatSnapshotApplied
             && client->session().stateMachine().state() == ClientSessionState::AwaitingAuthenticationResult
             && !client->session().stateMachine().sessionId());
         const auto accepted = AuthenticationAcceptedMessage::create(resumeToken(std::byte{8}), 5000).value();
@@ -217,7 +226,9 @@ namespace
         require(client->advance().result == ClientRuntimeResult::Accepted);
         const auto established = client->advance();
         require(established.result == ClientRuntimeResult::Accepted && established.equipmentSnapshotApplied
-            && client->session().stateMachine().confirmedEquipmentSnapshot() == equipment);
+            && established.combatSnapshotApplied
+            && client->session().stateMachine().confirmedEquipmentSnapshot() == equipment
+            && client->confirmedCombatSnapshot() == combat);
         std::puts("PASS early-native-snapshot: no pre-authentication mutation, accepted after authentication");
     }
 }
@@ -565,6 +576,18 @@ TES3MP_TEST_CASE("client_session.headless_and_runtime")
             std::get<std::vector<std::byte>>(encodeProtocolFrame(MessageClass::ReliableOperation,
                 MessageKind::ReliableEquipmentUpdate, encodeReliableEquipmentUpdate(scEq))) });
 
+        // An unseeded NPC-only CompactWorldSnapshotChunk arriving before initial spatial binding
+        // must be ignored cleanly rather than rejecting the session or advancing mLastAppliedCompactTick.
+        CompactNpcMotionDelta earlyNpc{ (std::uint64_t{ 1 } << 63u) | 99u, 1u, { 5.f, 10.f, 0.f }, { 0.f, 0.f, 0.f }, 0.f };
+        CompactWorldSnapshotChunk unseeded{ value<ServerTick>(1), value<CanonicalRevision>(1), 0, 1, std::nullopt, {},
+            { earlyNpc }, {}, {} };
+        scalableTransport.inbound.push_back({ TransportChannel::LatestWins,
+            std::get<std::vector<std::byte>>(encodeProtocolFrame(MessageClass::LatestWinsSnapshot,
+                MessageKind::CompactWorldSnapshotChunk, encodeCompactWorldSnapshotChunk(unseeded))) });
+        const auto adv0 = sc->advance();
+        require(adv0.result == ClientRuntimeResult::Accepted && !adv0.snapshotApplied
+            && !sc->session().stateMachine().confirmedSnapshot());
+
         // Send a 2-chunk CompactWorldSnapshotChunk carrying self + remote peer + NPC motion + combat.
         CompactWorldSelfHeader sh;
         CompactPlayerSpatialDelta selfD;
@@ -587,6 +610,9 @@ TES3MP_TEST_CASE("client_session.headless_and_runtime")
         peerD.authorityEpoch = AuthorityEpoch::initial();
         peerD.cell = cell;
         peerD.position = Position3(4096, 2048, 0);
+        const Orientation3 exactPeerOrientation(
+            Turn32::fromValue(0xF956B021u), Turn32::fromValue(0u), Turn32::fromValue(0x03E66804u));
+        peerD.orientation = exactPeerOrientation;
         CompactNpcMotionDelta npcD{ (std::uint64_t{ 1 } << 63u) | 99u, 1u, { 10.f, 20.f, 0.f }, { 1.f, 0.f, 0.f }, 0.5f };
         CompactCombatVitalsDelta peerCombat{ 1, 2, 1, false, 70.f, 100.f, 80.f, 100.f, 30.f, 50.f, std::nullopt };
         CompactWorldSnapshotChunk c0{ value<ServerTick>(1), value<CanonicalRevision>(1), 0, 2, sh, { peerD }, {}, {},
@@ -609,6 +635,30 @@ TES3MP_TEST_CASE("client_session.headless_and_runtime")
         require(sc->confirmedCombatSnapshot() && sc->confirmedCombatSnapshot()->selfHealth() == 80.f
             && sc->confirmedCombatSnapshot()->players().size() == 1
             && sc->confirmedCombatSnapshot()->selfSkills()[0].value == 25.f);
+
+        // A full authoritative LatestWinsSnapshot at the same canonical revision (e.g., from a resync)
+        // must cleanly upgrade a lossy compact-synthesized snapshot without triggering ContradictorySameTick.
+        const std::array resyncEntries{
+            SpatialEntitySnapshot(value<ServerTick>(2), value<PlayerId>(1), value<EntityId>(1),
+                value<AppearanceId>(1), EntityRevision::initial(), AuthorityEpoch::initial(),
+                Transform(cell, Position3(1024, 2048, 0), Orientation3(Turn32::fromValue(0), Turn32::fromValue(0), Turn32::fromValue(0))),
+                LinearVelocity3(0, 0, 0), LocomotionMode::Walk),
+            SpatialEntitySnapshot(value<ServerTick>(2), value<PlayerId>(2), value<EntityId>(2),
+                value<AppearanceId>(1), EntityRevision::initial(), AuthorityEpoch::initial(),
+                Transform(cell, Position3(4096, 2048, 0), exactPeerOrientation),
+                LinearVelocity3(0, 0, 0), LocomotionMode::Walk),
+        };
+        const LatestWinsSnapshot resyncFull(
+            LatestWinsSnapshotHeader(value<SessionId>(1), SessionGeneration::initial(), value<PlayerId>(1),
+                value<EntityId>(1), value<CanonicalRevision>(1), std::nullopt),
+            std::get<SpatialWorldView>(SpatialWorldView::create(resyncEntries)));
+        scalableTransport.inbound.push_back({ TransportChannel::LatestWins,
+            std::get<std::vector<std::byte>>(encodeProtocolFrame(MessageClass::LatestWinsSnapshot,
+                MessageKind::LatestWinsSnapshot, encodeLatestWinsSnapshot(resyncFull))) });
+        const auto advResync = sc->advance();
+        require(advResync.result == ClientRuntimeResult::Accepted && advResync.snapshotApplied);
+        require(sc->session().stateMachine().confirmedSnapshot()->view().entries()[1].transform().orientation()
+            == exactPeerOrientation);
 
         // Door state update must update door in-place, keep containers, and NOT set groundItemsApplied.
         NativeDoorSnapshot door1 = door0;
@@ -701,5 +751,36 @@ TES3MP_TEST_CASE("client_session.headless_and_runtime")
             && std::get<DecodedFrame>(f2).messageKind() == MessageKind::CompactPlayerControls);
         const auto decodedCtrl = decodeCompactPlayerControls(std::get<DecodedFrame>(f2).payload());
         require(decodedCtrl && decodedCtrl->samples.size() == 2 && scalableTransport.sent.size() <= 62);
+
+        // After upgrading to a full snapshot at revision 4, a contradictory second full snapshot at revision 4
+        // must still be rejected fail-closed.
+        const std::array fullRev4Entries{
+            SpatialEntitySnapshot(value<ServerTick>(5), value<PlayerId>(1), value<EntityId>(1),
+                value<AppearanceId>(1), EntityRevision::initial(), AuthorityEpoch::initial(),
+                Transform(cell, Position3(1024, 2048, 0), Orientation3(Turn32::fromValue(0), Turn32::fromValue(0), Turn32::fromValue(0))),
+                LinearVelocity3(0, 0, 0), LocomotionMode::Walk),
+        };
+        const LatestWinsSnapshot fullRev4(
+            LatestWinsSnapshotHeader(value<SessionId>(1), SessionGeneration::initial(), value<PlayerId>(1),
+                value<EntityId>(1), value<CanonicalRevision>(4), std::nullopt),
+            std::get<SpatialWorldView>(SpatialWorldView::create(fullRev4Entries)));
+        scalableTransport.inbound.push_back({ TransportChannel::LatestWins,
+            std::get<std::vector<std::byte>>(encodeProtocolFrame(MessageClass::LatestWinsSnapshot,
+                MessageKind::LatestWinsSnapshot, encodeLatestWinsSnapshot(fullRev4))) });
+        require(sc->advance().result == ClientRuntimeResult::Accepted);
+        const std::array contradictoryRev4Entries{
+            SpatialEntitySnapshot(value<ServerTick>(6), value<PlayerId>(1), value<EntityId>(1),
+                value<AppearanceId>(1), EntityRevision::initial(), AuthorityEpoch::initial(),
+                Transform(cell, Position3(2048, 2048, 0), Orientation3(Turn32::fromValue(0), Turn32::fromValue(0), Turn32::fromValue(0))),
+                LinearVelocity3(0, 0, 0), LocomotionMode::Walk),
+        };
+        const LatestWinsSnapshot contradictoryRev4(
+            LatestWinsSnapshotHeader(value<SessionId>(1), SessionGeneration::initial(), value<PlayerId>(1),
+                value<EntityId>(1), value<CanonicalRevision>(4), std::nullopt),
+            std::get<SpatialWorldView>(SpatialWorldView::create(contradictoryRev4Entries)));
+        scalableTransport.inbound.push_back({ TransportChannel::LatestWins,
+            std::get<std::vector<std::byte>>(encodeProtocolFrame(MessageClass::LatestWinsSnapshot,
+                MessageKind::LatestWinsSnapshot, encodeLatestWinsSnapshot(contradictoryRev4))) });
+        require(sc->advance().result == ClientRuntimeResult::ProtocolRejected);
     }
 }

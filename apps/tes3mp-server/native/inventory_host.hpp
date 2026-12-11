@@ -42,7 +42,8 @@ namespace TES3MP::Native
         std::unique_ptr<Impl> mImpl;
     public:
         InventoryHost(const std::filesystem::path& descriptor, const ContentManifest& manifest,
-            const PlayerIdentityRegistry& players, CredentialCrypto& crypto, std::span<const std::byte> restored);
+            const PlayerIdentityRegistry& players, CredentialCrypto& crypto, std::span<const std::byte> restored,
+            bool clearBountyOnGuardDeath = true);
         ~InventoryHost();
         std::optional<CharacterContentCatalog> characterContent(ContentManifestId manifest,
             Transform creation, Transform completion) const;

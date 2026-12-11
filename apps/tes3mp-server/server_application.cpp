@@ -944,11 +944,18 @@ namespace TES3MP::ServerApp
                     const auto revisionBeforeDispatch = mWiring->reducer.canonicalRevision();
                     const auto dispatched = mWiring->sessions.dispatch(
                         connection, messages[index], mWiring->joins, mWiring->crypto, mWiring->intake, tick);
-                    if (dispatched == ConnectionSessionResult::CommandSubmitted && beforeDispatch
+                    if (dispatched == ConnectionSessionResult::CommandSubmitted
                         && mWiring->reducer.canonicalRevision() != revisionBeforeDispatch)
                     {
-                        mDirectMutationBase = std::move(*beforeDispatch);
-                        mDirectMutationBaseRevision = revisionBeforeDispatch;
+                        if (beforeDispatch)
+                        {
+                            mDirectMutationBase = std::move(*beforeDispatch);
+                            mDirectMutationBaseRevision = revisionBeforeDispatch;
+                        }
+                        if (dispatchActive
+                            && std::ranges::find(mDirectMutationPlayers, dispatchActive->playerId())
+                                == mDirectMutationPlayers.end())
+                            mDirectMutationPlayers.push_back(dispatchActive->playerId());
                     }
                     if (dispatched == ConnectionSessionResult::ProtocolRejected
                         || dispatched == ConnectionSessionResult::QueueRejected
@@ -1051,10 +1058,12 @@ namespace TES3MP::ServerApp
             const bool hadDirectMutation = mDirectMutationBase.has_value();
             const auto before = mDirectMutationBase ? *mDirectMutationBase : mWiring->reducer.state();
             const auto revisionBefore = mDirectMutationBaseRevision.value_or(mWiring->reducer.canonicalRevision());
+            const auto directMutationPlayers = std::move(mDirectMutationPlayers);
             if (mWiring->nativeInventory)
                 mWiring->nativeInventory->synchronizeCells(mWiring->reducer.state());
             mDirectMutationBase.reset();
             mDirectMutationBaseRevision.reset();
+            mDirectMutationPlayers.clear();
             auto prepared = mWiring->reducer.prepare(batch, mWiring->world);
             if (!prepared.result())
             {
@@ -1810,11 +1819,14 @@ namespace TES3MP::ServerApp
                     // 3b. Scoped player inventory, container, and single-cell ground deltas.
                     if (inv && (!inv->playerInventory.empty() || !inv->containers.empty() || !inv->groundItems.empty()))
                     {
+                        const bool directMutationForTarget = std::ranges::find(directMutationPlayers, target.playerId())
+                            != directMutationPlayers.end();
                         // Player inventory: only send if stacks/equipment/revision actually changed.
                         if (!inv->playerInventory.empty())
                         {
                             const auto& pi = inv->playerInventory.front();
-                            const bool shouldSendPi = (obs.inventorySeeded
+                            const bool shouldSendPi = directMutationForTarget
+                                || (obs.inventorySeeded
                                     ? (!obs.lastPlayerInventory || !playerInventorySameContent(*obs.lastPlayerInventory, pi))
                                     : (fullInventoryScopeUnknown || changedCell
                                         || std::ranges::find(hintedDirtyPlayers, target.playerId())
@@ -1926,7 +1938,8 @@ namespace TES3MP::ServerApp
                                                       ? (fullInventoryScopeUnknown || hintedGroundDirty
                                                           || !dirtyDoorEntries.empty())
                                                       : true);
-                                          const bool changed = contentChanged || !patch.removedContainers.empty();
+                                          const bool changed = contentChanged || !patch.removedContainers.empty()
+                                              || (attachRemoved && directMutationForTarget);
                                           if (changed)
                                           {
                                               auto encoded = encodeReliableGroundCellPatch(patch);
@@ -2261,6 +2274,26 @@ namespace TES3MP::ServerApp
                                 else
                                     ++it;
                             }
+                        }
+                        if (!selfHeader.selfSpatial && !obs.spatialSeeded)
+                        {
+                            // A joining or freshly-resynced session may receive NPC/combat compact chunks
+                            // before its first view delta or before mLatest drains. Always attach full
+                            // selfSpatial metadata until spatial seeding completes so the chunk binds cleanly.
+                            CompactPlayerSpatialDelta selfDelta;
+                            selfDelta.playerId = selfPlayer->playerId();
+                            selfDelta.entityId = selfPlayer->entityId();
+                            selfDelta.appearanceId = selfPlayer->appearanceId();
+                            selfDelta.entityRevision = selfPlayer->entityRevision();
+                            selfDelta.authorityEpoch = selfPlayer->authorityEpoch();
+                            selfDelta.cell = selfPlayer->transform().cell();
+                            selfDelta.position = selfPlayer->transform().position();
+                            selfDelta.orientation = selfPlayer->transform().orientation();
+                            selfDelta.linearVelocity = selfPlayer->linearVelocity();
+                            selfDelta.locomotionMode = selfPlayer->locomotionMode();
+                            selfDelta.exactLocal = true;
+                            selfHeader.selfSpatial = selfDelta;
+                            hasSelfHeaderContent = true;
                         }
 
                         // NPC motions: distance-tiered + stationary suppression + 3-tick stop repeat + trickle.

@@ -168,6 +168,7 @@ namespace TES3MP::ServerApp
         std::map<TransportConnectionId, MonotonicInstant> mRejectedCloseDeadlines;
         std::optional<CanonicalServerState> mDirectMutationBase;
         std::optional<CanonicalRevision> mDirectMutationBaseRevision;
+        std::vector<PlayerId> mDirectMutationPlayers;
 
         bool failConnection(TransportConnectionId connection, std::string_view failure) noexcept;
         bool disconnectConnection(TransportConnectionId connection, ServerTick tick) noexcept;

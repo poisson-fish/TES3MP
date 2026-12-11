@@ -2936,6 +2936,52 @@ TES3MP_TEST_CASE("adapter.core_and_coordinator")
     require(!deferredCoordinator->gameStartRequested() && deferredPresentation.calls == 1
         && deferredPresentation.advances == 1 && deferredInput.calls == 1);
 
+    // Returning established character arriving at the main menu (mGameRunning == false) with a confirmed
+    // ReliableCharacterProfile must report EstablishedCharacter so Engine::frame bypasses chargen.
+    {
+        Input returningInput;
+        Presentation returningPresentation;
+        Status returningStatus;
+        auto returningTransport = std::make_unique<IdleTransport>();
+        auto* returningWire = returningTransport.get();
+        returningWire->acceptConnections = true;
+        auto returningClock = std::make_unique<Clock>();
+        auto returningCreated = ClientSessionRuntime::create(
+            *returningTransport, *returningClock, timeouts, SessionGeneration::initial(), outbound);
+        auto returningRuntime = std::get<std::unique_ptr<ClientSessionRuntime>>(std::move(returningCreated));
+        auto returningOffer = std::get<CapabilityOffer>(CapabilityOffer::create(currentProtocolVersionRange(), {}, {}));
+        auto returningPassword = AuthenticationMaterial::create(passwordBytes);
+        require(returningPassword
+            && returningRuntime->start(endpoint, ClientHello::fromOffer(std::move(returningOffer)),
+                   AuthenticationRequest::join(std::move(*returningPassword)))
+                == HeadlessClientResult::Accepted);
+        auto returningCoordinator = makeCoordinator(std::move(returningTransport), std::move(returningClock),
+            std::move(returningRuntime), reconnect, returningInput, returningPresentation, returningStatus);
+        returningCoordinator->setGameRunning(false);
+        returningCoordinator->frame(0.01f);
+        returningWire->enqueue(MessageClass::SessionControl, MessageKind::ServerHello,
+            encodeServerHello(serverHello()), TransportChannel::ReliableOrdered);
+        returningCoordinator->frame(0.01f);
+        returningWire->enqueue(MessageClass::SessionControl, MessageKind::AuthenticationAccepted,
+            encodeAuthenticationAccepted(accepted(std::byte{ 11 })), TransportChannel::ReliableOrdered);
+        returningWire->enqueue(MessageClass::ReliableOperation, MessageKind::ReliableInterestBaseline,
+            encodeReliableInterestBaseline(selfBaseline(SessionGeneration::initial())),
+            TransportChannel::ReliableOrdered);
+        returningWire->enqueue(MessageClass::LatestWinsSnapshot, MessageKind::LatestWinsSnapshot,
+            encodeLatestWinsSnapshot(selfSnapshot(SessionGeneration::initial())), TransportChannel::LatestWins);
+        returningWire->enqueue(MessageClass::ReliableOperation, MessageKind::ReliableCharacterProfile,
+            encodeReliableCharacterProfile({ value<SessionId>(1), SessionGeneration::initial(), value<PlayerId>(1),
+                CharacterConfirmationResult::Confirmed, establishedCharacterProfile(),
+                value<CanonicalRevision>(1) }),
+            TransportChannel::ReliableOrdered);
+        returningCoordinator->frame(0.01f);
+        require(returningCoordinator->multiplayerState() == MultiplayerState::Ready
+            && returningCoordinator->gameStartRequested()
+            && returningCoordinator->characterLifecycle() == CharacterLifecycle::EstablishedCharacter
+            && returningCoordinator->ownsPlayerMovement()
+            && returningPresentation.profiles == 0);
+    }
+
     Input chargenInput;
     Presentation chargenPresentation;
     Status chargenStatus;
@@ -2980,6 +3026,8 @@ TES3MP_TEST_CASE("adapter.core_and_coordinator")
     }
     require(chargenCoordinator->multiplayerState() == MultiplayerState::Ready);
     require(chargenCoordinator->characterLifecycle() == CharacterLifecycle::NewCharacter);
+    require(!chargenCoordinator->ownsPersonalDialogue() && !chargenCoordinator->ownsPlayerLives()
+        && !chargenCoordinator->ownsPlayerMovement());
     require(chargenPresentation.calls == 0);
     require(chargenInput.calls == 0);
     require(chargenCoordinator->submitCharacterCreation(CompleteCharacterCreation{}));
@@ -2997,6 +3045,8 @@ TES3MP_TEST_CASE("adapter.core_and_coordinator")
         TransportChannel::ReliableOrdered);
     chargenCoordinator->frame(0.01f);
     require(chargenCoordinator->characterLifecycle() == CharacterLifecycle::EstablishedCharacter
+        && chargenCoordinator->ownsPersonalDialogue() && chargenCoordinator->ownsPlayerLives()
+        && chargenCoordinator->ownsPlayerMovement()
         && chargenPresentation.calls == 1 && chargenPresentation.lastObservedPlayers == 2 && chargenInput.calls == 1);
 
     require(

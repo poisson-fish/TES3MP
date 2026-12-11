@@ -44,12 +44,13 @@ namespace
     {
         CustomClassDefinition custom{ "Scout", "Road class", ClassSpecialization::Stealth,
             { 3, 4 }, { 1, 2, 3, 4, 5 }, { 6, 7, 8, 9, 10 } };
-        const std::array<CharacterCreationChoice, 6> choices{
+        const std::array<CharacterCreationChoice, 7> choices{
             SetCharacterName{ "Jiub" },
             SetCharacterAppearance{ { id<RaceRecordId>(1), id<HeadRecordId>(2), id<HairRecordId>(3),
                 CharacterSex::Male } },
             SetCharacterClass{ id<ClassRecordId>(4) }, SetCharacterClass{ custom },
-            SetCharacterBirthsign{ id<BirthsignRecordId>(5) }, CompleteCharacterCreation{} };
+            SetCharacterBirthsign{ id<BirthsignRecordId>(5) }, CompleteCharacterCreation{},
+            CompleteCharacterCreation{ { id<ItemPrototypeId>(77), id<ItemPrototypeId>(88) } } };
         for (const auto& choice : choices)
         {
             const auto value = command(choice);
@@ -116,7 +117,18 @@ namespace
                     decodeClientCharacterCreationCommand(std::span(encoded).first(size))))
                 return false;
         encoded[8] ^= std::byte{ 0xff };
-        return std::holds_alternative<CharacterProtocolError>(decodeClientCharacterCreationCommand(encoded));
+        if (!std::holds_alternative<CharacterProtocolError>(decodeClientCharacterCreationCommand(encoded)))
+            return false;
+        const auto dupEncoded = encodeClientCharacterCreationCommand(
+            command(CompleteCharacterCreation{ { id<ItemPrototypeId>(77), id<ItemPrototypeId>(77) } }));
+        if (!std::holds_alternative<CharacterProtocolError>(decodeClientCharacterCreationCommand(dupEncoded)))
+            return false;
+        std::vector<ItemPrototypeId> tooMany;
+        for (std::size_t i = 0; i <= MaximumCompletionQuestItems; ++i)
+            tooMany.push_back(id<ItemPrototypeId>(100 + i));
+        const auto overEncoded = encodeClientCharacterCreationCommand(
+            command(CompleteCharacterCreation{ std::move(tooMany) }));
+        return std::holds_alternative<CharacterProtocolError>(decodeClientCharacterCreationCommand(overEncoded));
     }
 
     bool goldenVectorIsStable()

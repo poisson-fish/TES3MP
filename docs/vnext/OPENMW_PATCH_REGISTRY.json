@@ -905,7 +905,7 @@
       "id": "P18-001",
       "slice": "authoritative character creation",
       "owner": "OpenMW adapter",
-      "purpose": "Bridge stock prison-ship character-generation choices through bounded server confirmation before durable player mutation while retaining OpenMW dialogue, menus, animations, and presentation. Chargen visibility refreshes retain the active modal and edits; mode changes hide inactive dialogs. Resume projection only advances visible dialogs, preventing retained custom-class windows from repeatedly replacing birthsign selection. When the local player profile specifies a valid playable appearance, GM_Race auto-submits SetCharacterAppearance to the server (falling back to RaceDialog on mismatch or rejection), omits the Back step on ClassChoiceDialog, and locks profile-owned Name/Race buttons on ReviewDialog while keeping class and birthsign selection on the server. RaceDialog also supports standalone initial appearance preselection and Cancel handling for the main-menu profile editor.",
+      "purpose": "Bridge stock prison-ship character-generation choices through bounded server confirmation before durable player mutation while retaining OpenMW dialogue, menus, animations, and presentation. Chargen visibility refreshes retain the active modal and edits; mode changes hide inactive dialogs. Resume projection only advances visible dialogs, preventing retained custom-class windows from repeatedly replacing birthsign selection. When the local player profile specifies a valid playable appearance, SetCharacterAppearance is auto-submitted silently after name confirmation (falling back to RaceDialog on the dock on mismatch or rejection), GM_Race skips cleanly without prematurely opening on the ship or skipping ahead to class, ClassChoiceDialog omits Back, and ReviewDialog locks profile-owned Name/Race buttons while keeping class, birthsign, and local chargen NPC AI/dialogue intact until CharGenState == -1. On completion, locally acquired requiresQuestItemAcquisition items (such as Fargoth's Ring from the courtyard barrel) are reported so the server grants per-player provenance-locked copies atomically. RaceDialog also supports standalone initial appearance preselection and Cancel handling for the main-menu profile editor.",
       "paths": [
         "apps/openmw/mwgui/charactercreation.cpp",
         "apps/openmw/mwgui/charactercreation.hpp",
@@ -948,7 +948,7 @@
       "id": "P17-001",
       "slice": "client release flow",
       "owner": "OpenMW adapter",
-      "purpose": "Expose the optional multiplayer coordinator and credential-root profile manager (including optional appearance customization via RaceDialog) to the stock main menu, present bounded profile and host/connect dialogs, and start stock new-game initialization only after the authoritative initial baseline is ready. Server-owned death opens a framed death menu with localized Gui::TextBox/Gui::Button labels (setCaptionWithReplacing), disables single-player new/load/save/return and dismissal while dead, and closes only after authoritative revival. The button sends a dead-life respawn request through the canonical scheduler; it never revives locally.",
+      "purpose": "Expose the optional multiplayer coordinator and credential-root profile manager (including optional appearance customization via RaceDialog with an isolated Mask_CharacterPreview RTT mask that renders while the world scene is disabled on the main menu) to the stock main menu, present bounded profile and host/connect dialogs, and start stock new-game initialization only after the authoritative initial baseline is ready. Server-owned death opens a framed death menu with localized Gui::TextBox/Gui::Button labels (setCaptionWithReplacing), disables single-player new/load/save/return and dismissal while dead, and closes only after authoritative revival. The button sends a dead-life respawn request through the canonical scheduler; it never revives locally.",
       "paths": [
         "apps/openmw/mwbase/environment.hpp",
         "apps/openmw/mwgui/mainmenu.cpp",
@@ -957,7 +957,8 @@
         "apps/openmw/mwgui/multiplayerdialog.hpp",
         "apps/openmw/mwgui/profiledialog.cpp",
         "apps/openmw/mwgui/profiledialog.hpp",
-        "apps/openmw/mwgui/windowmanagerimp.cpp"
+        "apps/openmw/mwgui/windowmanagerimp.cpp",
+        "apps/openmw/mwrender/characterpreview.cpp"
       ],
       "tests": [
         "scripts/tests/test_openmw_patch_registry.py",

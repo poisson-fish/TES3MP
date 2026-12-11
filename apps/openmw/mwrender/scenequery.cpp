@@ -137,7 +137,7 @@ namespace MWRender
     unsigned int sceneQueryMask(bool ignorePlayer, bool ignoreActors, bool includeReplicatedActors)
     {
         unsigned int mask = ~0u;
-        mask &= ~(Mask_RenderToTexture | Mask_Sky | Mask_Debug | Mask_Effect | Mask_Water | Mask_SimpleWater
+        mask &= ~(Mask_RenderToTexture | Mask_CharacterPreview | Mask_Sky | Mask_Debug | Mask_Effect | Mask_Water | Mask_SimpleWater
             | Mask_Groundcover);
         if (!includeReplicatedActors)
             mask &= ~Mask_ReplicatedActor;

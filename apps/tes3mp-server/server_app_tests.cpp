@@ -452,7 +452,8 @@ namespace
             return {};
         }
         std::unique_ptr<PreparedNativeInventory> prepareCharacterCompletion(
-            const CanonicalServerState&, PlayerId player, const CharacterProfile&, ServerTick) override
+            const CanonicalServerState&, PlayerId player, const CharacterProfile&, ServerTick,
+            std::span<const ItemPrototypeId> = {}) override
         {
             return std::make_unique<Candidate>(*this, player);
         }
@@ -956,7 +957,8 @@ TES3MP_TEST_CASE("server_app.config_and_password")
     TES3MP_REQUIRE(config.tickIntervalMilliseconds == 16 && config.disconnectGraceMilliseconds == 30000);
     TES3MP_REQUIRE(config.playerIdentityFile == std::filesystem::path("players.txt"));
     TES3MP_REQUIRE(config.nativeInventoryFile == std::filesystem::path("native-world.t3p"));
-    TES3MP_REQUIRE(config.saveIntervalMilliseconds == 600'000 && config.maxConnections == 64);
+    TES3MP_REQUIRE(config.saveIntervalMilliseconds == 600'000 && config.maxConnections == 64
+        && config.clearBountyOnGuardDeath);
     const std::vector<Position3> expectedSpawns{ Position3(-10, 20, 30), Position3(40, 50, 60) };
     TES3MP_REQUIRE(config.spawnPositions == expectedSpawns);
     TES3MP_REQUIRE(config.contentManifest.movementProfile().speed(LocomotionMode::Sneak) == 1024
@@ -986,6 +988,23 @@ TES3MP_TEST_CASE("server_app.config_and_password")
     const auto customMax = parseServerConfig(cfgText + "max_connections = 32\n");
     TES3MP_REQUIRE(
         std::holds_alternative<ServerConfig>(customMax) && std::get<ServerConfig>(customMax).maxConnections == 32);
+
+    const auto clearOffFalse = parseServerConfig(cfgText + "clear_bounty_on_guard_death = false\n");
+    TES3MP_REQUIRE(std::holds_alternative<ServerConfig>(clearOffFalse)
+        && !std::get<ServerConfig>(clearOffFalse).clearBountyOnGuardDeath);
+    const auto clearOffZero = parseServerConfig(cfgText + "clear_bounty_on_guard_death = 0\n");
+    TES3MP_REQUIRE(std::holds_alternative<ServerConfig>(clearOffZero)
+        && !std::get<ServerConfig>(clearOffZero).clearBountyOnGuardDeath);
+    const auto clearOnTrue = parseServerConfig(cfgText + "clear_bounty_on_guard_death = true\n");
+    TES3MP_REQUIRE(std::holds_alternative<ServerConfig>(clearOnTrue)
+        && std::get<ServerConfig>(clearOnTrue).clearBountyOnGuardDeath);
+    const auto clearOnOne = parseServerConfig(cfgText + "clear_bounty_on_guard_death = 1\n");
+    TES3MP_REQUIRE(std::holds_alternative<ServerConfig>(clearOnOne)
+        && std::get<ServerConfig>(clearOnOne).clearBountyOnGuardDeath);
+    TES3MP_REQUIRE(
+        std::holds_alternative<ConfigError>(parseServerConfig(cfgText + "clear_bounty_on_guard_death = maybe\n")));
+    TES3MP_REQUIRE(std::holds_alternative<ConfigError>(
+        parseServerConfig(cfgText + "clear_bounty_on_guard_death = true\nclear_bounty_on_guard_death = false\n")));
 
     const auto temporary = std::filesystem::temp_directory_path() / "tes3mp-server-password-test";
     {

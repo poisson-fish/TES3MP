@@ -2733,6 +2733,25 @@ namespace TES3MP::Native
                     value.deaths.erase(value.deaths.begin());
                 value.deaths.push_back({value.generation, tick.value(), killer.id, killer.kind, killer.life});
                 value.respawnTick = tick.value() + mBinding.mNpcRespawnDelayTicks;
+                combat->players[index].engagements.clear();
+                if (mBinding.mClearBountyOnGuardDeath && killer.kind == 2)
+                {
+                    std::optional<size_t> killerIndex;
+                    if (killer.id == before.mActor)
+                        killerIndex = playersCount;
+                    else if (const auto found = std::ranges::find(combat->npcPlacements, killer.id);
+                        found != combat->npcPlacements.end())
+                        killerIndex = playersCount + size_t(found - combat->npcPlacements.begin());
+                    if (killerIndex)
+                    {
+                        const auto killerPtr = mRuntime.ownerPtr(combatOwner(*killerIndex));
+                        if (killerPtr.getClass().isClass(killerPtr, "Guard"))
+                        {
+                            combat->players[index].bounty = 0;
+                            combat->players[index].crimeDisposition = 0;
+                        }
+                    }
+                }
                 if (const auto* player = sharedPlayer(mBinding.mPlayers[index]))
                     relocations.emplace_back(mBinding.mPlayers[index], player->transform());
                 return;
@@ -5554,7 +5573,12 @@ namespace TES3MP::Native
                         {
                             const auto victim = cast.targetKind == uint64_t(MagicUseTargetKind::Actor)
                                 ? npcVictim(cast.target) : actor(PlayerId::fromValue(cast.target).value());
-                            if ((cast.targetKind == uint64_t(MagicUseTargetKind::Actor) && !victim) || (victim >= playersCount && victimLife(victim).generation != cast.targetLife))
+                            if ((cast.targetKind == uint64_t(MagicUseTargetKind::Actor) && !victim)
+                                || (victim >= playersCount && victimLife(victim).generation != cast.targetLife)
+                                || (cast.targetKind == uint64_t(MagicUseTargetKind::Player)
+                                    && (combat->playerLives[victim].generation != cast.targetLife
+                                        || combat->playerLives[victim].respawnTick
+                                        || combat->actors[victim][8][2] <= 0)))
                             { body.casting.reset(); continue; }
                         }
                         candidate = prepareNpcCast({cast.actor, cast.life, cast.cast, MagicUseSourceKind(cast.sourceKind),
@@ -7851,16 +7875,27 @@ namespace TES3MP::Native
                 if (combat->actors[index][8][2] <= 0 && !value.respawnTick)
                     recordActorDeath(index, {}); // Explicit environmental cause; never borrow an NPC life.
                 if (!value.respawnTick) continue;
+                const auto player = mBinding.mPlayers[index].value();
+                combat->players[index].engagements.clear();
                 combat->swings[index].reset();
                 combat->playerCasts[index].reset();
                 for (auto& cast : combat->playerCasts)
-                    if (cast && cast->targetKind == 1 && cast->target == mBinding.mPlayers[index].value()) cast.reset();
-                if (casting && casting->targetKind == 1 && casting->target == mBinding.mPlayers[index].value()) casting.reset();
-                if (target == mBinding.mPlayers[index].value())
+                    if (cast && cast->targetKind == 1 && cast->target == player) cast.reset();
+                if (casting && casting->targetKind == 1 && casting->target == player) casting.reset();
+                for (auto& cast : combat->neighborCasts)
+                    if (cast && cast->targetKind == 1 && cast->target == player) cast.reset();
+                for (auto& body : dynamicActors.bodies)
+                {
+                    if (body.enemy.kind == 1 && body.enemy.id == player) body.enemy = {};
+                    if (body.casting && body.casting->targetKind == 1 && body.casting->target == player) body.casting.reset();
+                }
+                if (combat->fleeTarget == player)
+                { combat->fleeTarget = combat->fleeUntil = 0; combat->fleeDestination = {}; }
+                if (target == player)
                 { target = 0; contact = false; melee = mIdleMelee; }
                 for (size_t i = 0; i < combat->neighborAttacks.size(); ++i)
                     if (combat->neighborAttacks[i].targetKind == 1
-                        && combat->neighborAttacks[i].target == mBinding.mPlayers[index].value())
+                        && combat->neighborAttacks[i].target == player)
                     {
                         const auto idle = mBinding.mNeighborMeleeSet.at(i)(nullptr, "chop");
                         combat->neighborAttacks[i] = {idle.identity(), {}, idle.snapshot(), 0, 0, 0, 0, false};
@@ -7871,7 +7906,6 @@ namespace TES3MP::Native
                 combat->hitRecoveryTicks[index] = 0;
                 combat->bodyAction[index] = value.deaths.back().tick;
                 combat->hitGroup[index] = 0;
-                const auto player = mBinding.mPlayers[index].value();
                 std::erase_if(projectiles, [&](const auto& flight) {
                     return (flight.casterKind == 1 && flight.caster == player)
                         || (flight.targetKind == 1 && flight.target == player);

@@ -58,7 +58,8 @@ namespace TES3MP
         virtual ~NativeInventoryAuthority() = default;
 
         virtual std::unique_ptr<PreparedNativeInventory> prepareCharacterCompletion(
-            const CanonicalServerState&, PlayerId, const CharacterProfile&, ServerTick)
+            const CanonicalServerState&, PlayerId, const CharacterProfile&, ServerTick,
+            std::span<const ItemPrototypeId> = {})
         {
             return {};
         }

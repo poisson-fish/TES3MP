@@ -1504,12 +1504,14 @@ namespace TES3MP::Native
     }
 
     std::unique_ptr<PreparedNativeInventory> InventoryService::prepareCharacterCompletion(
-        const CanonicalServerState& players, PlayerId player, const CharacterProfile& profile, ServerTick tick)
+        const CanonicalServerState& players, PlayerId player, const CharacterProfile& profile, ServerTick tick,
+        std::span<const ItemPrototypeId> acquiredQuestItems)
     try
     {
         const auto index = actor(player);
         if (mBinding.mCharacters[index] || !players.findPlayer(player)
-            || !mCombat || mRuntime.mFailedClosed || tick.value() < mActorTick)
+            || !mCombat || mRuntime.mFailedClosed || tick.value() < mActorTick
+            || acquiredQuestItems.size() > MaximumCompletionQuestItems)
             return {};
         auto constructed = constructNativeCharacter(profile,
             *mRuntime.mStore.get<ESM::NPC>().find(mBinding.mActors[index].mBase), mRuntime.mStore);
@@ -1523,7 +1525,7 @@ namespace TES3MP::Native
         auto inventory = mRuntime.installedValues(index);
         inventory.mObjects.clear(); inventory.mSlots.fill({}); inventory.mSelected = {};
         uint32_t identity = mWorld.getLastGeneratedRefNum().mIndex;
-        if (profile.startingInventory().size() > UINT32_MAX - identity)
+        if (profile.startingInventory().size() + acquiredQuestItems.size() > UINT32_MAX - identity)
             throw std::invalid_argument("Character starting item identity counter exhausted");
         for (const auto& item : profile.startingInventory())
         {
@@ -1568,6 +1570,67 @@ namespace TES3MP::Native
                     inventory.mSlots[*item.equipmentSlot] = object.mRef.mRefNum;
             }
             inventory.mObjects.push_back(std::move(object));
+        }
+        std::optional<PersonalScripts::Prepared> stagedPersonal;
+        if (!acquiredQuestItems.empty())
+        {
+            for (size_t i = 0; i < acquiredQuestItems.size(); ++i)
+                for (size_t j = i + 1; j < acquiredQuestItems.size(); ++j)
+                    if (acquiredQuestItems[i] == acquiredQuestItems[j])
+                        throw std::invalid_argument("Duplicate character completion quest item");
+            PersonalScripts::State personalState;
+            bool personalModified = false;
+            if (mBinding.mPersonalScripts && mPersonalScriptState)
+                personalState = *mPersonalScriptState;
+            for (const auto prototype : acquiredQuestItems)
+            {
+                const auto record = std::ranges::find_if(mItemIds, [&](const auto& entry) { return entry.second == prototype; });
+                if (record == mItemIds.end())
+                    throw std::invalid_argument("Character completion quest item absent from content");
+                const auto info = MWWorld::inventoryItemRecord(mRuntime.mStore, record->first);
+                if (!MWWorld::requiresQuestItemAcquisition(info))
+                    throw std::invalid_argument("Character completion item does not use quest acquisition");
+                const auto route = std::ranges::find_if(mBinding.mQuestItemSources, [&](const auto& value) {
+                    return value.item == record->first;
+                });
+                if (route == mBinding.mQuestItemSources.end() || !mBinding.mPersonalScripts || !mPersonalScriptState)
+                    continue;
+                const auto sourceContainerId = ContainerId::fromValue(route->container);
+                if (!sourceContainerId)
+                    throw std::invalid_argument("Character completion quest source container invalid");
+                const auto source = container(sourceContainerId) + playerCount();
+                const auto sourceValues = mRuntime.installedValues(source);
+                const auto sourceObject = std::ranges::find_if(sourceValues.mObjects, [&](const ESM::ObjectState& value) {
+                    return value.mRef.mRefID == route->item && value.mRef.mCount == route->count;
+                });
+                if (sourceObject == sourceValues.mObjects.end())
+                    throw std::invalid_argument("Character completion quest item absent from source container");
+                auto acquired = mBinding.mPersonalScripts->prepareQuestItemAcquisition(personalState,
+                    route->story, player.value(), route->container, route->item, route->count, mRuntime.mStore);
+                if (acquired.result.outcome != SharedWorldScript::Outcome::Committed || !acquired.result.executed
+                    || acquired.itemTransfers.size() != 1)
+                    throw std::invalid_argument("Character completion quest item acquisition rejected");
+                if (inventory.mObjects.size() >= PlainEquipmentValues::MaxItems || identity == UINT32_MAX)
+                    throw std::invalid_argument("Character completion quest item exceeds inventory capacity");
+                personalState = std::move(acquired.state);
+                personalModified = true;
+                ESM::ObjectState object = *sourceObject;
+                object.mRef.mRefID = route->item;
+                object.mRef.mRefNum = {++identity, -1};
+                object.mRef.mCount = route->count;
+                object.mEnabled = 1;
+                object.mHasCustomState = false;
+                inventory.mObjects.push_back(std::move(object));
+            }
+            if (personalModified)
+            {
+                PersonalScripts::Prepared preparedScripts;
+                preparedScripts.image = mBinding.mPersonalScripts->encode(personalState);
+                preparedScripts.state = std::move(personalState);
+                preparedScripts.result.outcome = SharedWorldScript::Outcome::Committed;
+                preparedScripts.result.executed = true;
+                stagedPersonal = std::move(preparedScripts);
+            }
         }
         inventory.mLastGenerated = {identity, -1};
         auto replacement = mRuntime.prepareCharacterInventory(index, inventory);
@@ -1618,6 +1681,8 @@ namespace TES3MP::Native
             std::vector<std::pair<PlayerId, Transform>>{}, mActorTick, mActorVelocity, mTravelDiagnostics);
         prepared->membership = std::move(binding);
         prepared->memberBaselines = mNeighborRespawnInventory;
+        if (stagedPersonal)
+            prepared->personalScripts = std::move(stagedPersonal);
         return prepared;
     }
     catch (const std::exception& error)

@@ -2594,10 +2594,14 @@ namespace TES3MP::Native
             return start.binding;
         }
 
-        Impl(Startup start, ContentManifestId manifest, CredentialCrypto& crypto, std::span<const std::byte> restored)
+        Impl(Startup start, ContentManifestId manifest, CredentialCrypto& crypto, std::span<const std::byte> restored,
+            bool clearBountyOnGuardDeath)
             : loadout(std::move(start.options)),
               environment(std::make_unique<Environment>(loadout, manifest, crypto, start.binding.mLootSeed, true)),
-              inventory(loadout.store(), loadout.readers(), bind(start, loadout, crypto, dynamicState, restored), !restored.empty())
+              inventory(loadout.store(), loadout.readers(),
+                  (start.binding.mClearBountyOnGuardDeath = clearBountyOnGuardDeath,
+                      bind(start, loadout, crypto, dynamicState, restored)),
+                  !restored.empty())
         {
             inventory.bindSunDamageScale([this](const CanonicalWorldState& world, ESM::RefId region) {
                 return environment->sunDamageScale(world, region);
@@ -2624,8 +2628,10 @@ namespace TES3MP::Native
     };
 
     InventoryHost::InventoryHost(const std::filesystem::path& descriptor, const ContentManifest& manifest,
-        const PlayerIdentityRegistry& players, CredentialCrypto& crypto, std::span<const std::byte> restored)
-        : mImpl(std::make_unique<Impl>(startup(descriptor, manifest, players), manifest.id(), crypto, restored))
+        const PlayerIdentityRegistry& players, CredentialCrypto& crypto, std::span<const std::byte> restored,
+        bool clearBountyOnGuardDeath)
+        : mImpl(std::make_unique<Impl>(
+              startup(descriptor, manifest, players), manifest.id(), crypto, restored, clearBountyOnGuardDeath))
     {
         const auto& binding = mImpl->inventory.characterBinding();
         for (size_t i = 0; i < binding.mPlayers.size(); ++i)

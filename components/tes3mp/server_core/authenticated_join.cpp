@@ -348,7 +348,11 @@ namespace TES3MP
         const CanonicalPlayerEntityState* checkpoint = nullptr;
         if (profile->lifecycle() == CharacterLifecycle::EstablishedCharacter)
         {
-            prepared.mSafePoint = mReducer.prepareCharacterCompletion(player, catalog.completionSpawn(), *profile, tick);
+            std::span<const ItemPrototypeId> acquiredQuestItems;
+            if (const auto* complete = std::get_if<CompleteCharacterCreation>(&command.choice))
+                acquiredQuestItems = complete->acquiredQuestItems;
+            prepared.mSafePoint = mReducer.prepareCharacterCompletion(
+                player, catalog.completionSpawn(), *profile, tick, acquiredQuestItems);
             if (!prepared.mSafePoint)
                 return CharacterProfileError::InvalidInitialState;
             checkpoint = prepared.mSafePoint->candidateState().findPlayer(player);

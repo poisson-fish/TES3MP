@@ -397,15 +397,16 @@ namespace TES3MP
     }
 
     std::optional<CanonicalCommandReducer::PreparedLifecycle> CanonicalCommandReducer::prepareCharacterCompletion(
-        PlayerId player, Transform transform, const CharacterProfile& profile, ServerTick tick)
+        PlayerId player, Transform transform, const CharacterProfile& profile, ServerTick tick,
+        std::span<const ItemPrototypeId> acquiredQuestItems)
     {
         if (profile.lifecycle() != CharacterLifecycle::EstablishedCharacter || tick < mCheckpointTick)
             return {};
         auto prepared = preparePlayerSafePoint(player, transform, tick);
         if (prepared && mNativeInventory)
         {
-            prepared->mNativeInventory
-                = mNativeInventory->prepareCharacterCompletion(prepared->candidateState(), player, profile, tick);
+            prepared->mNativeInventory = mNativeInventory->prepareCharacterCompletion(
+                prepared->candidateState(), player, profile, tick, acquiredQuestItems);
             if (!prepared->mNativeInventory)
                 return {};
         }

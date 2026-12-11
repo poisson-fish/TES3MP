@@ -146,6 +146,15 @@ namespace TES3MP::ServerApp
             return result.empty() ? std::nullopt : std::optional<std::vector<Position3>>(std::move(result));
         }
 
+        std::optional<bool> parseBool(std::string_view value)
+        {
+            if (value == "true" || value == "1")
+                return true;
+            if (value == "false" || value == "0")
+                return false;
+            return std::nullopt;
+        }
+
         ConfigError error(ConfigErrorCode code, std::size_t line = 0, std::string_view key = {})
         {
             return ConfigError{ code, line, std::string(key) };
@@ -161,7 +170,7 @@ namespace TES3MP::ServerApp
         if (!validUtf8(text))
             return error(ConfigErrorCode::InvalidUtf8);
 
-        std::array<bool, 14> seen{};
+        std::array<bool, 15> seen{};
         std::string bindAddress;
         std::uint16_t port = 0;
         std::uint64_t tick = 0;
@@ -176,6 +185,7 @@ namespace TES3MP::ServerApp
         std::filesystem::path nativeInventoryPath;
         std::uint64_t saveIntervalMilliseconds = 600'000;
         std::size_t maxConnections = 64;
+        bool clearBountyOnGuardDeath = true;
         std::size_t lineNumber = 0;
         std::size_t begin = 0;
 
@@ -223,6 +233,8 @@ namespace TES3MP::ServerApp
                     slot = 12;
                 else if (key == "max_connections")
                     slot = 13;
+                else if (key == "clear_bounty_on_guard_death")
+                    slot = 14;
                 else
                     return error(ConfigErrorCode::UnknownKey, lineNumber, key);
                 if (seen[slot])
@@ -319,6 +331,13 @@ namespace TES3MP::ServerApp
                         return error(ConfigErrorCode::InvalidValue, lineNumber, key);
                     maxConnections = static_cast<std::size_t>(*parsed);
                 }
+                else if (slot == 14)
+                {
+                    const auto parsed = parseBool(value);
+                    if (!parsed)
+                        return error(ConfigErrorCode::InvalidValue, lineNumber, key);
+                    clearBountyOnGuardDeath = *parsed;
+                }
             }
             if (end == std::string_view::npos)
                 break;
@@ -341,7 +360,7 @@ namespace TES3MP::ServerApp
             return error(ConfigErrorCode::InvalidValue, 0, "content_manifest_id");
         return ServerConfig{ std::move(*endpoint), tick, grace, std::move(passwordPath), *manifest, *spawnCell,
             std::move(configuredSpawnPositions), std::move(playerIdentityPath), std::move(nativeInventoryPath),
-            saveIntervalMilliseconds, maxConnections };
+            saveIntervalMilliseconds, maxConnections, clearBountyOnGuardDeath };
     }
 
     PasswordLoadResult loadJoinPassword(const std::filesystem::path& path)

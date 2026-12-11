@@ -289,8 +289,8 @@ int main(int argc, char** argv)
     TES3MP::ServerApp::NativeEnvironmentService* nativeEnvironment = nullptr;
     try
     {
-        nativeHost = std::make_unique<TES3MP::Native::InventoryHost>(
-            config.nativeInventoryFile, config.contentManifest, *playerIdentities, *crypto, nativeImage);
+        nativeHost = std::make_unique<TES3MP::Native::InventoryHost>(config.nativeInventoryFile,
+            config.contentManifest, *playerIdentities, *crypto, nativeImage, config.clearBountyOnGuardDeath);
         nativeInventory = &nativeHost->service();
         const auto zero = TES3MP::Turn32::fromValue(0);
         const TES3MP::Transform characterSpawn(

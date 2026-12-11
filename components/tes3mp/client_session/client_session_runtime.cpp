@@ -603,6 +603,10 @@ namespace TES3MP
             }
             else if (auto* combat = std::get_if<LatestWinsCombatSnapshot>(&message))
             {
+                if (!mSession->stateMachine().sessionId()
+                    && mSession->bindEstablishedSession(combat->targetSessionId())
+                        != ClientSessionBindingResult::Bound)
+                    return reject();
                 const auto sessionId = mSession->stateMachine().sessionId();
                 if (!sessionId || combat->targetSessionId() != *sessionId
                     || combat->targetSessionGeneration() != mSession->stateMachine().generation())
@@ -687,9 +691,12 @@ namespace TES3MP
             }
             else if (auto* pose = std::get_if<ServerVrPoseSnapshot>(&message))
             {
+                if (mSession->stateMachine().state() != ClientSessionState::Established)
+                    return reject();
                 const auto sessionId = mSession->stateMachine().sessionId();
-                if (mSession->stateMachine().state() != ClientSessionState::Established || !sessionId
-                    || !negotiated(mSession->stateMachine(), vrPoseCapability())
+                if (!sessionId)
+                    continue;
+                if (!negotiated(mSession->stateMachine(), vrPoseCapability())
                     || pose->targetSessionId() != *sessionId
                     || pose->targetSessionGeneration() != mSession->stateMachine().generation())
                     return reject();
@@ -1563,6 +1570,9 @@ namespace TES3MP
             && spatialApplied != LatestWinsSnapshotReceiveResult::IdenticalDuplicate
             && spatialApplied != LatestWinsSnapshotReceiveResult::StaleTick)
             return false;
+        if (spatialApplied == LatestWinsSnapshotReceiveResult::StaleTick
+            && !mSession->stateMachine().confirmedSnapshot())
+            return true;
 
         mLastAppliedCompactTick = std::pair{ pending.canonicalRevision, pending.serverTick };
         result.snapshotApplied

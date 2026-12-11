@@ -203,7 +203,8 @@ namespace TES3MP
         std::optional<PreparedLifecycle> prepareResume(CanonicalSessionProgress session, ServerTick tick);
         std::optional<PreparedLifecycle> preparePlayerSafePoint(PlayerId player, Transform transform, ServerTick tick);
         std::optional<PreparedLifecycle> prepareCharacterCompletion(
-            PlayerId player, Transform transform, const CharacterProfile& profile, ServerTick tick);
+            PlayerId player, Transform transform, const CharacterProfile& profile, ServerTick tick,
+            std::span<const ItemPrototypeId> acquiredQuestItems = {});
         std::optional<PreparedLifecycle> prepareExpiration(
             PlayerId player, SessionId session, SessionGeneration generation, ServerTick tick);
         bool commit(PreparedLifecycle&& prepared);

@@ -40,6 +40,7 @@ table ClientCharacterCreationCommand {
   minor_skills:[ubyte] (id: 17);
   major_skills:[ubyte] (id: 18);
   birthsign_id:ulong (id: 19);
+  acquired_quest_items:[ulong] (id: 20);
 }
 
 root_type ClientCharacterCreationCommand;

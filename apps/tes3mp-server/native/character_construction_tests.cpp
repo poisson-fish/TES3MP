@@ -325,7 +325,8 @@ namespace
             const CanonicalServerState&, const ServerCommandProposal&) override { return {}; }
         std::span<const std::byte> inventoryImage() const noexcept override { return image; }
         std::unique_ptr<PreparedNativeInventory> prepareCharacterCompletion(const CanonicalServerState& players,
-            PlayerId player, const CharacterProfile& profile, ServerTick) override
+            PlayerId player, const CharacterProfile& profile, ServerTick,
+            std::span<const ItemPrototypeId> = {}) override
         {
             ++preparations;
             if (rejectResources || player.value() > profiles.size() || profiles[player.value() - 1]) return {};

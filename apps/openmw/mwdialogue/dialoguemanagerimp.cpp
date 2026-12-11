@@ -118,6 +118,19 @@ namespace MWDialogue
             outStory = parsed;
             return true;
         }
+
+        bool blocksLocalDialogue(const TES3MP::OpenMWAdapter::EngineCoordinator* multiplayer) noexcept
+        {
+            if (!multiplayer)
+                return false;
+            const auto state = multiplayer->multiplayerState();
+            if (state == TES3MP::OpenMWAdapter::MultiplayerState::Idle)
+                return false;
+            if (state == TES3MP::OpenMWAdapter::MultiplayerState::Ready
+                && multiplayer->characterLifecycle() != TES3MP::CharacterLifecycle::EstablishedCharacter)
+                return false;
+            return true;
+        }
     }
 
     DialogueManager::DialogueManager(
@@ -317,7 +330,7 @@ namespace MWDialogue
     bool DialogueManager::startDialogue(const MWWorld::Ptr& actor, ResponseCallback* callback)
     {
         auto* multiplayer = MWBase::Environment::get().getMultiplayerCoordinator();
-        if (multiplayer)
+        if (blocksLocalDialogue(multiplayer))
         {
             const auto speaker = multiplayer->dialogueSpeaker(actor);
             if (!multiplayer->ownsPersonalDialogue() || !speaker)
@@ -493,7 +506,7 @@ namespace MWDialogue
     void DialogueManager::executeScript(const std::string& script, const MWWorld::Ptr& actor)
     {
         const auto* multiplayer = MWBase::Environment::get().getMultiplayerCoordinator();
-        if (multiplayer)
+        if (blocksLocalDialogue(multiplayer))
             return;
         if (const std::optional<Interpreter::Program> program = compile(script, actor))
         {
@@ -803,7 +816,7 @@ namespace MWDialogue
             }
             return;
         }
-        if (multiplayer)
+        if (blocksLocalDialogue(multiplayer))
             return;
         if (!mIsInChoice)
         {
@@ -823,7 +836,7 @@ namespace MWDialogue
     void DialogueManager::goodbyeSelected()
     {
         auto* multiplayer = MWBase::Environment::get().getMultiplayerCoordinator();
-        if (multiplayer)
+        if (blocksLocalDialogue(multiplayer))
         {
             if (mPersonalSpeaker && multiplayer->ownsPersonalDialogue())
                 multiplayer->closePersonalDialogue(*mPersonalSpeaker);
@@ -879,7 +892,7 @@ namespace MWDialogue
                 mPersonalCallback = callback;
             return;
         }
-        if (multiplayer)
+        if (blocksLocalDialogue(multiplayer))
             return;
         mChoice = answer;
 
@@ -951,7 +964,7 @@ namespace MWDialogue
     void DialogueManager::persuade(int type, ResponseCallback* callback)
     {
         const auto* multiplayer = MWBase::Environment::get().getMultiplayerCoordinator();
-        if (multiplayer)
+        if (blocksLocalDialogue(multiplayer))
             return;
         bool success;
         int temp, perm;
@@ -1004,7 +1017,7 @@ namespace MWDialogue
     void DialogueManager::applyBarterDispositionChange(int delta)
     {
         const auto* multiplayer = MWBase::Environment::get().getMultiplayerCoordinator();
-        if (multiplayer)
+        if (blocksLocalDialogue(multiplayer))
             return;
         if (!mActor.isEmpty() && mActor.getClass().isNpc())
         {
@@ -1019,7 +1032,7 @@ namespace MWDialogue
     bool DialogueManager::checkServiceRefused(ResponseCallback* callback, ServiceType service)
     {
         const auto* multiplayer = MWBase::Environment::get().getMultiplayerCoordinator();
-        if (multiplayer)
+        if (blocksLocalDialogue(multiplayer))
             return true;
         Filter filter(mActor, service, mTalkedTo);
 

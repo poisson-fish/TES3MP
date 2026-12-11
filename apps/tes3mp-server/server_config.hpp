@@ -56,6 +56,7 @@ namespace TES3MP::ServerApp
         std::filesystem::path nativeInventoryFile;
         std::uint64_t saveIntervalMilliseconds = 600'000;
         std::size_t maxConnections = 64;
+        bool clearBountyOnGuardDeath = true;
     };
 
     using ConfigParseResult = std::variant<ServerConfig, ConfigError>;

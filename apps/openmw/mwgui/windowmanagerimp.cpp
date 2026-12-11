@@ -614,7 +614,8 @@ namespace MWGui
 
     void WindowManager::enableScene(bool enable)
     {
-        unsigned int disablemask = MWRender::Mask_GUI | MWRender::Mask_PreCompile;
+        unsigned int disablemask
+            = MWRender::Mask_GUI | MWRender::Mask_PreCompile | MWRender::Mask_CharacterPreview;
         if (!enable && getCullMask() != disablemask)
         {
             mOldUpdateMask = mViewer->getUpdateVisitor()->getTraversalMask();

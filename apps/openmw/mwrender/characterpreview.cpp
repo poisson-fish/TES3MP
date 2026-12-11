@@ -65,8 +65,12 @@ namespace MWRender
 
                 // Update keyframe controllers in the scene graph first...
                 // RTTNode does not continue update traversal, so manually continue the update traversal since we need
-                // it.
+                // it. Restore full traversal mask inside the isolated preview subgraph so hidden/special-mask nodes
+                // (such as Mask_UpdateVisitor skeleton bones) still update while the world scene is disabled.
+                const osg::Node::NodeMask previousMask = nv->getTraversalMask();
+                nv->setTraversalMask(~0u);
                 mSubgraph->accept(*nv);
+                nv->setTraversalMask(previousMask);
                 traverse(node, nv);
 
                 nv->setFrameStamp(previousFramestamp);
@@ -182,7 +186,7 @@ namespace MWRender
             camera->setComputeNearFarMode(osg::Camera::DO_NOT_COMPUTE_NEAR_FAR);
             SceneUtil::setCameraClearDepth(camera);
 
-            camera->setNodeMask(Mask_RenderToTexture);
+            camera->setNodeMask(Mask_CharacterPreview);
             camera->addChild(mGroup);
         }
 
@@ -224,7 +228,7 @@ namespace MWRender
         mTextureStateSet->setAttribute(new osg::BlendFunc(osg::BlendFunc::ONE, osg::BlendFunc::ONE_MINUS_SRC_ALPHA));
 
         mRTTNode = new CharacterPreviewRTTNode(sizeX, sizeY);
-        mRTTNode->setNodeMask(Mask_RenderToTexture);
+        mRTTNode->setNodeMask(Mask_CharacterPreview);
 
         osg::ref_ptr<SceneUtil::LightManager> lightManager = new SceneUtil::LightManager(SceneUtil::LightSettings{
             .mLightingMethod = mResourceSystem->getSceneManager()->getLightingMethod(),
@@ -365,7 +369,7 @@ namespace MWRender
 
     void CharacterPreview::redraw()
     {
-        mRTTNode->setNodeMask(Mask_RenderToTexture);
+        mRTTNode->setNodeMask(Mask_CharacterPreview);
         mDrawOnceCallback->redrawNextFrame();
     }
 

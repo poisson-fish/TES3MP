@@ -17,6 +17,7 @@
 #include "../mwbase/journal.hpp"
 #include "../mwbase/luamanager.hpp"
 #include "../mwbase/mechanicsmanager.hpp"
+#include "../mwbase/scriptmanager.hpp"
 #include "../mwbase/soundmanager.hpp"
 #include "../mwbase/windowmanager.hpp"
 #include "../mwbase/world.hpp"
@@ -37,6 +38,7 @@
 #include "../mwrender/renderingmanager.hpp"
 #include "../mwrender/replicatedactor.hpp"
 #include "../mwrender/vismask.hpp"
+#include "../mwscript/globalscripts.hpp"
 #include "../mwsound/sound.hpp"
 #include "../mwworld/actiontalk.hpp"
 #include "../mwworld/cell.hpp"
@@ -47,6 +49,7 @@
 #include "../mwworld/doormotion.hpp"
 #include "../mwworld/inventoryitem.hpp"
 #include "../mwworld/esmstore.hpp"
+#include "../mwworld/globals.hpp"
 #include "../mwworld/inventoryrecordid.hpp"
 #include "../mwworld/inventorystore.hpp"
 #include "../mwworld/manualref.hpp"
@@ -3081,6 +3084,16 @@ namespace TES3MP::OpenMWAdapter
             // must install the authoritative inventory even when its revision
             // equals the pre-completion empty image.
             observedPlayerInventoryRevision.reset();
+            if (auto world = environment.getWorld())
+                world->setGlobalInt(MWWorld::Globals::sCharGenState, -1);
+            if (auto scripts = environment.getScriptManager())
+                scripts->getGlobalScripts().removeScript(ESM::RefId::stringRefId("CharGen"));
+            if (auto input = environment.getInputManager())
+            {
+                for (const std::string_view sw : { "playercontrols", "playerfighting", "playerjumping",
+                         "playerlooking", "playermagic", "playerviewswitch", "vanitymode" })
+                    input->toggleControlSwitch(sw, true);
+            }
             environment.getWindowManager()->getInventoryWindow()->rebuildAvatar();
             return ProviderResult::Accepted;
         }

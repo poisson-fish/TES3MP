@@ -151,7 +151,8 @@ struct ClientCharacterCreationCommand FLATBUFFERS_FINAL_CLASS : private ::flatbu
     VT_FAVORED_ATTRIBUTES = 36,
     VT_MINOR_SKILLS = 38,
     VT_MAJOR_SKILLS = 40,
-    VT_BIRTHSIGN_ID = 42
+    VT_BIRTHSIGN_ID = 42,
+    VT_ACQUIRED_QUEST_ITEMS = 44
   };
   uint64_t session_id() const {
     return GetField<uint64_t>(VT_SESSION_ID, 0);
@@ -213,6 +214,9 @@ struct ClientCharacterCreationCommand FLATBUFFERS_FINAL_CLASS : private ::flatbu
   uint64_t birthsign_id() const {
     return GetField<uint64_t>(VT_BIRTHSIGN_ID, 0);
   }
+  const ::flatbuffers::Vector<uint64_t> *acquired_quest_items() const {
+    return GetPointer<const ::flatbuffers::Vector<uint64_t> *>(VT_ACQUIRED_QUEST_ITEMS);
+  }
   template <bool B = false>
   bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
@@ -242,6 +246,8 @@ struct ClientCharacterCreationCommand FLATBUFFERS_FINAL_CLASS : private ::flatbu
            VerifyOffset(verifier, VT_MAJOR_SKILLS) &&
            verifier.VerifyVector(major_skills()) &&
            VerifyField<uint64_t>(verifier, VT_BIRTHSIGN_ID, 8) &&
+           VerifyOffset(verifier, VT_ACQUIRED_QUEST_ITEMS) &&
+           verifier.VerifyVector(acquired_quest_items()) &&
            verifier.EndTable();
   }
 };
@@ -310,6 +316,9 @@ struct ClientCharacterCreationCommandBuilder {
   void add_birthsign_id(uint64_t birthsign_id) {
     fbb_.AddElement<uint64_t>(ClientCharacterCreationCommand::VT_BIRTHSIGN_ID, birthsign_id, 0);
   }
+  void add_acquired_quest_items(::flatbuffers::Offset<::flatbuffers::Vector<uint64_t>> acquired_quest_items) {
+    fbb_.AddOffset(ClientCharacterCreationCommand::VT_ACQUIRED_QUEST_ITEMS, acquired_quest_items);
+  }
   explicit ClientCharacterCreationCommandBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
         : fbb_(_fbb) {
     start_ = fbb_.StartTable();
@@ -342,7 +351,8 @@ inline ::flatbuffers::Offset<ClientCharacterCreationCommand> CreateClientCharact
     ::flatbuffers::Offset<::flatbuffers::Vector<uint8_t>> favored_attributes = 0,
     ::flatbuffers::Offset<::flatbuffers::Vector<uint8_t>> minor_skills = 0,
     ::flatbuffers::Offset<::flatbuffers::Vector<uint8_t>> major_skills = 0,
-    uint64_t birthsign_id = 0) {
+    uint64_t birthsign_id = 0,
+    ::flatbuffers::Offset<::flatbuffers::Vector<uint64_t>> acquired_quest_items = 0) {
   ClientCharacterCreationCommandBuilder builder_(_fbb);
   builder_.add_birthsign_id(birthsign_id);
   builder_.add_class_id(class_id);
@@ -355,6 +365,7 @@ inline ::flatbuffers::Offset<ClientCharacterCreationCommand> CreateClientCharact
   builder_.add_command_sequence(command_sequence);
   builder_.add_session_generation(session_generation);
   builder_.add_session_id(session_id);
+  builder_.add_acquired_quest_items(acquired_quest_items);
   builder_.add_major_skills(major_skills);
   builder_.add_minor_skills(minor_skills);
   builder_.add_favored_attributes(favored_attributes);
@@ -388,13 +399,15 @@ inline ::flatbuffers::Offset<ClientCharacterCreationCommand> CreateClientCharact
     const std::vector<uint8_t> *favored_attributes = nullptr,
     const std::vector<uint8_t> *minor_skills = nullptr,
     const std::vector<uint8_t> *major_skills = nullptr,
-    uint64_t birthsign_id = 0) {
+    uint64_t birthsign_id = 0,
+    const std::vector<uint64_t> *acquired_quest_items = nullptr) {
   auto name__ = name ? _fbb.CreateString(name) : 0;
   auto custom_class_name__ = custom_class_name ? _fbb.CreateString(custom_class_name) : 0;
   auto custom_class_description__ = custom_class_description ? _fbb.CreateString(custom_class_description) : 0;
   auto favored_attributes__ = favored_attributes ? _fbb.CreateVector<uint8_t>(*favored_attributes) : 0;
   auto minor_skills__ = minor_skills ? _fbb.CreateVector<uint8_t>(*minor_skills) : 0;
   auto major_skills__ = major_skills ? _fbb.CreateVector<uint8_t>(*major_skills) : 0;
+  auto acquired_quest_items__ = acquired_quest_items ? _fbb.CreateVector<uint64_t>(*acquired_quest_items) : 0;
   return TES3MP::Protocol::Schema::CharacterCreation::CreateClientCharacterCreationCommand(
       _fbb,
       session_id,
@@ -416,7 +429,8 @@ inline ::flatbuffers::Offset<ClientCharacterCreationCommand> CreateClientCharact
       favored_attributes__,
       minor_skills__,
       major_skills__,
-      birthsign_id);
+      birthsign_id,
+      acquired_quest_items__);
 }
 
 inline const TES3MP::Protocol::Schema::CharacterCreation::ClientCharacterCreationCommand *GetClientCharacterCreationCommand(const void *buf) {
