@@ -146,8 +146,11 @@ namespace MWGui
         ESM::RefId mPendingHeadId;
         ESM::RefId mPendingHairId;
         bool mPendingMale = false;
+        bool mProfileAppearanceApplied = false;
+        bool mProfileAppearanceRejected = false;
 
         bool multiplayerChargen() const noexcept;
+        bool canUseProfileAppearance() const noexcept;
         bool submitCharacterChoice(TES3MP::CharacterCreationChoice choice, PendingCharacterChoice pending) noexcept;
         void applyConfirmedCharacterChoice();
         void applyResumedCharacterProfile();

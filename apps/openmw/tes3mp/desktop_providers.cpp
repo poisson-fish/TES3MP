@@ -3405,7 +3405,16 @@ namespace TES3MP::OpenMWAdapter
                             return ProviderResult::PresentationFailed;
                     }
                 }
+                const bool spawnsChanged = !presentedGroundBaseline
+                    || presentedGroundBaseline->actorSpawns != groundItems.actorSpawns
+                    || !std::ranges::equal(presentedGroundBaseline->neighbors, groundItems.neighbors,
+                        [](const auto& left, const auto& right) { return left.actorSpawns == right.actorSpawns; });
                 presentedGroundBaseline = groundItems;
+                if (spawnsChanged)
+                {
+                    const auto applied = applyPublicEquipment(equipment, receivedAt);
+                    if (applied != ProviderResult::Accepted) return applied;
+                }
             }
             observedInventoryCanonicalRevision = groundItems.header.canonicalRevision;
             return ProviderResult::Accepted;

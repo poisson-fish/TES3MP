@@ -12,6 +12,8 @@
 #include <tes3mp/personal_dialogue.hpp>
 #include <tes3mp/wait_rest.hpp>
 
+#include "player_profile_manager.hpp"
+
 namespace MWWorld
 {
     class Ptr;
@@ -56,7 +58,13 @@ namespace TES3MP::OpenMWAdapter
         virtual bool host(std::string_view) noexcept { return false; }
         virtual void setJoinPassword(std::string_view) noexcept {}
         virtual void setPlayerProfile(std::string_view, std::span<const std::byte>) noexcept {}
+        virtual void setPlayerProfileAppearance(std::optional<PlayerProfileAppearance>) noexcept {}
         virtual std::string_view activePlayerUsername() const noexcept { return {}; }
+        virtual const std::optional<PlayerProfileAppearance>& activePlayerAppearance() const noexcept
+        {
+            static const std::optional<PlayerProfileAppearance> empty;
+            return empty;
+        }
         virtual std::string_view failure() const noexcept { return {}; }
         virtual bool gameStartRequested() const noexcept { return false; }
         virtual CharacterLifecycle characterLifecycle() const noexcept

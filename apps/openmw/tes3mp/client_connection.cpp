@@ -546,9 +546,21 @@ namespace TES3MP::OpenMWAdapter
                 {
                     mProfileUsername.clear();
                     std::ranges::fill(mProfileCredential, std::byte{});
+                    mProfileAppearance.reset();
                 }
             }
+            void setPlayerProfileAppearance(std::optional<PlayerProfileAppearance> appearance) noexcept override
+            {
+                if (appearance && PlayerProfileManager::isValidAppearance(*appearance))
+                    mProfileAppearance = std::move(appearance);
+                else
+                    mProfileAppearance.reset();
+            }
             std::string_view activePlayerUsername() const noexcept override { return mProfileUsername; }
+            const std::optional<PlayerProfileAppearance>& activePlayerAppearance() const noexcept override
+            {
+                return mProfileAppearance;
+            }
             bool gameStartRequested() const noexcept override { return mSession && mSession->gameStartRequested(); }
             CharacterLifecycle characterLifecycle() const noexcept override
             {
@@ -628,6 +640,7 @@ namespace TES3MP::OpenMWAdapter
             std::string mJoinPassword;
             std::string mProfileUsername;
             std::array<std::byte, PlayerCredentialBytes> mProfileCredential{};
+            std::optional<PlayerProfileAppearance> mProfileAppearance;
             std::filesystem::path mActiveCredentialFile;
             bool mGameRunning = false;
             bool mHosted = false;

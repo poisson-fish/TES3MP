@@ -991,7 +991,17 @@ namespace TES3MP::Native
                     {
                         const auto owner = std::ranges::find(binding.mContainers, body.collision.actor,
                             [](const auto& entry) { return entry.mId.value(); });
-                        if (owner == binding.mContainers.end() || owner->mCell != cell) continue;
+                        if (owner == binding.mContainers.end()) continue;
+                        CellId bodyCell = owner->mCell;
+                        if (bodyCell.asExterior())
+                        {
+                            const auto frame = std::ranges::find(actorFrames, body.collision.actor, &ActorSceneSnapshot::mActor);
+                            if (frame != actorFrames.end())
+                                bodyCell = CellId::exterior(bodyCell.asExterior()->worldspace(),
+                                    int32_t(std::floor(double(frame->mPosition[0]) / 8192)),
+                                    int32_t(std::floor(double(frame->mPosition[1]) / 8192)));
+                        }
+                        if (bodyCell != cell) continue;
                         const auto record = std::ranges::find(*cachedActorRecords, body.collision.record,
                             [](const auto& entry) { return entry.second; });
                         if (record == cachedActorRecords->end())

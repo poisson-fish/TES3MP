@@ -2317,6 +2317,297 @@ namespace
         std::cout << "PASS exploration-combat-swings: drawState + held charge fast-forward + pickprobe + PvP melee "
                   << "+ untargeted Hand-to-Hand & Bound Dagger swings + concurrent attacks/casts + mid-swing restart verified\n";
     }
+
+    void checkSummonSpells(const std::filesystem::path& scratch,
+        const std::filesystem::path& config, const std::filesystem::path& settings)
+    {
+        if (std::filesystem::exists(scratch)) std::filesystem::remove_all(scratch);
+        require(std::filesystem::create_directories(scratch), "Summon scratch creation failed");
+        const auto extCell = [](int32_t x, int32_t y) {
+            return CellId::exterior(id<CellSpaceId>(MWWorld::DefaultExteriorCellSpaceId), x, y);
+        };
+        const auto refId = [](std::string_view text) { return ESM::RefId::stringRefId(text); };
+
+        const auto configArg = config.string();
+        const char* loadoutArgs[]{"summon-spells", "--config", configArg.c_str()};
+        Loadout content(readLoadoutOptions(3, loadoutArgs));
+        const auto& store = content.store();
+        const auto findSummonItem = [&](ESM::RefId effectId) -> std::string {
+            for (const auto& book : store.get<ESM::Book>())
+                if (!book.mEnchant.empty() && book.mScript.empty())
+                    if (const auto* ench = store.get<ESM::Enchantment>().search(book.mEnchant);
+                        ench && (ench->mData.mType == ESM::Enchantment::CastOnce || ench->mData.mType == ESM::Enchantment::WhenUsed)
+                        && ench->mEffects.mList.size() == 1
+                        && ench->mEffects.mList.front().mData.mEffectID == effectId
+                        && ench->mEffects.mList.front().mData.mRange == ESM::RT_Self)
+                        return std::string(book.mId.getRefIdString());
+            for (const auto& item : store.get<ESM::Clothing>())
+                if (!item.mEnchant.empty() && item.mScript.empty())
+                    if (const auto* ench = store.get<ESM::Enchantment>().search(item.mEnchant);
+                        ench && ench->mData.mType == ESM::Enchantment::WhenUsed
+                        && ench->mEffects.mList.size() == 1
+                        && ench->mEffects.mList.front().mData.mEffectID == effectId
+                        && ench->mEffects.mList.front().mData.mRange == ESM::RT_Self)
+                        return std::string(item.mId.getRefIdString());
+            return {};
+        };
+        const std::string ghostItem = findSummonItem(ESM::MagicEffect::SummonAncestralGhost);
+        const std::string skeletonItem = findSummonItem(ESM::MagicEffect::SummonSkeletalMinion);
+        const std::string scampItem = findSummonItem(ESM::MagicEffect::SummonScamp);
+        require(!skeletonItem.empty() || !scampItem.empty(), "Expected stock summon scroll/item absent");
+
+        const auto manifest = ContentManifest::createOpenWorld(testContentManifestId(),
+            id<CellSpaceId>(MWWorld::DefaultExteriorCellSpaceId), id<AppearanceId>(4), testMovementProfile()).value();
+        const auto manifestId = manifest.id();
+        const auto seydaExt = extCell(-2, -9);
+        const auto seydaEngine = ESM::RefId::esm3ExteriorCell(-2, -9);
+
+        std::vector<std::string> startItems;
+        if (!ghostItem.empty()) startItems.push_back(ghostItem);
+        if (!skeletonItem.empty()) startItems.push_back(skeletonItem);
+        if (!scampItem.empty()) startItems.push_back(scampItem);
+
+        const auto descriptor = scratch / "native.txt";
+        {
+            std::ofstream out(descriptor);
+            out << "native-runtime-1\nmanifest ";
+            for (auto byte : manifestId.bytes())
+                out << std::hex << std::setw(2) << std::setfill('0') << std::to_integer<unsigned>(byte);
+            out << std::dec << "\nconfig " << std::quoted(config.string())
+                << "\nplayers auto\nactors \"player\"\nloot 1 0\n"
+                << "exterior -2 -9\ndoors auto\ncell exterior:1:-2:-9\nareas auto\n"
+                << "actors auto " << std::quoted(settings.string()) << "\nrespawn 27000\n"
+                << "authored_ai 1\nstories auto\nstarting_items " << startItems.size() << "\n";
+            for (const auto& item : startItems)
+                out << std::quoted(item) << " 2 -1\n";
+        }
+
+        std::array<float, 3> spotPos{};
+        bool foundSpot = false;
+        for (const auto& a : content.placedActors(seydaEngine))
+            if (a.mRef.mRefID == refId("fargoth"))
+            {
+                spotPos = {a.mRef.mPos.pos[0], a.mRef.mPos.pos[1], a.mRef.mPos.pos[2]};
+                foundSpot = true;
+                break;
+            }
+        require(foundSpot, "Fargoth placement absent");
+        const auto toTransform = [](CellId cell, float x, float y, float z) {
+            const auto zero = Turn32::fromValue(0);
+            return Transform(cell,
+                Position3(std::llround(double(x) * 1024), std::llround(double(y) * 1024), std::llround(double(z) * 1024)),
+                Orientation3(zero, zero, zero));
+        };
+
+        std::vector<CanonicalPlayerEntityState> entities;
+        std::vector<CanonicalSessionProgress> sessions;
+        for (uint64_t i : {1, 2})
+        {
+            entities.emplace_back(id<PlayerId>(i), id<EntityId>(i), id<AppearanceId>(4),
+                toTransform(seydaExt, spotPos[0] + float(i) * 80.f, spotPos[1] + 220.f, spotPos[2] + 8.f),
+                LinearVelocity3(0, 0, 0), EntityRevision::initial(), AuthorityEpoch::initial(), ServerTick::initial());
+            sessions.emplace_back(id<SessionId>(i), SessionGeneration::initial(), id<PlayerId>(i), id<EntityId>(i), std::nullopt);
+        }
+        auto authority = std::get<CanonicalServerState>(createCanonicalServerState(entities, sessions));
+        auto crypto = makeProductionCredentialCrypto(); require(bool(crypto), "Crypto unavailable");
+        struct Storage : PlayerIdentityPersistence
+        { bool replace(std::span<const PersistedPlayerIdentity>) noexcept override { return true; } } storage;
+        std::vector<PersistedPlayerIdentity> records;
+        for (uint64_t i : {1, 2})
+        {
+            CredentialDigest digest; digest.bytes.fill(std::byte(i + 90));
+            records.push_back({{id<PlayerId>(i), id<EntityId>(i), id<AppearanceId>(4), manifestId}, digest,
+                std::nullopt, CharacterProfile::fresh()});
+        }
+        auto freshRegistry = std::get<std::unique_ptr<PlayerIdentityRegistry>>(
+            PlayerIdentityRegistry::create(*crypto, storage, records));
+        auto host = std::make_unique<InventoryHost>(descriptor, manifest, *freshRegistry, *crypto, std::span<const std::byte>{});
+
+        const auto catalog = host->characterContent(manifestId, entities[0].transform(), entities[0].transform());
+        require(bool(catalog), "Summon catalog unavailable");
+        const CharacterRaceDefinition* race = nullptr;
+        for (const auto& value : store.get<ESM::Race>())
+            if (auto rid = characterRecordId(value.mId.getRefIdString()))
+                if (auto found = catalog->find(id<RaceRecordId>(*rid)); found && !found->appearances.empty())
+                { race = found; break; }
+        const CharacterClassDefinition* cls = nullptr;
+        for (const auto& value : store.get<ESM::Class>())
+            if (Misc::StringUtils::ciEqual(value.mId.getRefIdString(), "sorcerer"))
+                if (auto cid = characterRecordId(value.mId.getRefIdString()))
+                    if (auto found = catalog->find(id<ClassRecordId>(*cid))) { cls = found; break; }
+        std::optional<BirthsignRecordId> sign;
+        for (const auto& value : store.get<ESM::BirthSign>())
+            if (auto bid = characterRecordId(value.mId.getRefIdString()))
+                if (catalog->find(id<BirthsignRecordId>(*bid))) { sign = id<BirthsignRecordId>(*bid); break; }
+        require(race && cls && sign, "Summon test character choices unavailable");
+        for (size_t i = 0; i < 2; ++i)
+        {
+            auto profile = CharacterProfile::fresh();
+            const std::array<CharacterCreationChoice, 5> choices{
+                SetCharacterName{i ? "SummonBob" : "SummonAlice"},
+                SetCharacterAppearance{race->appearances.front()},
+                SetCharacterClass{CharacterClass{cls->id}},
+                SetCharacterBirthsign{*sign},
+                CompleteCharacterCreation{}
+            };
+            for (const auto& choice : choices)
+            {
+                auto next = applyCharacterCreation(profile, *catalog, {profile.revision(), choice});
+                require(std::holds_alternative<CharacterProfile>(next), "Summon test chargen failed");
+                profile = std::get<CharacterProfile>(std::move(next));
+            }
+            auto done = host->service().prepareCharacterCompletion(authority, id<PlayerId>(i + 1), profile, id<ServerTick>(1));
+            require(done && done->commit([](auto) { return CanonicalDurabilityResult::Committed; })
+                == CanonicalDurabilityResult::Committed, "Summon test character commit failed");
+            records[i].characterProfile = std::move(profile);
+            records[i].savedPlayer = entities[i];
+        }
+        auto registry = std::get<std::unique_ptr<PlayerIdentityRegistry>>(
+            PlayerIdentityRegistry::create(*crypto, storage, records));
+
+        CanonicalWorldTimeState initTime;
+        initTime.daysPassed = 1; initTime.day = 16; initTime.month = 7; initTime.year = 427;
+        initTime.millisecondsSinceMidnight = 12 * 3600 * 1000;
+        auto baseWorld = CanonicalWorldState::create(initTime).value();
+        auto worldState = host->environment()->advance(host->environment()->initialize(baseWorld), id<ServerTick>(1));
+        uint64_t tick = 2, cmdSeq = 1;
+        host->service().synchronizeCells(authority);
+
+        const auto stepTick = [&](std::unique_ptr<PreparedNativeInventory> cmd = {}) {
+            const auto nextWorld = host->environment()->advance(worldState, id<ServerTick>(tick));
+            auto step = host->service().prepareNativeTick(
+                authority, id<ServerTick>(tick), 1.f / 30, std::move(cmd), &nextWorld);
+            require(bool(step), "Summon tick failed to prepare");
+            const auto motions = step->playerMotions();
+            require(step->commit([](auto) { return CanonicalDurabilityResult::Committed; })
+                == CanonicalDurabilityResult::Committed, "Summon tick failed to commit");
+            worldState = nextWorld;
+            for (const auto& motion : motions)
+            {
+                const size_t idx = motion.player.value() - 1;
+                entities[idx] = std::get<CanonicalPlayerEntityState>(advanceCanonicalSpatialState(
+                    entities[idx], id<ServerTick>(tick), motion.root, motion.velocity, motion.mode));
+            }
+            authority = std::get<CanonicalServerState>(createCanonicalServerState(entities, sessions));
+            host->service().synchronizeCells(authority);
+            ++tick;
+        };
+        const auto spellHash = [](std::string_view text) {
+            uint64_t hash = 14695981039346656037ull;
+            for (unsigned char c : text)
+            {
+                if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+                hash = (hash ^ c) * 1099511628211ull;
+            }
+            return hash;
+        };
+        const auto makeSpellCast = [&](uint64_t player, std::string_view spellRecord) {
+            auto proj = host->service().projectInventory(
+                authority, id<SessionId>(player), id<ServerTick>(tick), id<CanonicalRevision>(tick));
+            require(bool(proj) && !proj->playerInventory.empty(), "Inventory projection absent");
+            const auto* plr = authority.findPlayer(id<PlayerId>(player));
+            const uint64_t seq = cmdSeq++;
+            ClientMagicUseCommand cmd{id<SessionId>(player), SessionGeneration::initial(),
+                id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
+                MagicUseSourceKind::Spell, spellHash(spellRecord), MagicUseTargetKind::Self,
+                0, id<ServerTick>(tick), id<CombatRevision>(tick), id<CombatRevision>(tick),
+                proj->playerInventory.front().revision};
+            return ServerCommandProposal(id<SessionId>(player), SessionGeneration::initial(),
+                cmd.commandSequence, cmd.commandId, cmd.observedCanonicalRevision,
+                EntityPrecondition(plr->entityId(), plr->entityRevision(), plr->authorityEpoch()),
+                MagicUseCommandProposal(cmd));
+        };
+        const auto makeEnchantCast = [&](uint64_t player, const std::string& itemRecord) {
+            auto proj = host->service().projectInventory(
+                authority, id<SessionId>(player), id<ServerTick>(tick), id<CanonicalRevision>(tick));
+            require(bool(proj) && !proj->playerInventory.empty(), "Inventory projection absent");
+            const auto proto = ItemPrototypeId::fromValue(MWWorld::inventoryRecordId(refId(itemRecord))).value();
+            const auto stack = std::ranges::find(proj->playerInventory.front().stacks, proto, &CanonicalItemStack::prototypeId);
+            require(stack != proj->playerInventory.front().stacks.end(), "Summon enchanted item stack absent");
+            const auto* plr = authority.findPlayer(id<PlayerId>(player));
+            const uint64_t seq = cmdSeq++;
+            ClientMagicUseCommand cmd{id<SessionId>(player), SessionGeneration::initial(),
+                id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
+                MagicUseSourceKind::EnchantedItem, stack->stackId.value(), MagicUseTargetKind::Self,
+                0, id<ServerTick>(tick), id<CombatRevision>(tick), id<CombatRevision>(tick),
+                proj->playerInventory.front().revision};
+            return ServerCommandProposal(id<SessionId>(player), SessionGeneration::initial(),
+                cmd.commandSequence, cmd.commandId, cmd.observedCanonicalRevision,
+                EntityPrecondition(plr->entityId(), plr->entityRevision(), plr->authorityEpoch()),
+                MagicUseCommandProposal(cmd));
+        };
+        const auto collectDynamicSpawns = [&](uint64_t viewer) {
+            auto inv = host->service().projectInventory(
+                authority, id<SessionId>(viewer), id<ServerTick>(tick), id<CanonicalRevision>(tick));
+            require(bool(inv) && !inv->groundItems.empty() && inv->equipment.has_value(),
+                "Observer projection absent while checking summons");
+            std::vector<NativeActorSpawn> found;
+            const auto scan = [&](const ReliableGroundItemBaseline& g) {
+                for (const auto& sp : g.actorSpawns)
+                    if ((sp.placement >> 62) == 3) found.push_back(sp);
+            };
+            scan(inv->groundItems.front());
+            for (const auto& nb : inv->groundItems.front().neighbors) scan(nb);
+            return std::pair{found, std::move(*inv)};
+        };
+
+        // 1. Cast stock "summon ancestral ghost" spell (Sorcerer starts with it) OR ghost scroll under stories auto.
+        auto castGhost = host->service().prepareMagicUse(authority, makeSpellCast(1, "summon ancestral ghost"), id<ServerTick>(tick));
+        if (!castGhost && !ghostItem.empty())
+            castGhost = host->service().prepareMagicUse(authority, makeEnchantCast(1, ghostItem), id<ServerTick>(tick));
+        require(bool(castGhost), "Summon Ancestral Ghost cast was rejected under stories auto");
+        stepTick(std::move(castGhost));
+        for (int i = 0; i < 60; ++i)
+        {
+            stepTick();
+            if (!collectDynamicSpawns(2).first.empty()) break;
+        }
+        {
+            auto [spawns, inv] = collectDynamicSpawns(2);
+            require(!spawns.empty(), "Summon Ancestral Ghost did not spawn dynamic actor in actorSpawns");
+            const uint64_t summonId = spawns.front().placement;
+            const auto eq = std::ranges::find(inv.equipment->actors, summonId,
+                [](const auto& a) { return a.actor.value(); });
+            const auto mo = std::ranges::find(inv.equipment->motions, summonId, &NativeActorMotion::placement);
+            require(eq != inv.equipment->actors.end() && mo != inv.equipment->motions.end(),
+                "Summoned ghost missing from equipment or motion projection");
+            auto combat = host->service().projectCombat(
+                authority, id<SessionId>(2), id<ServerTick>(tick), id<CanonicalRevision>(tick));
+            require(bool(combat), "Combat snapshot absent after ghost summon");
+            const auto ca = std::ranges::find(combat->actors(), summonId,
+                [](const auto& a) { return a.actorId.value(); });
+            require(ca != combat->actors().end() && !ca->dead && ca->health > 0.f,
+                "Summoned ghost missing or dead in combat projection");
+        }
+
+        // 2. Also cast a non-casting bipedal summon (Skeletal Minion or Scamp) from Bob to verify animation binding!
+        const std::string& secondItem = !skeletonItem.empty() ? skeletonItem : scampItem;
+        auto castSecond = host->service().prepareMagicUse(authority, makeEnchantCast(2, secondItem), id<ServerTick>(tick));
+        require(bool(castSecond), "Second summon item cast was rejected under stories auto");
+        stepTick(std::move(castSecond));
+        for (int i = 0; i < 60; ++i)
+        {
+            stepTick();
+            if (collectDynamicSpawns(1).first.size() >= 2) break;
+        }
+        const auto [bothSpawns, bothInv] = collectDynamicSpawns(1);
+        require(bothSpawns.size() >= 2, "Second summon (skeleton/scamp) did not spawn alongside ghost");
+
+        // 3. Tick 20 frames with both summons active, then verify sparse TS3WLD01 restart recovery preserves them!
+        for (int i = 0; i < 20; ++i) stepTick();
+        const auto savedBytes = image(host->service());
+        host.reset();
+        host = std::make_unique<InventoryHost>(descriptor, manifest, *registry, *crypto, savedBytes);
+        host->service().synchronizeCells(authority);
+        for (int i = 0; i < 10; ++i) stepTick();
+        const auto [recoveredSpawns, recoveredInv] = collectDynamicSpawns(1);
+        require(recoveredSpawns.size() == bothSpawns.size(),
+            "Restart recovery lost active dynamic summons");
+
+        std::cout << "PASS exploration-summon-spells: open-world stories-auto summon casting ("
+                  << bothSpawns.size() << " summons: ghost + " << secondItem
+                  << "), projection, AI ticking, and restart recovery verified\n";
+    }
 }
 
 namespace TES3MP::Native::Testing
@@ -2361,4 +2652,8 @@ TES3MP_TEST_CASE("native.integration.exploration.open_world_m6")
 TES3MP_TEST_CASE("native.integration.exploration.combat_swings")
 {
     runExplorationCase("combat-swings", checkCombatSwings);
+}
+TES3MP_TEST_CASE("native.integration.exploration.summon_spells")
+{
+    runExplorationCase("summon-spells", checkSummonSpells);
 }

@@ -297,6 +297,14 @@ namespace MWGui
             && coordinator->characterLifecycle() != TES3MP::CharacterLifecycle::EstablishedCharacter;
     }
 
+    bool CharacterCreation::canUseProfileAppearance() const noexcept
+    {
+        if (!multiplayerChargen() || mProfileAppearanceRejected)
+            return false;
+        const auto* coordinator = MWBase::Environment::get().getMultiplayerCoordinator();
+        return coordinator && coordinator->activePlayerAppearance().has_value();
+    }
+
     bool CharacterCreation::submitCharacterChoice(
         TES3MP::CharacterCreationChoice choice, PendingCharacterChoice pending) noexcept
     {
@@ -326,7 +334,17 @@ namespace MWGui
             const auto rejected = mPendingCharacterChoice;
             mPendingCharacterChoice = PendingCharacterChoice::None;
             if (rejected == PendingCharacterChoice::Name && mNameDialog) mNameDialog->setVisible(true);
-            if (rejected == PendingCharacterChoice::Race && mRaceDialog) mRaceDialog->setVisible(true);
+            if (rejected == PendingCharacterChoice::Race)
+            {
+                if (mRaceDialog)
+                    mRaceDialog->setVisible(true);
+                else if (mProfileAppearanceApplied)
+                {
+                    mProfileAppearanceApplied = false;
+                    mProfileAppearanceRejected = true;
+                    spawnDialog(GM_Race);
+                }
+            }
             if (rejected == PendingCharacterChoice::Class && mPickClassDialog) mPickClassDialog->setVisible(true);
             if (rejected == PendingCharacterChoice::Class && mGenerateClassResultDialog)
                 mGenerateClassResultDialog->setVisible(true);
@@ -412,6 +430,18 @@ namespace MWGui
                     if (multiplayerChargen())
                     {
                         auto* coordinator = MWBase::Environment::get().getMultiplayerCoordinator();
+                        const auto* confirmation = coordinator ? coordinator->confirmedCharacterProfile() : nullptr;
+                        if (confirmation && confirmation->result == TES3MP::CharacterConfirmationResult::Confirmed
+                            && confirmation->profile.lifecycle() == TES3MP::CharacterLifecycle::CreatingCharacter
+                            && confirmation->profile.phase() != TES3MP::CharacterCreationPhase::AwaitingName)
+                        {
+                            mPlayerName = confirmation->profile.name();
+                            MWBase::Environment::get().getMechanicsManager()->setPlayerName(mPlayerName);
+                            if (mCreationStage < CSE_NameChosen)
+                                mCreationStage = CSE_NameChosen;
+                            handleDialogDone(CSE_NameChosen, GM_Race);
+                            break;
+                        }
                         const std::string name = coordinator && !coordinator->activePlayerUsername().empty()
                             ? std::string(coordinator->activePlayerUsername())
                             : mPlayerName;
@@ -439,6 +469,80 @@ namespace MWGui
                 }
                 case GM_Race:
                 {
+                    if (multiplayerChargen())
+                    {
+                        auto* coordinator = MWBase::Environment::get().getMultiplayerCoordinator();
+                        const auto* confirmation = coordinator ? coordinator->confirmedCharacterProfile() : nullptr;
+                        const auto& store = MWBase::Environment::get().getWorld()->getStore();
+                        if (confirmation && confirmation->result == TES3MP::CharacterConfirmationResult::Confirmed
+                            && confirmation->profile.lifecycle() == TES3MP::CharacterLifecycle::CreatingCharacter
+                            && confirmation->profile.phase() >= TES3MP::CharacterCreationPhase::AwaitingClass
+                            && confirmation->profile.appearance())
+                        {
+                            const auto& appearance = *confirmation->profile.appearance();
+                            mPlayerRaceId = findMultiplayerRecord<ESM::Race>(store, appearance.race);
+                            mPendingHeadId = findMultiplayerRecord<ESM::BodyPart>(store, appearance.head);
+                            mPendingHairId = findMultiplayerRecord<ESM::BodyPart>(store, appearance.hair);
+                            mPendingMale = appearance.sex == TES3MP::CharacterSex::Male;
+                            if (!mPlayerRaceId.empty() && !mPendingHeadId.empty() && !mPendingHairId.empty())
+                            {
+                                MWBase::Environment::get().getMechanicsManager()->setPlayerRace(
+                                    mPlayerRaceId, mPendingMale, mPendingHeadId, mPendingHairId);
+                                MWBase::Environment::get().getWindowManager()->getInventoryWindow()->rebuildAvatar();
+                                if (mProfileAppearanceApplied)
+                                    MWBase::Environment::get().getWindowManager()->popGuiMode();
+                                else
+                                {
+                                    if (coordinator && coordinator->activePlayerAppearance().has_value())
+                                        mProfileAppearanceApplied = true;
+                                    handleDialogDone(CSE_RaceChosen, GM_Class);
+                                }
+                                break;
+                            }
+                        }
+                        if (canUseProfileAppearance())
+                        {
+                            const auto& saved = *coordinator->activePlayerAppearance();
+                            const auto* race = store.get<ESM::Race>().search(ESM::RefId::stringRefId(saved.race));
+                            const auto* head = store.get<ESM::BodyPart>().search(ESM::RefId::stringRefId(saved.head));
+                            const auto* hair = store.get<ESM::BodyPart>().search(ESM::RefId::stringRefId(saved.hair));
+                            const auto validPart = [&](const ESM::BodyPart* part, ESM::BodyPart::MeshPart expectedPart) {
+                                return part && race && !(part->mData.mFlags & ESM::BodyPart::BPF_NotPlayable)
+                                    && part->mData.mType == ESM::BodyPart::MT_Skin
+                                    && part->mData.mPart == expectedPart
+                                    && !ESM::isFirstPersonBodyPart(*part)
+                                    && part->mRace == race->mId
+                                    && (static_cast<bool>(part->mData.mFlags & ESM::BodyPart::BPF_Female) == !saved.male);
+                            };
+                            if (race && (race->mData.mFlags & ESM::Race::Playable)
+                                && validPart(head, ESM::BodyPart::MP_Head) && validPart(hair, ESM::BodyPart::MP_Hair))
+                            {
+                                const auto canonicalRace = multiplayerRecordId<TES3MP::RaceRecordId>(race->mId);
+                                const auto canonicalHead = multiplayerRecordId<TES3MP::HeadRecordId>(head->mId);
+                                const auto canonicalHair = multiplayerRecordId<TES3MP::HairRecordId>(hair->mId);
+                                if (canonicalRace && canonicalHead && canonicalHair
+                                    && submitCharacterChoice(TES3MP::SetCharacterAppearance{ { *canonicalRace,
+                                            *canonicalHead, *canonicalHair,
+                                            saved.male ? TES3MP::CharacterSex::Male : TES3MP::CharacterSex::Female } },
+                                        PendingCharacterChoice::Race))
+                                {
+                                    mPlayerRaceId = race->mId;
+                                    mPendingHeadId = head->mId;
+                                    mPendingHairId = hair->mId;
+                                    mPendingMale = saved.male;
+                                    mProfileAppearanceApplied = true;
+                                    if (mCreationStage < CSE_NameChosen)
+                                        mCreationStage = CSE_NameChosen;
+                                    break;
+                                }
+                            }
+                            else
+                            {
+                                Log(Debug::Warning) << "TES3MP profile appearance (" << saved.race
+                                                    << ") is not valid for the active content; opening appearance menu";
+                            }
+                        }
+                    }
                     MWBase::Environment::get().getWindowManager()->removeDialog(std::move(mRaceDialog));
                     mRaceDialog = std::make_unique<RaceDialog>(mParent, mResourceSystem);
                     mRaceDialog->setNextButtonShow(mCreationStage >= CSE_RaceChosen);
@@ -453,7 +557,7 @@ namespace MWGui
                 case GM_Class:
                 {
                     MWBase::Environment::get().getWindowManager()->removeDialog(std::move(mClassChoiceDialog));
-                    mClassChoiceDialog = std::make_unique<ClassChoiceDialog>();
+                    mClassChoiceDialog = std::make_unique<ClassChoiceDialog>(!(multiplayerChargen() && mProfileAppearanceApplied));
                     mClassChoiceDialog->eventButtonSelected
                         += MyGUI::newDelegate(this, &CharacterCreation::onClassChoice);
                     mClassChoiceDialog->setVisible(true);
@@ -532,6 +636,12 @@ namespace MWGui
                     mReviewDialog->setRace(playerNpc->mRace);
                     mReviewDialog->setClass(*playerClass);
                     mReviewDialog->setBirthSign(player.getBirthSign());
+                    if (multiplayerChargen())
+                    {
+                        const auto* coordinator = MWBase::Environment::get().getMultiplayerCoordinator();
+                        const bool lockName = coordinator && !coordinator->activePlayerUsername().empty();
+                        mReviewDialog->setProfileManagedFields(lockName, mProfileAppearanceApplied);
+                    }
 
                     MWWorld::Ptr playerPtr = MWMechanics::getPlayer();
                     const MWMechanics::CreatureStats& stats = playerPtr.getClass().getCreatureStats(playerPtr);

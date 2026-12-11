@@ -151,7 +151,7 @@ namespace TES3MP::Native
             const bool creatureSpellsSupported = std::ranges::all_of(actorSpells(selected, &mRuntime.mStore).mList,
                 [&](const ESM::RefId& spellId) {
                     const auto* spell = content.get<ESM::Spell>().search(spellId);
-                    return spell && preparePassiveActorEffects(*spell, content, !hasStoryEncounters(), true).has_value();
+                    return spell && preparePassiveActorEffects(*spell, content, true, true).has_value();
                 });
             if (selected.getType() == ESM::Creature::sRecordId
                 && (!creatureSpellsSupported || mRuntime.equippedWeaponCondition(mCombatNpcOwner)))
@@ -1204,7 +1204,7 @@ namespace TES3MP::Native
             const auto caster = loadCombatStats(mRuntime.mStore, combat.actors[context.combatIndex],
                 effectsState, context.combatIndex, CombatPlayerCount{playerCount()});
             auto prepared = prepareEnchantmentCast(*enchantment, caster, item->mRef.mEnchantmentCharge, mRuntime.mStore,
-                !hasStoryEncounters());
+                true);
             if (!prepared || !prepared->affordable || !acceptsObjectTarget(prepared->effects)) return {};
             const auto& effects = prepared->effects;
             if (std::ranges::any_of(effects.effects,
@@ -1232,7 +1232,7 @@ namespace TES3MP::Native
                 selected = mRuntime.mStore.get<ESM::Spell>().search(id);
             }
         if (!selected) return {};
-        auto prepared = prepareInstantSpell(*selected, mRuntime.mStore, !hasStoryEncounters(), true);
+        auto prepared = prepareInstantSpell(*selected, mRuntime.mStore, true, true);
         if (!prepared || (selected->mData.mType == ESM::Spell::ST_Power
                 && std::ranges::any_of(combat.powers, [&](const auto& power) { return power.actor == actor(player) && power.source == use.sourceId; }))
             || !acceptsObjectTarget(prepared->effects)
@@ -2864,7 +2864,7 @@ namespace TES3MP::Native
                             true, timedEffects, &rng, true,
                             true, true,
                             true, false, false, levitationEnabled, true,
-                            true, !hasStoryEncounters(), true, passiveResistance))
+                            true, true, true, passiveResistance))
                         updateResources(index, beforeEquipment, timedEffects, true);
                     combat->rng = uint32_t(std::stoul(Misc::Rng::serialize(rng)));
                 }
@@ -3334,7 +3334,7 @@ namespace TES3MP::Native
                         true, true,
                         true, actorKinds[actorIndex].first,
                         actorKinds[actorIndex].second, levitationEnabled, true,
-                        true, !hasStoryEncounters(), true, passiveResistance))
+                        true, true, true, passiveResistance))
                     updateResources(actorIndex, previous, timedEffects, true);
                 if (rng != initialRng)
                     combat->rng = uint32_t(std::stoul(Misc::Rng::serialize(rng)));
@@ -3363,7 +3363,7 @@ namespace TES3MP::Native
                         timedEffects, &rng, true, true,
                         actorKinds[actorIndex].first,
                         actorKinds[actorIndex].second, levitationEnabled, true,
-                        true, !hasStoryEncounters(), true, true))
+                        true, true, true, true))
                     updateResources(actorIndex, previous, timedEffects, true);
                 if (rng != initialRng)
                     combat->rng = uint32_t(std::stoul(Misc::Rng::serialize(rng)));
@@ -3375,7 +3375,7 @@ namespace TES3MP::Native
             if (std::ranges::any_of(combat->conditions, [&](const auto& condition) {
                     return sameCondition(condition, index, member.source);
                 })) return;
-            const auto plan = preparePersistentEffects(spell, mRuntime.mStore, !hasStoryEncounters());
+            const auto plan = preparePersistentEffects(spell, mRuntime.mStore, true);
             if (!plan || !member.source || spellBySource(mRuntime.mStore, member.source) != &spell)
                 throw std::invalid_argument("Native persistent condition unsupported");
             if (combat->conditions.size() >= ActorCampaignCombat::MaximumConditionSources)
@@ -3694,7 +3694,7 @@ namespace TES3MP::Native
             if (item == values.mObjects.end())
                 throw std::invalid_argument("Native strike weapon identity missing");
             const float beforeCharge = item->mRef.mEnchantmentCharge;
-            const auto prepared = prepareEnchantmentCast(*enchantment, attacker, beforeCharge, mRuntime.mStore, !hasStoryEncounters());
+            const auto prepared = prepareEnchantmentCast(*enchantment, attacker, beforeCharge, mRuntime.mStore, true);
             if (!prepared)
                 throw std::invalid_argument("Native strike enchantment source invalid");
             if (!prepared->affordable) return;
@@ -3773,7 +3773,7 @@ namespace TES3MP::Native
             const auto* enchantment = mRuntime.mStore.get<ESM::Enchantment>().search(ammunition.mEnchant);
             if (enchantment && enchantment->mData.mType != ESM::Enchantment::WhenStrikes) return false;
             const auto effects = enchantment && enchantment->mData.mType == ESM::Enchantment::WhenStrikes
-                ? prepareInstantEffects(enchantment->mEffects, mRuntime.mStore, !hasStoryEncounters())
+                ? prepareInstantEffects(enchantment->mEffects, mRuntime.mStore, true)
                 : std::nullopt;
             const uint64_t source = spellRecordId(ammunition.mEnchant);
             if (!effects || !source || enchantmentBySource(mRuntime.mStore, source) != enchantment)
@@ -4116,7 +4116,7 @@ namespace TES3MP::Native
                         true, timedEffects, &rng, true,
                         true, true,
                         true, aiNpc, aiUndead, levitationEnabled, true,
-                        true, !hasStoryEncounters(), true, passiveResistance))
+                        true, true, true, passiveResistance))
                     updateResources(playersCount, previous, timedEffects, true);
                 combat->rng = uint32_t(std::stoul(Misc::Rng::serialize(rng)));
             }
@@ -4128,7 +4128,7 @@ namespace TES3MP::Native
                         {before.mActor, 2, life->generation + 1}, tick.value(), mRuntime.mStore,
                         timedEffects, &rng, true, true,
                         aiNpc, aiUndead, levitationEnabled, true,
-                        true, !hasStoryEncounters(), true, true))
+                        true, true, true, true))
                     updateResources(playersCount, previous, timedEffects, true);
                 combat->rng = uint32_t(std::stoul(Misc::Rng::serialize(rng)));
             }
@@ -4183,7 +4183,7 @@ namespace TES3MP::Native
                         tick.value(), mRuntime.mStore, true, timedEffects, &rng,
                         true, true, true,
                         true, neighborNpc, neighborUndead, levitationEnabled, true,
-                        true, !hasStoryEncounters(), true, passiveResistance))
+                        true, true, true, passiveResistance))
                     updateResources(index, previous, timedEffects, true);
                 combat->rng = uint32_t(std::stoul(Misc::Rng::serialize(rng)));
             }
@@ -4196,7 +4196,7 @@ namespace TES3MP::Native
                         tick.value(), mRuntime.mStore, timedEffects, &rng,
                         true, true,
                         neighborNpc, neighborUndead, levitationEnabled, true,
-                        true, !hasStoryEncounters(), true, true))
+                        true, true, true, true))
                     updateResources(index, previous, timedEffects, true);
                 combat->rng = uint32_t(std::stoul(Misc::Rng::serialize(rng)));
             }
@@ -5206,7 +5206,7 @@ namespace TES3MP::Native
                     if (selected) throw std::invalid_argument("Native actor spell identity ambiguous");
                     selected = mRuntime.mStore.get<ESM::Spell>().search(id);
                 }
-                if (selected) prepared = prepareInstantSpell(*selected, mRuntime.mStore, !hasStoryEncounters(), true);
+                if (selected) prepared = prepareInstantSpell(*selected, mRuntime.mStore, true, true);
                 if (prepared && (caster.getMagicka().getCurrent() < prepared->cost
                     || std::ranges::any_of(combat->powers, [&](const auto& power) { return power.actor == context.combatIndex && power.source == use.sourceId; }))) prepared.reset();
             }
@@ -5225,7 +5225,7 @@ namespace TES3MP::Native
                     const auto* enchantment = enchantId.empty() ? nullptr : mRuntime.mStore.get<ESM::Enchantment>().search(enchantId);
                     if (enchantment && enchantment->mData.mType == ESM::Enchantment::WhenUsed)
                     {
-                        const auto plan = prepareEnchantmentCast(*enchantment, caster, item->mRef.mEnchantmentCharge, mRuntime.mStore, !hasStoryEncounters());
+                        const auto plan = prepareEnchantmentCast(*enchantment, caster, item->mRef.mEnchantmentCharge, mRuntime.mStore, true);
                         effectSource = spellRecordId(enchantId);
                         if (plan && plan->affordable && effectSource
                             && enchantmentBySource(mRuntime.mStore, effectSource) == enchantment)
@@ -5536,7 +5536,9 @@ namespace TES3MP::Native
                 const auto index = npcVictim(body.collision.actor);
                 if (!index) throw std::invalid_argument("Dynamic caster placement absent");
                 if (!npcAreaActive(index)) continue;
-                const auto& timing = mBinding.mDynamicCasts.at(body.collision.actor);
+                const auto timingIt = mBinding.mDynamicCasts.find(body.collision.actor);
+                if (timingIt == mBinding.mDynamicCasts.end()) { body.casting.reset(); continue; }
+                const auto& timing = timingIt->second;
                 const auto disposition = committedDisposition(mRuntime.mStore, body.collision.record, timedEffects, index);
                 const bool able = combat->actors[index][8][2] > 0 && !victimLife(index).respawnTick
                     && !combat->knockedDown[index] && !hasParalysis(timedEffects, index)
@@ -5817,7 +5819,7 @@ namespace TES3MP::Native
                 {
                     const auto* spell = mRuntime.mStore.get<ESM::Spell>().search(id);
                     if (!spell) continue;
-                    const auto plan = prepareInstantSpell(*spell, mRuntime.mStore, !hasStoryEncounters(), true);
+                    const auto plan = prepareInstantSpell(*spell, mRuntime.mStore, true, true);
                     // Filter whole sources before rating: an unsupported winner
                     // must not hide a lower-ranked executable spell.
                     if (!plan || (plan->effects.hasRange(ESM::RT_Touch) && (!true
@@ -5844,7 +5846,7 @@ namespace TES3MP::Native
                     const auto record = MWWorld::inventoryItemRecord(mRuntime.mStore, item.mRef.mRefID);
                     if (!record.mWhenUsed) continue;
                     const auto* enchantment = mRuntime.mStore.get<ESM::Enchantment>().find(record.mEnchant);
-                    const auto plan = prepareEnchantmentCast(*enchantment, caster, item.mRef.mEnchantmentCharge, mRuntime.mStore, !hasStoryEncounters());
+                    const auto plan = prepareEnchantmentCast(*enchantment, caster, item.mRef.mEnchantmentCharge, mRuntime.mStore, true);
                     if (!plan || (!true && std::ranges::any_of(plan->effects.effects,
                             [](const auto& effect) { return !effect.mAttribute.empty() || !effect.mSkill.empty(); })) || (plan->effects.hasRange(ESM::RT_Touch) && (!true
                         || (!plan->effects.hasRange(ESM::RT_Target) && nearest > std::pow(mRuntime.mStore.get<ESM::GameSetting>().find("fCombatDistance")->mValue.getFloat(), 2))))
@@ -6063,7 +6065,7 @@ namespace TES3MP::Native
                                     true, timedEffects, &rng, true,
                                     true, true,
                                     true, aiNpc, aiUndead, levitationEnabled, true,
-                                    true, !hasStoryEncounters(), true, passiveResistance))
+                                    true, true, true, passiveResistance))
                                 updateResources(playersCount, previous, timedEffects, true);
                             combat->rng = uint32_t(std::stoul(Misc::Rng::serialize(rng)));
                             if (prepared) command = std::make_unique<EquipmentTransaction>(*this, players, std::nullopt, std::move(*prepared));
@@ -6649,13 +6651,13 @@ namespace TES3MP::Native
                                     selected = mRuntime.mStore.get<ESM::Spell>().search(id);
                                 }
                             if (!selected) throw std::invalid_argument("Native projectile spell source missing");
-                            const auto plan = prepareInstantSpell(*selected, mRuntime.mStore, !hasStoryEncounters(), true);
+                            const auto plan = prepareInstantSpell(*selected, mRuntime.mStore, true, true);
                             if (plan) effects = plan->effects;
                         }
                         else if (const auto* selected = enchantmentBySource(mRuntime.mStore, pending.effectSource);
                             selected && (selected->mData.mType == ESM::Enchantment::WhenUsed
                                 || selected->mData.mType == ESM::Enchantment::CastOnce))
-                            effects = prepareInstantEffects(selected->mEffects, mRuntime.mStore, !hasStoryEncounters());
+                            effects = prepareInstantEffects(selected->mEffects, mRuntime.mStore, true);
                         if (!effects || !effects->hasRange(ESM::RT_Target))
                             throw std::invalid_argument("Native projectile effect plan changed");
                         Misc::Rng::Generator rng{combat->rng};
@@ -7097,7 +7099,7 @@ namespace TES3MP::Native
                         true, true,
                         true, actorKinds[index].first, actorKinds[index].second,
                         levitationEnabled, true,
-                        true, !hasStoryEncounters(), true, passiveResistance))
+                        true, true, true, passiveResistance))
                     updateResources(index, previous, timedEffects, true);
                 combat->rng = uint32_t(std::stoul(Misc::Rng::serialize(rng)));
             }
@@ -7931,11 +7933,11 @@ namespace TES3MP::Native
                 reconcileConstants(candidateEquipmentValues(index), index, candidateCasterIdentity(index), tick.value(),
                     mRuntime.mStore, true, timedEffects, &rng, true,
                     true, true, true, true, false,
-                    levitationEnabled, true, true, !hasStoryEncounters(), true, passiveResistance);
+                    levitationEnabled, true, true, true, true, passiveResistance);
                 reconcilePassiveActorEffects(mRuntime.ownerPtr(index), index, candidateCasterIdentity(index),
                     tick.value(), mRuntime.mStore, timedEffects, &rng, true,
                     true, true, false, levitationEnabled, true,
-                    true, !hasStoryEncounters(), true, true);
+                    true, true, true, true);
                 updateResources(index, beforeSources, timedEffects, true);
                 combat->rng = uint32_t(std::stoul(Misc::Rng::serialize(rng)));
                 initializeConditions(index);

@@ -503,7 +503,7 @@ namespace MWGui
 
     /* ClassChoiceDialog */
 
-    ClassChoiceDialog::ClassChoiceDialog()
+    ClassChoiceDialog::ClassChoiceDialog(bool allowBack)
         : InfoBoxDialog()
     {
         setText({});
@@ -514,7 +514,8 @@ namespace MWGui
             MWBase::Environment::get().getWindowManager()->getGameSettingString("sClassChoiceMenu2", {}));
         buttons.emplace_back(
             MWBase::Environment::get().getWindowManager()->getGameSettingString("sClassChoiceMenu3", {}));
-        buttons.emplace_back(MWBase::Environment::get().getWindowManager()->getGameSettingString("sBack", {}));
+        if (allowBack)
+            buttons.emplace_back(MWBase::Environment::get().getWindowManager()->getGameSettingString("sBack", {}));
         setButtons(buttons);
     }
 

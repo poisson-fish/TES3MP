@@ -3053,6 +3053,11 @@ TES3MP_TEST_CASE("adapter.core_and_coordinator")
         require(manager.addProfile("Jiub", "pass1"));
         require(manager.hasProfiles());
         require(manager.activeUsername() == "Jiub");
+        const PlayerProfileAppearance jiubAppearance{ "Dark Elf", "b_n_dark elf_m_head_01", "b_n_dark elf_m_hair_01", true };
+        require(PlayerProfileManager::isValidAppearance(jiubAppearance));
+        require(!PlayerProfileManager::isValidAppearance({ "", "head", "hair", true }));
+        require(!PlayerProfileManager::isValidAppearance({ "Dark Elf", "bad\nhead", "hair", true }));
+        require(manager.setAppearance("Jiub", jiubAppearance));
         require(manager.addProfile("Fargoth", "pass2"));
         require(manager.profiles().size() == 2);
         require(manager.setActive("Fargoth"));
@@ -3063,6 +3068,7 @@ TES3MP_TEST_CASE("adapter.core_and_coordinator")
             const std::string text((std::istreambuf_iterator<char>(saved)), std::istreambuf_iterator<char>());
             require(text.find("\"password\"") == std::string::npos);
             require(text.find("\"credential\"") != std::string::npos);
+            require(text.find("\"appearance\"") != std::string::npos);
             require(text.find("pass1") == std::string::npos && text.find("pass2") == std::string::npos);
         }
 
@@ -3071,9 +3077,27 @@ TES3MP_TEST_CASE("adapter.core_and_coordinator")
         require(loaded.profiles().size() == 2);
         require(loaded.activeUsername() == "Fargoth");
         const auto* loadedJiub = loaded.getProfile("Jiub");
-        require(loadedJiub && loadedJiub->credential == computeCredentialHash("Jiub", "pass1"));
+        require(loadedJiub && loadedJiub->credential == computeCredentialHash("Jiub", "pass1")
+            && loadedJiub->appearance == jiubAppearance);
         const auto* loadedFargoth = loaded.getProfile("Fargoth");
-        require(loadedFargoth && loadedFargoth->credential == computeCredentialHash("Fargoth", "pass2"));
+        require(loadedFargoth && loadedFargoth->credential == computeCredentialHash("Fargoth", "pass2")
+            && !loadedFargoth->appearance.has_value());
+
+        // Malformed appearance object must fail closed without mutating existing profiles.
+        {
+            const auto badProfileFile = std::filesystem::temp_directory_path() / "tes3mp_test_bad_profiles.json";
+            {
+                std::ofstream out(badProfileFile, std::ios::trunc);
+                out << "{\n  \"active\": \"Jiub\",\n  \"profiles\": [\n    {\n"
+                    << "      \"username\": \"Jiub\",\n"
+                    << "      \"credential\": \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\n"
+                    << "      \"appearance\": { \"race\": \"Dark Elf\", \"head\": \"\", \"hair\": \"h\", \"male\": true }\n"
+                    << "    }\n  ]\n}\n";
+            }
+            require(!loaded.load(badProfileFile));
+            require(loaded.profiles().size() == 2);
+            std::filesystem::remove(badProfileFile);
+        }
 
         require(loaded.deleteProfile("Jiub"));
         require(loaded.profiles().size() == 1);
@@ -3087,7 +3111,11 @@ TES3MP_TEST_CASE("adapter.core_and_coordinator")
     require(static_cast<bool>(launcher));
     const auto profileCredential = TES3MP::OpenMWAdapter::computeCredentialHash("Jiub", "testpass");
     launcher->setPlayerProfile("Jiub", profileCredential);
+    const TES3MP::OpenMWAdapter::PlayerProfileAppearance launcherAppearance{
+        "Dark Elf", "b_n_dark elf_m_head_01", "b_n_dark elf_m_hair_01", true };
+    launcher->setPlayerProfileAppearance(launcherAppearance);
     require(launcher->activePlayerUsername() == "Jiub");
+    require(launcher->activePlayerAppearance() == launcherAppearance);
     launcher->setJoinPassword("retry-test");
     require(launcher->connect("127.0.0.1:9"));
     launcher->confirmGameStart(false);

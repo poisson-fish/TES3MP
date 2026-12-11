@@ -19,6 +19,16 @@ namespace MyGUI
     class Button;
 }
 
+namespace osg
+{
+    class Group;
+}
+
+namespace Resource
+{
+    class ResourceSystem;
+}
+
 namespace VFS
 {
     class Manager;
@@ -60,7 +70,8 @@ namespace MWGui
 
     public:
         MainMenu(int w, int h, const VFS::Manager* vfs, const std::string& versionDescription,
-            const std::filesystem::path& userDataPath = {});
+            const std::filesystem::path& userDataPath = {}, osg::Group* parent = nullptr,
+            Resource::ResourceSystem* resourceSystem = nullptr);
         ~MainMenu() override;
 
         void onResChange(int w, int h) override;
@@ -73,9 +84,15 @@ namespace MWGui
 
     private:
         const VFS::Manager* mVFS;
+        osg::Group* mParent = nullptr;
+        Resource::ResourceSystem* mResourceSystem = nullptr;
 
         MyGUI::Widget* mButtonBox;
         MyGUI::TextBox* mVersionText;
+        MyGUI::Widget* mDeathBackdrop = nullptr;
+        MyGUI::Widget* mDeathBorder = nullptr;
+        MyGUI::Widget* mMultiplayerBackdrop = nullptr;
+        MyGUI::Widget* mProfileBackdrop = nullptr;
         MyGUI::Button* mMultiplayerButton = nullptr;
         MyGUI::Button* mProfileButton = nullptr;
         MyGUI::Button* mRespawnButton = nullptr;

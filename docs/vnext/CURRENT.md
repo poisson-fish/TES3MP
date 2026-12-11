@@ -31,6 +31,18 @@ OpenMW adapter, CMake, tests, scripts, and registries:
   (`OpenMW.app/Contents/MacOS`), `magic_runtime.cpp` passive-self attribute/skill
   matching, and `CanonicalCommandReducer::stageWorldCandidate` checkpoint-tick
   advancement.
+- **Summon spells, respawn menu UI & profile appearances (2026-12-10):** Lifted stale
+  `!hasStoryEncounters()` summon gates and restart rejection under `stories auto`,
+  guarded optional summon cast-animation binding for non-casting bipedal creatures,
+  tracked dynamic summon exterior cells in `actorSpawns` projection, and flushed
+  dynamic spawn presentation immediately on ground-patch updates. Fixed multiplayer
+  death/respawn menu l10n (`setCaptionWithReplacing`), font sizing (`Gui::TextBox`/
+  `Gui::Button`), and framed panel rendering (`BlackBG` + `MW_Box_Overlay`). Added
+  optional appearance persistence to `PlayerProfileManager` (`profiles.json`) and
+  an `Appearance` (`RaceDialog`) editor inside main-menu `ProfileDialog`; new
+  multiplayer characters auto-submit saved profile appearance on `GM_Race` (falling
+  back to `RaceDialog` if invalid/rejected) while keeping class, birthsign, and
+  review server-side.
 
 ## Verified evidence
 
@@ -39,18 +51,18 @@ OpenMW adapter, CMake, tests, scripts, and registries:
   `transport` (`tes3mp_transport_tests`), `client-session` (`tes3mp_client_session_tests`),
   `server-core` (`tes3mp_server_core_tests`, 14 cases), `server-app`
   (`tes3mp_server_app_tests`, 17/17 cases including 32-player scalable wire), and
-  `adapter` (`openmw_tes3mp_adapter_tests`, 13/13 cases).
+  `adapter` (`openmw_tes3mp_adapter_tests`, 14/14 cases including profile appearance persistence).
 - **Full product tree (`build/vnext-product`, macOS arm64, `EXIT=0`):**
   - Shipping binaries linked into `OpenMW.app/Contents/MacOS/`: `openmw`,
     `tes3mp_server`, `tes3mp_native_bootstrap` (`build/logs/vnext_relink_bundle.log`).
   - `tes3mp_transport_gns_tests` (`transport-gns`) and `tes3mp_server_core_tests`
     with OpenSSL `credential_crypto_tests` (`build/logs/vnext_sc_ctest.log`).
   - `tes3mp_native_unit_tests` (`native-unit`, 88/88 cases).
-  - `tes3mp_native_integration_tests` (`native-integration`, 30/30 cases against
+  - `tes3mp_native_integration_tests` (`native-integration`, 31/31 cases against
     Morrowind + Tribunal + Bloodmoon): `loadout.*` (6/6), `door.*` (4/4),
     `environment.*` (5/5), `placement.*` (2/2), `presentation.*` (5/5),
-    `actor_regions.*` (4/4), and `exploration.*` (4/4: `open_world`,
-    `open_world_east`, `open_world_m6`, `combat_swings`; `build/logs/int_*.log`).
+    `actor_regions.*` (4/4), and `exploration.*` (5/5: `open_world`,
+    `open_world_east`, `open_world_m6`, `combat_swings`, `summon_spells`; `build/logs/int_*.log`).
 - **Python gates (`EXIT=0`):** `test_run_tes3mp_runtime_safety.py` (10/10),
   `test_product_build_presets.py` (10/10), `test_tes3mp_target_boundaries.py` (18/18),
   `test_ci_workflow.py` (2/2), `test_actor_presentation_evidence.py` (3/3),

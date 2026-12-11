@@ -46,17 +46,28 @@ namespace TES3MP::Native
             if (Files::getHash("native-summon-animation", animation) != body.animationResources)
                 throw std::invalid_argument("Dynamic actor animation resources changed");
             binding.mBoundHits->push_back(std::move(hits));
-            const auto casts = scene->bindCastAnimations(body.collision.record);
-            if (body.casting)
+            std::optional<BoundCastAnimations> casts;
+            try
             {
-                const auto& cast = *body.casting;
-                const auto timing = casts.ranges.at(cast.range);
-                if (cast.elapsed >= timing.stopTicks
-                    || (cast.phase >= ActorCampaignCast::Released ? cast.elapsed < timing.releaseTicks
-                        : cast.elapsed >= timing.releaseTicks))
-                    throw std::invalid_argument("Dynamic actor cast clock differs from resources");
+                casts = scene->bindCastAnimations(body.collision.record);
             }
-            binding.mDynamicCasts.emplace(body.collision.actor, casts);
+            catch (const std::exception&)
+            {
+                if (body.casting) throw;
+            }
+            if (casts)
+            {
+                if (body.casting)
+                {
+                    const auto& cast = *body.casting;
+                    const auto timing = casts->ranges.at(cast.range);
+                    if (cast.elapsed >= timing.stopTicks
+                        || (cast.phase >= ActorCampaignCast::Released ? cast.elapsed < timing.releaseTicks
+                            : cast.elapsed >= timing.releaseTicks))
+                        throw std::invalid_argument("Dynamic actor cast clock differs from resources");
+                }
+                binding.mDynamicCasts.emplace(body.collision.actor, std::move(*casts));
+            }
         }
         binding.mDynamicActors = actors;
     }
@@ -156,7 +167,7 @@ namespace TES3MP::Native
                     && enchantment->mData.mType <= ESM::Enchantment::ConstantEffect;
             const uint64_t source = spellRecordId(ammunition.mEnchant);
             const auto effects = enchantment && enchantment->mData.mType == ESM::Enchantment::WhenStrikes
-                ? prepareInstantEffects(enchantment->mEffects, store, !(binding.mPersonalScripts && binding.mPersonalScripts->encounters()))
+                ? prepareInstantEffects(enchantment->mEffects, store, true)
                 : std::nullopt;
             return source && enchantmentBySource(store, source) == enchantment && effects;
         }

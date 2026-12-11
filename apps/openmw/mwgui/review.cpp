@@ -510,13 +510,25 @@ namespace MWGui
         eventBack();
     }
 
+    void ReviewDialog::setProfileManagedFields(bool lockName, bool lockRace)
+    {
+        if (mButtons.size() > 0 && mButtons[0])
+            mButtons[0]->setEnabled(!lockName);
+        if (mButtons.size() > 1 && mButtons[1])
+            mButtons[1]->setEnabled(!lockRace);
+    }
+
     void ReviewDialog::onNameClicked(MyGUI::Widget* /*sender*/)
     {
+        if (!mButtons.empty() && mButtons[0] && !mButtons[0]->getEnabled())
+            return;
         eventActivateDialog(NAME_DIALOG);
     }
 
     void ReviewDialog::onRaceClicked(MyGUI::Widget* /*sender*/)
     {
+        if (mButtons.size() > 1 && mButtons[1] && !mButtons[1]->getEnabled())
+            return;
         eventActivateDialog(RACE_DIALOG);
     }
 

@@ -121,6 +121,8 @@ namespace MWGui
         updateSpellPowers();
     }
 
+    RaceDialog::~RaceDialog() = default;
+
     void RaceDialog::setNextButtonShow(bool shown)
     {
         MyGUI::Button* okButton;
@@ -141,6 +143,31 @@ namespace MWGui
         else
             okButton->setCaption(
                 MyGUI::UString(MWBase::Environment::get().getWindowManager()->getGameSettingString("sOK", {})));
+    }
+
+    void RaceDialog::setInitialAppearance(
+        const ESM::RefId& raceId, bool male, const ESM::RefId& headId, const ESM::RefId& hairId)
+    {
+        mHasInitialAppearance = !raceId.empty();
+        mInitialRaceId = raceId;
+        mInitialHeadId = headId;
+        mInitialHairId = hairId;
+        mInitialMale = male;
+    }
+
+    void RaceDialog::setStandaloneCancel(bool enabled)
+    {
+        mStandaloneCancel = enabled;
+        if (mBackButton)
+            mBackButton->setCaptionWithReplacing(enabled ? "#{Interface:Cancel}" : "#{sBack}");
+    }
+
+    bool RaceDialog::exit()
+    {
+        if (!mStandaloneCancel)
+            return false;
+        eventBack();
+        return true;
     }
 
     void RaceDialog::onOpen()
@@ -167,21 +194,42 @@ namespace MWGui
         mPreviewImage->getSubWidgetMain()->_setUVSet(MyGUI::FloatRect(0.f, 1.f, 1.f, 0.f));
 
         const ESM::NPC& proto = mPreview->getPrototype();
-        setRaceId(proto.mRace);
-        setGender(proto.isMale() ? GM_Male : GM_Female);
+        ESM::RefId targetRace = proto.mRace;
+        bool targetMale = proto.isMale();
+        ESM::RefId targetHead = proto.mHead;
+        ESM::RefId targetHair = proto.mHair;
+        bool appliedCustom = false;
+        if (mHasInitialAppearance)
+        {
+            const auto* race = MWBase::Environment::get().getESMStore()->get<ESM::Race>().search(mInitialRaceId);
+            if (race && (race->mData.mFlags & ESM::Race::Playable))
+            {
+                targetRace = race->mId;
+                targetMale = mInitialMale;
+                targetHead = mInitialHeadId;
+                targetHair = mInitialHairId;
+                appliedCustom = true;
+            }
+        }
+
+        setRaceId(targetRace);
+        setGender(targetMale ? GM_Male : GM_Female);
         recountParts();
 
         for (size_t i = 0; i < mAvailableHeads.size(); ++i)
         {
-            if (mAvailableHeads[i] == proto.mHead)
+            if (mAvailableHeads[i] == targetHead)
                 mFaceIndex = i;
         }
 
         for (size_t i = 0; i < mAvailableHairs.size(); ++i)
         {
-            if (mAvailableHairs[i] == proto.mHair)
+            if (mAvailableHairs[i] == targetHair)
                 mHairIndex = i;
         }
+
+        if (appliedCustom)
+            updatePreview();
 
         mPreviewDirty = true;
 

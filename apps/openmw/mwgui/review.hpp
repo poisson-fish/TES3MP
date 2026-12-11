@@ -32,6 +32,7 @@ namespace MWGui
         void setRace(const ESM::RefId& raceId);
         void setClass(const ESM::Class& playerClass);
         void setBirthSign(const ESM::RefId& signId);
+        void setProfileManagedFields(bool lockName, bool lockRace);
 
         void setHealth(const MWMechanics::DynamicStat<float>& value);
         void setMagicka(const MWMechanics::DynamicStat<float>& value);

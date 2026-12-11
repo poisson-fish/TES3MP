@@ -905,10 +905,16 @@
       "id": "P18-001",
       "slice": "authoritative character creation",
       "owner": "OpenMW adapter",
-      "purpose": "Bridge stock prison-ship character-generation choices through bounded server confirmation before durable player mutation while retaining OpenMW dialogue, menus, animations, and presentation. Chargen visibility refreshes retain the active modal and edits; mode changes hide inactive dialogs. Resume projection only advances visible dialogs, preventing retained custom-class windows from repeatedly replacing birthsign selection.",
+      "purpose": "Bridge stock prison-ship character-generation choices through bounded server confirmation before durable player mutation while retaining OpenMW dialogue, menus, animations, and presentation. Chargen visibility refreshes retain the active modal and edits; mode changes hide inactive dialogs. Resume projection only advances visible dialogs, preventing retained custom-class windows from repeatedly replacing birthsign selection. When the local player profile specifies a valid playable appearance, GM_Race auto-submits SetCharacterAppearance to the server (falling back to RaceDialog on mismatch or rejection), omits the Back step on ClassChoiceDialog, and locks profile-owned Name/Race buttons on ReviewDialog while keeping class and birthsign selection on the server. RaceDialog also supports standalone initial appearance preselection and Cancel handling for the main-menu profile editor.",
       "paths": [
         "apps/openmw/mwgui/charactercreation.cpp",
-        "apps/openmw/mwgui/charactercreation.hpp"
+        "apps/openmw/mwgui/charactercreation.hpp",
+        "apps/openmw/mwgui/class.cpp",
+        "apps/openmw/mwgui/class.hpp",
+        "apps/openmw/mwgui/race.cpp",
+        "apps/openmw/mwgui/race.hpp",
+        "apps/openmw/mwgui/review.cpp",
+        "apps/openmw/mwgui/review.hpp"
       ],
       "tests": [
         "scripts/tests/test_openmw_patch_registry.py",
@@ -942,7 +948,7 @@
       "id": "P17-001",
       "slice": "client release flow",
       "owner": "OpenMW adapter",
-      "purpose": "Expose the optional multiplayer coordinator and credential-root profile manager to the stock main menu, present bounded profile and host/connect dialogs, and start stock new-game initialization only after the authoritative initial baseline is ready. Server-owned death opens this menu with a localized Respawn button, disables single-player new/load/save/return and dismissal while dead, and closes only after authoritative revival. The button sends a capability-37 dead-life request through the canonical scheduler; it never revives locally.",
+      "purpose": "Expose the optional multiplayer coordinator and credential-root profile manager (including optional appearance customization via RaceDialog) to the stock main menu, present bounded profile and host/connect dialogs, and start stock new-game initialization only after the authoritative initial baseline is ready. Server-owned death opens a framed death menu with localized Gui::TextBox/Gui::Button labels (setCaptionWithReplacing), disables single-player new/load/save/return and dismissal while dead, and closes only after authoritative revival. The button sends a dead-life respawn request through the canonical scheduler; it never revives locally.",
       "paths": [
         "apps/openmw/mwbase/environment.hpp",
         "apps/openmw/mwgui/mainmenu.cpp",

@@ -1250,11 +1250,19 @@ namespace TES3MP::Native
                             std::istringstream animation(rebound.resourceIdentity);
                             if (Files::getHash("native-summon-animation", animation) != body.animationResources)
                                 throw std::invalid_argument("Summon animation resources changed after unloading");
-                            const auto casts = fresh->bindCastAnimations(body.collision.record);
+                            std::optional<BoundCastAnimations> casts;
+                            try
+                            {
+                                casts = fresh->bindCastAnimations(body.collision.record);
+                            }
+                            catch (const std::exception&)
+                            {
+                                if (body.casting) throw;
+                            }
                             if (body.casting)
                             {
                                 const auto& cast = *body.casting;
-                                const auto timing = casts.ranges.at(cast.range);
+                                const auto timing = casts->ranges.at(cast.range);
                                 if (cast.elapsed >= timing.stopTicks || (cast.phase >= ActorCampaignCast::Released
                                         ? cast.elapsed < timing.releaseTicks : cast.elapsed >= timing.releaseTicks))
                                     throw std::invalid_argument("Summon cast clock changed after unloading");
@@ -2427,8 +2435,6 @@ namespace TES3MP::Native
                 if (restoredSparse->dynamicActorsBytes.empty())
                     throw std::invalid_argument("Restored sparse save missing dynamic actors image");
                 auto actors = DynamicActorSet::restore(restoredSparse->dynamicActorsBytes);
-                if (start.binding.mPersonalScripts && start.binding.mPersonalScripts->encounters() && !actors.bodies.empty())
-                    throw std::invalid_argument("Terminal encounter recovery cannot expand actor dependencies");
                 std::vector<DynamicActorBody> bodies;
                 for (const auto& body : actors.bodies) bodies.push_back(body.collision);
                 if (updateStartupDemand && start.binding.mPersonalScripts && !restoredSparse->personalStories.empty())

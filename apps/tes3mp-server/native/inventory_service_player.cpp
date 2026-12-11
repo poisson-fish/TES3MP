@@ -1590,11 +1590,11 @@ namespace TES3MP::Native
         // lifecycle tick. Source clocks belong to the last simulated image.
         reconcilePassiveActorEffects(candidate.getPtr(), index, caster, mActorTick, mRuntime.mStore, effects, &rng,
             true, true, true, false, combat->levitationEnabled,
-            true, true, !hasStoryEncounters(), true, true);
+            true, true, true, true, true);
         reconcileConstants(replacement->values(), index, caster, mActorTick, mRuntime.mStore,
             true, effects, &rng, true, true,
             true, true, true, false, combat->levitationEnabled,
-            true, true, !hasStoryEncounters(), true, passiveResistance);
+            true, true, true, true, passiveResistance);
         if (updateEffectResources(*combat, index, mRuntime.mStore, previousEffects, effects, true))
             throw std::invalid_argument("Character starting sources produce a dead body");
         // Chargen fills the resulting maxima after applying the selected sources,

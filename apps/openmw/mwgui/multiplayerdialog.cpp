@@ -4,8 +4,11 @@
 #include <MyGUI_EditBox.h>
 #include <MyGUI_TextBox.h>
 
+#include <components/esm3/loadrace.hpp>
+
 #include "../mwbase/environment.hpp"
 #include "../mwbase/windowmanager.hpp"
+#include "../mwworld/esmstore.hpp"
 #include "../tes3mp/engine_coordinator.hpp"
 #include "../tes3mp/player_profile_manager.hpp"
 
@@ -75,7 +78,18 @@ namespace MWGui
         {
             if (const auto profile = mProfileManager->activeProfile())
             {
-                mProfileLabel->setCaption("Active Profile: " + profile->username);
+                std::string label = "Active Profile: " + profile->username;
+                if (profile->appearance)
+                {
+                    std::string raceName = profile->appearance->race;
+                    const auto store = MWBase::Environment::get().getESMStore();
+                    if (const auto* race
+                        = store->get<ESM::Race>().search(ESM::RefId::stringRefId(profile->appearance->race));
+                        race && !race->mName.empty())
+                        raceName = race->mName;
+                    label += " (" + raceName + (profile->appearance->male ? ", Male)" : ", Female)");
+                }
+                mProfileLabel->setCaption(label);
                 mConnect->setEnabled(true);
                 mHost->setEnabled(true);
                 return;
@@ -103,6 +117,7 @@ namespace MWGui
                 return false;
             }
             multiplayer->setPlayerProfile(profile->username, profile->credential);
+            multiplayer->setPlayerProfileAppearance(profile->appearance);
         }
 
         const std::string address = mAddress->getCaption();

@@ -15,7 +15,17 @@
 
 namespace
 {
-    constexpr std::uintmax_t MaximumProfileFileBytes = 64 * 1024;
+    constexpr std::uintmax_t MaximumProfileFileBytes = 128 * 1024;
+
+    bool validAppearanceField(std::string_view value) noexcept
+    {
+        if (value.empty() || value.size() > TES3MP::OpenMWAdapter::MaximumProfileAppearanceFieldBytes)
+            return false;
+        for (unsigned char c : value)
+            if (c < 0x20 || c == 0x7f)
+                return false;
+        return true;
+    }
 
     bool replaceFile(const std::filesystem::path& temporary, const std::filesystem::path& target) noexcept
     {
@@ -296,6 +306,12 @@ namespace TES3MP::OpenMWAdapter
         return !password.empty() && password.size() <= MaximumProfilePasswordBytes;
     }
 
+    bool PlayerProfileManager::isValidAppearance(const PlayerProfileAppearance& appearance) noexcept
+    {
+        return validAppearanceField(appearance.race) && validAppearanceField(appearance.head)
+            && validAppearanceField(appearance.hair);
+    }
+
     std::optional<PlayerProfile> PlayerProfileManager::activeProfile() const noexcept
     {
         if (mActiveUsername.empty())
@@ -331,9 +347,11 @@ namespace TES3MP::OpenMWAdapter
         return nullptr;
     }
 
-    bool PlayerProfileManager::addProfile(std::string_view username, std::string_view password) noexcept
+    bool PlayerProfileManager::addProfile(std::string_view username, std::string_view password,
+        std::optional<PlayerProfileAppearance> appearance) noexcept
     {
         if (!isValidUsername(username) || !isValidPassword(password)
+            || (appearance && !isValidAppearance(*appearance))
             || mProfiles.size() >= MaximumLocalPlayerProfiles)
             return false;
         for (const auto& profile : mProfiles)
@@ -341,9 +359,39 @@ namespace TES3MP::OpenMWAdapter
             if (equalIgnoreCase(profile.username, username))
                 return false;
         }
-        mProfiles.push_back({ std::string(username), computeCredentialHash(username, password) });
+        mProfiles.push_back(
+            { std::string(username), computeCredentialHash(username, password), std::move(appearance) });
         mActiveUsername = std::string(username);
         return true;
+    }
+
+    bool PlayerProfileManager::setAppearance(
+        std::string_view username, const PlayerProfileAppearance& appearance) noexcept
+    {
+        if (!isValidAppearance(appearance))
+            return false;
+        for (auto& profile : mProfiles)
+        {
+            if (equalIgnoreCase(profile.username, username))
+            {
+                profile.appearance = appearance;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool PlayerProfileManager::clearAppearance(std::string_view username) noexcept
+    {
+        for (auto& profile : mProfiles)
+        {
+            if (equalIgnoreCase(profile.username, username))
+            {
+                profile.appearance.reset();
+                return true;
+            }
+        }
+        return false;
     }
 
     bool PlayerProfileManager::deleteProfile(std::string_view username) noexcept
@@ -413,23 +461,80 @@ namespace TES3MP::OpenMWAdapter
             return { unescapeJson(content.substr(quoteStart + 1, quoteEnd - quoteStart - 1)), quoteEnd + 1 };
         };
 
+        auto findMatchingDelimiter = [&](std::size_t openPos, char openChar, char closeChar,
+                                         std::size_t limit) -> std::size_t {
+            if (openPos >= limit || content[openPos] != openChar)
+                return std::string::npos;
+            std::size_t depth = 0;
+            bool inString = false;
+            for (std::size_t i = openPos; i < limit; ++i)
+            {
+                if (content[i] == '"')
+                {
+                    std::size_t slashes = 0;
+                    for (std::size_t j = i; j > openPos && content[j - 1] == '\\'; --j)
+                        ++slashes;
+                    if (slashes % 2 == 0)
+                        inString = !inString;
+                }
+                else if (!inString)
+                {
+                    if (content[i] == openChar)
+                        ++depth;
+                    else if (content[i] == closeChar)
+                    {
+                        --depth;
+                        if (depth == 0)
+                            return i;
+                    }
+                }
+            }
+            return std::string::npos;
+        };
+
+        auto findBoolValue = [&](std::size_t startPos, std::string_view key,
+                                 std::size_t endPos) -> std::optional<bool> {
+            const std::string pattern = "\"" + std::string(key) + "\"";
+            const auto keyPos = content.find(pattern, startPos);
+            if (keyPos == std::string::npos || keyPos >= endPos)
+                return std::nullopt;
+            const auto colonPos = content.find(':', keyPos + pattern.size());
+            if (colonPos == std::string::npos || colonPos >= endPos)
+                return std::nullopt;
+            std::size_t pos = colonPos + 1;
+            while (pos < endPos && std::isspace(static_cast<unsigned char>(content[pos])))
+                ++pos;
+            if (pos + 4 <= endPos && content.compare(pos, 4, "true") == 0)
+                return true;
+            if (pos + 5 <= endPos && content.compare(pos, 5, "false") == 0)
+                return false;
+            return std::nullopt;
+        };
+
         const auto [activeName, _] = findStringValue(0, "active");
         activeUsername = activeName;
 
         const auto profilesPos = content.find("\"profiles\"");
         if (profilesPos != std::string::npos)
         {
-            std::size_t currentPos = profilesPos;
-            while (currentPos < content.size())
+            const auto arrayStart = content.find('[', profilesPos);
+            if (arrayStart == std::string::npos)
+                return false;
+            const auto arrayEnd = findMatchingDelimiter(arrayStart, '[', ']', content.size());
+            if (arrayEnd == std::string::npos)
+                return false;
+            std::size_t currentPos = arrayStart + 1;
+            while (currentPos < arrayEnd)
             {
-                const auto [user, userEnd] = findStringValue(currentPos, "username");
-                if (userEnd == std::string::npos)
+                const auto objectStart = content.find('{', currentPos);
+                if (objectStart == std::string::npos || objectStart >= arrayEnd)
                     break;
-                const auto objectEnd = content.find('}', userEnd);
+                const auto objectEnd = findMatchingDelimiter(objectStart, '{', '}', arrayEnd);
                 if (objectEnd == std::string::npos)
                     return false;
-                const auto [credentialText, credentialEnd] = findStringValue(userEnd, "credential", objectEnd);
-                if (credentialEnd == std::string::npos)
+                const auto [user, userEnd] = findStringValue(objectStart, "username", objectEnd);
+                const auto [credentialText, credentialEnd] = findStringValue(objectStart, "credential", objectEnd);
+                if (userEnd == std::string::npos || credentialEnd == std::string::npos)
                     return false;
                 auto credential = credentialFromHex(credentialText);
                 if (!isValidUsername(user) || !credential
@@ -437,8 +542,33 @@ namespace TES3MP::OpenMWAdapter
                     || std::ranges::any_of(profiles,
                         [&](const auto& profile) { return equalIgnoreCase(profile.username, user); }))
                     return false;
-                profiles.push_back({ user, *credential });
-                currentPos = credentialEnd;
+                std::optional<PlayerProfileAppearance> appearance;
+                const auto appearanceKeyPos = content.find("\"appearance\"", objectStart);
+                if (appearanceKeyPos != std::string::npos && appearanceKeyPos < objectEnd)
+                {
+                    const auto colonPos = content.find(':', appearanceKeyPos + 12);
+                    if (colonPos == std::string::npos || colonPos >= objectEnd)
+                        return false;
+                    const auto appStart = content.find('{', colonPos + 1);
+                    if (appStart == std::string::npos || appStart >= objectEnd)
+                        return false;
+                    const auto appEnd = findMatchingDelimiter(appStart, '{', '}', objectEnd);
+                    if (appEnd == std::string::npos)
+                        return false;
+                    const auto [race, raceEnd] = findStringValue(appStart, "race", appEnd);
+                    const auto [head, headEnd] = findStringValue(appStart, "head", appEnd);
+                    const auto [hair, hairEnd] = findStringValue(appStart, "hair", appEnd);
+                    const auto male = findBoolValue(appStart, "male", appEnd);
+                    if (raceEnd == std::string::npos || headEnd == std::string::npos
+                        || hairEnd == std::string::npos || !male)
+                        return false;
+                    PlayerProfileAppearance parsed{ race, head, hair, *male };
+                    if (!isValidAppearance(parsed))
+                        return false;
+                    appearance = std::move(parsed);
+                }
+                profiles.push_back({ user, *credential, std::move(appearance) });
+                currentPos = objectEnd + 1;
             }
         }
 
@@ -488,7 +618,20 @@ namespace TES3MP::OpenMWAdapter
             {
                 stream << "    {\n";
                 stream << "      \"username\": \"" << escapeJson(mProfiles[i].username) << "\",\n";
-                stream << "      \"credential\": \"" << credentialHex(mProfiles[i].credential) << "\"\n";
+                stream << "      \"credential\": \"" << credentialHex(mProfiles[i].credential) << "\"";
+                if (mProfiles[i].appearance)
+                {
+                    const auto& app = *mProfiles[i].appearance;
+                    stream << ",\n";
+                    stream << "      \"appearance\": {\n";
+                    stream << "        \"race\": \"" << escapeJson(app.race) << "\",\n";
+                    stream << "        \"head\": \"" << escapeJson(app.head) << "\",\n";
+                    stream << "        \"hair\": \"" << escapeJson(app.hair) << "\",\n";
+                    stream << "        \"male\": " << (app.male ? "true" : "false") << "\n";
+                    stream << "      }\n";
+                }
+                else
+                    stream << "\n";
                 stream << "    }" << (i + 1 < mProfiles.size() ? ",\n" : "\n");
             }
             stream << "  ]\n";

@@ -532,9 +532,9 @@ namespace TES3MP::Native
               tick(time), velocity(motion), diagnostics(report)
         { if (respawn) respawnCore.assign(respawn->image().begin(), respawn->image().end()); }
         bool changesInventory() const noexcept override
-        { return bool(command) || !wear.empty() || !charges.empty() || bool(respawn) || bool(loot); }
+        { return bool(command) || !wear.empty() || !charges.empty() || bool(respawn) || bool(loot) || bool(membership); }
         bool changesDoorsOnly() const noexcept override
-        { return bool(command) && command->changesDoorsOnly() && wear.empty() && charges.empty() && !respawn && !loot; }
+        { return bool(command) && command->changesDoorsOnly() && wear.empty() && charges.empty() && !respawn && !loot && !membership; }
         std::span<const CellId> changedDoorCells() const noexcept override
         { return command ? command->changedDoorCells() : std::span<const CellId>{}; }
         std::span<const DirtyDoorChange> changedDoors() const noexcept override

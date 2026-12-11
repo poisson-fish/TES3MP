@@ -12,6 +12,7 @@
 #include <components/settings/values.hpp>
 #include <components/vfs/manager.hpp>
 #include <components/vfs/pathutil.hpp>
+#include <components/widgets/box.hpp>
 #include <components/widgets/imagebutton.hpp>
 
 #include "../mwbase/environment.hpp"
@@ -102,11 +103,13 @@ namespace MWGui
     }
 
     MainMenu::MainMenu(int w, int h, const VFS::Manager* vfs, const std::string& versionDescription,
-        const std::filesystem::path& userDataPath)
+        const std::filesystem::path& userDataPath, osg::Group* parent, Resource::ResourceSystem* resourceSystem)
         : WindowBase("openmw_mainmenu.layout")
         , mWidth(w)
         , mHeight(h)
         , mVFS(vfs)
+        , mParent(parent)
+        , mResourceSystem(resourceSystem)
         , mButtonBox(nullptr)
         , mBackground(nullptr)
     {
@@ -238,7 +241,8 @@ namespace MWGui
         {
             if (!mProfileDialog && mProfileManager)
             {
-                mProfileDialog = std::make_unique<ProfileDialog>(*mProfileManager, mProfilePath);
+                mProfileDialog
+                    = std::make_unique<ProfileDialog>(*mProfileManager, mProfilePath, mParent, mResourceSystem);
                 mProfileDialog->eventProfileChanged += MyGUI::newDelegate(this, &MainMenu::onProfileChanged);
             }
             if (mProfileDialog)
@@ -376,19 +380,35 @@ namespace MWGui
                 const auto player = MWBase::Environment::get().getWorld()->getPlayerPtr();
                 return player.getClass().getCreatureStats(player).isDead();
             }();
+        if (!mDeathBackdrop)
+        {
+            mDeathBackdrop = mButtonBox->createWidget<MyGUI::Widget>(
+                "BlackBG", MyGUI::IntCoord(0, 0, 180, 120), MyGUI::Align::Default);
+            mDeathBackdrop->setNeedMouseFocus(false);
+            mDeathBackdrop->setNeedKeyFocus(false);
+        }
+        mDeathBackdrop->setVisible(multiplayerDeath);
+        if (!mDeathBorder)
+        {
+            mDeathBorder = mButtonBox->createWidget<MyGUI::Widget>(
+                "MW_Box_Overlay", MyGUI::IntCoord(0, 0, 180, 120), MyGUI::Align::Default);
+            mDeathBorder->setNeedMouseFocus(false);
+            mDeathBorder->setNeedKeyFocus(false);
+        }
+        mDeathBorder->setVisible(multiplayerDeath);
         if (!mDeathText)
         {
-            mDeathText = mButtonBox->createWidget<MyGUI::TextBox>(
+            mDeathText = mButtonBox->createWidget<Gui::TextBox>(
                 "SandBrightText", MyGUI::IntCoord(0, 0, 180, 28), MyGUI::Align::Default);
             mDeathText->setTextAlign(MyGUI::Align::Center);
-            mDeathText->setCaption("#{OMWEngine:MultiplayerDeath}");
+            mDeathText->setCaptionWithReplacing("#{OMWEngine:MultiplayerDeath}");
         }
         mDeathText->setVisible(multiplayerDeath);
         if (!mRespawnButton)
         {
-            mRespawnButton = mButtonBox->createWidget<MyGUI::Button>(
+            mRespawnButton = mButtonBox->createWidget<Gui::Button>(
                 "MW_Button", MyGUI::IntCoord(0, 0, 180, 28), MyGUI::Align::Default);
-            mRespawnButton->setCaption("#{OMWEngine:Respawn}");
+            mRespawnButton->setCaptionWithReplacing("#{OMWEngine:Respawn}");
             mRespawnButton->setUserData(std::string("respawn"));
             mRespawnButton->eventMouseButtonClick += MyGUI::newDelegate(this, &MainMenu::onButtonClicked);
         }
@@ -401,22 +421,38 @@ namespace MWGui
         const bool hasProfiles = mProfileManager && !mProfileManager->profiles().empty()
             && mProfileManager->activeProfile().has_value();
 
+        if (!mMultiplayerBackdrop)
+        {
+            mMultiplayerBackdrop = mButtonBox->createWidget<MyGUI::Widget>(
+                "BlackBG", MyGUI::IntCoord(0, 0, 180, 28), MyGUI::Align::Default);
+            mMultiplayerBackdrop->setNeedMouseFocus(false);
+            mMultiplayerBackdrop->setNeedKeyFocus(false);
+        }
+        mMultiplayerBackdrop->setVisible(showMultiplayer);
         if (!mMultiplayerButton)
         {
-            mMultiplayerButton = mButtonBox->createWidget<MyGUI::Button>(
+            mMultiplayerButton = mButtonBox->createWidget<Gui::Button>(
                 "MW_Button", MyGUI::IntCoord(0, 0, 180, 28), MyGUI::Align::Default);
-            mMultiplayerButton->setCaption("Multiplayer");
+            mMultiplayerButton->setCaptionWithReplacing("Multiplayer");
             mMultiplayerButton->setUserData(std::string("multiplayer"));
             mMultiplayerButton->eventMouseButtonClick += MyGUI::newDelegate(this, &MainMenu::onButtonClicked);
         }
         mMultiplayerButton->setVisible(showMultiplayer);
         mMultiplayerButton->setEnabled(hasProfiles);
 
+        if (!mProfileBackdrop)
+        {
+            mProfileBackdrop = mButtonBox->createWidget<MyGUI::Widget>(
+                "BlackBG", MyGUI::IntCoord(0, 0, 180, 28), MyGUI::Align::Default);
+            mProfileBackdrop->setNeedMouseFocus(false);
+            mProfileBackdrop->setNeedKeyFocus(false);
+        }
+        mProfileBackdrop->setVisible(showMultiplayer);
         if (!mProfileButton)
         {
-            mProfileButton = mButtonBox->createWidget<MyGUI::Button>(
+            mProfileButton = mButtonBox->createWidget<Gui::Button>(
                 "MW_Button", MyGUI::IntCoord(0, 0, 180, 28), MyGUI::Align::Default);
-            mProfileButton->setCaption("Profiles");
+            mProfileButton->setCaptionWithReplacing("Profiles");
             mProfileButton->setUserData(std::string("profile"));
             mProfileButton->eventMouseButtonClick += MyGUI::newDelegate(this, &MainMenu::onButtonClicked);
         }
@@ -463,14 +499,39 @@ namespace MWGui
             }
         }
 
+        const MyGUI::IntSize deathTextSize = mDeathText->getTextSize();
+        const MyGUI::IntSize respawnTextSize = mRespawnButton->getTextSize();
+        const MyGUI::IntSize mpTextSize = mMultiplayerButton->getTextSize();
+        const MyGUI::IntSize profileTextSize = mProfileButton->getTextSize();
+        const int deathTextW = std::max(180, deathTextSize.width + 24);
+        const int deathTextH = std::max(24, deathTextSize.height + 8);
+        const int respawnW = std::max(180, respawnTextSize.width + 36);
+        const int respawnH = std::max(28, respawnTextSize.height + 12);
+        const int mpBtnW = std::max({ 180, mpTextSize.width + 36, profileTextSize.width + 36 });
+        const int mpBtnH = std::max({ 28, mpTextSize.height + 12, profileTextSize.height + 12 });
+
         // Start by hiding all buttons
-        int maxwidth = multiplayerDeath ? std::max(180, mDeathText->getTextSize().width) : 0;
+        int maxwidth = multiplayerDeath ? std::max({ 220, deathTextW, respawnW }) : (showMultiplayer ? mpBtnW : 0);
         for (const auto& buttonPair : mButtons)
         {
             buttonPair.second->setVisible(false);
             MyGUI::IntSize requested = buttonPair.second->getRequestedSize();
-            if (requested.width > maxwidth)
-                maxwidth = requested.width;
+            const int scaledWidth
+                = requested.height > 0 ? static_cast<int>(requested.width / (requested.height / 64.f)) : requested.width;
+            if (scaledWidth > maxwidth)
+                maxwidth = scaledWidth;
+        }
+
+        const int padX = multiplayerDeath ? 24 : 0;
+        const int padY = multiplayerDeath ? 18 : 0;
+        const int boxWidth = maxwidth + padX * 2;
+        if (multiplayerDeath)
+        {
+            curH = padY;
+            mDeathText->setCoord(padX, curH, maxwidth, deathTextH);
+            curH += deathTextH + 10;
+            mRespawnButton->setCoord((boxWidth - respawnW) / 2, curH, respawnW, respawnH);
+            curH += respawnH + 14;
         }
 
         // Now show and position the ones we want
@@ -491,37 +552,36 @@ namespace MWGui
             // TODO: perhaps do this within ImageButton?
             int height = requested.height;
             button->setImageTile(MyGUI::IntSize(requested.width, static_cast<int>(requested.height - 16 * scale)));
-            button->setCoord(static_cast<int>((maxwidth - requested.width / scale) / 2), curH,
+            button->setCoord(static_cast<int>((boxWidth - requested.width / scale) / 2), curH,
                 static_cast<int>(requested.width / scale), static_cast<int>(height / scale - 16));
             curH += static_cast<int>(height / scale - 16);
         }
 
         if (multiplayerDeath)
         {
-            mDeathText->setCoord(0, 0, maxwidth, 28);
-            mRespawnButton->setCoord((maxwidth - 180) / 2, 32, 180, 28);
-            for (const auto& id : buttons)
-            {
-                const auto coord = mButtons[id]->getCoord();
-                mButtons[id]->setPosition(coord.left, coord.top + 68);
-            }
-            curH += 68;
+            curH += padY;
+            mDeathBackdrop->setCoord(0, 0, boxWidth, curH);
+            mDeathBorder->setCoord(0, 0, boxWidth, curH);
         }
         if (showMultiplayer)
         {
-            mMultiplayerButton->setCoord((maxwidth - 180) / 2, curH + 4, 180, 28);
-            curH += 32;
-            mProfileButton->setCoord((maxwidth - 180) / 2, curH, 180, 28);
-            curH += 36;
+            curH += 8;
+            const int mpLeft = (boxWidth - mpBtnW) / 2;
+            mMultiplayerBackdrop->setCoord(mpLeft, curH, mpBtnW, mpBtnH);
+            mMultiplayerButton->setCoord(mpLeft, curH, mpBtnW, mpBtnH);
+            curH += mpBtnH + 8;
+            mProfileBackdrop->setCoord(mpLeft, curH, mpBtnW, mpBtnH);
+            mProfileButton->setCoord(mpLeft, curH, mpBtnW, mpBtnH);
+            curH += mpBtnH + 8;
         }
 
         if (state == MWBase::StateManager::State_NoGame)
         {
             // Align with the background image
             int bottomPadding = 24;
-            mButtonBox->setCoord(mWidth / 2 - maxwidth / 2, mHeight - curH - bottomPadding, maxwidth, curH);
+            mButtonBox->setCoord(mWidth / 2 - boxWidth / 2, mHeight - curH - bottomPadding, boxWidth, curH);
         }
         else
-            mButtonBox->setCoord(mWidth / 2 - maxwidth / 2, mHeight / 2 - curH / 2, maxwidth, curH);
+            mButtonBox->setCoord(mWidth / 2 - boxWidth / 2, mHeight / 2 - curH / 2, boxWidth, curH);
     }
 }

@@ -66,7 +66,7 @@ namespace MWGui
             Class_Create = 2,
             Class_Back = 3
         };
-        ClassChoiceDialog();
+        explicit ClassChoiceDialog(bool allowBack = true);
     };
 
     class GenerateClassResultDialog : public WindowModal

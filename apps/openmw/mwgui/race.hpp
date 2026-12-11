@@ -31,6 +31,7 @@ namespace MWGui
     {
     public:
         RaceDialog(osg::Group* parent, Resource::ResourceSystem* resourceSystem);
+        ~RaceDialog() override;
 
         enum Gender
         {
@@ -44,12 +45,15 @@ namespace MWGui
 
         void setRaceId(const ESM::RefId& raceId);
         void setGender(Gender gender) { mGenderIndex = gender == GM_Male ? 0 : 1; }
+        void setInitialAppearance(
+            const ESM::RefId& raceId, bool male, const ESM::RefId& headId, const ESM::RefId& hairId);
+        void setStandaloneCancel(bool enabled);
 
         void setNextButtonShow(bool shown);
         void onOpen() override;
         void onClose() override;
 
-        bool exit() override { return false; }
+        bool exit() override;
 
         // Events
         typedef MyGUI::delegates::MultiDelegate<> EventHandle_Void;
@@ -120,6 +124,12 @@ namespace MWGui
         std::unique_ptr<MyGUI::ITexture> mPreviewTexture;
 
         bool mPreviewDirty;
+        bool mHasInitialAppearance = false;
+        ESM::RefId mInitialRaceId;
+        ESM::RefId mInitialHeadId;
+        ESM::RefId mInitialHairId;
+        bool mInitialMale = true;
+        bool mStandaloneCancel = false;
 
         bool onControllerButtonEvent(const SDL_ControllerButtonEvent& arg) override;
         bool onControllerThumbstickEvent(const SDL_ControllerAxisEvent& arg) override;

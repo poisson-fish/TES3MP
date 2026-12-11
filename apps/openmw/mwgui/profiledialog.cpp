@@ -5,18 +5,46 @@
 #include <MyGUI_EditBox.h>
 #include <MyGUI_TextBox.h>
 
+#include <components/esm3/loadnpc.hpp>
+#include <components/esm3/loadrace.hpp>
+
+#include "../mwbase/environment.hpp"
+#include "../mwbase/windowmanager.hpp"
+#include "../mwworld/esmstore.hpp"
 #include "../tes3mp/player_profile_manager.hpp"
+
+#include "race.hpp"
 
 namespace MWGui
 {
-    ProfileDialog::ProfileDialog(TES3MP::OpenMWAdapter::PlayerProfileManager& manager, std::string profilePath)
+    namespace
+    {
+        std::string formatAppearanceSummary(const std::optional<TES3MP::OpenMWAdapter::PlayerProfileAppearance>& appearance)
+        {
+            if (!appearance)
+                return "Appearance: Not set (chosen on server)";
+            std::string raceName = appearance->race;
+            const auto store = MWBase::Environment::get().getESMStore();
+            if (const auto* race = store->get<ESM::Race>().search(ESM::RefId::stringRefId(appearance->race));
+                race && !race->mName.empty())
+                raceName = race->mName;
+            return "Appearance: " + raceName + (appearance->male ? " (Male)" : " (Female)");
+        }
+    }
+
+    ProfileDialog::ProfileDialog(TES3MP::OpenMWAdapter::PlayerProfileManager& manager, std::string profilePath,
+        osg::Group* parent, Resource::ResourceSystem* resourceSystem)
         : WindowModal("openmw_profile_dialog.layout")
         , mManager(manager)
         , mProfilePath(std::move(profilePath))
+        , mParent(parent)
+        , mResourceSystem(resourceSystem)
     {
         getWidget(mProfileSelect, "ProfileSelect");
         getWidget(mUsername, "Username");
         getWidget(mPassword, "Password");
+        getWidget(mAppearanceLabel, "AppearanceLabel");
+        getWidget(mAppearance, "Appearance");
         getWidget(mStatusMessage, "StatusMessage");
         getWidget(mAdd, "Add");
         getWidget(mDelete, "Delete");
@@ -25,6 +53,7 @@ namespace MWGui
         mPassword->setEditPassword(true);
 
         mProfileSelect->eventComboChangePosition += MyGUI::newDelegate(this, &ProfileDialog::onProfileSelected);
+        mAppearance->eventMouseButtonClick += MyGUI::newDelegate(this, &ProfileDialog::onEditAppearance);
         mAdd->eventMouseButtonClick += MyGUI::newDelegate(this, &ProfileDialog::onAdd);
         mDelete->eventMouseButtonClick += MyGUI::newDelegate(this, &ProfileDialog::onDelete);
         mClose->eventMouseButtonClick += MyGUI::newDelegate(this, &ProfileDialog::onClose);
@@ -36,6 +65,8 @@ namespace MWGui
         center();
     }
 
+    ProfileDialog::~ProfileDialog() = default;
+
     MyGUI::Widget* ProfileDialog::getDefaultKeyFocus()
     {
         return mUsername;
@@ -43,8 +74,27 @@ namespace MWGui
 
     bool ProfileDialog::exit()
     {
+        if (mRaceDialog)
+        {
+            onAppearanceCancel();
+            return false;
+        }
         setVisible(false);
         return true;
+    }
+
+    void ProfileDialog::updateAppearanceSummary()
+    {
+        const auto active = mManager.activeProfile();
+        if (mAppearanceLabel)
+        {
+            if (active)
+                mAppearanceLabel->setCaption(formatAppearanceSummary(active->appearance));
+            else
+                mAppearanceLabel->setCaption("Appearance: (No profile selected)");
+        }
+        if (mAppearance)
+            mAppearance->setEnabled(active.has_value() && mParent != nullptr && mResourceSystem != nullptr);
     }
 
     void ProfileDialog::refreshProfiles()
@@ -82,6 +132,7 @@ namespace MWGui
             mPassword->setCaption("");
             mDelete->setEnabled(false);
         }
+        updateAppearanceSummary();
     }
 
     void ProfileDialog::onProfileSelected(MyGUI::ComboBox* sender, std::size_t index)
@@ -98,6 +149,7 @@ namespace MWGui
             mPassword->setCaption("");
             mStatusMessage->setCaption("Selected profile: " + profile->username);
             mDelete->setEnabled(true);
+            updateAppearanceSummary();
             if (!mManager.save(mProfilePath))
             {
                 mManager = previous;
@@ -107,6 +159,77 @@ namespace MWGui
             }
             eventProfileChanged();
         }
+    }
+
+    void ProfileDialog::onEditAppearance(MyGUI::Widget*)
+    {
+        const auto active = mManager.activeProfile();
+        if (!active || !mParent || !mResourceSystem)
+            return;
+
+        auto winMgr = MWBase::Environment::get().getWindowManager();
+        winMgr->removeDialog(std::move(mRaceDialog));
+        mRaceDialog = std::make_unique<RaceDialog>(mParent, mResourceSystem);
+        mRaceDialog->setNextButtonShow(false);
+        mRaceDialog->setStandaloneCancel(true);
+        if (active->appearance)
+        {
+            mRaceDialog->setInitialAppearance(ESM::RefId::stringRefId(active->appearance->race),
+                active->appearance->male, ESM::RefId::stringRefId(active->appearance->head),
+                ESM::RefId::stringRefId(active->appearance->hair));
+        }
+        mRaceDialog->eventDone += MyGUI::newDelegate(this, &ProfileDialog::onAppearanceDone);
+        mRaceDialog->eventBack += MyGUI::newDelegate(this, &ProfileDialog::onAppearanceCancel);
+        setVisible(false);
+        mRaceDialog->setVisible(true);
+    }
+
+    void ProfileDialog::onAppearanceDone(WindowBase*)
+    {
+        if (!mRaceDialog)
+            return;
+
+        const ESM::NPC& result = mRaceDialog->getResult();
+        const TES3MP::OpenMWAdapter::PlayerProfileAppearance appearance{
+            std::string(result.mRace.getRefIdString()),
+            std::string(result.mHead.getRefIdString()),
+            std::string(result.mHair.getRefIdString()),
+            result.isMale(),
+        };
+
+        auto winMgr = MWBase::Environment::get().getWindowManager();
+        winMgr->removeDialog(std::move(mRaceDialog));
+        setVisible(true);
+
+        const auto active = mManager.activeProfile();
+        if (!active)
+            return;
+
+        if (!TES3MP::OpenMWAdapter::PlayerProfileManager::isValidAppearance(appearance))
+        {
+            mStatusMessage->setCaption("Error: Selected appearance is invalid");
+            return;
+        }
+
+        const auto previous = mManager;
+        if (!mManager.setAppearance(active->username, appearance) || !mManager.save(mProfilePath))
+        {
+            mManager = previous;
+            refreshProfiles();
+            mStatusMessage->setCaption("Error: Appearance could not be saved");
+            return;
+        }
+
+        updateAppearanceSummary();
+        mStatusMessage->setCaption("Appearance saved for " + active->username);
+        eventProfileChanged();
+    }
+
+    void ProfileDialog::onAppearanceCancel()
+    {
+        auto winMgr = MWBase::Environment::get().getWindowManager();
+        winMgr->removeDialog(std::move(mRaceDialog));
+        setVisible(true);
     }
 
     void ProfileDialog::onAdd(MyGUI::Widget*)
@@ -140,7 +263,7 @@ namespace MWGui
             return;
         }
         refreshProfiles();
-        mStatusMessage->setCaption("Profile created: " + username);
+        mStatusMessage->setCaption("Profile created: " + username + " (click Appearance to customize)");
         eventProfileChanged();
     }
 
