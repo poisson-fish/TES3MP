@@ -17,7 +17,7 @@ namespace TES3MP::Native
         if (world.mObjects.size() > mWorldCapacity || world.mNpcStats
             || world.mSelected.isSet() || std::ranges::any_of(world.mSlots, [](auto id) { return id.isSet(); }))
             throw std::invalid_argument("Invalid world item storage shape");
-        world.validate(mStore, ownerPtr(0).getCellRef().getRefNum(), nullptr, mWorldCapacity);
+        world.validate(mStore, worldAnchorRefNum(), nullptr, mWorldCapacity);
         for (const auto& object : world.mObjects)
         {
             const auto& ref = object.mRef;

@@ -103,13 +103,15 @@ namespace TES3MP::Native
         std::optional<size_t> restartActor, bool connected, std::vector<EquipmentContainerBinding> containers,
         int lootLevel, uint32_t lootSeed, std::optional<std::vector<ESM::CellRef>> worldItems,
         std::optional<EquipmentSessionValues::WorldCells> cells, size_t cellCount, size_t worldCapacity,
-        bool constantEffects)
+        bool constantEffects, bool dynamicPlayers)
         : mStore(content), mWorld(world), mScripts(scripts), mRuntime(std::move(runtime)), mContent(contentIdentity)
         , mScriptLocals(std::move(locals)), mConnected(connected), mConstantEffects(constantEffects)
+        , mDynamicPlayers(dynamicPlayers)
     {
         if (&world.mStore != &content || !scripts.usesStore(content) || mRuntime.empty()
             || mRuntime.size() > 128 || mRuntime.find('\0') != std::string::npos
-            || actors.empty() || actors.size() > MaxEquipmentActors
+            || (actors.empty() && (!mDynamicPlayers || !connected || containers.empty()))
+            || actors.size() > MaxEquipmentActors
             || std::none_of(mContent.begin(), mContent.end(), [](auto byte) { return byte != 0; })
             || (restartActor && (connected ? *restartActor != actors.size() : *restartActor >= actors.size())))
             throw std::invalid_argument("Equipment runtime content/service/startup binding mismatch");
@@ -195,6 +197,8 @@ namespace TES3MP::Native
                 mCharacterBodies[i] = actors[i].mCharacterBody;
                 actor.get<ESM::NPC>()->mBase = mCharacterBodies[i].get();
             }
+            if (mDynamicPlayers)
+                actor.getCellRef().setRefNum({ static_cast<uint32_t>(i + 1), -1 });
             world.registerPtr(actor);
             auto& inventory = mInventories[i];
             inventory.setPtr(actor, world);
@@ -214,6 +218,8 @@ namespace TES3MP::Native
                 mNpcStats[i] = std::make_shared<EquipmentNpcStats>(actor, content);
             bindEffects(i);
         }
+        if (mDynamicPlayers)
+            world.setLastGeneratedRefNum({ static_cast<uint32_t>(MaxEquipmentActors + 1), -1 });
         for (const auto& binding : containers)
         {
             auto& shared = *mContainers.emplace_back(std::make_unique<SharedInventory>());
@@ -297,7 +303,7 @@ namespace TES3MP::Native
                 throw std::invalid_argument("World item domain exceeds its bound");
             mPlacedItems = std::move(*worldItems);
             mWorldItems.emplace();
-            mWorldItems->mActor = ownerPtr(0).getCellRef().getRefNum();
+            mWorldItems->mActor = worldAnchorRefNum();
             mWorldItems->mLastGenerated = world.getLastGeneratedRefNum();
             for (const auto& placed : mPlacedItems)
             {
@@ -392,6 +398,62 @@ namespace TES3MP::Native
     EquipmentEnvelope EquipmentRuntime::expectedEnvelope(ESM::RefNum actor) const
     {
         return { mRuntime, mContent, actor };
+    }
+
+    ESM::RefNum EquipmentRuntime::worldAnchorRefNum() const noexcept
+    {
+        return mDynamicPlayers
+            ? ESM::RefNum{ static_cast<uint32_t>(MaxEquipmentActors + 1), -1 }
+            : ownerPtr(0).getCellRef().getRefNum();
+    }
+
+    void EquipmentRuntime::enrollPlayer(const EquipmentActorBinding& binding)
+    {
+        if (!mDynamicPlayers || !mConnected || mFailedClosed || mRestartActor
+            || mActors.size() >= MaxEquipmentActors)
+            throw std::invalid_argument("Dynamic player enrollment unavailable or capacity reached");
+        const auto* npc = mStore.get<ESM::NPC>().find(binding.mBase);
+        if (!binding.mBaseInventory || !binding.mEmptyInventory || !binding.mShirt.empty()
+            || binding.mCount != 0 || binding.mNpcStats || binding.mCharacterBody || !npc->mScript.empty())
+            throw std::invalid_argument("Dynamic player enrollment binding invalid");
+        const size_t newIdx = mActors.size();
+        const ESM::RefNum playerRef{ static_cast<uint32_t>(newIdx + 1), -1 };
+        if (mWorld.mPtrRegistry.mIndex.contains(playerRef))
+            throw std::invalid_argument("Dynamic player reference identity collision");
+        auto actorRef = std::make_unique<ManualRef>(mStore, binding.mBase);
+        const Ptr actor = actorRef->getPtr();
+        actor.getCellRef().setRefNum(playerRef);
+        mCharacterBodies.push_back({});
+        mActors.push_back(std::move(actorRef));
+        mInventories.emplace_back();
+        mItems.emplace_back();
+        mNpcStats.emplace_back();
+        mActorEffects.emplace_back();
+        mWorld.registerPtr(actor);
+        auto& inventory = mInventories[newIdx];
+        inventory.setPtr(actor, mWorld);
+        Misc::Rng::Generator rng{ 0 };
+        inventory.fill({}, {}, rng);
+        bindEffects(newIdx);
+    }
+
+    void EquipmentRuntime::rollbackEnrolledPlayer(size_t priorRevision) noexcept
+    {
+        if (!mDynamicPlayers || mActors.empty())
+            return;
+        const size_t idx = mActors.size() - 1;
+        mInventories[idx].setInvListener(nullptr);
+        mInventories[idx].setContListener(nullptr);
+        const Ptr actor = mActors[idx]->getPtr();
+        if (actor.mRef)
+            mWorld.deregisterLiveCellRef(*actor.mRef);
+        mActorEffects.pop_back();
+        mNpcStats.pop_back();
+        mItems.pop_back();
+        mInventories.pop_back();
+        mActors.pop_back();
+        mCharacterBodies.pop_back();
+        mWorld.mPtrRegistry.mRevision = priorRevision;
     }
 
     void EquipmentRuntime::bindEffects(size_t actor)

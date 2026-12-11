@@ -116,18 +116,20 @@ namespace TES3MP::Native
 
             key("players");
             std::vector<PlayerId> playerIds;
+            bool dynamicPlayers = false;
             {
                 std::string token;
                 if (!(in >> token))
                     throw std::invalid_argument("Native runtime players declaration missing");
                 if (token == "auto")
                 {
+                    dynamicPlayers = true;
                     for (const auto& registered : players.records())
                         if (registered.claim.contentManifest == manifest.id())
                             playerIds.push_back(registered.claim.player);
                     std::ranges::sort(playerIds);
-                    if (playerIds.empty() || playerIds.size() > MaximumCanonicalPlayerEntities)
-                        throw std::invalid_argument("Native runtime requires 1..256 registered players for manifest");
+                    if (playerIds.size() > MaximumCanonicalPlayerEntities)
+                        throw std::invalid_argument("Native runtime requires 0..256 registered players for manifest");
                 }
                 else
                 {
@@ -165,21 +167,25 @@ namespace TES3MP::Native
 
             key("actors");
             std::vector<ESM::RefId> actorBases;
+            ESM::RefId defaultPlayerActorBase;
             actorBases.reserve(playerCount);
             in >> std::ws;
             if (in.peek() == '"')
             {
                 const auto base = record();
+                defaultPlayerActorBase = base;
                 actorBases.assign(playerCount, base);
             }
             else
             {
                 size_t actorCount = 0;
                 in >> actorCount;
-                if (!in || actorCount != playerCount)
+                if (!in || actorCount != playerCount || actorCount == 0)
                     throw std::invalid_argument("Native runtime actor count must match player count");
                 for (size_t i = 0; i < actorCount; ++i) actorBases.push_back(record());
             }
+            if (playerCount == 0 && !(dynamicPlayers && !defaultPlayerActorBase.empty()))
+                throw std::invalid_argument("Native runtime requires 1..256 registered players for manifest");
             key("loot");
             int lootLevel = 0;
             uint64_t lootSeed = 0;
@@ -424,6 +430,8 @@ namespace TES3MP::Native
             binding.mActors.reserve(playerCount);
             for (const auto& base : actorBases)
                 binding.mActors.push_back({base, {}, 0, false, true, {}, true});
+            binding.mDefaultPlayerActorBase = defaultPlayerActorBase;
+            binding.mDynamicPlayers = dynamicPlayers && !defaultPlayerActorBase.empty();
             binding.mPlayerCasts.resize(playerCount);
             binding.mPlayerMelee.resize(playerCount);
             binding.mCharacters.resize(playerCount);
@@ -439,8 +447,16 @@ namespace TES3MP::Native
             binding.mQuestItemSources = std::move(acquisitions);
 
             std::ostringstream policyStream;
-            policyStream << "native-runtime-1-sparse-v1\n" << identity << registration << '\n';
-            for (const auto& base : actorBases) policyStream << base << '\n';
+            if (binding.mDynamicPlayers)
+            {
+                policyStream << "native-runtime-1-sparse-v1\n" << identity << "\nplayers:auto\nactor:"
+                    << defaultPlayerActorBase << '\n';
+            }
+            else
+            {
+                policyStream << "native-runtime-1-sparse-v1\n" << identity << registration << '\n';
+                for (const auto& base : actorBases) policyStream << base << '\n';
+            }
             policyStream << lootLevel << ':' << lootSeed << '\n'
                 << "respawn:" << respawnDelayTicks << "\nlevitation:" << levitationEnabled
                 << "\nauthored-ai:" << authoredAi << "\nauto-stories:" << autoStories << '\n';
@@ -519,6 +535,9 @@ namespace TES3MP::Native
             std::map<uint64_t, InventoryContainerBinding> allActivatorBindings;
             std::vector<ESM::RefId> participants;
             uint64_t personalCampaignId = 1;
+            std::optional<BoundCastAnimations> defaultPlayerCasts;
+            std::optional<BoundHitAnimations> defaultPlayerHits;
+            std::vector<PersonalScripts::Definition> storyTemplates;
         };
 
         Loadout loadout;
@@ -1151,6 +1170,11 @@ namespace TES3MP::Native
                 {
                     start.binding.mPlayerCasts[i] = scene->bindCastAnimations(start.binding.mActors[i].mBase);
                     placement << "\ncast-participant:" << i << ':' << start.binding.mPlayerCasts[i].resourceIdentity;
+                }
+                if (start.binding.mDynamicPlayers && !start.binding.mDefaultPlayerActorBase.empty())
+                {
+                    dyn->defaultPlayerCasts = scene->bindCastAnimations(start.binding.mDefaultPlayerActorBase);
+                    dyn->defaultPlayerHits = scene->bindHitAnimations(start.binding.mDefaultPlayerActorBase, true);
                 }
                 {
                     auto& hits = *start.binding.mBoundHits;
@@ -1953,6 +1977,7 @@ namespace TES3MP::Native
                     definition.activatorSource = story.activatorSource;
                     definition.activations = story.activations;
                     definition.initialTopics = story.initialTopics;
+                    dyn->storyTemplates.push_back(definition);
                     for (auto player : start.binding.mPlayers)
                     {
                         definition.character = player.value();
@@ -2041,6 +2066,7 @@ namespace TES3MP::Native
                     definition.encounter = PersonalScripts::EncounterBinding{owner.mId.value(), owner.mBase, ownerCell};
                     loadout.validateDisableEncounter(ownerCell, owner.mId.value());
 
+                    dyn->storyTemplates.push_back(definition);
                     for (auto player : start.binding.mPlayers)
                     { definition.character = player.value(); definitions.push_back(definition); }
                 }
@@ -2179,6 +2205,7 @@ namespace TES3MP::Native
                         for (const auto& base : savedStory.speakerBases)
                             initialSpeakerBases.push_back(base);
                 (void)appendStockDialogueForBases(initialSpeakerBases, definition.dialogues);
+                dyn->storyTemplates.push_back(definition);
                 for (auto player : start.binding.mPlayers)
                 { definition.character = player.value(); definitions.push_back(definition); }
             }
@@ -2210,11 +2237,69 @@ namespace TES3MP::Native
                     dyn->personalCampaignId, std::move(definitions), crypto);
             }
 
+            std::shared_ptr<CredentialCrypto> runtimeCrypto;
+            if (start.autoStories || start.binding.mAuthoredAi || start.binding.mDynamicPlayers)
+            {
+                runtimeCrypto = makeProductionCredentialCrypto();
+                if (!runtimeCrypto) throw std::runtime_error("Dynamic story crypto unavailable");
+            }
+            if (start.binding.mDynamicPlayers && dyn->defaultPlayerCasts && dyn->defaultPlayerHits)
+            {
+                start.binding.mEnrollPlayerResources = [scene = start.binding.mNavigatingActor, runtimeCrypto, dyn](
+                    PlayerId player, ESM::RefId actorBase,
+                    const std::shared_ptr<const PersonalScripts>& current) -> InventoryServiceBinding::PlayerEnrollmentResources {
+                    InventoryServiceBinding::PlayerEnrollmentResources out;
+                    out.casts = *dyn->defaultPlayerCasts;
+                    out.hits = *dyn->defaultPlayerHits;
+                    out.melee = [scene, actor = actorBase,
+                        cache = std::map<std::pair<ESM::RefId, std::string>, MeleeAnimation>{}]
+                        (const ESM::Weapon* weapon, std::string_view direction) mutable {
+                        const bool ranged = weapon && (weapon->mData.mType == ESM::Weapon::MarksmanBow
+                            || weapon->mData.mType == ESM::Weapon::MarksmanCrossbow
+                            || weapon->mData.mType == ESM::Weapon::MarksmanThrown);
+                        const auto key = std::pair{weapon ? weapon->mId : ESM::RefId{},
+                            ranged ? std::string("shoot") : std::string(direction)};
+                        if (const auto found = cache.find(key); found != cache.end()) return found->second;
+                        if (cache.size() >= 3 * (PlainEquipmentValues::MaxItems + 1))
+                            throw std::invalid_argument("Native player animation cache exceeded bound");
+                        return cache.emplace(key, scene->bindWeaponMeleeAnimation(actor, weapon, key.second)).first->second;
+                    };
+                    if (current)
+                    {
+                        std::vector<PersonalScripts::Definition> updatedDefs = current->definitions();
+                        std::set<uint64_t> seenStories;
+                        for (const auto& existing : current->definitions())
+                        {
+                            if (!seenStories.insert(existing.story).second)
+                                continue;
+                            auto copy = existing;
+                            copy.character = player.value();
+                            updatedDefs.push_back(std::move(copy));
+                        }
+                        if (!updatedDefs.empty())
+                            out.personalScripts = std::make_shared<const PersonalScripts>(
+                                dyn->personalCampaignId, std::move(updatedDefs), *runtimeCrypto);
+                    }
+                    else if (!dyn->storyTemplates.empty())
+                    {
+                        std::vector<PersonalScripts::Definition> updatedDefs;
+                        updatedDefs.reserve(dyn->storyTemplates.size());
+                        for (const auto& tmpl : dyn->storyTemplates)
+                        {
+                            auto copy = tmpl;
+                            copy.character = player.value();
+                            updatedDefs.push_back(std::move(copy));
+                        }
+                        out.personalScripts = std::make_shared<const PersonalScripts>(
+                            dyn->personalCampaignId, std::move(updatedDefs), *runtimeCrypto);
+                    }
+                    return out;
+                };
+            }
+
             if (start.autoStories || start.binding.mAuthoredAi)
             {
-                std::shared_ptr<CredentialCrypto> runtimeCrypto = makeProductionCredentialCrypto();
-                if (!runtimeCrypto) throw std::runtime_error("Dynamic story crypto unavailable");
-                start.binding.mExtendPersonalScripts = [&loadout, runtimeCrypto, dyn, players = start.binding.mPlayers,
+                start.binding.mExtendPersonalScripts = [&loadout, runtimeCrypto, dyn,
                     autoStories = start.autoStories, authoredAi = start.binding.mAuthoredAi,
                     sharedScript = start.sharedScript, explicitReservedStories, isInitialCorpseRecord,
                     stockBankScript, appendStockDialogueForBases](
@@ -2222,7 +2307,8 @@ namespace TES3MP::Native
                     const std::shared_ptr<const PersonalScripts>& current,
                     std::span<const InventoryServiceBinding::QuestItemSource> existingQuestSources,
                     std::span<const InventoryContainerBinding> existingScriptedActivations,
-                    std::span<const InventoryContainerBinding> existingScriptedActivators)
+                    std::span<const InventoryContainerBinding> existingScriptedActivators,
+                    std::span<const PlayerId> players)
                     -> std::optional<InventoryServiceBinding::StoriesCellAddition> {
                     std::vector<ESM::RefId> newSpeakerBases;
                     bool hasNewStoryCandidate = false;
@@ -2341,6 +2427,14 @@ namespace TES3MP::Native
                                             }
                                         }
                                     }
+                                    for (auto& tmpl : dyn->storyTemplates)
+                                    {
+                                        if (tmpl.story != story.story) continue;
+                                        for (const auto& act : story.activations)
+                                            if (std::ranges::none_of(tmpl.activations,
+                                                    [&](const auto& existing) { return existing.reference == act.reference; }))
+                                                tmpl.activations.push_back(act);
+                                    }
                                 }
                                 continue;
                             }
@@ -2367,6 +2461,9 @@ namespace TES3MP::Native
                             definition.activatorSource = story.activatorSource;
                             definition.activations = story.activations;
                             definition.initialTopics = story.initialTopics;
+                            if (std::ranges::none_of(dyn->storyTemplates,
+                                    [&](const auto& existing) { return existing.story == story.story; }))
+                                dyn->storyTemplates.push_back(definition);
                             for (auto player : players)
                             {
                                 definition.character = player.value();
@@ -2391,8 +2488,13 @@ namespace TES3MP::Native
                         bool foundStock = false;
                         for (const auto& d : updatedDefs)
                             if (d.stockDialogue) { stockDialogues = d.dialogues; foundStock = true; break; }
+                        if (!foundStock)
+                            for (const auto& tmpl : dyn->storyTemplates)
+                                if (tmpl.stockDialogue) { stockDialogues = tmpl.dialogues; break; }
                         if (appendStockDialogueForBases(newSpeakerBases, stockDialogues))
                         {
+                            for (auto& tmpl : dyn->storyTemplates)
+                                if (tmpl.stockDialogue) tmpl.dialogues = stockDialogues;
                             if (foundStock)
                             {
                                 for (auto& d : updatedDefs)
@@ -2404,6 +2506,9 @@ namespace TES3MP::Native
                                 def.running = false;
                                 def.stockDialogue = true;
                                 def.dialogues = std::move(stockDialogues);
+                                if (std::ranges::none_of(dyn->storyTemplates,
+                                        [](const auto& existing) { return existing.stockDialogue; }))
+                                    dyn->storyTemplates.push_back(def);
                                 for (auto player : players)
                                 { def.character = player.value(); updatedDefs.push_back(def); }
                             }

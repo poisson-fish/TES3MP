@@ -19,7 +19,7 @@ namespace TES3MP::Native
               recovering ? std::optional<size_t>{ mBinding.mPlayers.size() } : std::nullopt, true, containers(mBinding),
               mBinding.mLootLevel, mBinding.mLootSeed, worldItems(mBinding),
               worldCells(mBinding), mBinding.mAreas.size(),
-              PlainEquipmentValues::MaxWorldItems, bool(mBinding.mNavigatingActor)),
+              PlainEquipmentValues::MaxWorldItems, bool(mBinding.mNavigatingActor), mBinding.mDynamicPlayers),
           mPlayerFrames(mBinding.mPlayers.size())
     {
         for (size_t i = 0; i < mBinding.mPlayers.size(); ++i)
@@ -59,7 +59,7 @@ namespace TES3MP::Native
         for (size_t i = 0; i < mBinding.mQuestItemSources.size(); ++i)
         {
             const auto& route = mBinding.mQuestItemSources[i];
-            if (!mPersonalScriptState || route.count <= 0
+            if ((!mPersonalScriptState && !(mBinding.mPlayers.empty() && mBinding.mDynamicPlayers)) || route.count <= 0
                 || route.count > PersonalScripts::MaximumItemTransferCount
                 || std::ranges::any_of(std::span(mBinding.mQuestItemSources).first(i), [&](const auto& prior) {
                        return prior.container == route.container && prior.item == route.item;
@@ -4085,7 +4085,7 @@ namespace TES3MP::Native
         {
             if (life->generation == UINT32_MAX) throw std::invalid_argument("NPC life generation exhausted");
             respawn = mRuntime.prepareRespawn(mCombatNpcOwner, mRespawnInventory,
-                equipmentValues ? equipmentValues->mActors[0].mLastGenerated : ESM::RefNum{});
+                equipmentValues ? sessionLastGenerated(*equipmentValues, mWorld.getLastGeneratedRefNum()) : ESM::RefNum{});
             composeRespawnEquipment();
             step = mBinding.mNavigatingActor->prepareSelectedRestore(life->spawnActor, doors);
             after = step->snapshot();
@@ -4149,7 +4149,7 @@ namespace TES3MP::Native
                 throw std::invalid_argument("Neighbor life generation exhausted");
             const size_t owner = combatOwner(index);
             respawn = mRuntime.prepareRespawn(owner, mNeighborRespawnInventory.at(i),
-                equipmentValues ? equipmentValues->mActors[0].mLastGenerated : ESM::RefNum{});
+                equipmentValues ? sessionLastGenerated(*equipmentValues, mWorld.getLastGeneratedRefNum()) : ESM::RefNum{});
             composeRespawnEquipment();
             step = mBinding.mNavigatingActor->prepareNeighborRestore(i, adjacentLife.spawnActor, doors);
             after = step->snapshot();
@@ -8172,7 +8172,7 @@ namespace TES3MP::Native
                 if (loot)
                     for (size_t owner = 0; owner < mRuntime.ownerCount(); ++owner)
                         (owner < playersCount ? values.mActors[owner] : values.mContainers[owner - playersCount]) = loot->values(owner);
-                auto counter = values.mActors[0].mLastGenerated;
+                auto counter = sessionLastGenerated(values, mWorld.getLastGeneratedRefNum());
                 for (size_t i = 0; i < mBinding.mDynamicActors.bodies.size(); ++i)
                     inventories.emplace(mBinding.mDynamicActors.bodies[i].collision.actor,
                         values.mContainers.at(mBinding.mStaticContainers + i));
@@ -8262,7 +8262,7 @@ namespace TES3MP::Native
             if (mayChangeMembership) actors.validate();
             if (mayChangeMembership && actors.image() != mBinding.mDynamicActors.image())
             {
-                auto counter = values.mActors.empty() ? ESM::RefNum{} : values.mActors[0].mLastGenerated;
+                auto counter = sessionLastGenerated(values, ESM::RefNum{});
                 membership = std::make_unique<InventoryServiceBinding>(mBinding);
                 const bool bodiesChanged = !removed.empty() || actors.bodies.size() != mBinding.mDynamicActors.bodies.size();
                 if (bodiesChanged) bindDynamicActorSet(*membership, actors);

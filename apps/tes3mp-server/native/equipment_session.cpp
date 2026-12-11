@@ -21,7 +21,7 @@ namespace TES3MP::Native
         void validate(const EquipmentSessionValues& values, std::span<const EquipmentBindings> bindings,
             std::span<const EquipmentBindings> containers, const EquipmentBindings* world, bool cells, size_t cellCount)
         {
-            if (bindings.empty() || bindings.size() > MaxEquipmentActors
+            if ((bindings.empty() && containers.empty() && !world) || bindings.size() > MaxEquipmentActors
                 || values.mActors.size() != bindings.size()
                 || values.mRevision == 0 || values.mRevision >= std::numeric_limits<size_t>::max()
                 || bool(values.mWorldItems) != bool(world)
@@ -42,16 +42,19 @@ namespace TES3MP::Native
             }
             std::set<ESM::RefNum> identities;
             const size_t players = bindings.size();
+            const auto& referenceBinding = !bindings.empty() ? bindings[0]
+                : !containers.empty() ? containers[0] : *world;
+            const auto referenceLastGenerated = sessionLastGenerated(values);
             for (size_t i = 0; i < players + containers.size() + (world != nullptr); ++i)
             {
                 const bool ground = i == players + containers.size();
                 const auto& image = ground ? *values.mWorldItems : i < players ? values.mActors[i] : values.mContainers[i - players];
                 const auto& binding = ground ? *world : i < players ? bindings[i] : containers[i - players];
-                if (image.mLastGenerated != values.mActors[0].mLastGenerated)
+                if (image.mLastGenerated != referenceLastGenerated)
                     throw std::invalid_argument("Equipment session counter mismatch");
-                if (binding.mEnvelope.mRuntime != bindings[0].mEnvelope.mRuntime
-                    || binding.mEnvelope.mContent != bindings[0].mEnvelope.mContent
-                    || &binding.mContent != &bindings[0].mContent)
+                if (binding.mEnvelope.mRuntime != referenceBinding.mEnvelope.mRuntime
+                    || binding.mEnvelope.mContent != referenceBinding.mEnvelope.mContent
+                    || &binding.mContent != &referenceBinding.mContent)
                     throw std::invalid_argument("Equipment session shared content mismatch");
                 if (i >= players && (image.mNpcStats || (!binding.mInventory
                     && (std::any_of(image.mSlots.begin(), image.mSlots.end(), [](auto id) { return id.isSet(); }) || image.mSelected.isSet()))))
@@ -117,7 +120,7 @@ namespace TES3MP::Native
         std::span<const EquipmentBindings> bindings, EquipmentSessionValues& output,
         std::span<const EquipmentBindings> containers, const EquipmentBindings* world, bool cells, size_t cellCount)
     {
-        if (bindings.empty() || bindings.size() > MaxEquipmentActors
+        if ((bindings.empty() && containers.empty() && !world) || bindings.size() > MaxEquipmentActors
             || containers.size() > MaxEquipmentContainers
             || (cells && (!world || !cellCount || cellCount > MaxEquipmentCells)))
             throw std::invalid_argument("Equipment session actor or container budget exceeded");

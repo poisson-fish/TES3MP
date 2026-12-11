@@ -129,7 +129,7 @@ namespace TES3MP::Native
         {
             if (recoveries.size() > MaximumActorProjectiles)
                 throw std::invalid_argument("Native projectile recovery capacity exceeded");
-            auto counter = values.mActors[0].mLastGenerated;
+            auto counter = sessionLastGenerated(values, mWorld.getLastGeneratedRefNum());
             if (counter.mContentFile != -1 || recoveries.size() > UINT32_MAX - counter.mIndex)
                 throw std::invalid_argument("Native projectile recovery identity exhausted");
             for (const auto& recovery : recoveries)
@@ -173,7 +173,7 @@ namespace TES3MP::Native
             if (values.mWorldItems) values.mWorldItems->mLastGenerated = counter;
         }
         EquipmentBytes core;
-        auto counter = values.mActors[0].mLastGenerated;
+        auto counter = sessionLastGenerated(values, mWorld.getLastGeneratedRefNum());
         for (const auto& value : values.mActors) counter.mIndex = std::max(counter.mIndex, value.mLastGenerated.mIndex);
         for (const auto& value : values.mContainers) counter.mIndex = std::max(counter.mIndex, value.mLastGenerated.mIndex);
         for (auto& value : values.mActors) value.mLastGenerated = counter;

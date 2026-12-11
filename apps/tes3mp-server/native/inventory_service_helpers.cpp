@@ -1399,7 +1399,8 @@ namespace TES3MP::Native
                         || door.mDestination.cell() == door.mCell)
                         throw std::invalid_argument("Native teleport identity or cell mapping invalid");
             }
-            if (binding.mPlayers.empty() || binding.mPlayers.size() > MaximumCanonicalPlayerEntities
+            if ((binding.mPlayers.empty() && !(binding.mDynamicPlayers && !binding.mDefaultPlayerActorBase.empty()))
+                || binding.mPlayers.size() > MaximumCanonicalPlayerEntities
                 || binding.mActors.size() != binding.mPlayers.size()
                 || (binding.mContainers.empty() && binding.mAreas.empty())
                 || binding.mContainers.size() > MaxEquipmentContainers)
@@ -1440,6 +1441,8 @@ namespace TES3MP::Native
             validateActorSpawns(selections);
             if (!binding.mActorSelections || *binding.mActorSelections != selections)
                 throw std::invalid_argument("Native actor spawn persistence binding mismatch");
+            if (binding.mDynamicPlayers)
+                return "native-inventory-open-1";
             if (binding.mActors[0].mBaseInventory)
                 return "native-inventory-open-1/" + std::to_string(binding.mPlayers.size()) + "/"
                     + std::to_string(playerHash);
@@ -1627,7 +1630,7 @@ namespace TES3MP::Native
             std::shared_ptr<const MWWorld::EquipmentScriptLocals> scriptLocals)
         {
             std::vector<size_t> owners;
-            auto counter = values.mActors[0].mLastGenerated;
+            auto counter = sessionLastGenerated(values);
             for (const auto& transfer : transfers)
             {
                 if (!transfer.receipt.playerTarget) continue;

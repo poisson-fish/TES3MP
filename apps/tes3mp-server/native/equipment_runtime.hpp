@@ -96,6 +96,7 @@ namespace TES3MP::Native
         bool mFailedClosed = false;
         const bool mConnected;
         const bool mConstantEffects;
+        const bool mDynamicPlayers;
         const std::shared_ptr<const void> mLifetime = std::make_shared<const char>(0);
         // Actor diagnostics recover 0..playerCount()-1; a connected session uses
         // playerCount() to authorize only recovery of the complete actor set.
@@ -203,6 +204,9 @@ namespace TES3MP::Native
         size_t validateCommand(EquipmentCaller caller, const EquipmentCommand& command) const;
 
         EquipmentEnvelope expectedEnvelope(ESM::RefNum actor) const;
+        ESM::RefNum worldAnchorRefNum() const noexcept;
+        void enrollPlayer(const EquipmentActorBinding& binding);
+        void rollbackEnrolledPlayer(size_t priorRevision) noexcept;
 
     public:
         struct EquippedWeaponCondition
@@ -353,7 +357,8 @@ namespace TES3MP::Native
             std::vector<EquipmentContainerBinding> containers = {}, int lootLevel = 1, uint32_t lootSeed = 0,
             std::optional<std::vector<ESM::CellRef>> worldItems = {},
             std::optional<EquipmentSessionValues::WorldCells> cells = {}, size_t cellCount = 2,
-            size_t worldCapacity = PreparedPlainEquipment::MaxItems, bool constantEffects = false);
+            size_t worldCapacity = PreparedPlainEquipment::MaxItems, bool constantEffects = false,
+            bool dynamicPlayers = false);
         EquipmentRuntime(const EquipmentRuntime&) = delete;
         EquipmentRuntime& operator=(const EquipmentRuntime&) = delete;
 

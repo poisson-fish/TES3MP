@@ -43,10 +43,11 @@ namespace TES3MP::ServerApp
     {
     public:
         AuthenticatedJoinComposition(AuthenticatedJoinCoordinator& joins, ServerAuthenticationService& authentication,
-            JoinResponseQueue& responses) noexcept
+            JoinResponseQueue& responses, NativeInventoryService* nativeInventory = nullptr) noexcept
             : mJoins(joins)
             , mAuthentication(authentication)
             , mResponses(responses)
+            , mNativeInventory(nativeInventory)
         {
         }
 
@@ -58,6 +59,7 @@ namespace TES3MP::ServerApp
         AuthenticatedJoinCoordinator& mJoins;
         ServerAuthenticationService& mAuthentication;
         JoinResponseQueue& mResponses;
+        NativeInventoryService* mNativeInventory = nullptr;
     };
 
     class TransportJoinResponseQueue final : public JoinResponseQueue

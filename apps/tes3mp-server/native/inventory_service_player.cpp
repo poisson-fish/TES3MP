@@ -1626,5 +1626,253 @@ namespace TES3MP::Native
         return {};
     }
 
+    bool InventoryService::hasEnrolledPlayer(PlayerId player) const noexcept
+    {
+        return mPlayerIndices.contains(player);
+    }
+
+    bool InventoryService::enrollPlayer(PlayerId player)
+    try
+    {
+        if (mPlayerIndices.contains(player))
+            return true;
+        const size_t P = mBinding.mPlayers.size();
+        if (!mBinding.mDynamicPlayers || mBinding.mDefaultPlayerActorBase.empty()
+            || !mBinding.mEnrollPlayerResources || P >= MaximumCanonicalPlayerEntities
+            || (!mBinding.mPlayers.empty() && !(player > mBinding.mPlayers.back()))
+            || mRuntime.mFailedClosed || mRuntime.mRestartActor
+            || !mCombat || !mLife || !mBinding.mNavigatingActor || !mBinding.mBoundHits
+            || mBinding.mContainers.empty() || mCombatNpcOwner < P
+            || mCombatNpcOwner - P >= mBinding.mContainers.size())
+            return false;
+
+        // 1. Stage read-only stats, animation bindings, and PersonalScripts before any mutation.
+        const ESM::RefId actorBase = mBinding.mDefaultPlayerActorBase;
+        const ESM::RefId primaryNpcBase = mBinding.mContainers[mCombatNpcOwner - P].mBase;
+        const std::array<ESM::RefId, 2> tempBases{ actorBase, primaryNpcBase };
+        const auto tempCombat = initialCombat(tempBases, 1, mRuntime.mStore, mBinding.mLootSeed, true);
+        const auto playerStats = tempCombat.actors[0];
+        const bool playerKnockedDown = tempCombat.knockedDown[0];
+
+        auto res = mBinding.mEnrollPlayerResources(player, actorBase, mBinding.mPersonalScripts);
+        if (!res.melee || res.casts.resourceIdentity.empty() || res.casts.resourceIdentity.size() > 1024
+            || res.hits.resourceIdentity.empty() || res.hits.resourceIdentity.size() > MaximumHitResourceIdentity
+            || res.hits.animations.count > res.hits.animations.ticks.size())
+            return false;
+        for (const auto timing : res.casts.ranges)
+            if (!timing.releaseTicks || timing.releaseTicks >= timing.stopTicks || timing.stopTicks > 1800)
+                return false;
+        for (size_t i = 0; i < res.hits.animations.ticks.size(); ++i)
+            if (i < res.hits.animations.count ? (!res.hits.animations.ticks[i] || res.hits.animations.ticks[i] > 1800)
+                                              : res.hits.animations.ticks[i] != 0)
+                return false;
+
+        std::optional<PersonalScripts::State> stagedPersonalState;
+        EquipmentBytes stagedPersonalImage;
+        if (res.personalScripts)
+        {
+            std::map<std::pair<uint64_t, uint64_t>, size_t> oldIndex;
+            if (mBinding.mPersonalScripts && mPersonalScriptState)
+            {
+                const auto& oldDefs = mBinding.mPersonalScripts->definitions();
+                for (size_t i = 0; i < oldDefs.size(); ++i)
+                    oldIndex.emplace(std::pair{ oldDefs[i].character, oldDefs[i].story }, i);
+            }
+            auto freshState = res.personalScripts->initial();
+            const auto& newDefs = res.personalScripts->definitions();
+            for (size_t i = 0; i < newDefs.size(); ++i)
+            {
+                const auto key = std::pair{ newDefs[i].character, newDefs[i].story };
+                if (const auto it = oldIndex.find(key); it != oldIndex.end())
+                    freshState[i] = (*mPersonalScriptState)[it->second];
+                else if (const auto dormIt = mDormantSavedStories.find(key); dormIt != mDormantSavedStories.end())
+                    freshState[i] = res.personalScripts->restoreInstance(dormIt->second.instanceBytes, i);
+            }
+            stagedPersonalImage = res.personalScripts->encode(freshState);
+            stagedPersonalState = std::move(freshState);
+        }
+
+        // 2. Capture rollback state before mutating live runtime/service.
+        PendingEnrollmentRollback rollback{
+            player,
+            mWorld.getPtrRegistryRevision(),
+            mBinding.mPersonalScripts,
+            mPersonalScriptState,
+            mPersonalScriptImage,
+            mCoreImage,
+            mImage,
+            mActorImage,
+            mLastSceneImage,
+            mActorImageGeneration,
+            mConstantReconciled,
+            mPassiveReconciled
+        };
+
+        const EquipmentActorBinding actorBinding{ actorBase, {}, 0, false, true, {}, true };
+        mRuntime.enrollPlayer(actorBinding);
+
+        bool vectorsMutated = false;
+        try
+        {
+            const auto shiftUp = [P](uint64_t& idx) noexcept {
+                if (idx >= P) ++idx;
+            };
+
+            mBinding.mPlayers.push_back(player);
+            mBinding.mActors.push_back(actorBinding);
+            mBinding.mCharacters.emplace_back();
+            mBinding.mCharacterResources.emplace_back();
+            mBinding.mPlayerCasts.push_back(std::move(res.casts));
+            mBinding.mPlayerMelee.push_back(std::move(res.melee));
+            mBinding.mBoundHits->insert(mBinding.mBoundHits->begin() + static_cast<std::ptrdiff_t>(P), std::move(res.hits));
+            mPlayerIndices.emplace(player, P);
+            mPlayerFrames.emplace_back();
+            ++mCombatNpcOwner;
+
+            mCombat->players.emplace_back();
+            ActorCampaignCombat::PlayerLife life;
+            life.player = player.value();
+            life.generation = 1;
+            life.bornTick = mActorTick;
+            life.spawnStats = playerStats;
+            mCombat->playerLives.push_back(std::move(life));
+            mCombat->swings.emplace_back();
+            mCombat->playerCasts.emplace_back();
+            mCombat->playerCastResources.push_back(mBinding.mPlayerCasts[P].resourceIdentity);
+
+            const auto pos = static_cast<std::ptrdiff_t>(P);
+            mCombat->actors.insert(mCombat->actors.begin() + pos, playerStats);
+            mCombat->knockedDown.insert(mCombat->knockedDown.begin() + pos, playerKnockedDown);
+            mCombat->knockoutFrame.insert(mCombat->knockoutFrame.begin() + pos, 0);
+            mCombat->hitKnockdown.insert(mCombat->hitKnockdown.begin() + pos, false);
+            mCombat->hitRecoveryTicks.insert(mCombat->hitRecoveryTicks.begin() + pos, 0);
+            mCombat->bodyAction.insert(mCombat->bodyAction.begin() + pos, 0);
+            mCombat->hitGroup.insert(mCombat->hitGroup.begin() + pos, 0);
+            mCombat->deathBodies.insert(mCombat->deathBodies.begin() + pos, ActorCampaignCombat::DeathBody{});
+
+            for (auto& ef : mTimedEffects)
+            {
+                shiftUp(ef.actor);
+                if (ef.beneficiary && ef.beneficiary - 1 >= P) ++ef.beneficiary;
+            }
+            for (auto& pw : mCombat->powers) shiftUp(pw.actor);
+            for (auto& cp : mCombat->passiveCorprus) shiftUp(cp.actor);
+            for (auto& pa : mCombat->passiveApplications) shiftUp(pa.actor);
+            for (auto& cd : mCombat->conditions) shiftUp(cd.actor);
+            mConstantReconciled.clear();
+            mPassiveReconciled.clear();
+            vectorsMutated = true;
+
+            if (res.personalScripts && stagedPersonalState)
+            {
+                mBinding.mPersonalScripts = std::move(res.personalScripts);
+                mPersonalScriptState = std::move(*stagedPersonalState);
+                mPersonalScriptImage = std::move(stagedPersonalImage);
+            }
+
+            EquipmentBytes nextCore;
+            mRuntime.encodeSession({ mRuntime.installedPlayerValues(), mWorld.getPtrRegistryRevision() }, nextCore);
+            EquipmentBytes nextImage = sealInventory(nextCore);
+            if (nextImage.size() > MaximumNativeInventoryImageBytes)
+                throw std::invalid_argument("Dynamic player enrollment exceeds canonical image budget");
+            const auto sceneImg = mBinding.mNavigatingActor->loaded()
+                ? mBinding.mNavigatingActor->image()
+                : mLastSceneImage;
+            EquipmentBytes nextActor = encodeSparseWorld(sceneImg, mActorTick, mActorVelocity, mMelee, mMeleeTarget,
+                mMeleeContacted, *mCombat, *mLife, mNeighborLives, mProjectiles, mTimedEffects, mNpcCast,
+                &mBinding.mDynamicActors, &mBinding, mSharedScriptImage,
+                mPersonalScriptState ? &*mPersonalScriptState : nullptr, mLuaRuntimeImage);
+            if (nextActor.size() > MaximumNativeInventoryImageBytes)
+                throw std::invalid_argument("Dynamic player enrollment exceeds sparse save budget");
+
+            mCoreImage = std::move(nextCore);
+            mImage = std::move(nextImage);
+            mLastSceneImage = sceneImg;
+            mActorImage = std::move(nextActor);
+            ++mActorImageGeneration;
+            mPendingEnrollmentRollback = std::move(rollback);
+            return true;
+        }
+        catch (...)
+        {
+            if (vectorsMutated)
+            {
+                mPendingEnrollmentRollback = std::move(rollback);
+                unenrollLastPlayer(player);
+            }
+            else
+            {
+                mRuntime.rollbackEnrolledPlayer(rollback.priorRevision);
+            }
+            throw;
+        }
+    }
+    catch (const std::exception& error)
+    {
+        std::fprintf(stderr, "Dynamic player enrollment rejected: %.240s\n", error.what());
+        return false;
+    }
+
+    void InventoryService::unenrollLastPlayer(PlayerId player) noexcept
+    {
+        if (!mPendingEnrollmentRollback || mPendingEnrollmentRollback->player != player
+            || mBinding.mPlayers.empty() || mBinding.mPlayers.back() != player)
+            return;
+        const size_t P = mBinding.mPlayers.size() - 1;
+        const auto shiftDown = [P](uint64_t& idx) noexcept {
+            if (idx > P) --idx;
+        };
+        for (auto& ef : mTimedEffects)
+        {
+            shiftDown(ef.actor);
+            if (ef.beneficiary && ef.beneficiary - 1 > P) --ef.beneficiary;
+        }
+        if (mCombat)
+        {
+            for (auto& pw : mCombat->powers) shiftDown(pw.actor);
+            for (auto& cp : mCombat->passiveCorprus) shiftDown(cp.actor);
+            for (auto& pa : mCombat->passiveApplications) shiftDown(pa.actor);
+            for (auto& cd : mCombat->conditions) shiftDown(cd.actor);
+            const auto pos = static_cast<std::ptrdiff_t>(P);
+            mCombat->actors.erase(mCombat->actors.begin() + pos);
+            mCombat->knockedDown.erase(mCombat->knockedDown.begin() + pos);
+            mCombat->knockoutFrame.erase(mCombat->knockoutFrame.begin() + pos);
+            mCombat->hitKnockdown.erase(mCombat->hitKnockdown.begin() + pos);
+            mCombat->hitRecoveryTicks.erase(mCombat->hitRecoveryTicks.begin() + pos);
+            mCombat->bodyAction.erase(mCombat->bodyAction.begin() + pos);
+            mCombat->hitGroup.erase(mCombat->hitGroup.begin() + pos);
+            mCombat->deathBodies.erase(mCombat->deathBodies.begin() + pos);
+            mCombat->playerCastResources.pop_back();
+            mCombat->playerCasts.pop_back();
+            mCombat->swings.pop_back();
+            mCombat->playerLives.pop_back();
+            mCombat->players.pop_back();
+        }
+        if (mBinding.mBoundHits)
+            mBinding.mBoundHits->erase(mBinding.mBoundHits->begin() + static_cast<std::ptrdiff_t>(P));
+        --mCombatNpcOwner;
+        mPlayerFrames.pop_back();
+        mPlayerIndices.erase(player);
+        mBinding.mPlayerMelee.pop_back();
+        mBinding.mPlayerCasts.pop_back();
+        mBinding.mCharacterResources.pop_back();
+        mBinding.mCharacters.pop_back();
+        mBinding.mActors.pop_back();
+        mBinding.mPlayers.pop_back();
+
+        mRuntime.rollbackEnrolledPlayer(mPendingEnrollmentRollback->priorRevision);
+        mBinding.mPersonalScripts = std::move(mPendingEnrollmentRollback->priorPersonalScripts);
+        mPersonalScriptState = std::move(mPendingEnrollmentRollback->priorPersonalState);
+        mPersonalScriptImage = std::move(mPendingEnrollmentRollback->priorPersonalImage);
+        mCoreImage = std::move(mPendingEnrollmentRollback->priorCoreImage);
+        mImage = std::move(mPendingEnrollmentRollback->priorImage);
+        mActorImage = std::move(mPendingEnrollmentRollback->priorActorImage);
+        mLastSceneImage = std::move(mPendingEnrollmentRollback->priorLastSceneImage);
+        mActorImageGeneration = mPendingEnrollmentRollback->priorActorImageGeneration;
+        mConstantReconciled = std::move(mPendingEnrollmentRollback->priorConstantReconciled);
+        mPassiveReconciled = std::move(mPendingEnrollmentRollback->priorPassiveReconciled);
+        mPendingEnrollmentRollback.reset();
+    }
+
 
 }

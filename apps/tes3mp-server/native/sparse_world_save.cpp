@@ -419,7 +419,7 @@ namespace TES3MP::Native
 
         std::vector<char> encodePlayersSection(std::span<const SavedPlayerState> players)
         {
-            if (players.empty() || players.size() > MaxEquipmentActors)
+            if (players.size() > MaxEquipmentActors)
                 throw std::invalid_argument("Sparse save player count invalid");
             std::vector<char> out;
             putU64(out, players.size());
@@ -506,7 +506,7 @@ namespace TES3MP::Native
         {
             Reader r{ bytes };
             const uint64_t count = r.u64();
-            if (!count || count > MaxEquipmentActors)
+            if (count > MaxEquipmentActors)
                 throw std::invalid_argument("Sparse save player count invalid");
             std::vector<SavedPlayerState> out;
             out.reserve(size_t(count));

@@ -567,7 +567,7 @@ namespace TES3MP::ServerApp
         if (!context)
             return ConnectionSessionResult::ProtocolRejected;
         TransportJoinResponseQueue responses(mQueues, connection, this, mCharacterContent, mWorld, mNativeInventory);
-        AuthenticatedJoinComposition composition(joins, mAuthentication, responses);
+        AuthenticatedJoinComposition composition(joins, mAuthentication, responses, mNativeInventory);
         auto outcome = composition.join(*state->principal(), state->generation(), tick, *context, state->playerClaim(),
             state->takePlayerCredential(), state->username());
         if (outcome.result != JoinCompositionResult::Committed || !outcome.committed)

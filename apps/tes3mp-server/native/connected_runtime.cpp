@@ -127,8 +127,8 @@ namespace TES3MP::Native
             throw std::invalid_argument("Session container count changed");
         if (!values.mWorldItems) values.mWorldItems = mWorldItems;
         if (!values.mWorldCells) values.mWorldCells = mWorldCells;
-        auto counter = values.mActors[0].mLastGenerated;
-        for (size_t i = 1; i < players; ++i)
+        auto counter = sessionLastGenerated(values, mWorld.getLastGeneratedRefNum());
+        for (size_t i = 0; i < players; ++i)
         {
             const auto other = values.mActors[i].mLastGenerated;
             if (other.mContentFile < counter.mContentFile
@@ -178,7 +178,8 @@ namespace TES3MP::Native
         for (size_t i = 0; i < containerEnvelopes.size(); ++i)
             containerBindings.push_back({containerEnvelopes[i], mStore, ids, mScriptLocals, membership.empty() ? inventoryStorage(i + players) != nullptr
                 : mStore.find(membership[i].mBase) != ESM::Container::sRecordId});
-        auto worldBinding = bindings[0]; worldBinding.mMaximumItems = mWorldCapacity;
+        const auto worldEnvelope = expectedEnvelope(worldAnchorRefNum());
+        EquipmentBindings worldBinding{ worldEnvelope, mStore, ids, mScriptLocals, true, mWorldCapacity };
         encodeEquipmentSession(values, bindings, bytes, containerBindings, mWorldItems ? &worldBinding : nullptr,
             mWorldCells.has_value(), mCellCount);
     }
@@ -736,7 +737,7 @@ namespace TES3MP::Native
         std::vector<std::unique_ptr<SharedInventory>> installed;
         State(EquipmentRuntime& value, const EquipmentSessionValues& values)
             : runtime(&value), beforeRevision(value.mWorld.getPtrRegistryRevision()),
-              revision(values.mRevision), counter(values.mActors[0].mLastGenerated),
+              revision(values.mRevision), counter(sessionLastGenerated(values, value.mWorld.getLastGeneratedRefNum())),
               registry(value.mWorld.mPtrRegistry.mIndex) {}
     };
     EquipmentRuntime::PreparedProjectileLoot::PreparedProjectileLoot(std::unique_ptr<State> state)
@@ -863,7 +864,7 @@ namespace TES3MP::Native
         const size_t players = playerCount();
         if (owner >= ownerCount() || !inventoryStorage(owner)) return false;
         auto& saved = owner < players ? values.mActors[owner] : values.mContainers.at(owner - players);
-        auto counter = values.mActors[0].mLastGenerated;
+        auto counter = sessionLastGenerated(values, mWorld.getLastGeneratedRefNum());
         const auto settings = MWMechanics::boundEquipmentSettings(effect);
         std::array<ESM::RefId, 2> records;
         if (!removing)
@@ -999,7 +1000,7 @@ namespace TES3MP::Native
         const size_t players = playerCount();
         if (owner >= ownerCount() || !inventoryStorage(owner)) return false;
         auto& saved = owner < players ? values.mActors[owner] : values.mContainers.at(owner - players);
-        auto counter = values.mActors[0].mLastGenerated;
+        auto counter = sessionLastGenerated(values, mWorld.getLastGeneratedRefNum());
         auto restored = RestoredPlainEquipment::restore(saved, mStore, saved.mActor, mScriptLocals);
         auto& inventory = restored.installationCandidate(mStore, saved.mActor, saved.mLastGenerated);
         const auto item = std::find_if(inventory.begin(), inventory.end(), [&](const auto& value) {
@@ -1049,7 +1050,7 @@ namespace TES3MP::Native
         const size_t players = playerCount();
         if (owner >= ownerCount() || value <= 0) return false;
         auto& inventory = owner < players ? values.mActors[owner] : values.mContainers.at(owner - players);
-        auto counter = values.mActors[0].mLastGenerated;
+        auto counter = sessionLastGenerated(values, mWorld.getLastGeneratedRefNum());
         auto restored = RestoredPlainEquipment::restore(inventory, mStore, inventory.mActor, mScriptLocals,
             !inventoryStorage(owner));
         auto& candidate = restored.installationStorage(mStore, inventory.mActor, counter);
@@ -1456,7 +1457,7 @@ namespace TES3MP::Native
             || !values.mWorldItems || !values.mWorldCells || values.mRevision == 0)
             throw std::invalid_argument("Sparse session values do not match admitted domain");
 
-        const auto savedCounter = values.mActors[0].mLastGenerated;
+        const auto savedCounter = sessionLastGenerated(values, mWorld.getLastGeneratedRefNum());
         auto fresh = restartBindings(savedCounter);
         const size_t count = players + mContainers.size();
         std::vector<std::unique_ptr<RestoredPlainEquipment>> restored(count);

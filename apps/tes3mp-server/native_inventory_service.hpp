@@ -27,6 +27,9 @@ namespace TES3MP::ServerApp
         // Cache/scheduling lifetime follows committed sessions and native travel.
         // Canonical inventory/world state outlives these loaded cell resources.
         virtual void synchronizeCells(const CanonicalServerState&) {}
+        virtual bool hasEnrolledPlayer(PlayerId) const noexcept { return true; }
+        virtual bool enrollPlayer(PlayerId) { return true; }
+        virtual void unenrollLastPlayer(PlayerId) noexcept {}
         virtual bool hasPersonalDialogue() const { return false; }
         virtual std::vector<ReliablePersonalDialogue> projectPersonalDialogue(const CanonicalServerState&, SessionId,
             ServerTick, CanonicalRevision, const PreparedNativeInventory* = nullptr) const

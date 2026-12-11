@@ -2608,6 +2608,185 @@ namespace
                   << bothSpawns.size() << " summons: ghost + " << secondItem
                   << "), projection, AI ticking, and restart recovery verified\n";
     }
+
+    void checkDynamicPlayerEnrollment(const std::filesystem::path& scratch,
+        const std::filesystem::path& config, const std::filesystem::path& settings)
+    {
+        const auto configText = config.string();
+        const char* arguments[]{"tes3mp_dynamic_enrollment", "--config", configText.c_str()};
+        Loadout content(readLoadoutOptions(3, arguments));
+        const auto& store = content.store();
+        const auto manifest = ContentManifest::createOpenWorld(
+            ContentManifestId::fromHex("99223344556677889900aabbccddeeff00112233445566778899aabbccddeeff").value(),
+            id<CellSpaceId>(MWWorld::DefaultExteriorCellSpaceId), id<AppearanceId>(4), testMovementProfile()).value();
+        const auto manifestId = manifest.id();
+        const auto seydaExt = CellId::exterior(id<CellSpaceId>(MWWorld::DefaultExteriorCellSpaceId), -2, -9);
+        const auto seydaEngine = ESM::RefId::esm3ExteriorCell(-2, -9);
+
+        std::filesystem::create_directories(scratch);
+        const auto descriptor = scratch / "native.txt";
+        {
+            std::ofstream out(descriptor);
+            out << "native-runtime-1\nmanifest ";
+            for (auto byte : manifestId.bytes())
+                out << std::hex << std::setw(2) << std::setfill('0') << std::to_integer<unsigned>(byte);
+            out << std::dec << "\nconfig " << std::quoted(config.string())
+                << "\nplayers auto\nactors \"player\"\nloot 1 0\n"
+                << "exterior -2 -9\ndoors auto\ncell exterior:1:-2:-9\nareas auto\n"
+                << "actors auto " << std::quoted(settings.string()) << "\nrespawn 27000\n"
+                << "authored_ai 1\nstories auto\nstarting_items 2 \"common_shirt_01\" 1 8 \"common_pants_01\" 1 9\n";
+        }
+
+        std::array<float, 3> spotPos{};
+        bool foundSpot = false;
+        for (const auto& a : content.placedActors(seydaEngine))
+            if (a.mRef.mRefID == ESM::RefId::stringRefId("fargoth"))
+            {
+                spotPos = {a.mRef.mPos.pos[0], a.mRef.mPos.pos[1], a.mRef.mPos.pos[2]};
+                foundSpot = true;
+                break;
+            }
+        require(foundSpot, "Fargoth placement absent");
+        const auto toTransform = [](CellId cell, float x, float y, float z) {
+            const auto zero = Turn32::fromValue(0);
+            return Transform(cell,
+                Position3(std::llround(double(x) * 1024), std::llround(double(y) * 1024), std::llround(double(z) * 1024)),
+                Orientation3(zero, zero, zero));
+        };
+
+        auto crypto = makeProductionCredentialCrypto(); require(bool(crypto), "Crypto unavailable");
+        struct Storage : PlayerIdentityPersistence
+        { bool replace(std::span<const PersistedPlayerIdentity>) noexcept override { return true; } } storage;
+
+        // 1. Boot with ZERO registered players (fresh wiped server!).
+        auto emptyRegistry = std::get<std::unique_ptr<PlayerIdentityRegistry>>(
+            PlayerIdentityRegistry::create(*crypto, storage, {}));
+        auto host = std::make_unique<InventoryHost>(descriptor, manifest, *emptyRegistry, *crypto, std::span<const std::byte>{});
+        require(!host->service().inventoryImage().empty(), "0-player boot produced empty inventory image");
+        require(!host->service().hasEnrolledPlayer(id<PlayerId>(1)), "Unexpected player enrolled at 0-player boot");
+        require(!host->service().hasPersonalDialogue(), "Personal dialogue unexpectedly active at 0 players");
+
+        // Tick 0-player world cleanly before anyone joins.
+        CanonicalWorldTimeState initTime;
+        initTime.daysPassed = 1; initTime.day = 16; initTime.month = 7; initTime.year = 427;
+        initTime.millisecondsSinceMidnight = 12 * 3600 * 1000;
+        auto envWorld = host->environment()->initialize(CanonicalWorldState::create(initTime).value());
+        auto emptyAuthority = std::get<CanonicalServerState>(createCanonicalServerState({}, {}));
+        uint64_t tick = 1;
+        for (int i = 0; i < 3; ++i)
+        {
+            auto prepared = host->service().prepareNativeTick(emptyAuthority, id<ServerTick>(tick), 1.f / 30.f, {}, &envWorld);
+            require(prepared && prepared->commit([](auto) { return CanonicalDurabilityResult::Committed; })
+                == CanonicalDurabilityResult::Committed, "0-player native tick failed");
+            ++tick;
+        }
+
+        // 2. Verify atomic enrollment rollback leaves image and state identical.
+        const auto beforeImage = image(host->service());
+        require(host->service().enrollPlayer(id<PlayerId>(1)), "Initial Player 1 enrollment failed");
+        require(host->service().hasEnrolledPlayer(id<PlayerId>(1)) && host->service().hasPersonalDialogue(),
+            "Enrolled Player 1 missing or personal dialogue inactive");
+        host->service().unenrollLastPlayer(id<PlayerId>(1));
+        require(!host->service().hasEnrolledPlayer(id<PlayerId>(1)) && !host->service().hasPersonalDialogue(),
+            "Rollback failed to remove Player 1");
+        require(image(host->service()) == beforeImage, "Rollback failed to restore prior sparse save image");
+
+        // 3. Dynamically enroll Player 1 and Player 2, verify join projection, complete chargen, tick, save, restart!
+        require(host->service().enrollPlayer(id<PlayerId>(1)), "Player 1 dynamic enrollment failed");
+        require(host->service().enrollPlayer(id<PlayerId>(2)), "Player 2 dynamic enrollment failed");
+
+        std::vector<CanonicalPlayerEntityState> entities;
+        std::vector<CanonicalSessionProgress> sessions;
+        for (uint64_t i : {1, 2})
+        {
+            entities.emplace_back(id<PlayerId>(i), id<EntityId>(i), id<AppearanceId>(4),
+                toTransform(seydaExt, spotPos[0] + float(i) * 80.f, spotPos[1] + 220.f, spotPos[2] + 8.f),
+                LinearVelocity3(0, 0, 0), EntityRevision::initial(), AuthorityEpoch::initial(), id<ServerTick>(tick));
+            sessions.emplace_back(id<SessionId>(i), SessionGeneration::initial(), id<PlayerId>(i), id<EntityId>(i), std::nullopt);
+        }
+        auto authority = std::get<CanonicalServerState>(createCanonicalServerState(entities, sessions));
+        for (uint64_t s : {1, 2})
+        {
+            auto inv = host->service().projectInventory(authority, id<SessionId>(s), id<ServerTick>(tick), id<CanonicalRevision>(tick));
+            auto comb = host->service().projectCombat(authority, id<SessionId>(s), id<ServerTick>(tick), id<CanonicalRevision>(tick));
+            require(bool(inv) && bool(comb), "Join projection failed for dynamically enrolled player");
+        }
+
+        const auto catalog = host->characterContent(manifestId, entities[0].transform(), entities[0].transform());
+        require(bool(catalog), "Character catalog unavailable after 0-player boot");
+        const CharacterRaceDefinition* race = nullptr;
+        for (const auto& value : store.get<ESM::Race>())
+            if (auto rid = characterRecordId(value.mId.getRefIdString()))
+                if (auto found = catalog->find(id<RaceRecordId>(*rid)); found && !found->appearances.empty())
+                { race = found; break; }
+        const CharacterClassDefinition* cls = nullptr;
+        for (const auto& value : store.get<ESM::Class>())
+            if (auto cid = characterRecordId(value.mId.getRefIdString()))
+                if (auto found = catalog->find(id<ClassRecordId>(*cid))) { cls = found; break; }
+        std::optional<BirthsignRecordId> sign;
+        for (const auto& value : store.get<ESM::BirthSign>())
+            if (auto bid = characterRecordId(value.mId.getRefIdString()))
+                if (catalog->find(id<BirthsignRecordId>(*bid))) { sign = id<BirthsignRecordId>(*bid); break; }
+        require(race && cls && sign, "Character creation catalog choices unavailable");
+
+        std::vector<PersistedPlayerIdentity> persistedRecords;
+        for (size_t i = 0; i < 2; ++i)
+        {
+            auto profile = CharacterProfile::fresh();
+            const std::array<CharacterCreationChoice, 5> choices{
+                SetCharacterName{i ? "FreshBob" : "FreshAlice"},
+                SetCharacterAppearance{race->appearances.front()},
+                SetCharacterClass{CharacterClass{cls->id}},
+                SetCharacterBirthsign{*sign},
+                CompleteCharacterCreation{}
+            };
+            for (const auto& choice : choices)
+            {
+                auto next = applyCharacterCreation(profile, *catalog, {profile.revision(), choice});
+                require(std::holds_alternative<CharacterProfile>(next), "Dynamic chargen choice failed");
+                profile = std::get<CharacterProfile>(std::move(next));
+            }
+            auto done = host->service().prepareCharacterCompletion(authority, id<PlayerId>(i + 1), profile, id<ServerTick>(tick));
+            require(done && done->commit([](auto) { return CanonicalDurabilityResult::Committed; })
+                == CanonicalDurabilityResult::Committed, "Dynamic character completion commit failed");
+            CredentialDigest digest; digest.bytes.fill(std::byte(i + 51));
+            persistedRecords.push_back({{id<PlayerId>(i + 1), id<EntityId>(i + 1), id<AppearanceId>(4), manifestId},
+                digest, entities[i], std::move(profile), i ? "FreshBob" : "FreshAlice"});
+        }
+
+        host->service().synchronizeCells(authority);
+        for (int i = 0; i < 5; ++i)
+        {
+            auto prepared = host->service().prepareNativeTick(authority, id<ServerTick>(tick), 1.f / 30.f, {}, &envWorld);
+            require(prepared && prepared->commit([](auto) { return CanonicalDurabilityResult::Committed; })
+                == CanonicalDurabilityResult::Committed, "Post-enrollment native tick failed");
+            ++tick;
+        }
+
+        // 4. Restart from TS3WLD01 sparse save with the two newly enrolled players in players.txt!
+        const auto savedBytes = image(host->service());
+        host.reset();
+        auto restartedRegistry = std::get<std::unique_ptr<PlayerIdentityRegistry>>(
+            PlayerIdentityRegistry::create(*crypto, storage, persistedRecords));
+        host = std::make_unique<InventoryHost>(descriptor, manifest, *restartedRegistry, *crypto, savedBytes);
+        require(host->service().hasEnrolledPlayer(id<PlayerId>(1)) && host->service().hasEnrolledPlayer(id<PlayerId>(2)),
+            "Restarted host missing dynamically enrolled players");
+        host->service().synchronizeCells(authority);
+        for (int i = 0; i < 3; ++i)
+        {
+            auto prepared = host->service().prepareNativeTick(authority, id<ServerTick>(tick), 1.f / 30.f, {}, &envWorld);
+            require(prepared && prepared->commit([](auto) { return CanonicalDurabilityResult::Committed; })
+                == CanonicalDurabilityResult::Committed, "Post-restart native tick failed");
+            ++tick;
+        }
+        for (uint64_t s : {1, 2})
+        {
+            auto inv = host->service().projectInventory(authority, id<SessionId>(s), id<ServerTick>(tick), id<CanonicalRevision>(tick));
+            auto comb = host->service().projectCombat(authority, id<SessionId>(s), id<ServerTick>(tick), id<CanonicalRevision>(tick));
+            require(bool(inv) && bool(comb), "Post-restart projection failed");
+        }
+        std::cout << "PASS exploration-dynamic-player-enrollment: 0-player boot, rollback, dynamic 2-player join/chargen, and sparse restart verified\n";
+    }
 }
 
 namespace TES3MP::Native::Testing
@@ -2656,4 +2835,8 @@ TES3MP_TEST_CASE("native.integration.exploration.combat_swings")
 TES3MP_TEST_CASE("native.integration.exploration.summon_spells")
 {
     runExplorationCase("summon-spells", checkSummonSpells);
+}
+TES3MP_TEST_CASE("native.integration.exploration.dynamic_player_enrollment")
+{
+    runExplorationCase("dynamic-player-enrollment", checkDynamicPlayerEnrollment);
 }

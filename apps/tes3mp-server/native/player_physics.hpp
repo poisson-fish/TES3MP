@@ -62,7 +62,7 @@ namespace TES3MP::Native
     inline void putPlayerPhysicsStates(std::vector<char>& bytes,
         std::span<const PlayerPhysicsState> states)
     {
-        if (states.empty() || states.size() > MaximumCanonicalPlayerEntities)
+        if (states.size() > MaximumCanonicalPlayerEntities)
             throw std::invalid_argument("Player physics count outside bounds");
         std::set<uint64_t> seen;
         for (const auto& state : states)
@@ -96,7 +96,7 @@ namespace TES3MP::Native
         std::span<const char> bytes, size_t& offset)
     {
         const auto count = getAreaWord(bytes, offset);
-        if (!count || count > MaximumCanonicalPlayerEntities || count > (bytes.size() - offset) / 8)
+        if (count > MaximumCanonicalPlayerEntities || count > (bytes.size() - offset) / 8)
             throw std::invalid_argument("Player physics count invalid");
         std::vector<PlayerPhysicsState> states(static_cast<size_t>(count));
         std::set<uint64_t> seen;

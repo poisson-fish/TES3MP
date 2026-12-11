@@ -42,7 +42,10 @@ OpenMW adapter, CMake, tests, scripts, and registries:
   an `Appearance` (`RaceDialog`) editor inside main-menu `ProfileDialog`; new
   multiplayer characters auto-submit saved profile appearance on `GM_Race` (falling
   back to `RaceDialog` if invalid/rejected) while keeping class, birthsign, and
-  review server-side.
+  review server-side. Enabled `0`-player open-world startup (`players auto`) and
+  atomic on-join dynamic player enrollment/rollback in `apps/tes3mp-server` (reserving
+  player ref slots `1..256` ahead of the `{257, -1}` world anchor so sparse `TS3WLD01`
+  persistence and join envelopes stay invariant across `0->N` joins and restarts).
 
 ## Verified evidence
 
@@ -58,11 +61,12 @@ OpenMW adapter, CMake, tests, scripts, and registries:
   - `tes3mp_transport_gns_tests` (`transport-gns`) and `tes3mp_server_core_tests`
     with OpenSSL `credential_crypto_tests` (`build/logs/vnext_sc_ctest.log`).
   - `tes3mp_native_unit_tests` (`native-unit`, 88/88 cases).
-  - `tes3mp_native_integration_tests` (`native-integration`, 31/31 cases against
+  - `tes3mp_native_integration_tests` (`native-integration`, 32/32 cases against
     Morrowind + Tribunal + Bloodmoon): `loadout.*` (6/6), `door.*` (4/4),
     `environment.*` (5/5), `placement.*` (2/2), `presentation.*` (5/5),
-    `actor_regions.*` (4/4), and `exploration.*` (5/5: `open_world`,
-    `open_world_east`, `open_world_m6`, `combat_swings`, `summon_spells`; `build/logs/int_*.log`).
+    `actor_regions.*` (4/4), and `exploration.*` (6/6: `open_world`,
+    `open_world_east`, `open_world_m6`, `combat_swings`, `summon_spells`,
+    `dynamic_player_enrollment`; `build/logs/int_*.log`).
 - **Python gates (`EXIT=0`):** `test_run_tes3mp_runtime_safety.py` (10/10),
   `test_product_build_presets.py` (10/10), `test_tes3mp_target_boundaries.py` (18/18),
   `test_ci_workflow.py` (2/2), `test_actor_presentation_evidence.py` (3/3),

@@ -35,6 +35,14 @@ namespace TES3MP::Native
             mWorldCells.swap(other.mWorldCells);
         }
     };
+    inline ESM::RefNum sessionLastGenerated(
+        const EquipmentSessionValues& values, ESM::RefNum fallback = {}) noexcept
+    {
+        if (!values.mActors.empty()) return values.mActors.front().mLastGenerated;
+        if (!values.mContainers.empty()) return values.mContainers.front().mLastGenerated;
+        if (values.mWorldItems) return values.mWorldItems->mLastGenerated;
+        return fallback;
+    }
     void encodeEquipmentSession(const EquipmentSessionValues& values,
         std::span<const EquipmentBindings> bindings, EquipmentBytes& output,
         std::span<const EquipmentBindings> containers = {}, const EquipmentBindings* world = nullptr,

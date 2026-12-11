@@ -141,7 +141,34 @@ namespace TES3MP::ServerApp
         }
 
         auto preparation = std::get<AuthenticatedJoinPreparation>(std::move(prepared));
-        const auto cancel = [this, id = preparation.id]() noexcept { mJoins.cancel(id); };
+        bool enrolledNativePlayer = false;
+        const auto cancel = [this, id = preparation.id, player = preparation.join.player, &enrolledNativePlayer]() noexcept {
+            if (enrolledNativePlayer && mNativeInventory)
+            {
+                mNativeInventory->unenrollLastPlayer(player);
+                enrolledNativePlayer = false;
+            }
+            mJoins.cancel(id);
+        };
+
+        if (mNativeInventory && !mNativeInventory->hasEnrolledPlayer(preparation.join.player))
+        {
+            bool enrolled = false;
+            try
+            {
+                enrolled = mNativeInventory->enrollPlayer(preparation.join.player);
+            }
+            catch (...)
+            {
+                enrolled = false;
+            }
+            if (!enrolled)
+            {
+                cancel();
+                return { JoinCompositionResult::QueueRejected, std::nullopt };
+            }
+            enrolledNativePlayer = true;
+        }
 
         auto issued = mAuthentication.issueInitial(principal, preparation.join.session, generation, context);
         if (!std::holds_alternative<AuthenticationAcceptedMessage>(issued))
@@ -218,6 +245,8 @@ namespace TES3MP::ServerApp
         auto committed = mJoins.commit(preparation.id);
         if (auto* joined = std::get_if<AuthenticatedJoinResult>(&committed))
             return { JoinCompositionResult::Committed, std::move(*joined) };
+        if (enrolledNativePlayer && mNativeInventory)
+            mNativeInventory->unenrollLastPlayer(preparation.join.player);
         return { JoinCompositionResult::CommitRejected, std::nullopt };
     }
 }

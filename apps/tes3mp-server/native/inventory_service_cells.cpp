@@ -285,7 +285,7 @@ namespace TES3MP::Native
                 batchItem.placedWorldItems.push_back(ref);
             if (saved && !saved->worldItemsBytes.empty())
             {
-                const auto anchor = mRuntime.ownerPtr(0).getCellRef().getRefNum();
+                const auto anchor = mRuntime.worldAnchorRefNum();
                 const auto env = mRuntime.expectedEnvelope(anchor);
                 batchItem.restoredWorldItems = decodePlainValues(saved->worldItemsBytes, env,
                     mRuntime.mStore, refs, nullptr, false, mRuntime.mWorldCapacity);
@@ -347,7 +347,8 @@ namespace TES3MP::Native
         if (mBinding.mExtendPersonalScripts)
         {
             stagedStories = mBinding.mExtendPersonalScripts(discovered, mBinding.mPersonalScripts,
-                mBinding.mQuestItemSources, mBinding.mScriptedActivations, mBinding.mScriptedActivators);
+                mBinding.mQuestItemSources, mBinding.mScriptedActivations, mBinding.mScriptedActivators,
+                mBinding.mPlayers);
             if (stagedStories && stagedStories->personalScripts)
             {
                 std::map<std::pair<uint64_t, uint64_t>, size_t> oldIndex;
@@ -490,7 +491,7 @@ namespace TES3MP::Native
             // initialCombat requires at least 1 player base + actors; use a single player placeholder + newBasesOnly.
             std::vector<ESM::RefId> tempBases;
             tempBases.reserve(1 + newBasesOnly.size());
-            tempBases.push_back(mBinding.mActors.front().mBase);
+            tempBases.push_back(!mBinding.mActors.empty() ? mBinding.mActors.front().mBase : mBinding.mDefaultPlayerActorBase);
             tempBases.insert(tempBases.end(), newBasesOnly.begin(), newBasesOnly.end());
             const auto tempCombat = initialCombat(tempBases, 1, mRuntime.mStore, mBinding.mLootSeed, true, newPlacementsOnly);
 
@@ -1439,7 +1440,7 @@ namespace TES3MP::Native
         auto& g = save.global;
         g.tick = tick;
         g.registryRevision = stagedEquip ? stagedEquip->mRevision : mWorld.getPtrRegistryRevision();
-        g.lastGeneratedRefNum = stagedEquip ? stagedEquip->mActors.front().mLastGenerated : mWorld.getLastGeneratedRefNum();
+        g.lastGeneratedRefNum = stagedEquip ? sessionLastGenerated(*stagedEquip, mWorld.getLastGeneratedRefNum()) : mWorld.getLastGeneratedRefNum();
         g.combatRng = combat.rng;
         g.powerClockMs = combat.powerClockMs;
         g.levitationEnabled = combat.levitationEnabled;
@@ -1607,8 +1608,8 @@ namespace TES3MP::Native
                 for (size_t i = 0; i < resources.mContainers.size(); ++i)
                     contBindings.push_back({ contEnvelopes[i], mRuntime.mStore, refs, mRuntime.mScriptLocals,
                         mRuntime.mStore.find(resources.mContainers[i].mBase) != ESM::Container::sRecordId });
-                auto worldBinding = bindings[0];
-                worldBinding.mMaximumItems = mRuntime.mWorldCapacity;
+                const auto worldEnvelope = mRuntime.expectedEnvelope(mRuntime.worldAnchorRefNum());
+                EquipmentBindings worldBinding{ worldEnvelope, mRuntime.mStore, refs, mRuntime.mScriptLocals, true, mRuntime.mWorldCapacity };
                 stagedEquip.emplace();
                 decodeEquipmentSession(coreSpan, bindings, *stagedEquip, contBindings,
                     mRuntime.mWorldItems ? &worldBinding : nullptr,
@@ -1723,7 +1724,7 @@ namespace TES3MP::Native
 
         // Reassemble admitted ground world items.
         sessionValues.mWorldItems.emplace();
-        sessionValues.mWorldItems->mActor = mRuntime.ownerPtr(0).getCellRef().getRefNum();
+        sessionValues.mWorldItems->mActor = mRuntime.worldAnchorRefNum();
         sessionValues.mWorldItems->mLastGenerated = save.global.lastGeneratedRefNum;
         sessionValues.mWorldCells.emplace();
         for (size_t areaIdx = 0; areaIdx < mBinding.mAreas.size(); ++areaIdx)

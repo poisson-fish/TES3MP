@@ -111,9 +111,18 @@ namespace TES3MP::Native
             std::vector<InventoryContainerBinding> newScriptedActivations;
             std::vector<InventoryContainerBinding> newScriptedActivators;
         };
+        struct PlayerEnrollmentResources
+        {
+            BoundCastAnimations casts;
+            BoundHitAnimations hits;
+            std::function<MeleeAnimation(const ESM::Weapon*, std::string_view)> melee;
+            std::shared_ptr<const PersonalScripts> personalScripts;
+        };
 
         std::vector<PlayerId> mPlayers;
         std::vector<EquipmentActorBinding> mActors;
+        ESM::RefId mDefaultPlayerActorBase;
+        bool mDynamicPlayers = false;
         std::array<unsigned char, 32> mContent{};
         std::vector<InventoryContainerBinding> mContainers;
         int mLootLevel = 1;
@@ -138,7 +147,10 @@ namespace TES3MP::Native
             const std::shared_ptr<const PersonalScripts>& existingScripts,
             std::span<const QuestItemSource> existingSources,
             std::span<const InventoryContainerBinding> existingActivations,
-            std::span<const InventoryContainerBinding> existingActivators)> mExtendPersonalScripts;
+            std::span<const InventoryContainerBinding> existingActivators,
+            std::span<const PlayerId> currentPlayers)> mExtendPersonalScripts;
+        std::function<PlayerEnrollmentResources(PlayerId player, ESM::RefId actorBase,
+            const std::shared_ptr<const PersonalScripts>& existingScripts)> mEnrollPlayerResources;
         std::function<std::shared_ptr<InteriorActorScene>(
             std::span<const CellId> evictedWireCells,
             std::span<const ESM::RefId> evictedEngineCells,
@@ -251,6 +263,22 @@ namespace TES3MP::Native
         EquipmentBytes mLuaRuntimeImage;
         std::vector<PlayerPhysicsState> mPlayerFrames;
         std::map<PlayerId, std::pair<uint64_t, uint64_t>> mPlayerControlBindings;
+        struct PendingEnrollmentRollback
+        {
+            PlayerId player;
+            size_t priorRevision = 0;
+            std::shared_ptr<const PersonalScripts> priorPersonalScripts;
+            std::optional<PersonalScripts::State> priorPersonalState;
+            EquipmentBytes priorPersonalImage;
+            EquipmentBytes priorCoreImage;
+            EquipmentBytes priorImage;
+            EquipmentBytes priorActorImage;
+            EquipmentBytes priorLastSceneImage;
+            uint64_t priorActorImageGeneration = 0;
+            std::vector<uint8_t> priorConstantReconciled;
+            std::vector<uint8_t> priorPassiveReconciled;
+        };
+        std::optional<PendingEnrollmentRollback> mPendingEnrollmentRollback;
         void bindPhysicsPlayers(InteriorActorScene&, std::span<const PlayerPhysicsState>,
             std::span<const uint64_t> removed = {}, std::span<const ActorSceneDoor> doorsOverride = {}) const;
         class PlayerPhysicsTransaction;
@@ -545,6 +573,9 @@ namespace TES3MP::Native
             ServerTick tick, PreparedNativeInventory& candidate) override;
         std::span<const std::byte> inventoryImage() const noexcept override;
         void synchronizeCells(const CanonicalServerState& players) override;
+        bool hasEnrolledPlayer(PlayerId player) const noexcept override;
+        bool enrollPlayer(PlayerId player) override;
+        void unenrollLastPlayer(PlayerId player) noexcept override;
         const std::vector<bool>& activeAreas() const noexcept { return mActiveAreas; }
         size_t admittedCellCount() const noexcept { return mBinding.mAreas.size(); }
         size_t dormantCellCount() const noexcept { return mDormantSavedCells.size(); }
