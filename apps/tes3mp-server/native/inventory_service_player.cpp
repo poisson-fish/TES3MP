@@ -711,9 +711,11 @@ namespace TES3MP::Native
             {
                 // Unwind temporary staged state before admitting destination cells / loading
                 // destination collision geometry so prepareStagedPlayers finds live hulls.
-                std::unique_ptr<PreparedNativeInventory> reCommand = dialogue
-                    ? std::unique_ptr<PreparedNativeInventory>(std::move(dialogue))
-                    : std::move(native->command);
+                std::unique_ptr<PreparedNativeInventory> reCommand = native->retryCommand
+                    ? std::move(native->retryCommand)
+                    : dialogue
+                        ? std::unique_ptr<PreparedNativeInventory>(std::move(dialogue))
+                        : std::move(native->command);
                 mBinding.mNavigatingActor = std::move(restore.scene);
                 mPlayerFrames.swap(restore.frames);
                 restore.active = false;
@@ -721,6 +723,8 @@ namespace TES3MP::Native
                 mPreparingPersonalState = scopeRestore.previous;
                 for (const auto& cell : missingCells)
                     admitCellNeighborhood(cell);
+                if (auto* retryDialogue = dynamic_cast<DialogueTransaction*>(reCommand.get()))
+                    retryDialogue->beforeGeneration = mActorImageGeneration;
                 if (mBinding.mGeometryActivity)
                 {
                     std::vector<bool> geometry = mActiveGeometry;
@@ -1342,6 +1346,9 @@ namespace TES3MP::Native
                         EquipmentSessionValues values;
                         std::ignore = stagedWeaponCore(
                             native->wear, native->command.get(), native->charges, native->respawn.get(), {}, &values, nullptr, false);
+                        const auto& bound = native->membership ? *native->membership : mBinding;
+                        if (native->membership)
+                            values.mContainers.resize(bound.mContainers.size());
                         if (native->loot)
                             for (size_t i = 0; i < values.mContainers.size() + playersCount; ++i)
                                 if (native->loot->replaces(i))
@@ -1351,9 +1358,12 @@ namespace TES3MP::Native
                                 mRuntime.mScriptLocals);
                         if (!modified.empty())
                         {
+                            const auto syncedCounter = sessionLastGenerated(values, mWorld.getLastGeneratedRefNum());
+                            for (auto& v : values.mActors) v.mLastGenerated = syncedCounter;
+                            for (auto& v : values.mContainers) v.mLastGenerated = syncedCounter;
+                            if (values.mWorldItems) values.mWorldItems->mLastGenerated = syncedCounter;
                             if (values.mRevision <= mWorld.getPtrRegistryRevision())
                                 values.mRevision = mWorld.getPtrRegistryRevision() + 1;
-                            const auto& bound = native->membership ? *native->membership : mBinding;
                             std::vector<EquipmentContainerBinding> all, dynamic;
                             for (size_t i = 0; i < bound.mContainers.size(); ++i)
                             {

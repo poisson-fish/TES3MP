@@ -1,6 +1,10 @@
 #ifndef MWGUI_JAILSCREEN_H
 #define MWGUI_JAILSCREEN_H
 
+#include <span>
+#include <string>
+#include <vector>
+
 #include "timeadvancer.hpp"
 #include "windowbase.hpp"
 
@@ -11,6 +15,7 @@ namespace MWGui
     public:
         JailScreen();
         void goToJail(int days);
+        void goToJailServerAuthoritative(int days, std::span<const std::string> messages);
 
         void onFrame(float dt) override;
 
@@ -20,6 +25,8 @@ namespace MWGui
 
     private:
         int mDays;
+        bool mServerAuthoritative = false;
+        std::vector<std::string> mServerMessages;
 
         float mFadeTimeRemaining;
 

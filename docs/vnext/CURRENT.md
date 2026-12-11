@@ -53,6 +53,20 @@ OpenMW adapter, CMake, tests, scripts, and registries:
   Player death now clears that player's provoked `engagements` (plus fleeing/cast/summon
   targets), and Guard kills clear `bounty` and `crimeDisposition` when
   `clear_bounty_on_guard_death` is enabled in `server.cfg` (default `true`).
+- **Generalized networked AI, guards, crime, jail, persuasion & pickpocket (2026-12-11):**
+  Unified per-actor `ActorAiState` across all loaded ESM content (dynamic AI settings,
+  per-player aggro/pursuit/disposition, combat potions, werewolf fear, guard-vs-creature
+  and ally siding, crowd avoidance, door opening, torch/shield lighting, ambient `idle2`–
+  `idle9`, head tracking, voice cues, and scoped MWScript AI/crime opcodes) persisted in
+  `TS3WLD01` v2. Wired full guard crime/arrest/jail behavior (assault, murder, theft,
+  trespass, pickpocket, guard `AiPursue`, death-warrant kill-on-sight, movement-locked
+  forced arrest greeting with `Function_Alarmed` full fine vs voluntary turn-in, Resist
+  Arrest on close/interrupt, shared `"stolen_goods"` lock-50 evidence chest confiscation,
+  closest `prisonmarker` teleport, 27-skill jail progression, solo-only world clock advance,
+  server-authoritative `JailScreen`), plus live persuasion (`@persuade` + disposition bar)
+  and sneaking pickpocket (`@pickpocket_open`/`@pickpocket_close`). Fixed neighbor NPC
+  respawn velocity clamping, `compact_wire` `wideVelocity` decoding, and pre-seed
+  delta-only `selfSpatial` handling/repeats across session resume.
 
 ## Verified evidence
 
@@ -71,9 +85,17 @@ OpenMW adapter, CMake, tests, scripts, and registries:
   - `tes3mp_native_integration_tests` (`native-integration`, 33/33 cases against
     Morrowind + Tribunal + Bloodmoon): `loadout.*` (6/6), `door.*` (4/4),
     `environment.*` (5/5), `placement.*` (2/2), `presentation.*` (5/5),
-    `actor_regions.*` (4/4), and `exploration.*` (7/7: `open_world`,
+    `actor_regions.*` (4/4), and `exploration.*` (8/8: `open_world`,
     `open_world_east`, `open_world_m6`, `combat_swings`, `summon_spells`,
-    `dynamic_player_enrollment`, `death_hostility_reset`; `build/logs/int_*.log`).
+    `dynamic_player_enrollment`, `death_hostility_reset`, `guard_arrest_jail_ai`;
+    `build/logs/step7_*.log`).
+  - Windows x64 (`build/vnext-product`, 2026-12-11, `EXIT=0`): `openmw.exe` linked;
+    targeted passes across `tes3mp_protocol_tests --filter protocol.compact_wire` (1/1),
+    `tes3mp_transport_tests` (4/4), `tes3mp_client_session_tests` (5/5),
+    `tes3mp_server_app_tests` (17/17),
+    `openmw_tes3mp_adapter_tests` (`personal_dialogue`, `remote_locomotion_coordinates`),
+    `tes3mp_native_unit_tests --filter native.unit.ai_magic.` (20/20), and
+    `tes3mp_native_integration_tests` (`death_hostility_reset`, `guard_arrest_jail_ai`).
 - **Python gates (`EXIT=0`):** `test_run_tes3mp_runtime_safety.py` (10/10),
   `test_product_build_presets.py` (10/10), `test_tes3mp_target_boundaries.py` (18/18),
   `test_ci_workflow.py` (2/2), `test_actor_presentation_evidence.py` (3/3),

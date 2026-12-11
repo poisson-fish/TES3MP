@@ -8,6 +8,7 @@
 #include "../mwbase/environment.hpp"
 #include "../mwbase/world.hpp"
 
+#include "crimeresult.hpp"
 #include "npcstats.hpp"
 
 namespace MWMechanics
@@ -30,34 +31,14 @@ namespace MWMechanics
 
     bool Pickpocket::getDetected(float valueTerm)
     {
-        float x = getChanceModifier(mThief);
-        float y = getChanceModifier(mVictim, valueTerm);
-
-        float t = 2 * x - y;
-
-        float pcSneak = static_cast<float>(mThief.getClass().getSkill(mThief, ESM::Skill::Sneak));
-        int iPickMinChance = MWBase::Environment::get()
-                                 .getESMStore()
-                                 ->get<ESM::GameSetting>()
-                                 .find("iPickMinChance")
-                                 ->mValue.getInteger();
-        int iPickMaxChance = MWBase::Environment::get()
-                                 .getESMStore()
-                                 ->get<ESM::GameSetting>()
-                                 .find("iPickMaxChance")
-                                 ->mValue.getInteger();
-
+        const NpcStats& thiefStats = mThief.getClass().getNpcStats(mThief);
+        const NpcStats& victimStats = mVictim.getClass().getNpcStats(mVictim);
+        const auto& gmst = MWBase::Environment::get().getESMStore()->get<ESM::GameSetting>();
+        const int iPickMinChance = gmst.find("iPickMinChance")->mValue.getInteger();
+        const int iPickMaxChance = gmst.find("iPickMaxChance")->mValue.getInteger();
         auto& prng = MWBase::Environment::get().getWorld()->getPrng();
-        int roll = Misc::Rng::roll0to99(prng);
-        if (t < pcSneak / iPickMinChance)
-        {
-            return (roll > int(pcSneak / iPickMinChance));
-        }
-        else
-        {
-            t = std::min(float(iPickMaxChance), t);
-            return (roll > int(t));
-        }
+        return pickpocketDetected(thiefStats, thiefStats.getFatigueTerm(), victimStats, victimStats.getFatigueTerm(),
+            valueTerm, iPickMinChance, iPickMaxChance, prng);
     }
 
     bool Pickpocket::pick(const MWWorld::Ptr& item, int count)

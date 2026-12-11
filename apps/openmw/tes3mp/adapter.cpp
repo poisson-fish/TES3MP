@@ -105,6 +105,8 @@ namespace TES3MP::OpenMWAdapter
                 mPresentation.clear();
                 mPersonalDialogue.clear();
                 mPersonalDialogueDirty.clear();
+                mMovementLocked = false;
+                mPersonalSpeakerDisposition.reset();
                 mPendingPersonal.reset();
                 mPendingParty.reset();
                 mPendingDiscontinuityResyncAt.reset();
@@ -156,6 +158,10 @@ namespace TES3MP::OpenMWAdapter
                 // discarding transient output until the character is ready.
                 for (const auto& view : advanced.personalDialogue)
                 {
+                    if (view.story == StockDialogueStory)
+                        mMovementLocked = view.lockMovement;
+                    if (view.speakerDisposition)
+                        mPersonalSpeakerDisposition = *view.speakerDisposition;
                     auto found = std::ranges::find(mPersonalDialogue, view.story, &ReliablePersonalDialogue::story);
                     auto persistent = view;
                     persistent.response.clear();
@@ -173,6 +179,8 @@ namespace TES3MP::OpenMWAdapter
                         && (view.encounter ? view.encounter->partyRevision : 0) > mPendingParty->priorPartyRevision)
                         mPendingParty.reset();
                 }
+                if (advanced.selfCrimeState)
+                    mMovementLocked = advanced.selfCrimeState->movementLocked;
                 if (advanced.inventoryReplicationCompleted || advanced.playerInventoryApplied
                     || advanced.groundItemsApplied || advanced.equipmentSnapshotApplied)
                     mHasInventoryLane = true;
@@ -694,6 +702,20 @@ namespace TES3MP::OpenMWAdapter
                         closeForProviderFailure(ProviderResult::PresentationFailed);
                         return;
                     }
+                if (mGameRunning
+                    && (advanced.selfAllSkills || advanced.selfCrimeState || advanced.jailServed
+                        || !advanced.voiceCues.empty() || !advanced.notifications.empty()
+                        || advanced.pickpocketSession))
+                {
+                    if (mPresentation.applyAiCrimeCue(advanced.selfAllSkills, advanced.selfCrimeState,
+                            advanced.jailServed, advanced.voiceCues, advanced.notifications,
+                            advanced.pickpocketSession, now)
+                        != ProviderResult::Accepted)
+                    {
+                        closeForProviderFailure(ProviderResult::PresentationFailed);
+                        return;
+                    }
+                }
                 if (mGameRunning && mPresentation.advance(now) != ProviderResult::Accepted)
                 {
                     closeForProviderFailure(ProviderResult::PresentationFailed);
@@ -1027,7 +1049,28 @@ namespace TES3MP::OpenMWAdapter
 
             bool closePersonalDialogue(std::pair<uint64_t, uint64_t> speaker) noexcept override
             {
+                mPersonalSpeakerDisposition.reset();
                 return queuePersonalDialogueLifecycle(speaker, StockDialogueClose);
+            }
+
+            bool openPickpocket(std::pair<uint64_t, uint64_t> speaker) noexcept override
+            {
+                return queuePersonalDialogueLifecycle(speaker, StockDialoguePickpocketOpen);
+            }
+
+            bool closePickpocket(std::pair<uint64_t, uint64_t> speaker) noexcept override
+            {
+                return queuePersonalDialogueLifecycle(speaker, StockDialoguePickpocketClose);
+            }
+
+            bool isMovementLocked() const noexcept override
+            {
+                return mMovementLocked;
+            }
+
+            std::optional<std::int32_t> personalSpeakerDisposition() const noexcept override
+            {
+                return mPersonalSpeakerDisposition;
             }
 
             bool submitPartyCommand(const PartyIntent& intent) noexcept override
@@ -1152,6 +1195,8 @@ namespace TES3MP::OpenMWAdapter
                 mPresentation.clear();
                 mPersonalDialogue.clear();
                 mPersonalDialogueDirty.clear();
+                mMovementLocked = false;
+                mPersonalSpeakerDisposition.reset();
                 mPendingParty.reset();
                 mMotion = MotionIntentTracker(mMovementMetrics);
                 mPoseEvidence.clear();
@@ -1235,6 +1280,8 @@ namespace TES3MP::OpenMWAdapter
                 mPresentation.clear();
                 mPersonalDialogue.clear();
                 mPersonalDialogueDirty.clear();
+                mMovementLocked = false;
+                mPersonalSpeakerDisposition.reset();
                 mPendingPersonal.reset();
                 mPendingParty.reset();
                 mPendingDiscontinuityResyncAt.reset();
@@ -1295,6 +1342,8 @@ namespace TES3MP::OpenMWAdapter
                 mPresentation.clear();
                 mPersonalDialogue.clear();
                 mPersonalDialogueDirty.clear();
+                mMovementLocked = false;
+                mPersonalSpeakerDisposition.reset();
                 mPendingPersonal.reset();
                 mPendingParty.reset();
                 mPendingDiscontinuityResyncAt.reset();
@@ -1365,6 +1414,8 @@ namespace TES3MP::OpenMWAdapter
             std::optional<PendingParty> mPendingParty;
             std::vector<ReliablePersonalDialogue> mPersonalDialogue;
             std::vector<uint64_t> mPersonalDialogueDirty;
+            bool mMovementLocked = false;
+            std::optional<std::int32_t> mPersonalSpeakerDisposition;
             bool mReady = false;
             bool mGameRunning = true;
             bool mPresentationBootstrapPending = false;

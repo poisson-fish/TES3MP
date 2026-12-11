@@ -601,6 +601,28 @@ namespace TES3MP
             count(TransportTelemetryKind::WouldBlock, TransportChannel::LatestWins);
             return OutboundPumpResult::Blocked;
         };
+        std::array<std::optional<std::vector<std::byte>>*, 3> worldLatest{
+            &mLatest, &mEquipmentLatest, &mCombatLatest
+        };
+        const auto firstLatest = mNextWorldLatest;
+        for (std::size_t offset = 0; offset < worldLatest.size() && attempts < mPolicy.sendAttemptsPerPump
+             && mLatestRate.tokens != 0;
+             ++offset)
+        {
+            const auto index = (firstLatest + offset) % worldLatest.size();
+            const auto result = sendLatest(*worldLatest[index]);
+            if (result == OutboundPumpResult::TransportFailed)
+            {
+                if (progressed)
+                    runtime.flush(connection);
+                return result;
+            }
+            if (result == OutboundPumpResult::Idle)
+                continue;
+            mNextWorldLatest = (index + 1) % worldLatest.size();
+            if (result == OutboundPumpResult::Blocked)
+                break;
+        }
         while (!mCompactLatest.empty() && attempts < mPolicy.sendAttemptsPerPump && mLatestRate.tokens != 0)
         {
             const TransportResult result
@@ -623,28 +645,6 @@ namespace TES3MP
                     runtime.flush(connection);
                 return OutboundPumpResult::TransportFailed;
             }
-        }
-        std::array<std::optional<std::vector<std::byte>>*, 3> worldLatest{
-            &mLatest, &mEquipmentLatest, &mCombatLatest
-        };
-        const auto firstLatest = mNextWorldLatest;
-        for (std::size_t offset = 0; offset < worldLatest.size() && attempts < mPolicy.sendAttemptsPerPump
-             && mLatestRate.tokens != 0;
-             ++offset)
-        {
-            const auto index = (firstLatest + offset) % worldLatest.size();
-            const auto result = sendLatest(*worldLatest[index]);
-            if (result == OutboundPumpResult::TransportFailed)
-            {
-                if (progressed)
-                    runtime.flush(connection);
-                return result;
-            }
-            if (result == OutboundPumpResult::Idle)
-                continue;
-            mNextWorldLatest = (index + 1) % worldLatest.size();
-            if (result == OutboundPumpResult::Blocked)
-                break;
         }
 
         if (mPlayerControlLatest && attempts < mPolicy.sendAttemptsPerPump && mPlayerControlRate.tokens != 0)

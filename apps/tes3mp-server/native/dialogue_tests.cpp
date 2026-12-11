@@ -1421,6 +1421,10 @@ namespace
             std::vector<std::pair<uint64_t, uint64_t>> opened;
             std::vector<std::pair<uint64_t, uint64_t>> closed;
             void frame(float) noexcept override {}
+            CharacterLifecycle characterLifecycle() const noexcept override
+            {
+                return CharacterLifecycle::EstablishedCharacter;
+            }
             bool ownsPersonalDialogue() const noexcept override { return personal; }
             std::span<const ReliablePersonalDialogue> personalDialogue() const noexcept override { return views; }
             std::optional<std::pair<uint64_t, uint64_t>> dialogueSpeaker(

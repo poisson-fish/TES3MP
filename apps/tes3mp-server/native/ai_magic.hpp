@@ -6,7 +6,7 @@
 #include <span>
 #include <array>
 
-namespace ESM { struct Weapon; }
+namespace ESM { struct Potion; struct Weapon; }
 
 namespace TES3MP::Native
 {
@@ -68,6 +68,26 @@ namespace TES3MP::Native
     std::optional<float> rateAiWeapon(const AiMagicContext& context, const ESM::Weapon& weapon,
         int condition, float charge, bool enchantedWeaponsAreMagical, const MWWorld::ESMStore& content,
         float arrowRating = 0.f, float boltRating = 0.f);
+
+    struct AiMagicPotion
+    {
+        ESM::RefNum instance;
+        const ESM::Potion* record = nullptr;
+    };
+
+    struct PreparedAiPotionUse
+    {
+        ESM::RefNum instance;
+        ESM::RefId recordId;
+        PreparedInstantEffects effects;
+        float rating = 0.f;
+    };
+
+    // Stock combat potion selection: rates carried potions (Restore Health/Magicka/Fatigue,
+    // Cure Poison/Paralysis, buffs) against current actor state without mutating inventory.
+    std::optional<PreparedAiPotionUse> prepareAiPotionUse(const AiMagicContext& context,
+        std::span<const AiMagicPotion> potions, std::span<const AiMagicSpell> spells,
+        const MWWorld::ESMStore& content);
 
     // Read-only selection: no cost, charge, RNG, effects or presentation changes.
     // Enumerate equipped WhenUsed items first, then known spells, as stock AI

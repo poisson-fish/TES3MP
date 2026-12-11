@@ -53,8 +53,9 @@ namespace TES3MP::Native
         const ESM::RefId& sourceRecord() const { return mRuntime.sourceRecord(); }
         const std::vector<ESM::RefId>& foreignTargets() const { return mRuntime.foreignTargets(); }
         Interpreter::Program compileResult(std::string_view source, bool physical = false,
-            const ESM::RefId& reference = {}, bool restoration = false, bool relocation = false, bool activity = false) const
-        { return mRuntime.compileResult(source, physical, reference, restoration, relocation, activity); }
+            const ESM::RefId& reference = {}, bool restoration = false, bool relocation = false, bool activity = false,
+            bool crime = false) const
+        { return mRuntime.compileResult(source, physical, reference, restoration, relocation, activity, crime); }
         MWScript::WorldScript::Invocation executeResult(const State& state, const MWScript::ExecutionContext& execution,
             const MWWorld::ESMStore& content, const MWScript::ReferenceResolver& resolver, MWScript::ScriptState& bank,
             MWScript::GlobalScriptDesc& caller, MWScript::DialogueState& dialogue, const Interpreter::Program& program,

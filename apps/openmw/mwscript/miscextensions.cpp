@@ -824,6 +824,12 @@ namespace MWScript
             void execute(Interpreter::Runtime& runtime) override
             {
                 MWWorld::Ptr ptr = R()(runtime);
+                auto& context = static_cast<InterpreterContext&>(runtime.getContext());
+                if (context.getExecutionContext())
+                {
+                    runtime.push(context.getAttacked(ptr) ? 1 : 0);
+                    return;
+                }
 
                 runtime.push(ptr.getClass().getCreatureStats(ptr).getAttacked());
             }
@@ -1395,6 +1401,12 @@ namespace MWScript
         public:
             void execute(Interpreter::Runtime& runtime) override
             {
+                auto& context = static_cast<InterpreterContext&>(runtime.getContext());
+                if (context.getExecutionContext())
+                {
+                    context.goToJail();
+                    return;
+                }
                 MWBase::World* world = MWBase::Environment::get().getWorld();
                 world->goToJail();
             }
@@ -1405,6 +1417,12 @@ namespace MWScript
         public:
             void execute(Interpreter::Runtime& runtime) override
             {
+                auto& context = static_cast<InterpreterContext&>(runtime.getContext());
+                if (context.getExecutionContext())
+                {
+                    context.payFine(true);
+                    return;
+                }
                 MWWorld::Ptr player = MWMechanics::getPlayer();
                 player.getClass().getNpcStats(player).setBounty(0);
                 MWBase::World* world = MWBase::Environment::get().getWorld();
@@ -1419,6 +1437,12 @@ namespace MWScript
         public:
             void execute(Interpreter::Runtime& runtime) override
             {
+                auto& context = static_cast<InterpreterContext&>(runtime.getContext());
+                if (context.getExecutionContext())
+                {
+                    context.payFine(false);
+                    return;
+                }
                 MWWorld::Ptr player = MWMechanics::getPlayer();
                 player.getClass().getNpcStats(player).setBounty(0);
                 MWBase::Environment::get().getWorld()->getPlayer().recordCrimeId();
@@ -1430,6 +1454,12 @@ namespace MWScript
         public:
             void execute(Interpreter::Runtime& runtime) override
             {
+                auto& context = static_cast<InterpreterContext&>(runtime.getContext());
+                if (context.getExecutionContext())
+                {
+                    runtime.push(context.getPcInJail() ? 1 : 0);
+                    return;
+                }
                 runtime.push(MWBase::Environment::get().getWorld()->isPlayerInJail());
             }
         };
@@ -1879,6 +1909,26 @@ namespace MWScript
             interpreter.installSegment5<OpDisable<ExplicitRef>>(Compiler::Misc::opcodeDisableExplicit);
             interpreter.installSegment5<OpGetDisabled<ImplicitRef>>(Compiler::Misc::opcodeGetDisabled);
             interpreter.installSegment5<OpGetDisabled<ExplicitRef>>(Compiler::Misc::opcodeGetDisabledExplicit);
+        }
+
+        void registerCrimeOpcodes(Compiler::Extensions& extensions)
+        {
+            extensions.registerInstruction("payfine", "", Compiler::Misc::opcodePayFine);
+            extensions.registerInstruction("payfinethief", "", Compiler::Misc::opcodePayFineThief);
+            extensions.registerInstruction("gotojail", "", Compiler::Misc::opcodeGoToJail);
+            extensions.registerFunction("getpcinjail", 'l', "", Compiler::Misc::opcodeGetPcInJail);
+            extensions.registerFunction("getattacked", 'l', "", Compiler::Misc::opcodeGetAttacked,
+                Compiler::Misc::opcodeGetAttackedExplicit);
+        }
+
+        void installCrimeOpcodes(Interpreter::Interpreter& interpreter)
+        {
+            interpreter.installSegment5<OpPayFine>(Compiler::Misc::opcodePayFine);
+            interpreter.installSegment5<OpPayFineThief>(Compiler::Misc::opcodePayFineThief);
+            interpreter.installSegment5<OpGoToJail>(Compiler::Misc::opcodeGoToJail);
+            interpreter.installSegment5<OpGetPcInJail>(Compiler::Misc::opcodeGetPcInJail);
+            interpreter.installSegment5<OpGetAttacked<ImplicitRef>>(Compiler::Misc::opcodeGetAttacked);
+            interpreter.installSegment5<OpGetAttacked<ExplicitRef>>(Compiler::Misc::opcodeGetAttackedExplicit);
         }
 
         void installScriptOpcodes(Interpreter::Interpreter& interpreter)

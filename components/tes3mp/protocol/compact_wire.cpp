@@ -662,6 +662,9 @@ namespace TES3MP
             const bool wideVelocity = hasVelocity
                 && (std::abs(value.velocity[0]) > 4096.f || std::abs(value.velocity[1]) > 4096.f
                     || std::abs(value.velocity[2]) > 4096.f);
+            const bool hasLocomotion = value.locomotion != LocomotionMode::Walk;
+            const bool hasIdleAnim = value.idleAnim != 0;
+            const bool hasHeadTrack = value.headTracking;
             std::uint8_t flags = 0;
             if (hasVelocity)
                 flags |= 0x01u;
@@ -669,6 +672,12 @@ namespace TES3MP
                 flags |= 0x02u;
             if (tickDiffers)
                 flags |= 0x04u;
+            if (hasLocomotion)
+                flags |= 0x08u;
+            if (hasIdleAnim)
+                flags |= 0x10u;
+            if (hasHeadTrack)
+                flags |= 0x20u;
             w.u8(flags);
             w.compactRefId(value.placement);
             if (tickDiffers)
@@ -695,17 +704,29 @@ namespace TES3MP
                     }
                 }
             }
+            if (hasLocomotion)
+                w.u8(static_cast<std::uint8_t>(value.locomotion));
+            if (hasIdleAnim)
+                w.u8(value.idleAnim);
+            if (hasHeadTrack)
+            {
+                w.u16(quantizeYawRadians(value.headYaw));
+                w.u16(quantizeYawRadians(value.headPitch));
+            }
         }
 
         CompactNpcMotionDelta readNpcMotion(Reader& r, ServerTick baseTick)
         {
             CompactNpcMotionDelta out;
             const auto flags = r.u8();
-            if ((flags & ~0x07u) != 0)
+            if ((flags & ~0x3fu) != 0)
                 throw std::invalid_argument("compact wire invalid npc motion flags");
             const bool hasVelocity = (flags & 0x01u) != 0;
             const bool wideVelocity = (flags & 0x02u) != 0;
             const bool tickDiffers = (flags & 0x04u) != 0;
+            const bool hasLocomotion = (flags & 0x08u) != 0;
+            const bool hasIdleAnim = (flags & 0x10u) != 0;
+            const bool hasHeadTrack = (flags & 0x20u) != 0;
             if (!hasVelocity && wideVelocity)
                 throw std::invalid_argument("compact wire npc velocity flag mismatch");
             out.placement = r.compactRefId();
@@ -728,7 +749,7 @@ namespace TES3MP
                     for (std::size_t axis = 0; axis < 3; ++axis)
                     {
                         out.velocity[axis] = r.f32();
-                        if (!validFiniteFloat(out.velocity[axis], 4096.f))
+                        if (!validFiniteFloat(out.velocity[axis], 50000.f))
                             throw std::invalid_argument("compact wire invalid npc velocity");
                     }
                 }
@@ -741,6 +762,27 @@ namespace TES3MP
                             throw std::invalid_argument("compact wire invalid quantized npc velocity");
                     }
                 }
+            }
+            if (hasLocomotion)
+            {
+                const auto mode = r.u8();
+                if (mode > static_cast<std::uint8_t>(LocomotionMode::Jump)
+                    || mode == static_cast<std::uint8_t>(LocomotionMode::Walk))
+                    throw std::invalid_argument("compact wire invalid npc locomotion mode");
+                out.locomotion = static_cast<LocomotionMode>(mode);
+            }
+            if (hasIdleAnim)
+            {
+                const auto idle = r.u8();
+                if (idle < 2 || idle > 9)
+                    throw std::invalid_argument("compact wire invalid npc idle animation");
+                out.idleAnim = idle;
+            }
+            if (hasHeadTrack)
+            {
+                out.headTracking = true;
+                out.headYaw = dequantizeYawRadians(r.u16());
+                out.headPitch = dequantizeYawRadians(r.u16());
             }
             return out;
         }
@@ -1449,12 +1491,26 @@ namespace TES3MP
             || value.hiddenActors.size() > MaximumEquipmentSnapshotActors
             || value.removedPlayers.size() > MaximumEquipmentSnapshotPlayers
             || value.removedActors.size() > MaximumEquipmentSnapshotActors
-            || (value.activeEffects && value.activeEffects->size() > MaximumReplicatedActiveMagicEffects))
+            || (value.activeEffects && value.activeEffects->size() > MaximumReplicatedActiveMagicEffects)
+            || value.voiceCues.size() > MaximumReplicatedVoiceCues
+            || value.notifications.size() > MaximumReplicatedNotifications
+            || (value.jailServed
+                && (!value.jailServed->days || value.jailServed->days > 100000
+                    || value.jailServed->messages.size() > MaximumReplicatedJailMessages))
+            || (value.selfCrimeState
+                && (value.selfCrimeState->bounty < 0 || value.selfCrimeState->bounty > 10'000'000
+                    || (value.selfCrimeState->forcedDrawState && *value.selfCrimeState->forcedDrawState > 2)))
+            || (value.pickpocketSession
+                && (!(value.pickpocketSession->actorId >> 63u) || !value.pickpocketSession->life)))
             return {};
         Writer w;
         w.u8(CompactWireVersion);
+        const bool hasExt2 = !value.voiceCues.empty() || !value.notifications.empty()
+            || value.pickpocketSession.has_value();
         const bool hasExt = value.selfSkills.has_value() || !value.removedPlayers.empty()
-            || !value.removedActors.empty() || value.activeEffects.has_value();
+            || !value.removedActors.empty() || value.activeEffects.has_value()
+            || value.selfAllSkills.has_value() || value.selfCrimeState.has_value()
+            || value.jailServed.has_value() || hasExt2;
         std::uint8_t flags = static_cast<std::uint8_t>((value.completeBaseline ? 0x01u : 0u)
             | (value.characterBodies ? 0x02u : 0u) | (value.physicalScope != 1 ? 0x04u : 0u)
             | (value.hiddenActorsPresent ? 0x08u : 0u) | (!value.members.empty() ? 0x10u : 0u)
@@ -1505,7 +1561,11 @@ namespace TES3MP
         {
             const std::uint8_t ext = static_cast<std::uint8_t>((value.selfSkills.has_value() ? 0x01u : 0u)
                 | (!value.removedPlayers.empty() ? 0x02u : 0u) | (!value.removedActors.empty() ? 0x04u : 0u)
-                | (value.activeEffects.has_value() ? 0x08u : 0u));
+                | (value.activeEffects.has_value() ? 0x08u : 0u)
+                | (value.selfAllSkills.has_value() ? 0x10u : 0u)
+                | (value.selfCrimeState.has_value() ? 0x20u : 0u)
+                | (value.jailServed.has_value() ? 0x40u : 0u)
+                | (hasExt2 ? 0x80u : 0u));
             w.u8(ext);
             if (value.selfSkills)
             {
@@ -1554,6 +1614,78 @@ namespace TES3MP
                     w.f32(e.magnitudePerSecond);
                     w.varu(e.startTick.value());
                     w.varu(e.endTick.value() - e.startTick.value());
+                }
+            }
+            if (value.selfAllSkills)
+            {
+                for (const auto& s : *value.selfAllSkills)
+                {
+                    if (!std::isfinite(s.value) || s.value < 0.f || s.value > 1e6f
+                        || !std::isfinite(s.progress) || s.progress < 0.f || s.progress >= 1.f)
+                        return {};
+                    w.f32(s.value);
+                    w.f32(s.progress);
+                }
+            }
+            if (value.selfCrimeState)
+            {
+                const auto& c = *value.selfCrimeState;
+                const std::uint8_t cFlags = static_cast<std::uint8_t>(
+                    (c.movementLocked ? 0x01u : 0u) | (c.forcedDrawState.has_value() ? 0x02u : 0u));
+                w.u8(cFlags);
+                w.varu(static_cast<std::uint64_t>(c.bounty));
+                if (c.forcedDrawState)
+                    w.u8(*c.forcedDrawState);
+            }
+            if (value.jailServed)
+            {
+                const auto& j = *value.jailServed;
+                w.varu(j.days);
+                w.varu(j.messages.size());
+                for (const auto& m : j.messages)
+                {
+                    if (!validText(m, 256))
+                        return {};
+                    w.string(m);
+                }
+            }
+            if (hasExt2)
+            {
+                const std::uint8_t ext2 = static_cast<std::uint8_t>((!value.voiceCues.empty() ? 0x01u : 0u)
+                    | (!value.notifications.empty() ? 0x02u : 0u)
+                    | (value.pickpocketSession.has_value() ? 0x04u : 0u));
+                w.u8(ext2);
+                if (!value.voiceCues.empty())
+                {
+                    w.varu(value.voiceCues.size());
+                    for (const auto& cue : value.voiceCues)
+                    {
+                        if (!(cue.actorId >> 63u) || !cue.life || cue.topicKind > 6
+                            || !validText(cue.soundFile, 256) || !validText(cue.subtitle, 512)
+                            || (cue.soundFile.empty() && cue.subtitle.empty()))
+                            return {};
+                        w.compactRefId(cue.actorId);
+                        w.varu(cue.life);
+                        w.u8(cue.topicKind);
+                        w.string(cue.soundFile);
+                        w.string(cue.subtitle);
+                    }
+                }
+                if (!value.notifications.empty())
+                {
+                    w.varu(value.notifications.size());
+                    for (const auto& n : value.notifications)
+                    {
+                        if (!validText(n, 256, false))
+                            return {};
+                        w.string(n);
+                    }
+                }
+                if (value.pickpocketSession)
+                {
+                    w.compactRefId(value.pickpocketSession->actorId);
+                    w.varu(value.pickpocketSession->life);
+                    w.u8(value.pickpocketSession->open ? 1u : 0u);
                 }
             }
         }
@@ -1633,8 +1765,6 @@ namespace TES3MP
         if ((flags & 0x80u) != 0)
         {
             const auto ext = r.u8();
-            if ((ext & ~0x0fu) != 0)
-                return std::nullopt;
             if ((ext & 0x01u) != 0)
             {
                 std::array<CombatSkillSnapshot, ReplicatedCombatSkillCount> skills{};
@@ -1697,6 +1827,99 @@ namespace TES3MP
                         static_cast<DirectMagicEffectKind>(effectKind), mag, startTick, *endTick });
                 }
                 out.activeEffects = std::move(effects);
+            }
+            if ((ext & 0x10u) != 0)
+            {
+                std::array<AllSkillSnapshot, ReplicatedAllSkillCount> skills{};
+                for (std::size_t i = 0; i < skills.size(); ++i)
+                {
+                    const float val = r.f32();
+                    const float prog = r.f32();
+                    if (!std::isfinite(val) || val < 0.f || val > 1e6f || !std::isfinite(prog) || prog < 0.f
+                        || prog >= 1.f)
+                        return std::nullopt;
+                    skills[i] = { val, prog };
+                }
+                out.selfAllSkills = skills;
+            }
+            if ((ext & 0x20u) != 0)
+            {
+                const auto cFlags = r.u8();
+                if ((cFlags & ~0x03u) != 0)
+                    return std::nullopt;
+                const auto rawBounty = r.varu();
+                if (rawBounty > 10'000'000ull)
+                    return std::nullopt;
+                PlayerCrimeState crime;
+                crime.bounty = static_cast<std::int32_t>(rawBounty);
+                crime.movementLocked = (cFlags & 0x01u) != 0;
+                if ((cFlags & 0x02u) != 0)
+                {
+                    const auto ds = r.u8();
+                    if (ds > 2)
+                        return std::nullopt;
+                    crime.forcedDrawState = ds;
+                }
+                out.selfCrimeState = crime;
+            }
+            if ((ext & 0x40u) != 0)
+            {
+                JailServedCue jail;
+                const auto days = r.varu();
+                if (days == 0 || days > 100000ull)
+                    return std::nullopt;
+                jail.days = static_cast<std::uint32_t>(days);
+                const auto n = r.count(MaximumReplicatedJailMessages);
+                jail.messages.reserve(n);
+                for (std::size_t i = 0; i < n; ++i)
+                    jail.messages.push_back(r.string(256));
+                out.jailServed = std::move(jail);
+            }
+            if ((ext & 0x80u) != 0)
+            {
+                const auto ext2 = r.u8();
+                if ((ext2 & ~0x07u) != 0 || ext2 == 0)
+                    return std::nullopt;
+                if ((ext2 & 0x01u) != 0)
+                {
+                    const auto n = r.count(MaximumReplicatedVoiceCues);
+                    if (n == 0)
+                        return std::nullopt;
+                    out.voiceCues.reserve(n);
+                    for (std::size_t i = 0; i < n; ++i)
+                    {
+                        ActorVoiceCue cue;
+                        cue.actorId = r.compactRefId();
+                        cue.life = r.varu();
+                        cue.topicKind = r.u8();
+                        cue.soundFile = r.string(256);
+                        cue.subtitle = r.string(512);
+                        if (!(cue.actorId >> 63u) || !cue.life || cue.topicKind > 6
+                            || (cue.soundFile.empty() && cue.subtitle.empty()))
+                            return std::nullopt;
+                        out.voiceCues.push_back(std::move(cue));
+                    }
+                }
+                if ((ext2 & 0x02u) != 0)
+                {
+                    const auto n = r.count(MaximumReplicatedNotifications);
+                    if (n == 0)
+                        return std::nullopt;
+                    out.notifications.reserve(n);
+                    for (std::size_t i = 0; i < n; ++i)
+                        out.notifications.push_back(r.string(256, false));
+                }
+                if ((ext2 & 0x04u) != 0)
+                {
+                    PickpocketSessionCue pp;
+                    pp.actorId = r.compactRefId();
+                    pp.life = r.varu();
+                    const auto openFlag = r.u8();
+                    if (!(pp.actorId >> 63u) || !pp.life || openFlag > 1)
+                        return std::nullopt;
+                    pp.open = openFlag != 0;
+                    out.pickpocketSession = pp;
+                }
             }
         }
         if (!r.empty())

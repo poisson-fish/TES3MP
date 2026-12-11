@@ -24,6 +24,8 @@ namespace MWScript
         void installEnableOpcodes(Interpreter::Interpreter& interpreter);
         void registerDisableOpcodes(Compiler::Extensions& extensions);
         void installDisableOpcodes(Interpreter::Interpreter& interpreter);
+        void registerCrimeOpcodes(Compiler::Extensions& extensions);
+        void installCrimeOpcodes(Interpreter::Interpreter& interpreter);
     }
 }
 

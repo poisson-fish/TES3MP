@@ -112,6 +112,11 @@ namespace TES3MP::ServerApp
                 std::array<float, 3> position{};
                 std::array<float, 3> velocity{};
                 float yaw = 0.f;
+                LocomotionMode locomotion = LocomotionMode::Walk;
+                std::uint8_t idleAnim = 0;
+                bool headTracking = false;
+                float headYaw = 0.f;
+                float headPitch = 0.f;
                 std::uint8_t repeatRemaining = 0;
             };
             std::map<std::uint64_t, SentNpcMotion> sentNpcMotions;
@@ -148,8 +153,12 @@ namespace TES3MP::ServerApp
             std::uint8_t emptyProjectileClearRepeats = 0;
             std::uint8_t emptyMagicProjectileClearRepeats = 0;
             std::optional<PlayerPhysicsBaseline> lastSelfPhysics;
+            std::optional<std::array<AllSkillSnapshot, ReplicatedAllSkillCount>> lastSelfAllSkills;
+            std::optional<PlayerCrimeState> lastSelfCrimeState;
             std::uint8_t selfPhysicsRepeat = 0;
             std::uint64_t lastSelfPhysicsTick = 0;
+            std::uint8_t selfSpatialMetaRepeat = 0;
+            std::uint64_t lastSelfSpatialMetaTick = 0;
             std::size_t trickleCursor = 0;
         };
 

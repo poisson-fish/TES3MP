@@ -834,7 +834,7 @@ namespace TES3MP::Native
             entry.restored = std::make_unique<RestoredPlainEquipment>(RestoredPlainEquipment::restore(
                 replacement, mStore, reference(owner).getCellRef().getRefNum(), mScriptLocals));
             auto& candidate = entry.restored->installationStorage(mStore,
-                reference(owner).getCellRef().getRefNum(), staged->counter);
+                reference(owner).getCellRef().getRefNum(), replacement.mLastGenerated);
             entry.candidate = &candidate;
             const auto playerItem = owner < players && !mItems[owner].isEmpty()
                 ? mItems[owner].getCellRef().getRefNum() : ESM::RefNum{};
@@ -1207,7 +1207,7 @@ namespace TES3MP::Native
                     auto restored = std::make_unique<RestoredPlainEquipment>(
                         RestoredPlainEquipment::restore(saved, mStore, ownerRef, mScriptLocals,
                             !ptr.getClass().hasInventoryStore(ptr)));
-                    auto& candidate = restored->installationStorage(mStore, ownerRef, stagedCounter);
+                    auto& candidate = restored->installationStorage(mStore, ownerRef, saved.mLastGenerated);
                     detachedWorld->setLastGeneratedRefNum(stagedCounter);
                     InstalledRestore entry;
                     entry.containerIdx = stagedContainers.size();
@@ -1478,7 +1478,7 @@ namespace TES3MP::Native
             selected[i] = live.end();
             restored[i] = std::make_unique<RestoredPlainEquipment>(
                 RestoredPlainEquipment::restore(saved, mStore, ownerRef, mScriptLocals, !inventoryStorage(i)));
-            auto& candidate = restored[i]->installationStorage(mStore, ownerRef, savedCounter);
+            auto& candidate = restored[i]->installationStorage(mStore, ownerRef, saved.mLastGenerated);
             candidates[i] = &candidate;
             candidate.forEachStored([&](auto& node, auto it) {
                 it.mContainer = &live;

@@ -287,6 +287,10 @@ namespace TES3MP::Native
             result.playerCasts.resize(playerCount);
             result.playerCastResources.resize(playerCount);
             result.npcPlacements.assign(placements.begin(), placements.end());
+            result.actorAi.resize(actors.size() - playerCount);
+            for (size_t i = 0; i < result.actorAi.size(); ++i)
+                seedActorAiFromRecord(result.actorAi[i], i < placements.size() ? placements[i] : 0,
+                    content, actors[playerCount + i]);
             result.actors.resize(actors.size());
             result.knockedDown.resize(actors.size());
             result.knockoutFrame.resize(actors.size());
@@ -345,14 +349,16 @@ namespace TES3MP::Native
             return {false, actor.get<ESM::Creature>()->mBase->mData.mType == ESM::Creature::Undead};
         }
         ActorDisposition committedDisposition(const MWWorld::ESMStore& content, ESM::RefId base,
-            std::span<const ActorCampaignTimedEffect> effects, size_t actor)
+            std::span<const ActorCampaignTimedEffect> effects, size_t actor, const ActorAiState* ai)
         {
             const auto* npc = content.get<ESM::NPC>().search(base);
             const auto* creature = content.get<ESM::Creature>().search(base);
             if (!npc && !creature) throw std::invalid_argument("Native AI actor base missing");
             ActorDisposition result;
-            result.fight = npc ? npc->mAiData.mFight : creature->mAiData.mFight;
-            result.flee = npc ? npc->mAiData.mFlee : creature->mAiData.mFlee;
+            result.fight = (ai && ai->settingsInitialized) ? ai->fight
+                : (npc ? npc->mAiData.mFight : creature->mAiData.mFight);
+            result.flee = (ai && ai->settingsInitialized) ? ai->flee
+                : (npc ? npc->mAiData.mFlee : creature->mAiData.mFlee);
             const int level = npc ? npc->mNpdt.mLevel : creature->mData.mLevel;
             int fightModifier = 0, fleeModifier = 0;
             for (const auto& effect : effects)

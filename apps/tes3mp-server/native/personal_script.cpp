@@ -201,11 +201,17 @@ namespace TES3MP::Native
             const MWScript::ExecutionContext& expected;
             std::vector<const SharedWorldScript*> scripts;
             std::vector<MWScript::GlobalScriptDesc> instances;
+            const MWWorld::ESMStore* stockContent = nullptr;
+            bool allowStockStartScript = false;
+            std::vector<std::pair<ESM::RefId, MWScript::GlobalScriptDesc>> stockEphemeral;
+            Compiler::Locals stockEmptyLocals;
             Bank(const MWScript::ExecutionContext& execution, const PersonalScripts::Definition& definition,
-                const PersonalScripts::Instance& state) : expected(execution), scripts{definition.script.get()}
+                const PersonalScripts::Instance& state, const MWWorld::ESMStore* stockStore = nullptr)
+                : expected(execution), scripts{definition.script.get()}, stockContent(stockStore)
             {
                 for (const auto& member : definition.members) scripts.push_back(member.script.get());
                 instances.reserve(scripts.size());
+                if (stockContent) stockEphemeral.reserve(8);
                 for (size_t i = 0; i < scripts.size(); ++i)
                 {
                     const auto& member = i ? state.members[i - 1] : state.runtime;
@@ -220,6 +226,15 @@ namespace TES3MP::Native
                 require(execution == expected);
                 for (size_t i = 0; i < instances.size(); ++i)
                     if (instances[i].mLocals.getScriptId() == id) return {instances[i], scripts[i]->declarations()};
+                if (allowStockStartScript && stockContent && stockContent->get<ESM::Script>().search(id))
+                {
+                    for (auto& [eid, desc] : stockEphemeral)
+                        if (eid == id) return {desc, stockEmptyLocals};
+                    require(stockEphemeral.size() < 8);
+                    auto& added = stockEphemeral.emplace_back(id, MWScript::GlobalScriptDesc{});
+                    added.second.mLocals = MWScript::Locals::restore({}, id, stockEmptyLocals);
+                    return {added.second, stockEmptyLocals};
+                }
                 throw std::invalid_argument("Script lacks character/story bank ownership");
             }
             void write(PersonalScripts::Instance& state) const
@@ -2693,13 +2708,14 @@ namespace TES3MP::Native
         std::optional<MWScript::DialogueState::Stamp> journalStamp, bool encounterPrepared,
         std::optional<std::span<const ItemBalance>> playerInventory, std::optional<int> clothingModifier,
         std::span<const ESM::Global> readOnlyGlobals, std::span<const ForeignTarget> foreignTargets,
-        std::span<const DeathCount> deathCounts, std::optional<int> weatherScriptId, bool playerDetected) const
+        std::span<const DeathCount> deathCounts, std::optional<int> weatherScriptId, bool playerDetected,
+        const SpeakerAiContext& speakerAi) const
     {
         return prepareDialogueImpl(before, execution, topic, choice, disposition, talkedToPlayer, cellName,
             content, resolver, budget, playerStats, customClassName, speakerStats,
             journalStamp.value_or(MWScript::DialogueState::Stamp{0, 7, 16}),
             encounterPrepared, playerInventory, clothingModifier, readOnlyGlobals, true, foreignTargets, deathCounts,
-            weatherScriptId, playerDetected);
+            weatherScriptId, playerDetected, speakerAi);
     }
 
     PersonalScripts::Prepared PersonalScripts::prepareDialogueImpl(const State& before,
@@ -2712,7 +2728,7 @@ namespace TES3MP::Native
         std::span<const ESM::Global> readOnlyGlobals, bool sealImage,
         std::span<const ForeignTarget> foreignTargets,
         std::span<const DeathCount> deathCounts,
-        std::optional<int> weatherScriptId, bool playerDetected) const
+        std::optional<int> weatherScriptId, bool playerDetected, const SpeakerAiContext& speakerAi) const
     {
         Prepared prepared; auto& result = prepared.result; result.invocationTick = execution.invocation;
         try
@@ -2790,6 +2806,9 @@ namespace TES3MP::Native
                     validate(execution, ptr);
                     require(npcBanks && !removed && setting >= 0 && setting <= 3 && value >= 0 && value <= 100);
                     aiSettingChanged = true;
+                    if (worldMutations && worldMutations->size() < 32)
+                        worldMutations->push_back({ WorldAiMutation::Kind::SetAiSetting, execution.character,
+                            execution.sourceReference, ptr.getCellRef().getRefId(), {}, setting, value });
                 }
                 void setForceSneak(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr, bool sneak) override
                 {
@@ -2934,7 +2953,104 @@ namespace TES3MP::Native
                 {
                     validate(execution, ptr);
                     require(npcBanks && !removed);
+                    if (worldMutations && worldMutations->size() < 32)
+                        worldMutations->push_back({ WorldAiMutation::Kind::ForceGreeting, execution.character,
+                            execution.sourceReference, ptr.getCellRef().getRefId() });
                 }
+                void startCombat(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr,
+                    const ESM::RefId& target) override
+                {
+                    validate(execution, ptr);
+                    require(worldMutations && worldMutations->size() < 32);
+                    worldMutations->push_back({ WorldAiMutation::Kind::StartCombat, execution.character,
+                        execution.sourceReference, ptr.getCellRef().getRefId(), target });
+                }
+                void stopCombat(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr) override
+                {
+                    validate(execution, ptr);
+                    require(worldMutations && worldMutations->size() < 32);
+                    worldMutations->push_back({ WorldAiMutation::Kind::StopCombat, execution.character,
+                        execution.sourceReference, ptr.getCellRef().getRefId() });
+                }
+                void modAiSetting(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr,
+                    int setting, int delta) override
+                {
+                    validate(execution, ptr);
+                    require(worldMutations && worldMutations->size() < 32 && setting >= 0 && setting <= 3);
+                    worldMutations->push_back({ WorldAiMutation::Kind::ModAiSetting, execution.character,
+                        execution.sourceReference, ptr.getCellRef().getRefId(), {}, setting, delta });
+                }
+                int getAiSetting(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr,
+                    int setting) const override
+                {
+                    validate(execution, ptr);
+                    require(setting >= 0 && setting <= 3);
+                    if (setting == 0) return speakerAi.hello;
+                    if (setting == 1) return speakerAi.fight;
+                    if (setting == 2) return speakerAi.flee;
+                    return speakerAi.alarm;
+                }
+                void aiActivate(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr,
+                    const ESM::RefId& target, bool) override
+                {
+                    validate(execution, ptr);
+                    require(worldMutations && worldMutations->size() < 32 && !target.empty());
+                    worldMutations->push_back({ WorldAiMutation::Kind::AiActivate, execution.character,
+                        execution.sourceReference, ptr.getCellRef().getRefId(), target });
+                }
+                void face(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr,
+                    float x, float y) override
+                {
+                    validate(execution, ptr);
+                    require(worldMutations && worldMutations->size() < 32 && std::isfinite(x) && std::isfinite(y));
+                    worldMutations->push_back({ WorldAiMutation::Kind::Face, execution.character,
+                        execution.sourceReference, ptr.getCellRef().getRefId(), {}, 0, 0, x, y });
+                }
+                bool getDetected(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr,
+                    const ESM::RefId&) const override { validate(execution, ptr); return playerDetected; }
+                bool getLineOfSight(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr,
+                    const ESM::RefId&) const override { validate(execution, ptr); return speakerAi.lineOfSight; }
+                bool getTarget(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr,
+                    const ESM::RefId& target) const override
+                {
+                    validate(execution, ptr);
+                    if (target == "player") return speakerAi.combatTargetIsPlayer;
+                    return !speakerAi.combatTargetRecord.empty() && speakerAi.combatTargetRecord == target;
+                }
+                bool getAttacked(const MWScript::ExecutionContext& execution, const MWWorld::Ptr& ptr) const override
+                { validate(execution, ptr); return speakerAi.attacked; }
+                int getPcCrimeLevel(const MWScript::ExecutionContext& execution) const override
+                { require(execution == expected); return playerStats ? playerStats->getBounty() : 0; }
+                void setPcCrimeLevel(const MWScript::ExecutionContext& execution, int value) override
+                {
+                    require(execution == expected && worldMutations && worldMutations->size() < 32 && value >= 0 && value <= 10'000'000);
+                    worldMutations->push_back({ WorldAiMutation::Kind::SetPcCrimeLevel, execution.character,
+                        execution.sourceReference, {}, {}, 0, value });
+                }
+                void modPcCrimeLevel(const MWScript::ExecutionContext& execution, int delta) override
+                {
+                    require(execution == expected && worldMutations && worldMutations->size() < 32);
+                    worldMutations->push_back({ WorldAiMutation::Kind::ModPcCrimeLevel, execution.character,
+                        execution.sourceReference, {}, {}, 0, delta });
+                }
+                void payFine(const MWScript::ExecutionContext& execution, bool confiscateStolen) override
+                {
+                    require(execution == expected && worldMutations && worldMutations->size() < 32);
+                    worldMutations->push_back({ confiscateStolen ? WorldAiMutation::Kind::PayFine : WorldAiMutation::Kind::PayFineThief,
+                        execution.character, execution.sourceReference });
+                }
+                void goToJail(const MWScript::ExecutionContext& execution) override
+                {
+                    require(execution == expected && worldMutations && worldMutations->size() < 32);
+                    worldMutations->push_back({ WorldAiMutation::Kind::GoToJail, execution.character,
+                        execution.sourceReference });
+                }
+                bool getPcInJail(const MWScript::ExecutionContext& execution) const override
+                { require(execution == expected); return speakerAi.inJail; }
+                const MWMechanics::NpcStats* playerStats = nullptr;
+                SpeakerAiContext speakerAi;
+                bool playerDetected = true;
+                std::vector<WorldAiMutation>* worldMutations = nullptr;
                 void goodbye(const MWScript::ExecutionContext& execution) override
                 {
                     require(npcBanks && execution == expected);
@@ -3015,6 +3131,10 @@ namespace TES3MP::Native
                 scene.playerCellName = cellName;
                 scene.cell = found->encounter->cell;
                 scene.deaths = deathCounts;
+                scene.playerStats = playerStats;
+                scene.speakerAi = speakerAi;
+                scene.playerDetected = playerDetected;
+                scene.worldMutations = &prepared.worldAiMutations;
                 if (activeRelocatedScope)
                 {
                     scene.origin = current.relocation->origin;
@@ -3081,10 +3201,26 @@ namespace TES3MP::Native
             {
                 MWScript::ExecutionContext expected;
                 const MWScript::ReferenceResolver* resolver = nullptr;
+                const MWWorld::ESMStore* store = nullptr;
                 std::string_view playerCellName;
                 std::optional<std::span<const ItemBalance>> playerInventory;
                 std::span<const DeathCount> deaths;
+                const MWMechanics::NpcStats* playerStats = nullptr;
+                SpeakerAiContext speakerAi;
+                bool playerDetected = true;
+                std::vector<Prepared::StagedItemTransfer>* itemTransfers = nullptr;
+                std::vector<WorldAiMutation>* worldMutations = nullptr;
+                int32_t stagedBounty = 0;
+                bool hasBountyOverride = false;
+                uint64_t transferStep = 0;
                 bool goodbyeCalled = false;
+                void pushMutation(WorldAiMutation m)
+                {
+                    require(worldMutations && worldMutations->size() < 32);
+                    m.character = expected.character;
+                    m.actorPlacement = expected.sourceReference;
+                    worldMutations->push_back(std::move(m));
+                }
                 void enable(const MWScript::ExecutionContext&, const MWWorld::Ptr&) override
                 { throw std::invalid_argument("Stock dialogue cannot enable references"); }
                 void disable(const MWScript::ExecutionContext&, const MWWorld::Ptr&) override
@@ -3106,7 +3242,38 @@ namespace TES3MP::Native
                     const auto playerPtr = resolver->resolve(exec, ESM::RefId::stringRefId("player"), false);
                     if (ptr != playerPtr || !playerInventory) return 0;
                     const auto foundItem = std::ranges::find(*playerInventory, item, &ItemBalance::item);
-                    return foundItem == playerInventory->end() ? 0 : foundItem->count;
+                    int count = foundItem == playerInventory->end() ? 0 : foundItem->count;
+                    if (itemTransfers)
+                        for (const auto& t : *itemTransfers)
+                            if (t.receipt.playerTarget && t.receipt.item == item)
+                                count += t.receipt.addition ? t.receipt.count : -t.receipt.count;
+                    return std::max(0, count);
+                }
+                void addItem(const MWScript::ExecutionContext& exec, const MWWorld::Ptr& ptr,
+                    const ESM::RefId& item, int count) override
+                {
+                    require(exec == expected && resolver && store && itemTransfers
+                        && count > 0 && count <= MaximumItemTransferCount
+                        && itemTransfers->size() < MaximumItemReceiptsPerStory);
+                    const auto playerPtr = resolver->resolve(exec, ESM::RefId::stringRefId("player"), false);
+                    require(ptr == playerPtr);
+                    ItemReceipt receipt{ 1, 1, exec.sourceReference, ++transferStep, true, true, item, count };
+                    itemTransfers->push_back({ exec.character, exec.story, receipt, std::nullopt });
+                }
+                void removeItem(const MWScript::ExecutionContext& exec, const MWWorld::Ptr& ptr,
+                    const ESM::RefId& item, int count) override
+                {
+                    require(exec == expected && resolver && store && itemTransfers
+                        && count >= 0 && count <= MaximumItemTransferCount
+                        && itemTransfers->size() < MaximumItemReceiptsPerStory);
+                    if (count == 0) return;
+                    const auto playerPtr = resolver->resolve(exec, ESM::RefId::stringRefId("player"), false);
+                    require(ptr == playerPtr);
+                    const int available = itemCount(exec, ptr, item);
+                    const int actual = std::min(count, available);
+                    if (actual <= 0) return;
+                    ItemReceipt receipt{ 1, 1, exec.sourceReference, ++transferStep, true, false, item, actual };
+                    itemTransfers->push_back({ exec.character, exec.story, receipt, std::nullopt });
                 }
                 bool pcCell(const MWScript::ExecutionContext& exec, std::string_view name) const override
                 {
@@ -3121,15 +3288,182 @@ namespace TES3MP::Native
                     require(exec == expected);
                     goodbyeCalled = true;
                 }
+                void startCombat(const MWScript::ExecutionContext& exec, const MWWorld::Ptr& ptr,
+                    const ESM::RefId& target) override
+                {
+                    require(exec == expected && ptr.hasLiveReference());
+                    WorldAiMutation m;
+                    m.kind = WorldAiMutation::Kind::StartCombat;
+                    m.actorRecord = ptr.getCellRef().getRefId();
+                    m.targetRecord = target;
+                    pushMutation(std::move(m));
+                }
+                void stopCombat(const MWScript::ExecutionContext& exec, const MWWorld::Ptr& ptr) override
+                {
+                    require(exec == expected && ptr.hasLiveReference());
+                    WorldAiMutation m;
+                    m.kind = WorldAiMutation::Kind::StopCombat;
+                    m.actorRecord = ptr.getCellRef().getRefId();
+                    pushMutation(std::move(m));
+                }
+                void setAiSetting(const MWScript::ExecutionContext& exec, const MWWorld::Ptr& ptr,
+                    int setting, int value) override
+                {
+                    require(exec == expected && ptr.hasLiveReference() && setting >= 0 && setting <= 3);
+                    const int clamped = std::clamp(value, 0, 100);
+                    if (setting == 0) speakerAi.hello = clamped;
+                    else if (setting == 1) speakerAi.fight = clamped;
+                    else if (setting == 2) speakerAi.flee = clamped;
+                    else if (setting == 3) speakerAi.alarm = clamped;
+                    WorldAiMutation m;
+                    m.kind = WorldAiMutation::Kind::SetAiSetting;
+                    m.actorRecord = ptr.getCellRef().getRefId();
+                    m.setting = setting;
+                    m.value = clamped;
+                    pushMutation(std::move(m));
+                }
+                void modAiSetting(const MWScript::ExecutionContext& exec, const MWWorld::Ptr& ptr,
+                    int setting, int delta) override
+                {
+                    require(exec == expected && ptr.hasLiveReference() && setting >= 0 && setting <= 3);
+                    if (setting == 0) speakerAi.hello = std::clamp(speakerAi.hello + delta, 0, 100);
+                    else if (setting == 1) speakerAi.fight = std::clamp(speakerAi.fight + delta, 0, 100);
+                    else if (setting == 2) speakerAi.flee = std::clamp(speakerAi.flee + delta, 0, 100);
+                    else if (setting == 3) speakerAi.alarm = std::clamp(speakerAi.alarm + delta, 0, 100);
+                    WorldAiMutation m;
+                    m.kind = WorldAiMutation::Kind::ModAiSetting;
+                    m.actorRecord = ptr.getCellRef().getRefId();
+                    m.setting = setting;
+                    m.value = delta;
+                    pushMutation(std::move(m));
+                }
+                int getAiSetting(const MWScript::ExecutionContext& exec, const MWWorld::Ptr&,
+                    int setting) const override
+                {
+                    require(exec == expected && setting >= 0 && setting <= 3);
+                    if (setting == 0) return speakerAi.hello;
+                    if (setting == 1) return speakerAi.fight;
+                    if (setting == 2) return speakerAi.flee;
+                    return speakerAi.alarm;
+                }
+                void forceGreeting(const MWScript::ExecutionContext& exec, const MWWorld::Ptr& ptr) override
+                {
+                    require(exec == expected && ptr.hasLiveReference());
+                    WorldAiMutation m;
+                    m.kind = WorldAiMutation::Kind::ForceGreeting;
+                    m.actorRecord = ptr.getCellRef().getRefId();
+                    pushMutation(std::move(m));
+                }
+                void aiActivate(const MWScript::ExecutionContext& exec, const MWWorld::Ptr& ptr,
+                    const ESM::RefId& target, bool) override
+                {
+                    require(exec == expected && ptr.hasLiveReference() && !target.empty());
+                    WorldAiMutation m;
+                    m.kind = WorldAiMutation::Kind::AiActivate;
+                    m.actorRecord = ptr.getCellRef().getRefId();
+                    m.targetRecord = target;
+                    pushMutation(std::move(m));
+                }
+                void face(const MWScript::ExecutionContext& exec, const MWWorld::Ptr& ptr,
+                    float x, float y) override
+                {
+                    require(exec == expected && ptr.hasLiveReference() && std::isfinite(x) && std::isfinite(y));
+                    WorldAiMutation m;
+                    m.kind = WorldAiMutation::Kind::Face;
+                    m.actorRecord = ptr.getCellRef().getRefId();
+                    m.x = x;
+                    m.y = y;
+                    pushMutation(std::move(m));
+                }
+                bool getDetected(const MWScript::ExecutionContext& exec, const MWWorld::Ptr&,
+                    const ESM::RefId&) const override
+                {
+                    require(exec == expected);
+                    return playerDetected;
+                }
+                bool getLineOfSight(const MWScript::ExecutionContext& exec, const MWWorld::Ptr&,
+                    const ESM::RefId&) const override
+                {
+                    require(exec == expected);
+                    return speakerAi.lineOfSight;
+                }
+                bool getTarget(const MWScript::ExecutionContext& exec, const MWWorld::Ptr&,
+                    const ESM::RefId& target) const override
+                {
+                    require(exec == expected);
+                    if (target == "player") return speakerAi.combatTargetIsPlayer;
+                    return !speakerAi.combatTargetRecord.empty() && speakerAi.combatTargetRecord == target;
+                }
+                bool getAttacked(const MWScript::ExecutionContext& exec, const MWWorld::Ptr&) const override
+                {
+                    require(exec == expected);
+                    return speakerAi.attacked;
+                }
+                int getPcCrimeLevel(const MWScript::ExecutionContext& exec) const override
+                {
+                    require(exec == expected);
+                    if (hasBountyOverride) return stagedBounty;
+                    return playerStats ? playerStats->getBounty() : 0;
+                }
+                void setPcCrimeLevel(const MWScript::ExecutionContext& exec, int value) override
+                {
+                    require(exec == expected && value >= 0 && value <= 10'000'000);
+                    stagedBounty = value;
+                    hasBountyOverride = true;
+                    WorldAiMutation m;
+                    m.kind = WorldAiMutation::Kind::SetPcCrimeLevel;
+                    m.value = value;
+                    pushMutation(std::move(m));
+                }
+                void modPcCrimeLevel(const MWScript::ExecutionContext& exec, int delta) override
+                {
+                    require(exec == expected);
+                    const int cur = getPcCrimeLevel(exec);
+                    stagedBounty = std::clamp(cur + delta, 0, 10'000'000);
+                    hasBountyOverride = true;
+                    WorldAiMutation m;
+                    m.kind = WorldAiMutation::Kind::ModPcCrimeLevel;
+                    m.value = delta;
+                    pushMutation(std::move(m));
+                }
+                void payFine(const MWScript::ExecutionContext& exec, bool confiscateStolen) override
+                {
+                    require(exec == expected);
+                    stagedBounty = 0;
+                    hasBountyOverride = true;
+                    WorldAiMutation m;
+                    m.kind = confiscateStolen ? WorldAiMutation::Kind::PayFine : WorldAiMutation::Kind::PayFineThief;
+                    pushMutation(std::move(m));
+                }
+                void goToJail(const MWScript::ExecutionContext& exec) override
+                {
+                    require(exec == expected);
+                    stagedBounty = 0;
+                    hasBountyOverride = true;
+                    WorldAiMutation m;
+                    m.kind = WorldAiMutation::Kind::GoToJail;
+                    pushMutation(std::move(m));
+                }
+                bool getPcInJail(const MWScript::ExecutionContext& exec) const override
+                {
+                    require(exec == expected);
+                    return speakerAi.inJail;
+                }
             } stockReferenceState;
             MWScript::ReferenceState* activeReferenceState = referenceEffects ? static_cast<MWScript::ReferenceState*>(&*referenceEffects) : nullptr;
             if (!activeReferenceState && stockDialogue)
             {
                 stockReferenceState.expected = runningExecution;
                 stockReferenceState.resolver = &runningResolver;
+                stockReferenceState.store = &content;
                 stockReferenceState.playerCellName = cellName;
                 stockReferenceState.playerInventory = playerInventory;
                 stockReferenceState.deaths = deathCounts;
+                stockReferenceState.playerStats = playerStats;
+                stockReferenceState.speakerAi = speakerAi;
+                stockReferenceState.playerDetected = playerDetected;
+                stockReferenceState.itemTransfers = &prepared.itemTransfers;
+                stockReferenceState.worldMutations = &prepared.worldAiMutations;
                 activeReferenceState = &stockReferenceState;
             }
             std::vector<ESM::QuestState> extraQuests;
@@ -3145,7 +3479,7 @@ namespace TES3MP::Native
             dialogue.setExtraQuests(extraQuests);
             const bool greeting = stockDialogue && topic == ESM::RefId::stringRefId(StockDialogueGreeting);
             const ESM::Dialogue* record = greeting ? nullptr : &dialogue.record(topic, ESM::Dialogue::Topic);
-            Bank bank(runningExecution, *found, state);
+            Bank bank(runningExecution, *found, state, stockDialogue ? &content : nullptr);
             // Player stats remain read-only. The source NPC snapshot has one
             // admitted result writer and restores this story's durable base.
             std::optional<MWMechanics::NpcStats> stats;
@@ -3224,7 +3558,8 @@ namespace TES3MP::Native
             const bool fullPlayerContext = stockDialogue || (mStockDialogue && clothingModifier.has_value());
             MWDialogue::Filter::Scoped scoped{ script, dialogue, disposition, cellName,
                 actorScript.empty() ? result.script : actorScript, clothingModifier,
-                npcStats ? &*npcStats : nullptr, weatherScriptId, playerDetected, fullPlayerContext };
+                npcStats ? &*npcStats : nullptr, weatherScriptId, playerDetected, fullPlayerContext,
+                speakerAi.shouldAttack };
             MWDialogue::Filter filter(actor, choice, talkedToPlayer, scoped);
             MWDialogue::Filter::Response response{};
             if (greeting)
@@ -3246,17 +3581,20 @@ namespace TES3MP::Native
             // mentioned by unrelated INFOs. Compile the selected unchanged result
             // against the same scoped interpreter before mutating any state.
             const auto selectedProgram = stockDialogue
-                ? found->script->compileResult(response.second->mResultScript) : Interpreter::Program{};
+                ? found->script->compileResult(response.second->mResultScript, false, {}, false, false, false, true)
+                : Interpreter::Program{};
             // Stock dialogue expands the response before executing its result block.
             // Keep the private text local until every staged result succeeds.
             const auto text = Interpreter::fixDefinesDialog(response.second->mResponse, script, 4096);
             const auto actorBank = std::ranges::find_if(bank.instances, [&](const auto& instance) {
                 return instance.mLocals.getScriptId() == actorScript;
             });
+            bank.allowStockStartScript = stockDialogue;
             auto invocation = found->script->executeResult(state.runtime, runningExecution, content, runningResolver,
                 bank, actorBank != bank.instances.end() ? *actorBank : bank.instances.front(), dialogue,
                 stockDialogue ? selectedProgram : program->program, result.trace, npcStats ? &*npcStats : nullptr,
                 activeReferenceState, readOnlyGlobals);
+            bank.allowStockStartScript = false;
             if (stockDialogue || found->activatorSource || found->containerActivation || !found->initialTopics.empty())
             {
                 int discoveryDisposition = disposition;
@@ -3393,7 +3731,7 @@ namespace TES3MP::Native
             if (budget < 2)
             {
                 prepared.state.clear(); prepared.image.clear(); prepared.response.clear(); result.presentation.clear();
-                prepared.itemTransfers.clear();
+                prepared.itemTransfers.clear(); prepared.worldAiMutations.clear();
                 result.outcome = SharedWorldScript::Outcome::Rejected; result.executed = false;
                 result.diagnostic = "Encounter discovery/retry exceeds invocation budget";
                 return prepared;
@@ -3401,7 +3739,7 @@ namespace TES3MP::Native
             auto retry = prepareDialogueImpl(before, execution, topic, choice, disposition, talkedToPlayer, cellName,
                 content, resolver, budget - 1, playerStats, customClassName, speakerStats, journalStamp, true,
                 playerInventory, clothingModifier, readOnlyGlobals, sealImage, foreignTargets, deathCounts,
-                weatherScriptId, playerDetected);
+                weatherScriptId, playerDetected, speakerAi);
             retry.result.trace.executed += result.trace.executed;
             if (retry.result.executed) ++retry.invocations;
             return retry;
@@ -3409,13 +3747,15 @@ namespace TES3MP::Native
         catch (const MWScript::ScriptContextUnavailable& error)
         {
             prepared.state.clear(); prepared.image.clear(); prepared.invocations = 0;
-            prepared.response.clear(); result.presentation.clear(); prepared.itemTransfers.clear(); result.executed = false;
+            prepared.response.clear(); result.presentation.clear(); prepared.itemTransfers.clear();
+            prepared.worldAiMutations.clear(); result.executed = false;
             result.outcome = SharedWorldScript::Outcome::Deferred; result.diagnostic = error.what();
         }
         catch (const std::exception& error)
         {
             prepared.state.clear(); prepared.image.clear(); prepared.invocations = 0;
             prepared.response.clear(); result.presentation.clear(); prepared.itemTransfers.clear();
+            prepared.worldAiMutations.clear();
             result.outcome = SharedWorldScript::Outcome::Rejected; result.executed = false;
             result.diagnostic = std::string_view(error.what()).substr(0, SharedWorldScript::MaximumDiagnosticBytes);
         }
@@ -3430,7 +3770,8 @@ namespace TES3MP::Native
         std::optional<std::span<const ItemBalance>> playerInventory,
         std::span<const ParticipantContext> partyParticipants, std::optional<int> clothingModifier,
         std::span<const ESM::Global> readOnlyGlobals, std::span<const ForeignTarget> foreignTargets,
-        std::span<const DeathCount> deathCounts, std::optional<int> weatherScriptId, bool playerDetected) const
+        std::span<const DeathCount> deathCounts, std::optional<int> weatherScriptId, bool playerDetected,
+        const SpeakerAiContext& speakerAi) const
     {
         Prepared rejected;
         try
@@ -3506,7 +3847,7 @@ namespace TES3MP::Native
             auto prepared = prepareDialogueImpl(effectiveBefore, execution, topicId, request.choice,
                 0, talked, cellName, content, resolver, budget, playerStats, customClassName, speakerStats, journalStamp,
                 false, playerInventory, clothingModifier, readOnlyGlobals, false, foreignTargets, deathCounts,
-                weatherScriptId, playerDetected);
+                weatherScriptId, playerDetected, speakerAi);
             if (prepared.result.outcome != SharedWorldScript::Outcome::Committed || !prepared.result.executed)
                 return prepared;
             auto& state = prepared.state[callerIdx];
@@ -3706,7 +4047,8 @@ namespace TES3MP::Native
         std::optional<std::string_view> customClassName, const MWMechanics::NpcStats* speakerStats,
         std::optional<std::span<const ItemBalance>> playerInventory, std::optional<int> clothingModifier,
         std::span<const ESM::Global> calendarGlobals, std::span<const ESM::Global> stockReadOnlyGlobals,
-        std::span<const DeathCount> deathCounts, std::optional<int> weatherScriptId, bool playerDetected) const
+        std::span<const DeathCount> deathCounts, std::optional<int> weatherScriptId, bool playerDetected,
+        const SpeakerAiContext& speakerAi) const
     {
         std::vector<DialogueAvailableTopic> topics;
         if (!mDialogues || !character || !speakerReference || !speakerLife || state.size() != mDefinitions.size()
@@ -3928,7 +4270,8 @@ namespace TES3MP::Native
                 const bool fullPlayerContext = stockDialogue || (mStockDialogue && clothingModifier.has_value());
                 MWDialogue::Filter::Scoped scoped{ script, dialogue, disposition, cellName,
                     actorScript.empty() ? instCopy.runtime.runtime.script.mId : actorScript, clothingModifier,
-                    npcStats ? &*npcStats : nullptr, weatherScriptId, playerDetected, fullPlayerContext };
+                    npcStats ? &*npcStats : nullptr, weatherScriptId, playerDetected, fullPlayerContext,
+                    speakerAi.shouldAttack };
                 MWDialogue::Filter filter(speakerPtr, -1, talked, scoped);
 
                 const bool storyStarted = !inst.dialogue.quests.empty() || inst.dialogueRevision > 0;
@@ -3965,7 +4308,7 @@ namespace TES3MP::Native
                     {
                         try
                         {
-                            (void)def.script->compileResult(match.second->mResultScript);
+                            (void)def.script->compileResult(match.second->mResultScript, false, {}, false, false, false, true);
                         }
                         catch (const std::exception&)
                         {

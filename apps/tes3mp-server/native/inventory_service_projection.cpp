@@ -1,4 +1,5 @@
 #include "inventory_service_internal.hpp"
+#include <components/debug/debuglog.hpp>
 #include <numeric>
 
 namespace TES3MP::Native
@@ -40,8 +41,9 @@ namespace TES3MP::Native
                 || (teleport && &teleport->service != this)
                 || (world && &world->service != this) || (transaction && &transaction->service != this)
                 || (equipment && &equipment->service != this))) return std::nullopt;
-        const auto actorState = mBinding.mNavigatingActor ? std::optional(moving && moving->actor
-            ? moving->actor->snapshot() : mBinding.mNavigatingActor->snapshot()) : std::nullopt;
+        const auto& activeBinding = moving && moving->membership ? *moving->membership : mBinding;
+        const auto actorState = mBinding.mNavigatingActor ? std::optional(moving
+            ? moving->snapshot() : mBinding.mNavigatingActor->snapshot()) : std::nullopt;
         auto actorFrames = moving ? moving->neighborSnapshots() : mBinding.mNavigatingActor
             ? mBinding.mNavigatingActor->neighborSnapshots() : std::vector<ActorSceneSnapshot>{};
         if (actorState) actorFrames.push_back(*actorState);
@@ -56,8 +58,13 @@ namespace TES3MP::Native
         {
             for (auto& baseline : result->containers)
             {
-                const auto index = container(baseline.container);
-                const auto lock = areaContainerLock(index, areaDoors);
+                const auto it = std::ranges::find(activeBinding.mContainers, baseline.container,
+                    &InventoryContainerBinding::mId);
+                if (it == activeBinding.mContainers.end())
+                    throw std::invalid_argument("Container is outside the native loaded domain");
+                const auto index = size_t(it - activeBinding.mContainers.begin());
+                const auto lock = (mBinding.mNavigatingActor && index >= activeBinding.mStaticContainers)
+                    ? ContainerLock{0, 1} : areaContainerLock(index, areaDoors);
                 baseline.lockLevel = lock.level;
                 baseline.contactRevision = lock.revision;
             }
@@ -125,10 +132,34 @@ namespace TES3MP::Native
         }
         if (result && result->equipment && mBinding.mNavigatingActor)
         {
+            const auto* combatRef = moving && moving->combat ? &*moving->combat : mCombat ? &*mCombat : nullptr;
+            const auto findAi = [&](uint64_t placementId) -> const ActorAiState* {
+                if (!combatRef) return nullptr;
+                const auto it = std::ranges::find(combatRef->npcPlacements, placementId);
+                if (it == combatRef->npcPlacements.end()) return nullptr;
+                const size_t idx = size_t(it - combatRef->npcPlacements.begin());
+                return idx < combatRef->actorAi.size() ? &combatRef->actorAi[idx] : nullptr;
+            };
+            const auto buildMotion = [&](const ActorSceneSnapshot& snap, const std::array<float, 3>& vel) {
+                NativeActorMotion m{ snap.mActor, moving ? moving->tick : std::max<uint64_t>(1, mActorTick),
+                    snap.mPosition, vel, snap.mYaw };
+                m.idleAnim = snap.mIdleAnim;
+                if (const auto* ai = findAi(snap.mActor))
+                {
+                    m.locomotion = ai->locomotion;
+                    if (ai->idleAnim >= 2 && ai->idleAnim <= 9)
+                        m.idleAnim = ai->idleAnim;
+                    m.headTracking = ai->headTracking;
+                    m.headYaw = ai->headYaw;
+                    m.headPitch = ai->headPitch;
+                }
+                if (!snap.mGrounded && snap.mInertia[2] > 20.f)
+                    m.locomotion = LocomotionMode::Jump;
+                return m;
+            };
             const auto state = moving ? moving->snapshot() : mBinding.mNavigatingActor->snapshot();
             if (std::ranges::any_of(result->equipment->actors, [&](const auto& owner) { return owner.actor.value() == state.mActor; }))
-                result->equipment->motions.push_back({state.mActor, moving ? moving->tick : std::max<uint64_t>(1, mActorTick),
-                    state.mPosition, moving ? moving->velocity : mActorVelocity, state.mYaw});
+                result->equipment->motions.push_back(buildMotion(state, moving ? moving->velocity : mActorVelocity));
             {
                 const auto neighbors = moving ? moving->neighborSnapshots() : mBinding.mNavigatingActor->neighborSnapshots();
                 const auto previous = mBinding.mNavigatingActor->neighborSnapshots();
@@ -139,18 +170,100 @@ namespace TES3MP::Native
                         return owner.actor.value() == neighbor.mActor;
                     })) continue;
                     std::array<float, 3> velocity{};
-                    if (moving && moving->actor)
+                    bool respawned = false;
+                    if (moving && combatRef)
+                    {
+                        const auto nit = std::ranges::find(combatRef->npcPlacements, neighbor.mActor);
+                        if (nit != combatRef->npcPlacements.end() && nit != combatRef->npcPlacements.begin())
+                        {
+                            const size_t nIdx = size_t(nit - combatRef->npcPlacements.begin()) - 1;
+                            if (nIdx < moving->neighborLives.size()
+                                && moving->neighborLives[nIdx].bornTick == moving->tick)
+                                respawned = true;
+                        }
+                    }
+                    if (moving && moving->actor && !respawned)
                     {
                         const auto prior = std::ranges::find(previous, neighbor.mActor, &ActorSceneSnapshot::mActor);
                         if (prior != previous.end()) for (size_t axis = 0; axis < 3; ++axis)
-                            velocity[axis] = (neighbor.mPosition[axis] - prior->mPosition[axis]) * 30.f;
+                        {
+                            const float raw = (neighbor.mPosition[axis] - prior->mPosition[axis]) * 30.f;
+                            velocity[axis] = std::isfinite(raw) ? std::clamp(raw, -4096.f, 4096.f) : 0.f;
+                        }
                     }
-                    result->equipment->motions.push_back({neighbor.mActor,
-                        moving ? moving->tick : std::max<uint64_t>(1, mActorTick),
-                        neighbor.mPosition, velocity, neighbor.mYaw});
+                    result->equipment->motions.push_back(buildMotion(neighbor, velocity));
                 }
             }
             std::ranges::sort(result->equipment->motions, {}, &NativeActorMotion::placement);
+        }
+        if (result)
+        {
+            const auto* session = players.findActiveSession(target);
+            const auto* player = session ? players.findPlayer(session->playerId()) : nullptr;
+            const auto* combatRef = moving && moving->combat ? &*moving->combat : mCombat ? &*mCombat : nullptr;
+            if (session && player && combatRef)
+            {
+                const size_t selfIdx = actor(player->playerId());
+                if (selfIdx < combatRef->players.size())
+                {
+                    const auto& pai = combatRef->players[selfIdx];
+                    PlayerCrimeState crime;
+                    crime.bounty = std::max(0, pai.bounty);
+                    crime.movementLocked = pai.activeArrest.has_value();
+                    if (moving)
+                        if (const auto fd = moving->forcedDrawStates.find(player->playerId());
+                            fd != moving->forcedDrawStates.end())
+                            crime.forcedDrawState = fd->second;
+                    result->selfCrimeState = crime;
+                    // Private pickpocket inventory baseline: only visible to the pickpocketing player.
+                    if (!equipmentOnly && pai.pickpocketTarget && !result->playerInventory.empty())
+                    {
+                        const auto cIt = std::ranges::find(activeBinding.mContainers, pai.pickpocketTarget,
+                            [](const auto& c) { return c.mId.value(); });
+                        if (cIt != activeBinding.mContainers.end())
+                        {
+                            const size_t ownerIdx = size_t(cIt - activeBinding.mContainers.begin()) + playerCount();
+                            const auto& npcVals = (moving && moving->loot && moving->loot->replaces(ownerIdx))
+                                ? moving->loot->values(ownerIdx)
+                                : mRuntime.installedValues(ownerIdx);
+                            // Filter out equipped items (stock Morrowind prevents pickpocketing equipped gear).
+                            PlainEquipmentValues unequipped = npcVals;
+                            std::erase_if(unequipped.mObjects, [&](const auto& obj) {
+                                return std::ranges::find(npcVals.mSlots, obj.mRef.mRefNum) != npcVals.mSlots.end();
+                            });
+                            auto ppBaseline = ReliableContainerInventoryBaseline::create(
+                                result->playerInventory.front().header, cIt->mId, cIt->mCell, cIt->mPosition,
+                                ContainerRevision::fromValue(result->playerInventory.front().revision.value()).value(),
+                                0, stacks(unequipped, mItemIds, mRuntime.mStore), {});
+                            if (std::holds_alternative<ReliableContainerInventoryBaseline>(ppBaseline))
+                            {
+                                auto baseline = std::get<ReliableContainerInventoryBaseline>(std::move(ppBaseline));
+                                std::erase_if(result->containers, [&](const auto& existing) {
+                                    return existing.container == cIt->mId;
+                                });
+                                result->containers.push_back(std::move(baseline));
+                            }
+                        }
+                    }
+                }
+                if (moving)
+                {
+                    if (const auto sk = moving->skillSnapshots.find(player->playerId()); sk != moving->skillSnapshots.end())
+                        result->selfAllSkills = sk->second;
+                    if (const auto js = moving->jailServed.find(player->playerId()); js != moving->jailServed.end())
+                        result->jailServed = js->second;
+                    if (const auto nt = moving->notifications.find(player->playerId()); nt != moving->notifications.end())
+                        result->notifications = nt->second;
+                    if (const auto pp = moving->pickpocketSessions.find(player->playerId()); pp != moving->pickpocketSessions.end())
+                        result->pickpocketSession = pp->second;
+                    for (const auto& [voiceCell, cue] : moving->voiceCues)
+                    {
+                        if (sharesGameplayArea(player->transform().cell(), voiceCell)
+                            && result->voiceCues.size() < 8)
+                            result->voiceCues.push_back(cue);
+                    }
+                }
+            }
         }
         if (result && result->equipment)
         {
@@ -191,7 +304,11 @@ namespace TES3MP::Native
                     });
                     const auto* previous = mPersonalScriptState ? PersonalScripts::relocation(*mPersonalScriptState, session->playerId().value()) : nullptr;
                     if (activity != stories->end() && !activity->activity->completed && previous && scopeCandidate)
-                        for (size_t axis = 0; axis < 3; ++axis) velocity[axis] = (pose->position[axis] - previous->position[axis]) * 30.f;
+                        for (size_t axis = 0; axis < 3; ++axis)
+                        {
+                            const float raw = (pose->position[axis] - previous->position[axis]) * 30.f;
+                            velocity[axis] = std::isfinite(raw) ? std::clamp(raw, -4096.f, 4096.f) : 0.f;
+                        }
                     std::erase_if(view.actors, [&](const auto& actor) { return actor.actor.value() != encounterRef; });
                     std::erase_if(view.motions, [&](const auto& motion) { return motion.placement != encounterRef; });
                     for (auto& motion : view.motions)
@@ -277,7 +394,10 @@ namespace TES3MP::Native
                                     f.reference, &PersonalScripts::Instance::ForeignState::reference);
                                 if (prevIt != (*mPersonalScriptState)[sIdx].foreignStates.end() && prevIt->relocation)
                                     for (size_t axis = 0; axis < 3; ++axis)
-                                        velocity[axis] = (f.relocation->position[axis] - prevIt->relocation->position[axis]) * 30.f;
+                                    {
+                                        const float raw = (f.relocation->position[axis] - prevIt->relocation->position[axis]) * 30.f;
+                                        velocity[axis] = std::isfinite(raw) ? std::clamp(raw, -4096.f, 4096.f) : 0.f;
+                                    }
                             }
                             for (auto& motion : view.motions)
                                 if (motion.placement == f.reference)
@@ -299,14 +419,30 @@ namespace TES3MP::Native
         const PreparedNativeInventory* candidate) const
     try
     {
-        if (!mCombat || mRuntime.mFailedClosed) return {};
+        if (!mCombat || mRuntime.mFailedClosed)
+        {
+            Log(Debug::Warning) << "projectCombat failed: mCombat=" << bool(mCombat)
+                << " failedClosed=" << mRuntime.mFailedClosed;
+            return {};
+        }
         const auto* session = players.findActiveSession(target);
         const auto* player = session ? players.findPlayer(session->playerId()) : nullptr;
-        if (!player) return {};
+        if (!player)
+        {
+            Log(Debug::Warning) << "projectCombat failed: missing session/player target=" << target.value();
+            return {};
+        }
         const auto* moving = dynamic_cast<const ActorTransaction*>(unwrapPlayerPhysics(candidate));
         const auto& binding = moving && moving->membership ? *moving->membership : mBinding;
         if (candidate && (!moving || &moving->service != this || moving->consumed || moving->beforeGeneration != mActorImageGeneration))
+        {
+            Log(Debug::Warning) << "projectCombat failed: candidate invalid moving=" << bool(moving)
+                << " sameService=" << (moving && &moving->service == this)
+                << " consumed=" << (moving && moving->consumed)
+                << " beforeGen=" << (moving ? moving->beforeGeneration : 0)
+                << " curGen=" << mActorImageGeneration;
             return {};
+        }
         const auto& combat = moving && moving->combat ? *moving->combat : *mCombat;
         const size_t playersCount = binding.mPlayers.size();
         const CombatPlayerCount combatPlayers{playersCount};
@@ -380,7 +516,7 @@ namespace TES3MP::Native
         const auto scene = moving ? moving->snapshot() : binding.mNavigatingActor->snapshot();
         if (inSharedScope)
         {
-            if (sharesGameplayArea(actorCell(scene), player->transform().cell())
+            if (sharesGameplayArea(actorCell(scene, &binding), player->transform().cell())
                 && !isDepartedActorFor(player->playerId(), scene.mActor, candidate))
             {
             const auto npc = loadCombatStats(mRuntime.mStore, combat.actors[playersCount], effects, playersCount, combatPlayers);
@@ -410,7 +546,7 @@ namespace TES3MP::Native
                 {
                     if (combat.npcPlacements[i + 1] != neighbors[i].mActor)
                         throw std::invalid_argument("Native projected neighbor placement changed");
-                    if (!sharesGameplayArea(actorCell(neighbors[i]), player->transform().cell())
+                    if (!sharesGameplayArea(actorCell(neighbors[i], &binding), player->transform().cell())
                         || isDepartedActorFor(player->playerId(), neighbors[i].mActor, candidate)) continue;
                     const auto stats = loadCombatStats(mRuntime.mStore, combat.actors[i + playersCount + 1], effects, i + playersCount + 1, combatPlayers);
                     visible.push_back({ActorId::fromValue(neighbors[i].mActor).value(), combatRevision,
@@ -710,9 +846,28 @@ namespace TES3MP::Native
             self.getMagicka().getModified(), self.getHealth().getCurrent() <= 0,
             visible, skills, others, {}, swings, knockout(selfIndex), presentation, projectiles, magicProjectiles);
         auto* value = std::get_if<LatestWinsCombatSnapshot>(&created);
-        return value ? std::optional<LatestWinsCombatSnapshot>(std::move(*value)) : std::nullopt;
+        if (!value)
+        {
+            const auto& err = std::get<CombatReplicationDecodeError>(created);
+            Log(Debug::Warning) << "projectCombat failed: LatestWinsCombatSnapshot::create code="
+                << int(err.code) << " observed=" << err.observed << " limit=" << err.limit
+                << " index=" << err.index << " tick=" << tick.value()
+                << " visible=" << visible.size() << " presentation=" << presentation.size()
+                << " projectiles=" << projectiles.size() << " magicProjectiles=" << magicProjectiles.size();
+            return std::nullopt;
+        }
+        return std::optional<LatestWinsCombatSnapshot>(std::move(*value));
     }
-    catch (...) { return {}; }
+    catch (const std::exception& e)
+    {
+        Log(Debug::Warning) << "projectCombat threw std::exception: " << e.what();
+        return {};
+    }
+    catch (...)
+    {
+        Log(Debug::Warning) << "projectCombat threw unknown exception";
+        return {};
+    }
 
     std::optional<ReliableCombatEventBatch> InventoryService::projectCombatEvents(
         const CanonicalServerState& players, SessionId target, ServerTick tick, CanonicalRevision revision,
@@ -727,11 +882,12 @@ namespace TES3MP::Native
             || (staged->playerHits.empty() && staged->actorHits.empty() && staged->playerVsPlayerHits.empty()
                 && staged->spellCasts.empty() && staged->magicImpactCues.empty())) return {};
         const auto* observer = players.findPlayer(session->playerId());
-        const auto scene = staged->actor ? staged->actor->snapshot() : mBinding.mNavigatingActor->snapshot();
+        const auto& binding = staged->membership ? *staged->membership : mBinding;
+        const auto scene = staged->snapshot();
         if (!observer) return {};
         const bool observerShared = physicalScope(observer->playerId(), candidate) == 1
             || hasTownDeparture(observer->playerId(), candidate);
-        const bool actorVisible = observerShared && sharesGameplayArea(observer->transform().cell(), actorCell(scene));
+        const bool actorVisible = observerShared && sharesGameplayArea(observer->transform().cell(), actorCell(scene, &binding));
         if (!actorVisible && !true) return {};
         const auto playerVisible = [&](uint64_t id) {
             const auto player = PlayerId::fromValue(id);
@@ -745,11 +901,10 @@ namespace TES3MP::Native
         };
         const auto npcVisible = [&](uint64_t id) {
             if (!observerShared || isDepartedActorFor(observer->playerId(), id, candidate)) return false;
-            if (id == scene.mActor) return sharesGameplayArea(observer->transform().cell(), actorCell(scene));
-            const auto frames = staged->actor ? staged->actor->neighborSnapshots()
-                : mBinding.mNavigatingActor->neighborSnapshots();
+            if (id == scene.mActor) return sharesGameplayArea(observer->transform().cell(), actorCell(scene, &binding));
+            const auto frames = staged->neighborSnapshots();
             const auto frame = std::ranges::find(frames, id, &ActorSceneSnapshot::mActor);
-            return frame != frames.end() && sharesGameplayArea(observer->transform().cell(), actorCell(*frame));
+            return frame != frames.end() && sharesGameplayArea(observer->transform().cell(), actorCell(*frame, &binding));
         };
         auto actorEvents = staged->actorHits;
         auto playerHits = staged->playerHits;

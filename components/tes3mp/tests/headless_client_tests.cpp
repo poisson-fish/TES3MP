@@ -588,6 +588,23 @@ TES3MP_TEST_CASE("client_session.headless_and_runtime")
         require(adv0.result == ClientRuntimeResult::Accepted && !adv0.snapshotApplied
             && !sc->session().stateMachine().confirmedSnapshot());
 
+        // A delta-only selfSpatial chunk (missing entityId/cell, e.g., after resume when an earlier
+        // seeded tick was coalesced or lost) must also be skipped cleanly rather than fatally rejecting.
+        CompactWorldSelfHeader deltaOnlySelfHeader;
+        CompactPlayerSpatialDelta deltaOnlySelf;
+        deltaOnlySelf.playerId = value<PlayerId>(1);
+        deltaOnlySelf.position = Position3(1024, 2048, 0);
+        deltaOnlySelf.exactLocal = true;
+        deltaOnlySelfHeader.selfSpatial = deltaOnlySelf;
+        CompactWorldSnapshotChunk unseededDeltaSelf{ value<ServerTick>(1), value<CanonicalRevision>(1), 0, 1,
+            deltaOnlySelfHeader, {}, { earlyNpc }, {}, {} };
+        scalableTransport.inbound.push_back({ TransportChannel::LatestWins,
+            std::get<std::vector<std::byte>>(encodeProtocolFrame(MessageClass::LatestWinsSnapshot,
+                MessageKind::CompactWorldSnapshotChunk, encodeCompactWorldSnapshotChunk(unseededDeltaSelf))) });
+        const auto adv0b = sc->advance();
+        require(adv0b.result == ClientRuntimeResult::Accepted && !adv0b.snapshotApplied
+            && !sc->session().stateMachine().confirmedSnapshot());
+
         // Send a 2-chunk CompactWorldSnapshotChunk carrying self + remote peer + NPC motion + combat.
         CompactWorldSelfHeader sh;
         CompactPlayerSpatialDelta selfD;

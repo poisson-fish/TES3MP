@@ -48,6 +48,10 @@ namespace TES3MP::OpenMWAdapter
         }
         virtual bool openPersonalDialogue(std::pair<uint64_t, uint64_t>) noexcept { return false; }
         virtual bool closePersonalDialogue(std::pair<uint64_t, uint64_t>) noexcept { return false; }
+        virtual bool openPickpocket(std::pair<uint64_t, uint64_t>) noexcept { return false; }
+        virtual bool closePickpocket(std::pair<uint64_t, uint64_t>) noexcept { return false; }
+        virtual bool isMovementLocked() const noexcept { return false; }
+        virtual std::optional<std::int32_t> personalSpeakerDisposition() const noexcept { return std::nullopt; }
         virtual bool hasPendingPersonalDialogue() const noexcept { return false; }
         virtual bool submitPartyCommand(const PartyIntent&) noexcept { return false; }
         virtual bool ownsPlayerLives() const noexcept { return false; }

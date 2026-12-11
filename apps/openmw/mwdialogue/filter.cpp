@@ -858,7 +858,7 @@ bool MWDialogue::Filter::getSelectStructBoolean(const SelectWrapper& select) con
 
         case ESM::DialogueCondition::Function_ShouldAttack:
 
-            return mScoped ? false
+            return mScoped ? mScoped->shouldAttack
                            : MWBase::Environment::get().getMechanicsManager()->isAggressive(mActor, MWMechanics::getPlayer());
 
         case ESM::DialogueCondition::Function_Werewolf:

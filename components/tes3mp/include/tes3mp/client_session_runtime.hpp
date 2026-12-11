@@ -78,6 +78,12 @@ namespace TES3MP
         std::vector<ReliableCombatEventBatch> combatEvents;
         std::vector<ReliableAmbientBatch> ambient;
         std::vector<ReliablePersonalDialogue> personalDialogue;
+        std::optional<std::array<AllSkillSnapshot, ReplicatedAllSkillCount>> selfAllSkills;
+        std::optional<PlayerCrimeState> selfCrimeState;
+        std::optional<JailServedCue> jailServed;
+        std::vector<ActorVoiceCue> voiceCues;
+        std::vector<std::string> notifications;
+        std::optional<PickpocketSessionCue> pickpocketSession;
     };
 
     struct ClientRuntimeQueueResult

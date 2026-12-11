@@ -73,6 +73,17 @@ namespace MWScript
                 return 's';
             return ' ';
         }
+        char crimeGlobalType(std::string_view id)
+        {
+            if (::Misc::StringUtils::ciEqual(id, "crimegolddiscount")
+                || ::Misc::StringUtils::ciEqual(id, "crimegoldturnin"))
+                return 'l';
+            if (::Misc::StringUtils::ciEqual(id, "pchascrimegold")
+                || ::Misc::StringUtils::ciEqual(id, "pchasgolddiscount")
+                || ::Misc::StringUtils::ciEqual(id, "pchasturnin"))
+                return 's';
+            return ' ';
+        }
         class Context final : public InterpreterContext
         {
             std::vector<ESM::Global>& mGlobals;
@@ -150,7 +161,12 @@ namespace MWScript
             std::string_view getPCClass() const override { unavailable(); }
             std::string_view getPCRank() const override { unavailable(); }
             std::string_view getPCNextRank() const override { unavailable(); }
-            int getPCBounty() const override { unavailable(); }
+            int getPCBounty() const override
+            {
+                if (getExecutionContext())
+                    return getPcCrimeLevel();
+                unavailable();
+            }
             std::string_view getCurrentCellName() const override { unavailable(); }
         };
         class CompilerContext final : public Compiler::Context
@@ -170,7 +186,14 @@ namespace MWScript
             char getGlobalType(const std::string& id) const override
             {
                 if (const auto* found = find(mGlobals, id)) return type(found->mValue);
-                if (!mReference.empty()) return calendarGlobalType(id);
+                if (!mReference.empty())
+                {
+                    if (const char cal = calendarGlobalType(id); cal != ' ') return cal;
+                }
+                if (mAllowPlayer)
+                {
+                    if (const char crime = crimeGlobalType(id); crime != ' ') return crime;
+                }
                 return ' ';
             }
             std::pair<char, bool> getMemberType(const std::string& name, const ESM::RefId& id) const override
@@ -185,7 +208,8 @@ namespace MWScript
                     && id.getRefIdString().size() <= WorldScript::MaximumNameBytes
                     && id.getRefIdString().find('\0') == std::string_view::npos)
                     return true;
-                return (!mReference.empty() && (id == mReference || (mAllowPlayer && id == "player")))
+                return (mAllowPlayer && id == "player")
+                    || (!mReference.empty() && id == mReference)
                     || std::ranges::any_of(mMembers, [&](const auto& entry) { return entry.first == id; });
             }
         };
@@ -300,10 +324,12 @@ namespace MWScript
             {
                 Dialogue::registerSourceJournalOpcodes(extensions);
                 Misc::registerSourceWaitOpcodes(extensions);
+                Misc::registerCrimeOpcodes(extensions);
                 if (!mForeignTargets.empty()) Misc::registerEnableOpcodes(extensions);
                 Cell::registerStateOpcodes(extensions);
                 Stats::registerHealthOpcodes(extensions);
                 Stats::registerSpellOpcodes(extensions);
+                Stats::registerCrimeLevelOpcodes(extensions);
                 Ai::registerCombatOpcodes(extensions);
                 Ai::registerActivityOpcodes(extensions);
                 Control::registerSneakOpcodes(extensions);
@@ -449,6 +475,8 @@ namespace MWScript
         {
             Misc::installDisableOpcodes(interpreter);
             Misc::installEnableOpcodes(interpreter);
+            Misc::installCrimeOpcodes(interpreter);
+            Stats::installCrimeLevelOpcodes(interpreter);
             Control::installSneakOpcodes(interpreter);
         }
         if (referenceState || !mSource.empty()) Transformation::installPositionOpcodes(interpreter);
@@ -467,11 +495,12 @@ namespace MWScript
     }
 
     Interpreter::Program WorldScript::compileResult(std::string_view text, bool physical, const ESM::RefId& reference,
-        bool restoration, bool relocation, bool activity) const
+        bool restoration, bool relocation, bool activity, bool crime) const
     {
         require(mBank && text.size() <= MaximumSourceBytes && text.find('\0') == std::string_view::npos,
             "Dialogue result source exceeds bounds or lacks bank");
-        CompilerContext context(mGlobals, mMembers, physical ? reference : ESM::RefId{}, physical, !restoration);
+        const bool allowPlayerRef = physical || crime;
+        CompilerContext context(mGlobals, mMembers, allowPlayerRef ? reference : ESM::RefId{}, allowPlayerRef, !restoration);
         Compiler::Extensions extensions;
         Misc::registerScriptOpcodes(extensions);
         Compiler::Dialogue::registerExtensions(extensions);
@@ -479,10 +508,19 @@ namespace MWScript
         if (physical)
         {
             Misc::registerDisableOpcodes(extensions);
+            Misc::registerCrimeOpcodes(extensions);
             Container::registerItemOpcodes(extensions);
             Stats::registerSpellOpcodes(extensions);
+            Stats::registerCrimeLevelOpcodes(extensions);
             Ai::registerCombatOpcodes(extensions);
             Control::registerSneakOpcodes(extensions);
+        }
+        else if (crime)
+        {
+            Misc::registerCrimeOpcodes(extensions);
+            Container::registerItemOpcodes(extensions);
+            Stats::registerCrimeLevelOpcodes(extensions);
+            Ai::registerCombatOpcodes(extensions);
         }
         require(!restoration || (physical && !reference.empty()), "Restoration lacks bounded source");
         if (restoration || (physical && !mForeignTargets.empty())) Misc::registerEnableOpcodes(extensions);

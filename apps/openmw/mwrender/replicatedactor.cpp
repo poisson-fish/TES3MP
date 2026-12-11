@@ -662,8 +662,59 @@ namespace MWRender
                 if (mSwimming == swimming)
                     return;
                 mSwimming = swimming;
+                if (mSwimming && !mAmbientIdleGroup.empty())
+                {
+                    disable(mAmbientIdleGroup);
+                    mAmbientIdleGroup.clear();
+                }
                 if (!mAnimationFallback && !mDead && mLocomotion)
                     applyLocomotion(*mLocomotion, true);
+            }
+
+            void setAmbientAi(std::uint8_t idleAnim, bool headTracking, float headYaw, float headPitch)
+            {
+                if (mDead)
+                {
+                    setHeadYaw(0.f);
+                    setHeadPitch(0.f);
+                    if (!mAmbientIdleGroup.empty())
+                    {
+                        disable(mAmbientIdleGroup);
+                        mAmbientIdleGroup.clear();
+                    }
+                    mAmbientIdle = 0;
+                    return;
+                }
+                if (headTracking && std::isfinite(headYaw) && std::isfinite(headPitch))
+                {
+                    setHeadYaw(std::clamp(headYaw, -1.2f, 1.2f));
+                    setHeadPitch(std::clamp(headPitch, -0.7f, 0.7f));
+                }
+                else
+                {
+                    setHeadYaw(0.f);
+                    setHeadPitch(0.f);
+                }
+                if (idleAnim == mAmbientIdle)
+                    return;
+                mAmbientIdle = idleAnim;
+                if (!mAmbientIdleGroup.empty())
+                {
+                    disable(mAmbientIdleGroup);
+                    mAmbientIdleGroup.clear();
+                }
+                if (mAnimationFallback || mSwimming || idleAnim < 2 || idleAnim > 9
+                    || (mLocomotion && *mLocomotion != ReplicatedActorLocomotion::Idle)
+                    || activeWeaponType() != ESM::Weapon::None)
+                    return;
+                const std::string group = "idle" + std::to_string(idleAnim);
+                if (hasAnimation(group))
+                {
+                    play(group, MWMechanics::Priority_WeaponLowerBody, BlendMask_All, true, 1.f, "start", "stop", 0.f,
+                        0, false);
+                    if (getInfo(group))
+                        mAmbientIdleGroup = group;
+                }
             }
 
             bool playBlock()
@@ -734,8 +785,14 @@ namespace MWRender
                     disable(mCurrentIdle);
                 if (!mCurrentMovement.empty())
                     disable(mCurrentMovement);
+                if (!mAmbientIdleGroup.empty())
+                    disable(mAmbientIdleGroup);
                 mCurrentIdle.clear();
                 mCurrentMovement.clear();
+                mAmbientIdleGroup.clear();
+                mAmbientIdle = 0;
+                setHeadYaw(0.f);
+                setHeadPitch(0.f);
                 mLocomotion.reset();
                 mDead = dead;
                 refreshWeaponVisibility();
@@ -1083,6 +1140,13 @@ namespace MWRender
                     mCurrentMovementMask = moveMask;
                     mCurrentMovementPriority = movePriority;
                 }
+                if ((locomotion != ReplicatedActorLocomotion::Idle || mSwimming
+                        || activeWeaponType() != ESM::Weapon::None)
+                    && !mAmbientIdleGroup.empty())
+                {
+                    disable(mAmbientIdleGroup);
+                    mAmbientIdleGroup.clear();
+                }
                 mLocomotion = locomotion;
             }
             void requireResource(VFS::Path::NormalizedView mesh) const
@@ -1419,6 +1483,8 @@ namespace MWRender
             std::string mCurrentMovement;
             int mCurrentMovementPriority = MWMechanics::Priority_Movement;
             BlendMask mCurrentMovementMask = BlendMask_All;
+            std::uint8_t mAmbientIdle = 0;
+            std::string mAmbientIdleGroup;
         };
     }
 
@@ -1631,6 +1697,21 @@ namespace MWRender
         catch (...) { return ReplicatedActorResult::ResourceLoadFailed; }
     }
 
+    ReplicatedActorResult Objects::setReplicatedActorAmbientAi(const MWWorld::Ptr& ptr, std::uint8_t idleAnim,
+        bool headTracking, float headYaw, float headPitch) noexcept
+    {
+        const auto found = mReplicatedActors.find(ptr.mRef);
+        if (found == mReplicatedActors.end() || ptr.getRefData().getBaseNode() == nullptr)
+            return ReplicatedActorResult::LifecycleViolation;
+        try
+        {
+            static_cast<ReplicatedActorAnimation*>(found->second.get())
+                ->setAmbientAi(idleAnim, headTracking, headYaw, headPitch);
+            return ReplicatedActorResult::Accepted;
+        }
+        catch (...) { return ReplicatedActorResult::ResourceLoadFailed; }
+    }
+
     ReplicatedActorResult Objects::playReplicatedActorBlock(const MWWorld::Ptr& ptr) noexcept
     {
         const auto found = mReplicatedActors.find(ptr.mRef);
@@ -1745,6 +1826,9 @@ namespace MWRender
         { return mRendering.getObjects().setReplicatedActorDrawState(mPtr, drawState); }
         ReplicatedActorResult setSwimming(bool swimming) noexcept
         { return mRendering.getObjects().setReplicatedActorSwimming(mPtr, swimming); }
+        ReplicatedActorResult setAmbientAi(
+            std::uint8_t idleAnim, bool headTracking, float headYaw, float headPitch) noexcept
+        { return mRendering.getObjects().setReplicatedActorAmbientAi(mPtr, idleAnim, headTracking, headYaw, headPitch); }
         ReplicatedActorResult playBlock() noexcept
         { return mRendering.getObjects().playReplicatedActorBlock(mPtr); }
 
@@ -1836,6 +1920,13 @@ namespace MWRender
     {
         if (!mImpl) return ReplicatedActorResult::LifecycleViolation;
         return mImpl->setSwimming(swimming);
+    }
+
+    ReplicatedActorResult ReplicatedActor::setAmbientAi(
+        std::uint8_t idleAnim, bool headTracking, float headYaw, float headPitch) noexcept
+    {
+        if (!mImpl) return ReplicatedActorResult::LifecycleViolation;
+        return mImpl->setAmbientAi(idleAnim, headTracking, headYaw, headPitch);
     }
 
     ReplicatedActorResult ReplicatedActor::playBlock() noexcept

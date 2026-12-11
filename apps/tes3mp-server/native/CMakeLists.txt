@@ -85,6 +85,8 @@ tes3mp_verify_target_includes(tes3mp_native_actor_runtime
     FORBIDDEN "components/tes3mp" "apps/openmw/mwbase" "apps/openmw/mwgui" "apps/openmw/mwrender")
 
 add_library(tes3mp_native_world_script STATIC
+    actor_ai.cpp
+    actor_ai.hpp
     content_admission.cpp
     content_admission.hpp
     lua_runtime.cpp

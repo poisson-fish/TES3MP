@@ -746,6 +746,69 @@ namespace TES3MP::Native
                             std::llround(double(position.pos[2]) * 1024)),
                         Orientation3(angle(position.rot[0]), angle(position.rot[1]), angle(position.rot[2])));
                 };
+                start.binding.mPrisonMarker = [model, dyn, &loadout, wireCellFromEngine](
+                    const Transform& player) -> std::optional<InventoryServiceBinding::PrisonDestination> {
+                    const auto origin = std::ranges::find(dyn->wireCells, player.cell());
+                    if (origin == dyn->wireCells.end()) return std::nullopt;
+                    const auto& p = player.position();
+                    const auto marker = MWWorld::closestInterventionMarker(*model,
+                        dyn->names[size_t(origin - dyn->wireCells.begin())],
+                        {float(double(p.x()) / 1024), float(double(p.y()) / 1024), float(double(p.z()) / 1024)},
+                        ESM::RefId::stringRefId("prisonmarker"), 256);
+                    if (marker.isEmpty()) return std::nullopt;
+                    const auto destEngine = marker.getCell()->getCell()->getId();
+                    std::optional<CellId> destWire;
+                    if (const auto destination = std::ranges::find(dyn->names, destEngine); destination != dyn->names.end())
+                        destWire = dyn->wireCells[size_t(destination - dyn->names.begin())];
+                    else
+                        destWire = wireCellFromEngine(destEngine);
+                    if (!destWire) return std::nullopt;
+                    const auto& position = marker.getRefData().getPosition();
+                    for (size_t axis = 0; axis < 3; ++axis)
+                        if (!std::isfinite(position.pos[axis]) || std::abs(position.pos[axis]) > 1e7f
+                            || !std::isfinite(position.rot[axis]))
+                            return std::nullopt;
+                    const auto angle = [](float radians) {
+                        double turns = -double(radians) / (2 * std::numbers::pi); turns -= std::floor(turns);
+                        return Turn32::fromValue(uint32_t(uint64_t(std::llround(turns * 4294967296.0))));
+                    };
+                    InventoryServiceBinding::PrisonDestination out{
+                        Transform(*destWire,
+                            Position3(std::llround(double(position.pos[0]) * 1024),
+                                std::llround(double(position.pos[1]) * 1024),
+                                std::llround(double(position.pos[2]) * 1024)),
+                            Orientation3(angle(position.rot[0]), angle(position.rot[1]), angle(position.rot[2]))),
+                        std::nullopt,
+                        *destWire
+                    };
+                    // Stock OpenMW links prisonmarker->getDestCell() to the interior holding the "stolen_goods" chest.
+                    const ESM::RefId prisonInterior = marker.getCellRef().getDestCell();
+                    const ESM::RefId chestCell = !prisonInterior.empty() ? prisonInterior : destEngine;
+                    if (const auto chestWire = wireCellFromEngine(chestCell))
+                    {
+                        out.evidenceCell = *chestWire;
+                        try
+                        {
+                            for (const auto& cont : loadout.placedContainers(chestCell))
+                            {
+                                if (cont.mRef.mRefID == ESM::RefId::stringRefId("stolen_goods"))
+                                {
+                                    out.evidenceChest = ContainerId::fromValue(cont.mIdentity);
+                                    break;
+                                }
+                            }
+                        }
+                        catch (...) {}
+                    }
+                    return out;
+                };
+                for (const auto& record : loadout.store().get<ESM::Dialogue>())
+                {
+                    if (record.mType == ESM::Dialogue::Voice)
+                        start.binding.mVoiceDialogues.push_back(record);
+                    else if (record.mType == ESM::Dialogue::Persuasion)
+                        start.binding.mPersuasionDialogues.push_back(record);
+                }
             }
 
             dyn->scenes.resize(names.size());
@@ -779,7 +842,7 @@ namespace TES3MP::Native
                 auto references = loadout.placedActors(cell);
                 for (const auto& placed : references)
                 {
-                    if (placed.mScripted || placed.mLeveled || !loadout.store().get<ESM::NPC>().search(placed.mRef.mRefID)
+                    if (placed.mLeveled || !loadout.store().get<ESM::NPC>().search(placed.mRef.mRefID)
                         || isInitialCorpseRecord(placed.mRef.mRefID))
                         continue;
                     if (start.binding.mCrimeWitnesses.size() >= MaximumCampaignActors)
@@ -1370,7 +1433,7 @@ namespace TES3MP::Native
                         auto references = loadout.placedActors(cell);
                         for (const auto& placed : references)
                         {
-                            if (placed.mScripted || placed.mLeveled || !loadout.store().get<ESM::NPC>().search(placed.mRef.mRefID)
+                            if (placed.mLeveled || !loadout.store().get<ESM::NPC>().search(placed.mRef.mRefID)
                                 || isInitialCorpseRecord(placed.mRef.mRefID))
                                 continue;
                             const auto& p = placed.mRef.mPos.pos;

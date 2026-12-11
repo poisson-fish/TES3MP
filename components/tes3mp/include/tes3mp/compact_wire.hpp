@@ -24,6 +24,51 @@ namespace TES3MP
     inline constexpr std::size_t MaximumCompactDoorUpdates = 64;
     inline constexpr std::size_t MaximumCompactRemovedContainers = 512;
     inline constexpr std::size_t MaximumCompactSnapshotChunks = 32;
+    inline constexpr std::size_t ReplicatedAllSkillCount = 27;
+    inline constexpr std::size_t MaximumReplicatedVoiceCues = 16;
+    inline constexpr std::size_t MaximumReplicatedNotifications = 16;
+    inline constexpr std::size_t MaximumReplicatedJailMessages = 32;
+
+    struct AllSkillSnapshot
+    {
+        float value = 0.f;
+        float progress = 0.f;
+        friend constexpr bool operator==(AllSkillSnapshot, AllSkillSnapshot) noexcept = default;
+    };
+
+    struct PlayerCrimeState
+    {
+        std::int32_t bounty = 0;
+        bool movementLocked = false;
+        std::optional<std::uint8_t> forcedDrawState;
+        friend constexpr bool operator==(const PlayerCrimeState&, const PlayerCrimeState&) noexcept = default;
+    };
+
+    struct JailServedCue
+    {
+        std::uint32_t days = 0;
+        std::vector<std::string> messages;
+        friend bool operator==(const JailServedCue&, const JailServedCue&) noexcept = default;
+    };
+
+    struct ActorVoiceCue
+    {
+        std::uint64_t actorId = 0;
+        std::uint64_t life = 1;
+        // 0=hello, 1=idle, 2=attack, 3=hit, 4=flee, 5=thief, 6=intruder
+        std::uint8_t topicKind = 0;
+        std::string soundFile;
+        std::string subtitle;
+        friend bool operator==(const ActorVoiceCue&, const ActorVoiceCue&) noexcept = default;
+    };
+
+    struct PickpocketSessionCue
+    {
+        std::uint64_t actorId = 0;
+        std::uint64_t life = 1;
+        bool open = false;
+        friend constexpr bool operator==(const PickpocketSessionCue&, const PickpocketSessionCue&) noexcept = default;
+    };
 
     // -------------------------------------------------------------------------
     // 1. Compact upstream player controls (~30 B single, ~60 B with 2 redundant
@@ -91,6 +136,12 @@ namespace TES3MP
         std::vector<ContainerId> removedActors;
         std::optional<std::array<CombatSkillSnapshot, ReplicatedCombatSkillCount>> selfSkills;
         std::optional<std::vector<ActiveMagicEffectSnapshot>> activeEffects;
+        std::optional<std::array<AllSkillSnapshot, ReplicatedAllSkillCount>> selfAllSkills;
+        std::optional<PlayerCrimeState> selfCrimeState;
+        std::optional<JailServedCue> jailServed;
+        std::vector<ActorVoiceCue> voiceCues;
+        std::vector<std::string> notifications;
+        std::optional<PickpocketSessionCue> pickpocketSession;
 
         friend bool operator==(const ReliableEquipmentUpdate&, const ReliableEquipmentUpdate&) noexcept = default;
     };
@@ -153,6 +204,11 @@ namespace TES3MP
         std::array<float, 3> position{};
         std::array<float, 3> velocity{};
         float yaw = 0.f;
+        LocomotionMode locomotion = LocomotionMode::Walk;
+        std::uint8_t idleAnim = 0;
+        bool headTracking = false;
+        float headYaw = 0.f;
+        float headPitch = 0.f;
 
         friend bool operator==(const CompactNpcMotionDelta&, const CompactNpcMotionDelta&) noexcept = default;
     };

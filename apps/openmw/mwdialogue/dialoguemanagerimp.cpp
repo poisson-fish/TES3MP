@@ -358,7 +358,8 @@ namespace MWDialogue
             if (views.empty())
                 return false;
             const auto pendingChoice = std::ranges::find_if(views, [&](const auto& view) {
-                return view.speaker == speaker->first && view.life == speaker->second && !view.choices.empty();
+                return view.speaker == speaker->first && view.life == speaker->second
+                    && (!view.choices.empty() || view.forceOpen);
             });
             if (pendingChoice != views.end())
             {
@@ -963,9 +964,21 @@ namespace MWDialogue
 
     void DialogueManager::persuade(int type, ResponseCallback* callback)
     {
-        const auto* multiplayer = MWBase::Environment::get().getMultiplayerCoordinator();
+        auto* multiplayer = MWBase::Environment::get().getMultiplayerCoordinator();
         if (blocksLocalDialogue(multiplayer))
+        {
+            if (!multiplayer || !multiplayer->ownsPersonalDialogue() || mActor.isEmpty() || type < 0 || type > 5)
+                return;
+            if (const auto speaker = multiplayer->dialogueSpeaker(mActor))
+            {
+                if (callback)
+                    mPersonalCallback = callback;
+                mPersonalStory = TES3MP::StockDialogueStory;
+                (void)multiplayer->submitPersonalDialogue(
+                    TES3MP::StockDialogueStory, *speaker, TES3MP::StockDialoguePersuade, type);
+            }
             return;
+        }
         bool success;
         int temp, perm;
         MWBase::Environment::get().getMechanicsManager()->getPersuasionDispositionChange(

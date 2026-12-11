@@ -93,6 +93,11 @@ namespace TES3MP::OpenMWAdapter
         ProviderResult applyPersonalDialogue(const ReliablePersonalDialogue&, MonotonicInstant) noexcept override;
         std::optional<std::pair<uint64_t, uint64_t>> dialogueSpeaker(const MWWorld::Ptr&) const noexcept;
         ProviderResult applyAmbient(const ReliableAmbientBatch&, MonotonicInstant) noexcept override;
+        ProviderResult applyAiCrimeCue(
+            const std::optional<std::array<AllSkillSnapshot, ReplicatedAllSkillCount>>&,
+            const std::optional<PlayerCrimeState>&, const std::optional<JailServedCue>&,
+            std::span<const ActorVoiceCue>, std::span<const std::string>,
+            const std::optional<PickpocketSessionCue>&, MonotonicInstant) noexcept override;
         MWWorld::Ptr replicatedCombatTarget(uint8_t kind, uint64_t id) const;
         bool activateReplicatedNpc(const MWWorld::Ptr& target, const MWWorld::Ptr& player) const noexcept;
         std::optional<MeleeAttackCapture> captureMeleeAttack(

@@ -1,4 +1,5 @@
 #include "ai_magic.hpp"
+#include "actor_ai.hpp"
 #include <tes3mp/test_support/test_runner.hpp>
 #include <apps/openmw/mwmechanics/spells.hpp>
 #include "loadout.hpp"
@@ -8,6 +9,7 @@
 #include <apps/openmw/mwmechanics/spelleffects.hpp>
 #include <apps/openmw/mwmechanics/weaponpriority.hpp>
 #include <apps/openmw/mwmechanics/meleestate.hpp>
+#include <apps/openmw/mwmechanics/crimeresult.hpp>
 #include <components/esm3/loadweap.hpp>
 #include <apps/openmw/mwmechanics/npcstats.hpp>
 #include <apps/openmw/mwmechanics/spellpriority.hpp>
@@ -15,6 +17,8 @@
 #include <apps/openmw/mwworld/esmstore.hpp>
 #include <components/esm3/loadench.hpp>
 #include <components/esm3/loadmgef.hpp>
+#include <components/esm3/loadnpc.hpp>
+#include <components/esm3/loadalch.hpp>
 #include <components/misc/rng.hpp>
 #include <apps/openmw/mwworld/timestamp.hpp>
 #include <cmath>
@@ -1096,8 +1100,201 @@ namespace
         require(prepare().has_value(), "Rejected dimensions changed subsequent preparation");
     }
 
+    void crimePersuasionAndTargetingRules()
+    {
+        MWWorld::ESMStore store; content(store);
+        const auto setInt = [&](const char* name, int value) {
+            ESM::GameSetting record;
+            record.blank(); record.mId = id(name); record.mValue.setType(ESM::VT_Int);
+            record.mValue.setInteger(value);
+            if (store.get<ESM::GameSetting>().search(record.mId)) store.overrideRecord(record);
+            else store.insertStatic(record);
+        };
+        setInt("iCrimeKilling", 1000);
+        setInt("iCrimeAttack", 40);
+        setInt("iCrimePickPocket", 25);
+        setInt("iCrimeTresspass", 5);
+        setInt("iDispTresspass", -20);
+        setInt("iFightTrespass", 25);
+        setInt("iFightPickpocket", 25);
+        setInt("iDispAttackMod", -50);
+        setInt("iFightAttacking", 50);
+        setInt("iFightAttack", 100);
+        setInt("iDispKilling", -50);
+        setInt("iFightKilling", 100);
+        setInt("iCrimeThreshold", 1000);
+        setInt("iCrimeThresholdMultiplier", 5);
+        setInt("iDaysinPrisonMod", 100);
+        setting(store, "fCrimeStealing", 1.f);
+        setting(store, "fDispStealing", -0.5f);
+        setting(store, "fFightStealing", 1.f);
+        setting(store, "fDispPickPocketMod", -20.f);
+        setting(store, "fDispAttacking", -100.f);
+        setting(store, "fPersonalityMod", 5.f);
+        setting(store, "fLevelMod", 2.f);
+        setting(store, "fReputationMod", 1.f);
+        setting(store, "fLuckMod", 10.f);
+        setting(store, "fBribe10Mod", 35.f);
+        setting(store, "fBribe100Mod", 75.f);
+        setting(store, "fBribe1000Mod", 150.f);
+        setting(store, "iPerMinChance", 5.f);
+        setting(store, "iPerMinChange", 5.f);
+        setting(store, "fPerTempMult", 1.f);
+        setting(store, "fPerDieRollMult", 0.3f);
+
+        const auto& gmst = store.get<ESM::GameSetting>();
+        const auto murder = MWMechanics::crimeTariff(gmst, MWMechanics::CrimeOffense::Murder);
+        require(murder.bounty == 1000 && murder.bystanderFight == 100 && !murder.appliesDisp, "Murder tariff mismatch");
+        const auto assault = MWMechanics::crimeTariff(gmst, MWMechanics::CrimeOffense::Assault);
+        require(assault.bounty == 40 && assault.victimFight == 100 && assault.bystanderFight == 50
+                && assault.permanentVictimDisp, "Assault tariff mismatch");
+        const auto theft = MWMechanics::crimeTariff(gmst, MWMechanics::CrimeOffense::Theft, 75);
+        require(theft.bounty == 75 && theft.bystanderFight == 75 && theft.appliesDisp, "Theft tariff mismatch");
+        const auto lockpick = MWMechanics::crimeTariff(gmst, MWMechanics::CrimeOffense::Trespassing);
+        require(lockpick.bounty == 5 && lockpick.bystanderFight == 25, "Lockpick tariff mismatch");
+        const auto bed = MWMechanics::crimeTariff(gmst, MWMechanics::CrimeOffense::SleepingInOwnedBed);
+        require(bed.bounty == 5 && bed.bystanderFight == 25, "Owned bed tariff mismatch");
+        const auto pickpocket = MWMechanics::crimeTariff(gmst, MWMechanics::CrimeOffense::Pickpocket);
+        require(pickpocket.bounty == 25 && pickpocket.victimFight == 100 && pickpocket.permanentVictimDisp,
+            "Pickpocket tariff mismatch");
+
+        const auto guardThresholds = MWMechanics::crimeGuardThresholds(gmst);
+        require(guardThresholds.arrestThreshold == 1000 && guardThresholds.killThreshold == 5000
+                && guardThresholds.daysInPrisonMod == 100, "Guard threshold mismatch");
+        require(MWMechanics::jailDaysForBounty(0, 100) == 1 && MWMechanics::jailDaysForBounty(100, 100) == 1
+                && MWMechanics::jailDaysForBounty(150, 100) == 1 && MWMechanics::jailDaysForBounty(250, 100) == 2,
+            "Jail days calculation mismatch");
+        require(MWMechanics::witnessFightBoost(30, 100, 100, 0.f, 0.f) == 70
+                && MWMechanics::witnessFightBoost(30, 0, 100, 0.f, 0.f) == 0,
+            "Witness fight boost mismatch");
+
+        std::array<float, ESM::Skill::Length> skills{};
+        skills.fill(30.f);
+        Misc::Rng::Generator rng{42};
+        const auto jailChanges = MWMechanics::rollJailSkillChanges(10, skills, rng);
+        int totalPos = 0, totalNeg = 0;
+        for (const auto& change : jailChanges)
+        {
+            const auto skillId = ESM::Skill::indexToRefId(change.skillIndex);
+            if (skillId == ESM::Skill::Sneak || skillId == ESM::Skill::Security)
+            {
+                require(change.delta > 0, "Sneak/Security lost skill in jail");
+                totalPos += change.delta;
+            }
+            else
+            {
+                require(change.delta < 0, "Non-thief skill gained in jail");
+                totalNeg += -change.delta;
+            }
+        }
+        require(totalPos + totalNeg == 10, "Jail skill changes did not total sentence days");
+
+        MWMechanics::NpcStats thief(store), target(store);
+        initialize(thief); initialize(target);
+        thief.getSkill(ESM::Skill::Sneak).setBase(5.f);
+        target.getSkill(ESM::Skill::Sneak).setBase(95.f);
+        Misc::Rng::Generator ppRng{7};
+        int detectedCount = 0;
+        for (int i = 0; i < 20; ++i)
+            if (MWMechanics::pickpocketDetected(thief, 1.f, target, 1.f, 50.f, 5, 75, ppRng))
+                ++detectedCount;
+        require(detectedCount > 10, "High-value pickpocket by novice thief was not mostly detected");
+
+        Misc::Rng::Generator persRng{11};
+        const auto admire = MWMechanics::evaluatePersuasion(
+            target, 1.f, thief, 1.f, 50, MWMechanics::PersuasionKind::Admire, gmst, persRng);
+        require(admire.tempChange != 0 || admire.permChange != 0, "Admire produced zero disposition effect");
+        const auto taunt = MWMechanics::evaluatePersuasion(
+            target, 1.f, thief, 1.f, 50, MWMechanics::PersuasionKind::Taunt, gmst, persRng);
+        require(taunt.tempChange <= 0 && taunt.permChange <= 0, "Taunt raised disposition");
+
+        require(MWMechanics::werewolfFearFlee(3, true, 5) && !MWMechanics::werewolfFearFlee(5, true, 5)
+                && !MWMechanics::werewolfFearFlee(3, false, 5), "Werewolf fear flee threshold mismatch");
+        const auto led = MWMechanics::aimDirToMovingTarget({ 0.f, 100.f, 0.f }, { 50.f, 0.f, 0.f }, 200.f);
+        require(led[0] > 0.f && led[1] > 0.f, "Moving target lead did not aim ahead of target velocity");
+    }
+
+    void actorAiStateAndHelpers()
+    {
+        MWWorld::ESMStore store; content(store);
+        ESM::NPC guard; guard.blank(); guard.mId = id("unit_guard_01"); guard.mClass = id("Guard");
+        guard.mRace = id("Imperial"); guard.mAiData.mHello = 30; guard.mAiData.mFight = 30;
+        guard.mAiData.mFlee = 0; guard.mAiData.mAlarm = 100;
+        store.insertStatic(guard);
+        ESM::NPC citizen; citizen.blank(); citizen.mId = id("unit_citizen_01"); citizen.mClass = id("Commoner");
+        citizen.mRace = id("Imperial"); citizen.mAiData.mHello = 40; citizen.mAiData.mFight = 20;
+        citizen.mAiData.mFlee = 50; citizen.mAiData.mAlarm = 50;
+        store.insertStatic(citizen);
+        require(isGuardRecord(&guard) && isGuardRef(store, guard.mId), "Guard class not recognized");
+        require(!isGuardRecord(&citizen) && !isGuardRef(store, citizen.mId), "Non-guard misidentified as guard");
+
+        ActorAiState ai;
+        seedActorAiFromRecord(ai, 1001, store, guard.mId);
+        require(ai.settingsInitialized && effectiveAlarm(ai) == 100 && effectiveFight(ai, 1) == 30,
+            "ActorAiState seeding mismatch");
+        auto& pp = ai.ensurePlayer(7);
+        pp.fightBoost = 60;
+        require(effectiveFight(ai, 7) == 90 && effectiveFight(ai, 8) == 30,
+            "Per-player fightBoost leaked across players");
+
+        uint32_t rng = 12345;
+        const bool first = checkCachedAwareness(pp, 50, 100, rng);
+        const uint32_t rngAfterFirst = rng;
+        const bool cached = checkCachedAwareness(pp, 50, 150, rng);
+        require(cached == first && rng == rngAfterFirst, "Awareness cache did not hold for 5 seconds");
+        (void)checkCachedAwareness(pp, 50, 300, rng);
+        require(rng != rngAfterFirst, "Awareness cache did not refresh after 150 ticks");
+
+        bool tracking = false; float hy = 0.f, hp = 0.f;
+        computeHeadTracking({ 0.f, 0.f, 0.f }, 0.f, { 100.f, 100.f, 20.f }, tracking, hy, hp);
+        require(tracking && hy > 0.1f && std::isfinite(hp), "Head tracking failed to turn toward target");
+        computeHeadTracking({ 0.f, 0.f, 0.f }, 0.f, { 0.f, -200.f, 0.f }, tracking, hy, hp);
+        require(!tracking, "Head tracking tracked target directly behind actor");
+
+        const std::array<std::tuple<uint64_t, std::array<float, 3>, float>, 1> peers{
+            std::tuple<uint64_t, std::array<float, 3>, float>{ 2002, { 5.f, 30.f, 0.f }, 24.f }
+        };
+        const auto avoid = computeCrowdAvoidance(1001, { 0.f, 0.f, 0.f }, 0.f, peers);
+        require(avoid.has_value() && (*avoid)[0] < 0.f, "Crowd avoidance did not steer away from forward peer");
+
+        const auto backup = computeCombatTacticalDestination({ 0.f, 0.f, 0.f }, { 0.f, 120.f, 0.f }, true, 3, 250.f);
+        require(backup.has_value() && (*backup)[1] < 0.f, "Ranged tactical backup did not retreat away from enemy");
+        const auto sidestep = computeCombatTacticalDestination({ 0.f, 0.f, 0.f }, { 0.f, 100.f, 0.f }, false, 1, 90.f);
+        require(sidestep.has_value() && std::abs((*sidestep)[0]) > 10.f, "Melee sidestep produced no lateral offset");
+
+        AiPackageEntry escort{};
+        escort.kind = AiPackageKind::Escort; escort.durationHours = 2.f;
+        ai.pushPackage(escort);
+        fastForwardActorAi(ai, 3.f);
+        require(ai.packages.empty(), "Fast-forward did not expire completed timed AI package");
+
+        // Combat potion selection (Restore Health when low health)
+        ESM::Potion healPotion; healPotion.blank(); healPotion.mId = id("p_restore_health_s");
+        healPotion.mEffects.populate({ { ESM::MagicEffect::RestoreHealth, {}, {}, ESM::RT_Self, 0, 10, 5, 5 } });
+        store.insertStatic(healPotion);
+        MWMechanics::NpcStats wounded(store); initialize(wounded);
+        auto hpStat = wounded.getHealth(); hpStat.setBase(100.f); hpStat.setCurrent(25.f); wounded.setHealth(hpStat);
+        const std::array<AiMagicPotion, 1> potions{ AiMagicPotion{ { 1, 0 }, &healPotion } };
+        const auto chosen = prepareAiPotionUse({ wounded, nullptr }, potions, {}, store);
+        require(chosen.has_value() && chosen->recordId == healPotion.mId, "Wounded NPC failed to pick Restore Health potion");
+
+        // Generalized Voice line selection
+        ESM::Dialogue voice; voice.blank(); voice.mId = id("Hello"); voice.mStringId = "Hello";
+        voice.mType = ESM::Dialogue::Voice;
+        ESM::DialInfo line; line.blank(); line.mId = id("imp_hello_1");
+        line.mRace = id("Imperial"); line.mSound = "vo\\i\\m\\Hlo_IM001.mp3";
+        line.mResponse = "Move along, citizen.";
+        voice.mInfo.push_back(line);
+        const std::array<ESM::Dialogue, 1> voices{ voice };
+        const auto spoken = selectActorVoiceLine(&guard, voices, "Hello", 50, rng);
+        require(spoken.has_value() && spoken->soundPath == "vo\\i\\m\\Hlo_IM001.mp3"
+                && spoken->subtitle == "Move along, citizen.", "Voice line selection mismatch");
+    }
+
 }
 
+TES3MP_TEST_CASE("native.unit.ai_magic.actor_ai_state") { actorAiStateAndHelpers(); }
+TES3MP_TEST_CASE("native.unit.ai_magic.crime_persuasion_targeting") { crimePersuasionAndTargetingRules(); }
 TES3MP_TEST_CASE("native.unit.ai_magic.source_limits") { sourceLimits(); }
 TES3MP_TEST_CASE("native.unit.ai_magic.awareness_rules") { awarenessRules(); }
 TES3MP_TEST_CASE("native.unit.ai_magic.mixed_passive_rules") { mixedPassiveRules(); }

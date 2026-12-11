@@ -24,6 +24,8 @@ namespace MWScript
         void installHealthOpcodes(Interpreter::Interpreter& interpreter);
         void registerSpellOpcodes(Compiler::Extensions& extensions);
         void installSpellOpcodes(Interpreter::Interpreter& interpreter);
+        void registerCrimeLevelOpcodes(Compiler::Extensions& extensions);
+        void installCrimeLevelOpcodes(Interpreter::Interpreter& interpreter);
         void installOpcodes(Interpreter::Interpreter& interpreter);
     }
 }

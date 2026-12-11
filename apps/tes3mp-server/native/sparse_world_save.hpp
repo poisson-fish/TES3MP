@@ -18,7 +18,7 @@
 namespace TES3MP::Native
 {
     inline constexpr uint64_t SparseWorldSaveMagic = 0x3130444C57335354ull; // "TS3WLD01"
-    inline constexpr uint64_t SparseWorldSaveVersion = 1;
+    inline constexpr uint64_t SparseWorldSaveVersion = 2;
     inline constexpr size_t MaximumSparseSavedCells = 65536;
     inline constexpr size_t MaximumSparseCellBytes = 4 * 1024 * 1024;
     inline constexpr size_t MaximumSparseSaveBytes = MaximumNativeInventoryImageBytes;
@@ -59,6 +59,7 @@ namespace TES3MP::Native
         std::vector<ActorCampaignCombat::PassiveCorprus> passiveCorprus;
         std::vector<ActorCampaignCombat::PassiveApplication> passiveApplications;
         std::vector<ActorCampaignCombat::ConditionSource> conditions;
+        ActorAiState ai;
     };
 
     struct SavedCellState
@@ -113,6 +114,7 @@ namespace TES3MP::Native
         ActorCampaignCombat::DeathBody deathBody;
         std::optional<ActorCampaignCombat::NeighborAttack> attack;
         std::vector<ActorCampaignTimedEffect> timedEffects;
+        ActorAiState ai;
     };
 
     struct SavedPersonalStory

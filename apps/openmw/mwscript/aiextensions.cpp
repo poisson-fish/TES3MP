@@ -51,6 +51,13 @@ namespace MWScript
                 for (unsigned int i = 0; i < arg0; ++i)
                     runtime.pop();
 
+                auto& context = static_cast<InterpreterContext&>(runtime.getContext());
+                if (context.getExecutionContext())
+                {
+                    context.aiActivate(ptr, objectID, repeat);
+                    return;
+                }
+
                 if (!ptr.getClass().isActor() || ptr == MWMechanics::getPlayer())
                     return;
 
@@ -298,6 +305,13 @@ namespace MWScript
             {
                 MWWorld::Ptr ptr = R()(runtime);
 
+                auto& context = static_cast<InterpreterContext&>(runtime.getContext());
+                if (context.getExecutionContext())
+                {
+                    runtime.push(context.getAiSetting(ptr, static_cast<int>(mIndex)));
+                    return;
+                }
+
                 Interpreter::Type_Integer value = 0;
                 if (ptr.getClass().isActor())
                     value = ptr.getClass().getCreatureStats(ptr).getAiSetting(mIndex).getModified(false);
@@ -320,6 +334,13 @@ namespace MWScript
                 MWWorld::Ptr ptr = R()(runtime);
                 Interpreter::Type_Integer value = runtime[0].mInteger;
                 runtime.pop();
+
+                auto& context = static_cast<InterpreterContext&>(runtime.getContext());
+                if (context.getExecutionContext())
+                {
+                    context.modAiSetting(ptr, static_cast<int>(mIndex), value);
+                    return;
+                }
 
                 if (!ptr.getClass().isActor())
                     return;
@@ -492,6 +513,13 @@ namespace MWScript
                 ESM::RefId actorID = ESM::RefId::stringRefId(runtime.getStringLiteral(runtime[0].mInteger));
                 runtime.pop();
 
+                auto& context = static_cast<InterpreterContext&>(runtime.getContext());
+                if (context.getExecutionContext())
+                {
+                    runtime.push(context.getDetected(observer, actorID) ? 1 : 0);
+                    return;
+                }
+
                 MWWorld::Ptr actor = MWBase::Environment::get().getWorld()->searchPtr(actorID, true, false);
 
                 Interpreter::Type_Integer value = 0;
@@ -514,6 +542,13 @@ namespace MWScript
                 ESM::RefId actorID = ESM::RefId::stringRefId(runtime.getStringLiteral(runtime[0].mInteger));
                 runtime.pop();
 
+                auto& context = static_cast<InterpreterContext&>(runtime.getContext());
+                if (context.getExecutionContext())
+                {
+                    runtime.push(context.getLineOfSight(source, actorID) ? 1 : 0);
+                    return;
+                }
+
                 MWWorld::Ptr dest = MWBase::Environment::get().getWorld()->searchPtr(actorID, true, false);
                 bool value = false;
                 if (!dest.isEmpty() && source.getClass().isActor() && dest.getClass().isActor())
@@ -533,6 +568,13 @@ namespace MWScript
                 MWWorld::Ptr actor = R()(runtime);
                 ESM::RefId testedTargetId = ESM::RefId::stringRefId(runtime.getStringLiteral(runtime[0].mInteger));
                 runtime.pop();
+
+                auto& context = static_cast<InterpreterContext&>(runtime.getContext());
+                if (context.getExecutionContext())
+                {
+                    runtime.push(context.getTarget(actor, testedTargetId) ? 1 : 0);
+                    return;
+                }
 
                 bool targetsAreEqual = false;
                 if (actor.getClass().isActor())
@@ -623,6 +665,13 @@ namespace MWScript
                 Interpreter::Type_Float y = runtime[0].mFloat;
                 runtime.pop();
 
+                auto& context = static_cast<InterpreterContext&>(runtime.getContext());
+                if (context.getExecutionContext())
+                {
+                    context.face(actor, x, y);
+                    return;
+                }
+
                 if (!actor.getClass().isActor() || actor == MWMechanics::getPlayer())
                     return;
 
@@ -633,18 +682,22 @@ namespace MWScript
 
         void registerActivityOpcodes(Compiler::Extensions& extensions)
         {
+            extensions.registerInstruction("aiactivate", "c/l", Compiler::Ai::opcodeAIActivate, Compiler::Ai::opcodeAIActivateExplicit);
             extensions.registerInstruction("aitravel", "fff/lx", Compiler::Ai::opcodeAiTravel, Compiler::Ai::opcodeAiTravelExplicit);
             extensions.registerInstruction("aiescort", "cffff/l", Compiler::Ai::opcodeAiEscort, Compiler::Ai::opcodeAiEscortExplicit);
             extensions.registerInstruction("aiescortcell", "ccffff/l", Compiler::Ai::opcodeAiEscortCell, Compiler::Ai::opcodeAiEscortCellExplicit);
             extensions.registerInstruction("aiwander", "fff/llllllllll", Compiler::Ai::opcodeAiWander, Compiler::Ai::opcodeAiWanderExplicit);
             extensions.registerInstruction("aifollow", "cffff/llllllll", Compiler::Ai::opcodeAiFollow, Compiler::Ai::opcodeAiFollowExplicit);
             extensions.registerInstruction("aifollowcell", "ccffff/l", Compiler::Ai::opcodeAiFollowCell, Compiler::Ai::opcodeAiFollowCellExplicit);
+            extensions.registerInstruction("face", "ffX", Compiler::Ai::opcodeFace, Compiler::Ai::opcodeFaceExplicit);
             extensions.registerFunction("getaipackagedone", 'l', "", Compiler::Ai::opcodeGetAiPackageDone, Compiler::Ai::opcodeGetAiPackageDoneExplicit);
             extensions.registerFunction("getcurrentaipackage", 'l', "", Compiler::Ai::opcodeGetCurrentAiPackage, Compiler::Ai::opcodeGetCurrentAiPackageExplicit);
         }
 
         void installActivityOpcodes(Interpreter::Interpreter& interpreter)
         {
+            interpreter.installSegment3<OpAiActivate<ImplicitRef>>(Compiler::Ai::opcodeAIActivate);
+            interpreter.installSegment3<OpAiActivate<ExplicitRef>>(Compiler::Ai::opcodeAIActivateExplicit);
             interpreter.installSegment3<OpAiTravel<ImplicitRef>>(Compiler::Ai::opcodeAiTravel);
             interpreter.installSegment3<OpAiTravel<ExplicitRef>>(Compiler::Ai::opcodeAiTravelExplicit);
             interpreter.installSegment3<OpAiEscort<ImplicitRef>>(Compiler::Ai::opcodeAiEscort);
@@ -657,6 +710,8 @@ namespace MWScript
             interpreter.installSegment3<OpAiFollow<ExplicitRef>>(Compiler::Ai::opcodeAiFollowExplicit);
             interpreter.installSegment3<OpAiFollowCell<ImplicitRef>>(Compiler::Ai::opcodeAiFollowCell);
             interpreter.installSegment3<OpAiFollowCell<ExplicitRef>>(Compiler::Ai::opcodeAiFollowCellExplicit);
+            interpreter.installSegment5<OpFace<ImplicitRef>>(Compiler::Ai::opcodeFace);
+            interpreter.installSegment5<OpFace<ExplicitRef>>(Compiler::Ai::opcodeFaceExplicit);
             interpreter.installSegment5<OpGetAiPackageDone<ImplicitRef>>(Compiler::Ai::opcodeGetAiPackageDone);
             interpreter.installSegment5<OpGetAiPackageDone<ExplicitRef>>(Compiler::Ai::opcodeGetAiPackageDoneExplicit);
             interpreter.installSegment5<OpGetCurrentAIPackage<ImplicitRef>>(Compiler::Ai::opcodeGetCurrentAiPackage);
@@ -667,7 +722,22 @@ namespace MWScript
         {
             extensions.registerInstruction("startcombat", "c", Compiler::Ai::opcodeStartCombat, Compiler::Ai::opcodeStartCombatExplicit);
             extensions.registerInstruction("stopcombat", "x", Compiler::Ai::opcodeStopCombat, Compiler::Ai::opcodeStopCombatExplicit);
+            extensions.registerInstruction("sethello", "l", Compiler::Ai::opcodeSetHello, Compiler::Ai::opcodeSetHelloExplicit);
             extensions.registerInstruction("setfight", "l", Compiler::Ai::opcodeSetFight, Compiler::Ai::opcodeSetFightExplicit);
+            extensions.registerInstruction("setflee", "l", Compiler::Ai::opcodeSetFlee, Compiler::Ai::opcodeSetFleeExplicit);
+            extensions.registerInstruction("setalarm", "l", Compiler::Ai::opcodeSetAlarm, Compiler::Ai::opcodeSetAlarmExplicit);
+            extensions.registerInstruction("modhello", "l", Compiler::Ai::opcodeModHello, Compiler::Ai::opcodeModHelloExplicit);
+            extensions.registerInstruction("modfight", "l", Compiler::Ai::opcodeModFight, Compiler::Ai::opcodeModFightExplicit);
+            extensions.registerInstruction("modflee", "l", Compiler::Ai::opcodeModFlee, Compiler::Ai::opcodeModFleeExplicit);
+            extensions.registerInstruction("modalarm", "l", Compiler::Ai::opcodeModAlarm, Compiler::Ai::opcodeModAlarmExplicit);
+            extensions.registerFunction("gethello", 'l', "", Compiler::Ai::opcodeGetHello, Compiler::Ai::opcodeGetHelloExplicit);
+            extensions.registerFunction("getfight", 'l', "", Compiler::Ai::opcodeGetFight, Compiler::Ai::opcodeGetFightExplicit);
+            extensions.registerFunction("getflee", 'l', "", Compiler::Ai::opcodeGetFlee, Compiler::Ai::opcodeGetFleeExplicit);
+            extensions.registerFunction("getalarm", 'l', "", Compiler::Ai::opcodeGetAlarm, Compiler::Ai::opcodeGetAlarmExplicit);
+            extensions.registerFunction("getdetected", 'l', "c", Compiler::Ai::opcodeGetDetected, Compiler::Ai::opcodeGetDetectedExplicit);
+            extensions.registerFunction("getlineofsight", 'l', "c", Compiler::Ai::opcodeGetLineOfSight, Compiler::Ai::opcodeGetLineOfSightExplicit);
+            extensions.registerFunction("getlos", 'l', "c", Compiler::Ai::opcodeGetLineOfSight, Compiler::Ai::opcodeGetLineOfSightExplicit);
+            extensions.registerFunction("gettarget", 'l', "c", Compiler::Ai::opcodeGetTarget, Compiler::Ai::opcodeGetTargetExplicit);
         }
 
         void installCombatOpcodes(Interpreter::Interpreter& interpreter)
@@ -677,9 +747,59 @@ namespace MWScript
             interpreter.installSegment5<OpStopCombat<ImplicitRef>>(Compiler::Ai::opcodeStopCombat);
             interpreter.installSegment5<OpStopCombat<ExplicitRef>>(Compiler::Ai::opcodeStopCombatExplicit);
             interpreter.installSegment5<OpSetAiSetting<ImplicitRef>>(
+                Compiler::Ai::opcodeSetHello, MWMechanics::AiSetting::Hello);
+            interpreter.installSegment5<OpSetAiSetting<ExplicitRef>>(
+                Compiler::Ai::opcodeSetHelloExplicit, MWMechanics::AiSetting::Hello);
+            interpreter.installSegment5<OpSetAiSetting<ImplicitRef>>(
                 Compiler::Ai::opcodeSetFight, MWMechanics::AiSetting::Fight);
             interpreter.installSegment5<OpSetAiSetting<ExplicitRef>>(
                 Compiler::Ai::opcodeSetFightExplicit, MWMechanics::AiSetting::Fight);
+            interpreter.installSegment5<OpSetAiSetting<ImplicitRef>>(
+                Compiler::Ai::opcodeSetFlee, MWMechanics::AiSetting::Flee);
+            interpreter.installSegment5<OpSetAiSetting<ExplicitRef>>(
+                Compiler::Ai::opcodeSetFleeExplicit, MWMechanics::AiSetting::Flee);
+            interpreter.installSegment5<OpSetAiSetting<ImplicitRef>>(
+                Compiler::Ai::opcodeSetAlarm, MWMechanics::AiSetting::Alarm);
+            interpreter.installSegment5<OpSetAiSetting<ExplicitRef>>(
+                Compiler::Ai::opcodeSetAlarmExplicit, MWMechanics::AiSetting::Alarm);
+            interpreter.installSegment5<OpModAiSetting<ImplicitRef>>(
+                Compiler::Ai::opcodeModHello, MWMechanics::AiSetting::Hello);
+            interpreter.installSegment5<OpModAiSetting<ExplicitRef>>(
+                Compiler::Ai::opcodeModHelloExplicit, MWMechanics::AiSetting::Hello);
+            interpreter.installSegment5<OpModAiSetting<ImplicitRef>>(
+                Compiler::Ai::opcodeModFight, MWMechanics::AiSetting::Fight);
+            interpreter.installSegment5<OpModAiSetting<ExplicitRef>>(
+                Compiler::Ai::opcodeModFightExplicit, MWMechanics::AiSetting::Fight);
+            interpreter.installSegment5<OpModAiSetting<ImplicitRef>>(
+                Compiler::Ai::opcodeModFlee, MWMechanics::AiSetting::Flee);
+            interpreter.installSegment5<OpModAiSetting<ExplicitRef>>(
+                Compiler::Ai::opcodeModFleeExplicit, MWMechanics::AiSetting::Flee);
+            interpreter.installSegment5<OpModAiSetting<ImplicitRef>>(
+                Compiler::Ai::opcodeModAlarm, MWMechanics::AiSetting::Alarm);
+            interpreter.installSegment5<OpModAiSetting<ExplicitRef>>(
+                Compiler::Ai::opcodeModAlarmExplicit, MWMechanics::AiSetting::Alarm);
+            interpreter.installSegment5<OpGetAiSetting<ImplicitRef>>(
+                Compiler::Ai::opcodeGetHello, MWMechanics::AiSetting::Hello);
+            interpreter.installSegment5<OpGetAiSetting<ExplicitRef>>(
+                Compiler::Ai::opcodeGetHelloExplicit, MWMechanics::AiSetting::Hello);
+            interpreter.installSegment5<OpGetAiSetting<ImplicitRef>>(
+                Compiler::Ai::opcodeGetFight, MWMechanics::AiSetting::Fight);
+            interpreter.installSegment5<OpGetAiSetting<ExplicitRef>>(
+                Compiler::Ai::opcodeGetFightExplicit, MWMechanics::AiSetting::Fight);
+            interpreter.installSegment5<OpGetAiSetting<ImplicitRef>>(
+                Compiler::Ai::opcodeGetFlee, MWMechanics::AiSetting::Flee);
+            interpreter.installSegment5<OpGetAiSetting<ExplicitRef>>(
+                Compiler::Ai::opcodeGetFleeExplicit, MWMechanics::AiSetting::Flee);
+            interpreter.installSegment5<OpGetAiSetting<ImplicitRef>>(
+                Compiler::Ai::opcodeGetAlarm, MWMechanics::AiSetting::Alarm);
+            interpreter.installSegment5<OpGetAiSetting<ExplicitRef>>(
+                Compiler::Ai::opcodeGetAlarmExplicit, MWMechanics::AiSetting::Alarm);
+            interpreter.installSegment5<OpGetDetected<ImplicitRef>>(Compiler::Ai::opcodeGetDetected);
+            interpreter.installSegment5<OpGetDetected<ExplicitRef>>(Compiler::Ai::opcodeGetDetectedExplicit);
+            interpreter.installSegment5<OpGetLineOfSight<ImplicitRef>>(Compiler::Ai::opcodeGetLineOfSight);
+            interpreter.installSegment5<OpGetLineOfSight<ExplicitRef>>(Compiler::Ai::opcodeGetLineOfSightExplicit);
+            interpreter.installSegment5<OpGetTarget<ImplicitRef>>(Compiler::Ai::opcodeGetTarget);
+            interpreter.installSegment5<OpGetTarget<ExplicitRef>>(Compiler::Ai::opcodeGetTargetExplicit);
         }
 
         void installOpcodes(Interpreter::Interpreter& interpreter)

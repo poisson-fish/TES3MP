@@ -445,7 +445,11 @@ namespace TES3MP
             if (!(motion.placement >> 63) || !motion.tick || motion.tick > tick.value()
                 || (i && motions[i-1].placement >= motion.placement)
                 || std::ranges::none_of(actors, [&](const auto& owner) { return owner.actor.value()==motion.placement; })
-                || !std::isfinite(motion.yaw) || std::abs(motion.yaw)>1e4f)
+                || !std::isfinite(motion.yaw) || std::abs(motion.yaw)>1e4f
+                || static_cast<std::uint8_t>(motion.locomotion) > static_cast<std::uint8_t>(LocomotionMode::Jump)
+                || (motion.idleAnim != 0 && (motion.idleAnim < 2 || motion.idleAnim > 9))
+                || !std::isfinite(motion.headYaw) || std::abs(motion.headYaw) > 1e4f
+                || !std::isfinite(motion.headPitch) || std::abs(motion.headPitch) > 1e4f)
                 return error(Code::InvalidStrongValue);
             for (size_t axis=0; axis<3; ++axis)
                 if (!std::isfinite(motion.position[axis]) || std::abs(motion.position[axis])>1e7f

@@ -19,6 +19,7 @@
 #include "../mwmechanics/summoning.hpp"
 
 #include "../mwscript/interpretercontext.hpp"
+#include "../tes3mp/engine_coordinator.hpp"
 
 #include "containeritemmodel.hpp"
 #include "countdialog.hpp"
@@ -165,7 +166,7 @@ namespace MWGui
         std::unique_ptr<ItemModel> model;
         if (mPtr.getClass().hasInventoryStore(mPtr))
         {
-            if (mPtr.getClass().isNpc() && !loot && !lootAnyway)
+            if (mPtr.getClass().isNpc() && !loot && !lootAnyway && !ItemModel::hasTransferInterceptor())
             {
                 // we are stealing stuff
                 model = std::make_unique<PickpocketItemModel>(mPtr, std::make_unique<InventoryItemModel>(container),
@@ -215,7 +216,15 @@ namespace MWGui
             mModel->onClose();
 
         if (!mPtr.isEmpty())
+        {
+            if (auto* multiplayer = MWBase::Environment::get().getMultiplayerCoordinator();
+                multiplayer && multiplayer->ownsPersonalDialogue())
+            {
+                if (const auto speaker = multiplayer->dialogueSpeaker(mPtr))
+                    (void)multiplayer->closePickpocket(*speaker);
+            }
             MWBase::Environment::get().getMechanicsManager()->onClose(mPtr);
+        }
         resetReference();
 
         mItemTransfer->removeTarget(*mItemView);

@@ -961,7 +961,8 @@ namespace TES3MP
                 && *targetEntity != *selfHeader->selfSpatial->entityId)
                 return LatestWinsSnapshotReceiveResult::TargetBindingMismatch;
             if (!upsertDelta(*selfHeader->selfSpatial, true))
-                return LatestWinsSnapshotReceiveResult::TargetBindingMissing;
+                return !mConfirmedSnapshot ? LatestWinsSnapshotReceiveResult::StaleTick
+                                           : LatestWinsSnapshotReceiveResult::TargetBindingMissing;
             targetPlayer = selfHeader->selfSpatial->playerId;
             const auto selfIt = std::ranges::find(entries, *targetPlayer, &SpatialEntitySnapshot::playerId);
             if (selfIt == entries.end())
@@ -1016,7 +1017,8 @@ namespace TES3MP
             }
             for (const auto& delta : npcMotions)
             {
-                NativeActorMotion motion{ delta.placement, delta.tick, delta.position, delta.velocity, delta.yaw };
+                NativeActorMotion motion{ delta.placement, delta.tick, delta.position, delta.velocity, delta.yaw,
+                    delta.locomotion, delta.idleAnim, delta.headTracking, delta.headYaw, delta.headPitch };
                 const auto it = std::ranges::lower_bound(eq.motions, motion.placement, {}, &NativeActorMotion::placement);
                 if (it != eq.motions.end() && it->placement == motion.placement)
                 {

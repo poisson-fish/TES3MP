@@ -95,6 +95,8 @@ namespace MWRender
             unsigned chargeState, float completion) noexcept;
         ReplicatedActorResult setReplicatedActorDrawState(const MWWorld::Ptr& ptr, unsigned drawState) noexcept;
         ReplicatedActorResult setReplicatedActorSwimming(const MWWorld::Ptr& ptr, bool swimming) noexcept;
+        ReplicatedActorResult setReplicatedActorAmbientAi(const MWWorld::Ptr& ptr, std::uint8_t idleAnim,
+            bool headTracking, float headYaw, float headPitch) noexcept;
         ReplicatedActorResult playReplicatedActorBlock(const MWWorld::Ptr& ptr) noexcept;
         ReplicatedActorResult playReplicatedActorAction(
             const MWWorld::Ptr& ptr, ReplicatedActorAction action) noexcept;

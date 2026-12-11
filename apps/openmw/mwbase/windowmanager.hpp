@@ -6,6 +6,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -128,6 +129,7 @@ namespace MWBase
         ///< can be anywhere in the stack
 
         virtual void goToJail(int days) = 0;
+        virtual void goToJailServerAuthoritative(int /*days*/, std::span<const std::string> /*messages*/) {}
 
         virtual void updatePlayer() = 0;
 

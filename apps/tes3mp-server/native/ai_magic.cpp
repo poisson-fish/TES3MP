@@ -9,6 +9,7 @@
 #include <apps/openmw/mwworld/esmstore.hpp>
 #include <components/esm3/loadench.hpp>
 #include <components/esm3/loadmgef.hpp>
+#include <components/esm3/loadalch.hpp>
 #include <components/esm3/loadweap.hpp>
 #include <algorithm>
 #include <cmath>
@@ -196,6 +197,70 @@ namespace TES3MP::Native
             const auto rating = rate(prepared->effects);
             if (rating && *rating * multiplier > context.weaponRating && better(*rating * multiplier))
                 best = PreparedAiMagicCast{std::move(*prepared), source.record->mId, {}, *rating * multiplier};
+        }
+        return best;
+    }
+
+    std::optional<PreparedAiPotionUse> prepareAiPotionUse(const AiMagicContext& context,
+        std::span<const AiMagicPotion> potions, std::span<const AiMagicSpell> spells,
+        const MWWorld::ESMStore& content)
+    {
+        if (potions.empty())
+            return std::nullopt;
+        if (potions.size() > MaximumAiMagicSources)
+            throw std::invalid_argument("Native AI potion source budget exceeded");
+        if (context.caster.getHealth().getCurrent() <= 0.f || context.caster.getKnockedDown()
+            || context.caster.getMagicEffects().getOrDefault(ESM::MagicEffect::Paralyze).getMagnitude() > 0.f)
+            return std::nullopt;
+
+        float magickaPriority = 0.f;
+        for (const auto& source : spells)
+            if (source.record)
+                if (const auto prepared = prepareInstantSpell(*source.record, content, context.summonEffects, false))
+                {
+                    const int cost = prepared->cost;
+                    if (cost > context.caster.getMagicka().getCurrent()
+                        && cost < context.caster.getMagicka().getModified())
+                    {
+                        magickaPriority = 2.f;
+                        break;
+                    }
+                }
+
+        std::optional<PreparedAiPotionUse> best;
+        for (const auto& entry : potions)
+        {
+            if (!entry.instance.isSet() || !entry.record || entry.record->mId.empty())
+                continue;
+            auto prepared = prepareInstantEffects(entry.record->mEffects, content, context.summonEffects, false);
+            if (!prepared || prepared->effects.empty())
+                continue;
+            float rating = 0.f;
+            bool usable = true;
+            for (const auto& effect : prepared->effects)
+            {
+                if (effect.mEffectID == ESM::MagicEffect::CurePoison
+                    || effect.mEffectID == ESM::MagicEffect::CureParalyzation)
+                {
+                    rating += MWMechanics::rateCureEffect(
+                        context.selfCures[effect.mEffectID == ESM::MagicEffect::CurePoison ? 0 : 1]);
+                    continue;
+                }
+                auto priority = MWMechanics::rateCommonEffect(effect, context.caster, magickaPriority);
+                if (!priority && effect.mEffectID == ESM::MagicEffect::Dispel)
+                    priority = MWMechanics::rateDispelEffect(true, context.selfDispel[0], context.selfDispel[1]);
+                if (!priority)
+                {
+                    usable = false;
+                    break;
+                }
+                rating += MWMechanics::adjustEffectRating(
+                    effect, *priority, context.caster, context.enemy, content, context.casterUnderwater, context.enemyUnderwater);
+            }
+            if (!usable || !std::isfinite(rating) || rating <= 0.f)
+                continue;
+            if (!best || rating > best->rating)
+                best = PreparedAiPotionUse{ entry.instance, entry.record->mId, std::move(*prepared), rating };
         }
         return best;
     }

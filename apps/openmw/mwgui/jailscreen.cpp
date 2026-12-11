@@ -35,6 +35,23 @@ namespace MWGui
 
     void JailScreen::goToJail(int days)
     {
+        mServerAuthoritative = false;
+        mServerMessages.clear();
+        mDays = days;
+
+        MWBase::Environment::get().getWindowManager()->fadeScreenOut(0.5);
+        mFadeTimeRemaining = 0.5;
+
+        setVisible(false);
+        mProgressBar->setScrollRange(100 + 1);
+        mProgressBar->setScrollPosition(0);
+        mProgressBar->setTrackSize(0);
+    }
+
+    void JailScreen::goToJailServerAuthoritative(int days, std::span<const std::string> messages)
+    {
+        mServerAuthoritative = true;
+        mServerMessages.assign(messages.begin(), messages.end());
         mDays = days;
 
         MWBase::Environment::get().getWindowManager()->fadeScreenOut(0.5);
@@ -57,9 +74,12 @@ namespace MWGui
 
         if (mFadeTimeRemaining <= 0)
         {
-            MWWorld::Ptr player = MWMechanics::getPlayer();
-            MWBase::Environment::get().getWorld()->teleportToClosestMarker(
-                player, ESM::RefId::stringRefId("prisonmarker"));
+            if (!mServerAuthoritative)
+            {
+                MWWorld::Ptr player = MWMechanics::getPlayer();
+                MWBase::Environment::get().getWorld()->teleportToClosestMarker(
+                    player, ESM::RefId::stringRefId("prisonmarker"));
+            }
             MWBase::Environment::get().getWindowManager()->fadeScreenOut(
                 0.f); // override fade-in caused by cell transition
 
@@ -79,6 +99,19 @@ namespace MWGui
     {
         MWBase::Environment::get().getWindowManager()->removeGuiMode(MWGui::GM_Jail);
         MWBase::Environment::get().getWindowManager()->fadeScreenIn(0.5);
+
+        if (mServerAuthoritative)
+        {
+            mServerAuthoritative = false;
+            auto messages = std::move(mServerMessages);
+            mServerMessages.clear();
+            for (const auto& message : messages)
+            {
+                if (!message.empty())
+                    MWBase::Environment::get().getWindowManager()->messageBox(message);
+            }
+            return;
+        }
 
         MWWorld::Ptr player = MWMechanics::getPlayer();
 

@@ -111,6 +111,277 @@ namespace TES3MP::Native
             if (const auto it = prior->activeDialogues.find(session->playerId().value());
                 it != prior->activeDialogues.end() && it->second.speaker == request.speaker)
                 prior->activeDialogues.erase(it);
+            if (mCombat)
+            {
+                const size_t self = actor(session->playerId());
+                if (self < mCombat->players.size() && mCombat->players[self].activeArrest
+                    && mCombat->players[self].activeArrest->guardPlacement == request.speaker)
+                {
+                    // Decision A3: closing a mandatory arrest prompt resolves as Resist Arrest.
+                    ESM::RefId guardRecord;
+                    if (const auto cIt = std::ranges::find(mBinding.mContainers, request.speaker,
+                            [](const auto& c) { return c.mId.value(); });
+                        cIt != mBinding.mContainers.end())
+                        guardRecord = cIt->mBase;
+                    prior->worldAiMutations.push_back({ PersonalScripts::WorldAiMutation::Kind::StartCombat,
+                        session->playerId().value(), request.speaker, guardRecord, ESM::RefId::stringRefId("player") });
+                }
+            }
+            return true;
+        }
+        if (request.topic == StockDialoguePickpocketClose)
+        {
+            if (request.choice != -1 || !mCombat)
+                return reject("pickpocket close invalid");
+            const size_t self = actor(session->playerId());
+            if (self >= mCombat->players.size())
+                return reject("no active pickpocket session");
+            if (mCombat->players[self].pickpocketTarget != request.speaker)
+            {
+                if (mCombat->players[self].pickpocketTarget == 0)
+                    return true; // Idempotent close after server-side detection ended the session.
+                return reject("no active pickpocket session");
+            }
+            if (!prior)
+            {
+                auto fresh = std::make_unique<DialogueTransaction>(*this);
+                prior = fresh.get();
+                candidate = std::move(fresh);
+            }
+            prior->pickpocketEvents.push_back({ session->playerId(), request.speaker, request.life, false, false });
+            prior->pickpocketSessions[session->playerId()] = PickpocketSessionCue{ request.speaker, request.life, false };
+            return true;
+        }
+        if (request.topic == StockDialoguePickpocketOpen)
+        {
+            if (request.choice != -1 || !mCombat || !mLife || !mBinding.mNavigatingActor)
+                return reject("pickpocket unavailable");
+            const size_t self = actor(session->playerId());
+            const auto* player = players.findPlayer(session->playerId());
+            if (!player || !mBinding.mCharacters[self] || mCombat->actors[self][8][2] <= 0
+                || mCombat->players[self].activeArrest.has_value()
+                || player->locomotionMode() != LocomotionMode::Sneak)
+                return reject("pickpocket requires living sneaking player");
+            const auto placement = std::ranges::find(mCombat->npcPlacements, request.speaker);
+            if (placement == mCombat->npcPlacements.end())
+                return reject("pickpocket target placement");
+            const size_t playersCount = playerCount();
+            const size_t npc = playersCount + size_t(placement - mCombat->npcPlacements.begin());
+            const auto& life = npc == playersCount ? *mLife : mNeighborLives.at(npc - (playersCount + 1));
+            if (life.generation != request.life || life.respawnTick || mCombat->actors[npc][8][2] <= 0)
+                return reject("pickpocket target dead");
+            const auto ownerIt = std::ranges::find(mBinding.mContainers, request.speaker,
+                [](const auto& c) { return c.mId.value(); });
+            if (ownerIt == mBinding.mContainers.end())
+                return reject("pickpocket target inventory");
+            const auto ptr = mRuntime.mContainers.at(size_t(ownerIt - mBinding.mContainers.begin()))->mReference->getPtr();
+            if (!ptr.hasLiveReference() || ptr.getType() != ESM::NPC::sRecordId)
+                return reject("pickpocket requires NPC target");
+            const auto frame = npc == playersCount ? mBinding.mNavigatingActor->snapshot()
+                                                   : mBinding.mNavigatingActor->neighborSnapshots().at(npc - (playersCount + 1));
+            if (!sharesGameplayArea(player->transform().cell(), actorCell(frame)))
+                return reject("pickpocket target cell");
+            const auto pos = player->transform().position();
+            const double dx = double(pos.x()) / 1024 - frame.mPosition[0],
+                         dy = double(pos.y()) / 1024 - frame.mPosition[1],
+                         dz = double(pos.z()) / 1024 - frame.mPosition[2];
+            const double reach = double(interactionReach(session->playerId(), false)) / 1024 + 64.0;
+            const std::array<float, 3> pEye{ float(double(pos.x()) / 1024), float(double(pos.y()) / 1024), float(double(pos.z()) / 1024) + 112.f };
+            const std::array<float, 3> nEye{ frame.mPosition[0], frame.mPosition[1], frame.mPosition[2] + 112.f };
+            if (dx * dx + dy * dy + dz * dz > reach * reach
+                || !collisionScene(player->transform().cell()).lineOfSight(pEye, nEye))
+                return reject("pickpocket reach or sight");
+            // Cannot pickpocket an actor already actively hostile to this player.
+            if (std::ranges::any_of(mCombat->players[self].engagements,
+                    [&](const auto& e) { return e.witness == request.speaker; }))
+                return reject("pickpocket target hostile");
+            auto thiefStats = loadCombatStats(mRuntime.mStore, mCombat->actors[self], mTimedEffects, self,
+                CombatPlayerCount{playersCount});
+            auto victimStats = loadCombatStats(mRuntime.mStore, mCombat->actors[npc], mTimedEffects, npc);
+            const auto& gmst = mRuntime.mStore.get<ESM::GameSetting>();
+            const int minChance = gmst.search("iPickMinChance") ? gmst.find("iPickMinChance")->mValue.getInteger() : 5;
+            const int maxChance = gmst.search("iPickMaxChance") ? gmst.find("iPickMaxChance")->mValue.getInteger() : 75;
+            Misc::Rng::Generator rng{ mCombat->rng ^ uint32_t(proposal.commandId().value() * 2654435761u) };
+            const bool detected = MWMechanics::pickpocketDetected(
+                thiefStats, thiefStats.getFatigueTerm(mRuntime.mStore),
+                victimStats, victimStats.getFatigueTerm(mRuntime.mStore),
+                0.f, minChance, maxChance, rng);
+            if (!prior)
+            {
+                auto fresh = std::make_unique<DialogueTransaction>(*this);
+                prior = fresh.get();
+                candidate = std::move(fresh);
+            }
+            prior->pickpocketEvents.push_back({ session->playerId(), request.speaker, request.life, true, detected });
+            prior->pickpocketSessions[session->playerId()] = PickpocketSessionCue{ request.speaker, request.life, !detected };
+            return true;
+        }
+        if (request.topic == StockDialoguePersuade)
+        {
+            if (request.choice < 0 || request.choice > 5 || !mCombat || !mLife || !mBinding.mNavigatingActor)
+                return reject("persuasion invalid");
+            const size_t self = actor(session->playerId());
+            const auto* player = players.findPlayer(session->playerId());
+            if (!player || !mBinding.mCharacters[self] || mCombat->actors[self][8][2] <= 0
+                || mCombat->players[self].activeArrest.has_value())
+                return reject("persuasion unavailable");
+            const auto placement = std::ranges::find(mCombat->npcPlacements, request.speaker);
+            if (placement == mCombat->npcPlacements.end())
+                return reject("persuasion speaker placement");
+            const size_t playersCount = playerCount();
+            const size_t npc = playersCount + size_t(placement - mCombat->npcPlacements.begin());
+            const auto& life = npc == playersCount ? *mLife : mNeighborLives.at(npc - (playersCount + 1));
+            if (life.generation != request.life || life.respawnTick || mCombat->actors[npc][8][2] <= 0)
+                return reject("persuasion speaker dead");
+            const auto ownerIt = std::ranges::find(mBinding.mContainers, request.speaker,
+                [](const auto& c) { return c.mId.value(); });
+            if (ownerIt == mBinding.mContainers.end())
+                return reject("persuasion speaker inventory");
+            const auto ptr = mRuntime.mContainers.at(size_t(ownerIt - mBinding.mContainers.begin()))->mReference->getPtr();
+            if (!ptr.hasLiveReference() || ptr.getType() != ESM::NPC::sRecordId)
+                return reject("persuasion requires NPC speaker");
+            const auto frame = npc == playersCount ? mBinding.mNavigatingActor->snapshot()
+                                                   : mBinding.mNavigatingActor->neighborSnapshots().at(npc - (playersCount + 1));
+            if (!sharesGameplayArea(player->transform().cell(), actorCell(frame)))
+                return reject("persuasion speaker cell");
+            const auto pos = player->transform().position();
+            const double dx = double(pos.x()) / 1024 - frame.mPosition[0],
+                         dy = double(pos.y()) / 1024 - frame.mPosition[1],
+                         dz = double(pos.z()) / 1024 - frame.mPosition[2];
+            const double reach = double(interactionReach(session->playerId(), false)) / 1024 + 64.0;
+            const std::array<float, 3> pEye{ float(double(pos.x()) / 1024), float(double(pos.y()) / 1024), float(double(pos.z()) / 1024) + 112.f };
+            const std::array<float, 3> nEye{ frame.mPosition[0], frame.mPosition[1], frame.mPosition[2] + 112.f };
+            if (dx * dx + dy * dy + dz * dz > reach * reach
+                || !collisionScene(player->transform().cell()).lineOfSight(pEye, nEye))
+                return reject("persuasion reach or sight");
+            if (std::ranges::any_of(mCombat->players[self].engagements,
+                    [&](const auto& e) { return e.witness == request.speaker; }))
+                return reject("persuasion speaker hostile");
+            const auto kind = static_cast<MWMechanics::PersuasionKind>(request.choice);
+            const int32_t goldCost = kind == MWMechanics::PersuasionKind::Bribe10 ? 10
+                : kind == MWMechanics::PersuasionKind::Bribe100 ? 100
+                : kind == MWMechanics::PersuasionKind::Bribe1000 ? 1000 : 0;
+            const bool isBribe = goldCost > 0;
+            std::unique_ptr<DialogueTransaction> fresh;
+            if (!prior)
+            {
+                fresh = std::make_unique<DialogueTransaction>(*this);
+                prior = fresh.get();
+            }
+            if (isBribe)
+            {
+                const auto inv = extractPersonalPlayerItems(mRuntime.installedValues(self), mRuntime.mStore,
+                    prior->itemTransfers, session->playerId().value());
+                int gold = 0;
+                for (const auto& bal : inv)
+                    if (bal.item == MWWorld::ContainerStore::sGoldId)
+                        gold += bal.count;
+                if (gold < goldCost)
+                    return reject("insufficient gold for bribe");
+            }
+            auto pStats = loadCombatStats(mRuntime.mStore, mCombat->actors[self], mTimedEffects, self,
+                CombatPlayerCount{playersCount});
+            const auto& pBody = *mRuntime.mActors[self]->getPtr().get<ESM::NPC>()->mBase;
+            pStats.setLevel(pBody.mNpdt.mLevel);
+            pStats.setReputation(pBody.mNpdt.mReputation);
+            pStats.setBounty(mCombat->players[self].bounty);
+            for (const auto& fac : mCombat->players[self].factions)
+            {
+                pStats.joinFaction(fac.id);
+                pStats.setFactionRank(fac.id, fac.rank, mRuntime.mStore);
+                if (fac.expelled) pStats.expell(fac.id, false);
+            }
+            auto sStats = loadCombatStats(mRuntime.mStore, mCombat->actors[npc], mTimedEffects, npc);
+            const auto& sBase = *ptr.get<ESM::NPC>()->mBase;
+            sStats.setLevel(sBase.mNpdt.mLevel);
+            sStats.setReputation(sBase.mNpdt.mReputation);
+            int baseDisp = sBase.mNpdt.mDisposition;
+            int priorFight = sBase.mAiData.mFight;
+            if (npc - playersCount < mCombat->actorAi.size())
+            {
+                const auto& ai = mCombat->actorAi[npc - playersCount];
+                priorFight = effectiveFight(ai, session->playerId().value());
+                if (const auto* pp = ai.findPlayer(session->playerId().value()))
+                    baseDisp = std::clamp(baseDisp + pp->dispositionDelta + pp->tempDisposition, 0, 100);
+            }
+            sStats.setBaseDisposition(baseDisp);
+            sStats.getMagicEffects().add(MWMechanics::EffectKey(ESM::MagicEffect::Charm),
+                MWMechanics::EffectParam(committedDisposition(mRuntime.mStore,
+                    ptr.getCellRef().getRefId(), mTimedEffects, npc).charm));
+            const auto factionReaction = [&](const ESM::RefId& from, const ESM::RefId& to) {
+                const auto* f = mRuntime.mStore.get<ESM::Faction>().search(from);
+                if (!f) return 0;
+                const auto it = f->mReactions.find(to);
+                return it == f->mReactions.end() ? 0 : it->second;
+            };
+            const int currentDisp = MWMechanics::derivedDisposition(
+                sBase, sStats, pBody, pStats, mRuntime.mStore.get<ESM::GameSetting>(), factionReaction);
+            Misc::Rng::Generator rng{ mCombat->rng ^ uint32_t(proposal.commandId().value() * 2654435761u) };
+            const auto eval = MWMechanics::evaluatePersuasion(
+                sStats, sStats.getFatigueTerm(mRuntime.mStore),
+                pStats, pStats.getFatigueTerm(mRuntime.mStore),
+                currentDisp, kind, mRuntime.mStore.get<ESM::GameSetting>(), rng);
+            if (isBribe && eval.success)
+            {
+                PersonalScripts::ItemReceipt receipt{ 1, 1, request.speaker, proposal.commandId().value(),
+                    true, false, MWWorld::ContainerStore::sGoldId, goldCost };
+                prior->itemTransfers.push_back({ session->playerId().value(), StockDialogueStory, receipt, std::nullopt });
+            }
+            prior->persuasionEffects.push_back({ session->playerId(), request.speaker, request.life,
+                eval.permChange, eval.tempChange, eval.fightDelta, eval.fleeDelta,
+                (isBribe && eval.success) ? goldCost : 0, eval.success, isBribe });
+            // Look up ESM Persuasion dialogue response text ("Admire Success", "Taunt Fail", etc.).
+            const char* infoTopic = [&]() -> const char* {
+                switch (kind)
+                {
+                    case MWMechanics::PersuasionKind::Admire: return eval.success ? "Admire Success" : "Admire Fail";
+                    case MWMechanics::PersuasionKind::Intimidate: return eval.success ? "Intimidate Success" : "Intimidate Fail";
+                    case MWMechanics::PersuasionKind::Taunt: return eval.success ? "Taunt Success" : "Taunt Fail";
+                    case MWMechanics::PersuasionKind::Bribe10:
+                    case MWMechanics::PersuasionKind::Bribe100:
+                    case MWMechanics::PersuasionKind::Bribe1000: return eval.success ? "Bribe Success" : "Bribe Fail";
+                }
+                return "Admire Fail";
+            }();
+            std::string responseText;
+            for (const auto& d : mBinding.mPersuasionDialogues)
+            {
+                if (!Misc::StringUtils::ciEqual(d.mStringId, infoTopic)
+                    && !Misc::StringUtils::ciEqual(d.mId.getRefIdString(), infoTopic))
+                    continue;
+                for (const auto& info : d.mInfo)
+                {
+                    if (!info.mActor.empty() && info.mActor != sBase.mId) continue;
+                    if (!info.mRace.empty() && info.mRace != sBase.mRace) continue;
+                    if (!info.mClass.empty() && info.mClass != sBase.mClass) continue;
+                    if (!info.mFaction.empty() && info.mFaction != sBase.mFaction) continue;
+                    if (info.mData.mGender >= 0 && ((sBase.mFlags & ESM::NPC::Female) ? 1 : 0) != info.mData.mGender) continue;
+                    if (info.mData.mDisposition > currentDisp) continue;
+                    responseText = info.mResponse;
+                    break;
+                }
+                if (!responseText.empty()) break;
+            }
+            if (responseText.empty())
+                responseText = eval.success ? "Very well." : "I don't think so.";
+            const int postDisp = std::clamp(currentDisp + eval.permChange + eval.tempChange, 0, 100);
+            const bool provoked = (priorFight + eval.fightDelta) >= 100;
+            const auto stockInst = std::ranges::find_if(prior->state, [&](const auto& st) {
+                return st.last.character == session->playerId().value() && st.last.story == StockDialogueStory;
+            });
+            ReliablePersonalDialogue out{ proposal.sessionId(), proposal.sessionGeneration(), ServerTick::initial(),
+                CanonicalRevision::initial() };
+            out.story = StockDialogueStory;
+            out.revision = stockInst != prior->state.end() ? stockInst->dialogueRevision : 0;
+            out.speaker = request.speaker;
+            out.life = request.life;
+            out.response = std::move(responseText);
+            out.goodbye = provoked;
+            out.speakerDisposition = postDisp;
+            prior->outputs.push_back(std::move(out));
+            prior->activeDialogues[session->playerId().value()]
+                = ActiveDialogue{ request.speaker, request.life, mActorTick + 1 };
+            if (fresh) candidate = std::move(fresh);
             return true;
         }
         const auto& currentState = prior ? prior->state : *mPersonalScriptState;
@@ -414,16 +685,51 @@ namespace TES3MP::Native
         const auto& speakerBase = *ptr.get<ESM::NPC>()->mBase;
         speakerStats.setLevel(speakerBase.mNpdt.mLevel);
         speakerStats.setReputation(speakerBase.mNpdt.mReputation);
-        speakerStats.setAiSetting(MWMechanics::AiSetting::Hello, speakerBase.mAiData.mHello);
-        speakerStats.setAiSetting(MWMechanics::AiSetting::Fight, speakerBase.mAiData.mFight);
-        speakerStats.setAiSetting(MWMechanics::AiSetting::Flee, speakerBase.mAiData.mFlee);
-        speakerStats.setAiSetting(MWMechanics::AiSetting::Alarm, speakerBase.mAiData.mAlarm);
+        PersonalScripts::SpeakerAiContext speakerAiCtx;
+        speakerAiCtx.hello = speakerBase.mAiData.mHello;
+        speakerAiCtx.fight = speakerBase.mAiData.mFight;
+        speakerAiCtx.flee = speakerBase.mAiData.mFlee;
+        speakerAiCtx.alarm = speakerBase.mAiData.mAlarm;
+        int effectiveSpeakerBaseDisp = speakerBase.mNpdt.mDisposition;
+        if (npc >= playersCount && npc - playersCount < mCombat->actorAi.size())
+        {
+            const auto& ai = mCombat->actorAi[npc - playersCount];
+            speakerAiCtx.hello = effectiveHello(ai);
+            speakerAiCtx.fight = effectiveFight(ai, session->playerId().value());
+            speakerAiCtx.flee = effectiveFlee(ai);
+            speakerAiCtx.alarm = effectiveAlarm(ai);
+            speakerAiCtx.attacked = ai.attacked;
+            speakerAiCtx.combatTargetIsPlayer = (ai.combatTargetKind == 1 && ai.combatTarget == session->playerId().value());
+            if (ai.combatTargetKind == 2 && ai.combatTarget)
+                if (const auto tc = std::ranges::find(mBinding.mContainers, ai.combatTarget,
+                        [](const auto& c) { return c.mId.value(); });
+                    tc != mBinding.mContainers.end())
+                    speakerAiCtx.combatTargetRecord = tc->mBase;
+            const auto* pp = ai.findPlayer(session->playerId().value());
+            if (pp)
+                effectiveSpeakerBaseDisp = std::clamp(effectiveSpeakerBaseDisp + pp->dispositionDelta + pp->tempDisposition, 0, 100);
+            speakerStats.setAlarmed(mCombat->players[self].bounty > 0
+                && ((mCombat->players[self].activeArrest
+                        && mCombat->players[self].activeArrest->guardPlacement == request.speaker)
+                    || (pp && (pp->alarmed || pp->pursuing))));
+            speakerStats.setAttacked(ai.attacked);
+            speakerAiCtx.shouldAttack = speakerAiCtx.fight >= 100
+                || (pp && pp->attackedBy)
+                || std::ranges::any_of(mCombat->players[self].engagements,
+                    [&](const auto& e) { return e.witness == request.speaker; });
+        }
+        speakerStats.setAiSetting(MWMechanics::AiSetting::Hello, speakerAiCtx.hello);
+        speakerStats.setAiSetting(MWMechanics::AiSetting::Fight, speakerAiCtx.fight);
+        speakerStats.setAiSetting(MWMechanics::AiSetting::Flee, speakerAiCtx.flee);
+        speakerStats.setAiSetting(MWMechanics::AiSetting::Alarm, speakerAiCtx.alarm);
         // PersonalScripts restores the story-owned base into this detached
         // snapshot. Public combat/Charm and NPC crime reactions keep their writer.
-        speakerStats.setBaseDisposition(speakerBase.mNpdt.mDisposition);
+        speakerStats.setBaseDisposition(effectiveSpeakerBaseDisp);
         speakerStats.getMagicEffects().add(MWMechanics::EffectKey(ESM::MagicEffect::Charm),
             MWMechanics::EffectParam(committedDisposition(mRuntime.mStore,
-                ptr.getCellRef().getRefId(), mTimedEffects, npc).charm));
+                ptr.getCellRef().getRefId(), mTimedEffects, npc,
+                (npc >= playersCount && npc - playersCount < mCombat->actorAi.size())
+                    ? &mCombat->actorAi[npc - playersCount] : nullptr).charm));
         std::vector<PersonalScripts::ItemBalance> playerInventory;
         std::optional<std::span<const PersonalScripts::ItemBalance>> stagedPlayerInventory;
         std::vector<std::vector<PersonalScripts::ItemBalance>> partyPlayerInventories(playersCount);
@@ -534,6 +840,28 @@ namespace TES3MP::Native
                 crimeDiscount = std::max(1, crimeDiscount);
                 crimeTurnIn = std::max(1, crimeTurnIn);
             }
+            // Unconditionally expose the 5 engine crime globals so Guard/Thieves Guild
+            // result scripts (e.g. `Player->RemoveItem Gold_001 CrimeGoldTurnIn`) always resolve.
+            const auto addCrimeGlobal = [&](const char* name, ESM::VarType vt, int val) {
+                const auto gid = ESM::RefId::stringRefId(name);
+                if (std::ranges::find(out, gid, &ESM::Global::mId) != out.end()) return;
+                ESM::Global g;
+                if (const auto* existing = mRuntime.mStore.get<ESM::Global>().search(gid))
+                    g = *existing;
+                else
+                {
+                    g.blank();
+                    g.mId = gid;
+                    g.mValue.setType(vt);
+                }
+                g.mValue.setInteger(val);
+                if (out.size() < 1024) out.push_back(std::move(g));
+            };
+            addCrimeGlobal("PCHasCrimeGold", ESM::VT_Short, (bounty <= playerGold) ? 1 : 0);
+            addCrimeGlobal("CrimeGoldDiscount", ESM::VT_Long, crimeDiscount);
+            addCrimeGlobal("PCHasGoldDiscount", ESM::VT_Short, (crimeDiscount <= playerGold) ? 1 : 0);
+            addCrimeGlobal("CrimeGoldTurnIn", ESM::VT_Long, crimeTurnIn);
+            addCrimeGlobal("PCHasTurnIn", ESM::VT_Short, (crimeTurnIn <= playerGold) ? 1 : 0);
             const auto findStoryGlobal = [&](const ESM::RefId& id) -> const ESM::Global* {
                 for (const auto& peer : st)
                 {
@@ -690,7 +1018,7 @@ namespace TES3MP::Native
             proposal.commandId().value(), request, cell.getCellName(mRuntime.mStore), mRuntime.mStore, resolver,
             PersonalScripts::MaximumInvocationsPerTransaction - prior->invocations, &stats, customClassName, &speakerStats,
             journalStamp, stagedPlayerInventory, partyParticipants, clothingModifier, readOnlyGlobals, foreignTargets,
-            deathCounts, weatherScriptId, true);
+            deathCounts, weatherScriptId, true, speakerAiCtx);
         if (prepared.result.outcome != SharedWorldScript::Outcome::Committed)
             return reject(prepared.result.diagnostic.c_str());
         if (prepared.result.executed && !prepared.itemTransfers.empty())
@@ -800,6 +1128,20 @@ namespace TES3MP::Native
             prior->invocations += prepared.invocations;
             prior->itemTransfers.insert(prior->itemTransfers.end(),
                 prepared.itemTransfers.begin(), prepared.itemTransfers.end());
+            prior->worldAiMutations.insert(prior->worldAiMutations.end(),
+                prepared.worldAiMutations.begin(), prepared.worldAiMutations.end());
+            // Ensure closest prison cell & "stolen_goods" evidence chest are admitted before
+            // prepareNativeTick runs PayFine confiscation or GoToJail teleportation.
+            const bool needsPrisonCell = std::ranges::any_of(prepared.worldAiMutations, [](const auto& m) {
+                return m.kind == PersonalScripts::WorldAiMutation::Kind::PayFine
+                    || m.kind == PersonalScripts::WorldAiMutation::Kind::GoToJail;
+            });
+            if (needsPrisonCell && mBinding.mPrisonMarker && player)
+            {
+                if (const auto dest = mBinding.mPrisonMarker(player->transform()))
+                    if (!worldDomain(dest->marker.cell()))
+                        admitCellNeighborhood(dest->marker.cell());
+            }
             const auto buildSpeakerTopicsFor = [&](uint64_t charId, size_t actorIdx,
                 const MWMechanics::NpcStats& charStats, std::optional<std::string_view> charCustomClass,
                 MWWorld::Ptr charPtr, std::optional<int> charClothing)
@@ -824,7 +1166,7 @@ namespace TES3MP::Native
                         request.speaker, request.life, resolver.ptr, charPtr, cell.getCellName(mRuntime.mStore),
                         mRuntime.mStore, &charStats, charCustomClass, &speakerStats,
                         std::span<const PersonalScripts::ItemBalance>(postInv), charClothing,
-                        calendarGlobals, postStockGlobals, deathCounts, weatherScriptId, true);
+                        calendarGlobals, postStockGlobals, deathCounts, weatherScriptId, true, speakerAiCtx);
                     return computed;
                 }
                 catch (const std::exception&)
@@ -863,6 +1205,21 @@ namespace TES3MP::Native
             output.response = callerResponse;
             output.messages = callerMessages;
             output.goodbye = callerGoodbye;
+            const bool arrestEnding = std::ranges::any_of(prepared.worldAiMutations, [](const auto& m) {
+                return m.kind == PersonalScripts::WorldAiMutation::Kind::PayFine
+                    || m.kind == PersonalScripts::WorldAiMutation::Kind::PayFineThief
+                    || m.kind == PersonalScripts::WorldAiMutation::Kind::GoToJail
+                    || m.kind == PersonalScripts::WorldAiMutation::Kind::StartCombat;
+            });
+            output.lockMovement = mCombat->players[self].activeArrest.has_value() && !arrestEnding && !callerGoodbye;
+            output.speakerDisposition = MWMechanics::derivedDisposition(
+                speakerBase, speakerStats, playerBody, stats, mRuntime.mStore.get<ESM::GameSetting>(),
+                [&](const ESM::RefId& from, const ESM::RefId& to) {
+                    const auto* f = mRuntime.mStore.get<ESM::Faction>().search(from);
+                    if (!f) return 0;
+                    const auto it = f->mReactions.find(to);
+                    return it == f->mReactions.end() ? 0 : it->second;
+                });
             output.speakerTopics = buildSpeakerTopicsFor(session->playerId().value(), self, stats, customClassName,
                 resolver.player, clothingModifier);
             if (const auto callerIt = std::ranges::find_if(prior->state, [&](const auto& s) {
@@ -1493,10 +1850,16 @@ namespace TES3MP::Native
                         if (output.targetSessionId == target && output.story == view.story
                             && output.revision == view.revision)
                         {
+                            if (output.speaker) view.speaker = output.speaker;
+                            if (output.life) view.life = output.life;
+                            if (!output.choices.empty()) view.choices = output.choices;
                             view.response = output.response;
                             view.messages = output.messages;
                             view.goodbye = output.goodbye;
                             view.speakerTopics = output.speakerTopics;
+                            view.forceOpen = output.forceOpen;
+                            view.lockMovement = output.lockMovement;
+                            view.speakerDisposition = output.speakerDisposition;
                         }
                 result.push_back(std::move(view));
             }

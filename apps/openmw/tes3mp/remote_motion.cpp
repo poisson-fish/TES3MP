@@ -375,7 +375,7 @@ namespace TES3MP::OpenMWAdapter
                 Orientation3(Turn32::fromValue(0),Turn32::fromValue(0),yaw)),
             LinearVelocity3(std::llround(double(sample.velocity[0])*1024/30),
                 std::llround(double(sample.velocity[1])*1024/30), std::llround(double(sample.velocity[2])*1024/30)),
-            LocomotionMode::Walk}, receivedAt);
+            sample.locomotion}, receivedAt);
     }
 
     bool RemoteMotionBuffer::observe(RemoteMotionSample sample, MonotonicInstant receivedAt) noexcept

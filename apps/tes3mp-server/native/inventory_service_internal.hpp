@@ -18,6 +18,7 @@
 #include "ai_magic.hpp"
 #include <apps/openmw/mwmechanics/combat.hpp>
 #include <apps/openmw/mwmechanics/crimeresult.hpp>
+#include <apps/openmw/mwmechanics/disposition.hpp>
 #include <apps/openmw/mwmechanics/werewolfstats.hpp>
 #include "faction_scripts.hpp"
 #include <apps/openmw/mwmechanics/airating.hpp>
@@ -44,6 +45,9 @@
 #include <apps/openmw/mwmechanics/spells.hpp>
 #include <apps/openmw/mwmechanics/activespells.hpp>
 #include <components/esm3/loadweap.hpp>
+#include <components/esm3/loadalch.hpp>
+#include <components/esm3/loadarmo.hpp>
+#include <components/esm3/loadligh.hpp>
 #include <components/esm3/loadlock.hpp>
 #include <components/esm3/loadprob.hpp>
 #include <components/esm3/loadspel.hpp>
@@ -130,7 +134,7 @@ namespace TES3MP::Native
             std::span<const uint64_t> placements = {});
         std::pair<bool, bool> aiActorKind(const MWWorld::Ptr& actor);
         ActorDisposition committedDisposition(const MWWorld::ESMStore& content, ESM::RefId base,
-            std::span<const ActorCampaignTimedEffect> effects, size_t actor);
+            std::span<const ActorCampaignTimedEffect> effects, size_t actor, const ActorAiState* ai = nullptr);
         ESM::StatState<float> combatStat(const std::array<float, 5>& fields);
         bool absorbStat(ESM::RefId id);
         int drainDynamic(ESM::RefId id);
@@ -243,14 +247,31 @@ namespace TES3MP::Native
             const std::function<std::vector<SavedPersonalStory>(const PersonalScripts::State&)>& collectSparse = {});
     }
 
+    struct StagedCrimeTrigger
+    {
+        PlayerId offender;
+        MWMechanics::CrimeOffense offense = MWMechanics::CrimeOffense::Theft;
+        ESM::RefId ownerId;
+        ESM::RefId ownerFaction;
+        int ownerFactionRank = 0;
+        ESM::RefId itemId;
+        int itemValue = 0;
+        uint32_t itemCount = 0;
+        uint64_t victimPlacement = 0;
+        bool isPickpocket = false;
+        bool isEvidenceChest = false;
+    };
+
     class InventoryService::Transaction final : public PreparedNativeInventory
     {
     public:
         InventoryService& service;
         CanonicalServerState players;
         PreparedCommand prepared;
-        Transaction(InventoryService& owner, const CanonicalServerState& state, PreparedCommand command)
-            : service(owner), players(state), prepared(std::move(command)) {}
+        std::optional<StagedCrimeTrigger> crimeTrigger;
+        Transaction(InventoryService& owner, const CanonicalServerState& state, PreparedCommand command,
+            std::optional<StagedCrimeTrigger> crime = std::nullopt)
+            : service(owner), players(state), prepared(std::move(command)), crimeTrigger(std::move(crime)) {}
         CanonicalDurabilityResult commit(const NativeInventoryCommit& persist) noexcept override
         try
         {
@@ -326,9 +347,12 @@ namespace TES3MP::Native
         CanonicalServerState players;
         ServerApp::InventoryCommandBinding binding;
         EquipmentRuntime::PreparedWorldTransfer prepared;
+        std::optional<StagedCrimeTrigger> crimeTrigger;
         WorldTransaction(InventoryService& owner, const CanonicalServerState& state,
-            ServerApp::InventoryCommandBinding bound, EquipmentRuntime::PreparedWorldTransfer candidate)
-            : service(owner), players(state), binding(std::move(bound)), prepared(std::move(candidate)) {}
+            ServerApp::InventoryCommandBinding bound, EquipmentRuntime::PreparedWorldTransfer candidate,
+            std::optional<StagedCrimeTrigger> crime = std::nullopt)
+            : service(owner), players(state), binding(std::move(bound)), prepared(std::move(candidate)),
+              crimeTrigger(std::move(crime)) {}
         CanonicalDurabilityResult commit(const NativeInventoryCommit& persist) noexcept override
         try
         {
@@ -435,8 +459,36 @@ namespace TES3MP::Native
         PersonalScripts::State state;
         std::vector<ReliablePersonalDialogue> outputs;
         std::vector<PersonalScripts::Prepared::StagedItemTransfer> itemTransfers;
+        std::vector<PersonalScripts::WorldAiMutation> worldAiMutations;
         std::vector<bool> containerActivations;
         std::map<uint64_t, ActiveDialogue> activeDialogues;
+        std::map<PlayerId, PickpocketSessionCue> pickpocketSessions;
+        std::map<PlayerId, std::vector<std::string>> notifications;
+        std::vector<std::pair<CellId, ActorVoiceCue>> voiceCues;
+        std::vector<std::pair<PlayerId, int32_t>> persuasionUpdates; // {player, speakerIndex} handled via combat state
+        struct PersuasionEffect
+        {
+            PlayerId player;
+            uint64_t speakerPlacement = 0;
+            uint64_t speakerLife = 0;
+            int32_t permDispDelta = 0;
+            int32_t tempDispDelta = 0;
+            int32_t fightDelta = 0;
+            int32_t fleeDelta = 0;
+            int32_t goldCost = 0;
+            bool speechcraftSuccess = false;
+            bool isBribe = false;
+        };
+        std::vector<PersuasionEffect> persuasionEffects;
+        struct PickpocketEvent
+        {
+            PlayerId player;
+            uint64_t targetPlacement = 0;
+            uint64_t targetLife = 0;
+            bool opening = false;
+            bool detected = false;
+        };
+        std::vector<PickpocketEvent> pickpocketEvents;
         bool stateModified = false;
         size_t invocations = 0;
         size_t partyCommands = 0;
@@ -460,6 +512,7 @@ namespace TES3MP::Native
     public:
         InventoryService& service;
         std::unique_ptr<PreparedNativeInventory> command;
+        std::unique_ptr<PreparedNativeInventory> retryCommand;
         std::unique_ptr<InteriorActorScene::Prepared> actor;
         std::optional<MeleeAnimation> melee;
         std::optional<ActorCampaignCombat> combat;
@@ -489,6 +542,12 @@ namespace TES3MP::Native
         bool personalInvalid = false;
         std::vector<ReliablePersonalDialogue> dialogueOutputs;
         std::map<uint64_t, ActiveDialogue> activeDialogues;
+        std::vector<std::pair<CellId, ActorVoiceCue>> voiceCues;
+        std::map<PlayerId, JailServedCue> jailServed;
+        std::map<PlayerId, std::vector<std::string>> notifications;
+        std::map<PlayerId, PickpocketSessionCue> pickpocketSessions;
+        std::map<PlayerId, uint8_t> forcedDrawStates;
+        std::map<PlayerId, std::array<AllSkillSnapshot, ReplicatedAllSkillCount>> skillSnapshots;
         uint64_t target;
         bool contact;
         uint64_t beforeGeneration = 0;
@@ -499,6 +558,8 @@ namespace TES3MP::Native
         bool consumed = false;
         bool skippedTime = false;
         bool waitRestApplied() const noexcept override { return skippedTime; }
+        std::optional<double> soloJailAdvanceHours() const noexcept override { return soloJailAdvanceHoursValue; }
+        std::optional<double> soloJailAdvanceHoursValue;
         ServerApp::NativeTravelDiagnostics diagnostics;
         ActorTransaction(InventoryService& owner, std::unique_ptr<PreparedNativeInventory> input,
             std::unique_ptr<InteriorActorScene::Prepared> step, std::optional<MeleeAnimation> swing,
@@ -731,6 +792,7 @@ namespace TES3MP::Native
         std::span<const DirtyDoorChange> changedDoors() const noexcept override { return native->changedDoors(); }
         bool hasAmbientInventoryMutation() const noexcept override { return native->hasAmbientInventoryMutation(); }
         bool waitRestApplied() const noexcept override { return native->waitRestApplied(); }
+        std::optional<double> soloJailAdvanceHours() const noexcept override { return native->soloJailAdvanceHours(); }
         std::span<const NativePlayerMotion> playerMotions() const override { return motions; }
         std::span<const std::pair<PlayerId, Transform>> playerRelocations() const override
         { return native->playerRelocations(); }

@@ -1548,6 +1548,12 @@ namespace MWGui
         mJailScreen->goToJail(days);
     }
 
+    void WindowManager::goToJailServerAuthoritative(int days, std::span<const std::string> messages)
+    {
+        pushGuiMode(MWGui::GM_Jail);
+        mJailScreen->goToJailServerAuthoritative(days, messages);
+    }
+
     void WindowManager::setSelectedSpell(const ESM::RefId& spellId, int successChancePercent)
     {
         mSelectedSpell = spellId;

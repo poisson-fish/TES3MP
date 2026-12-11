@@ -133,7 +133,18 @@ namespace TES3MP
                         mPendingAuthenticationSnapshots.push_back(std::move(message));
                 }
                 else
-                    *pending = std::move(message);
+                {
+                    const auto* existingChunk = std::get_if<CompactWorldSnapshotChunk>(&*pending);
+                    const auto* incomingChunk = std::get_if<CompactWorldSnapshotChunk>(&message);
+                    const bool existingHasSeedMeta = existingChunk && existingChunk->selfHeader
+                        && existingChunk->selfHeader->selfSpatial && existingChunk->selfHeader->selfSpatial->entityId
+                        && existingChunk->selfHeader->selfSpatial->cell;
+                    const bool incomingHasSeedMeta = incomingChunk && incomingChunk->selfHeader
+                        && incomingChunk->selfHeader->selfSpatial && incomingChunk->selfHeader->selfSpatial->entityId
+                        && incomingChunk->selfHeader->selfSpatial->cell;
+                    if (!existingHasSeedMeta || incomingHasSeedMeta)
+                        *pending = std::move(message);
+                }
                 continue;
             }
             if (auto* hello = std::get_if<ServerHello>(&message))
@@ -435,6 +446,12 @@ namespace TES3MP
                 const auto eqRev = equipmentUpdate->canonicalRevision;
                 auto incomingSkills = equipmentUpdate->selfSkills;
                 auto incomingEffects = equipmentUpdate->activeEffects;
+                auto incomingAllSkills = equipmentUpdate->selfAllSkills;
+                auto incomingCrimeState = equipmentUpdate->selfCrimeState;
+                auto incomingJailServed = std::move(equipmentUpdate->jailServed);
+                auto incomingVoiceCues = std::move(equipmentUpdate->voiceCues);
+                auto incomingNotifications = std::move(equipmentUpdate->notifications);
+                auto incomingPickpocket = equipmentUpdate->pickpocketSession;
                 auto removedPlayers = equipmentUpdate->removedPlayers;
                 auto removedActors = equipmentUpdate->removedActors;
                 const auto applied = mSession->receiveReliableEquipmentUpdate(std::move(*equipmentUpdate));
@@ -444,6 +461,25 @@ namespace TES3MP
                     return reject(unsigned(applied));
                 result.equipmentSnapshotApplied
                     = result.equipmentSnapshotApplied || applied == InventoryReplicationReceiveResult::Applied;
+                if (applied == InventoryReplicationReceiveResult::Applied)
+                {
+                    if (incomingAllSkills)
+                        result.selfAllSkills = incomingAllSkills;
+                    if (incomingCrimeState)
+                        result.selfCrimeState = incomingCrimeState;
+                    if (incomingJailServed)
+                        result.jailServed = std::move(incomingJailServed);
+                    if (!incomingVoiceCues.empty())
+                        result.voiceCues.insert(result.voiceCues.end(),
+                            std::make_move_iterator(incomingVoiceCues.begin()),
+                            std::make_move_iterator(incomingVoiceCues.end()));
+                    if (!incomingNotifications.empty())
+                        result.notifications.insert(result.notifications.end(),
+                            std::make_move_iterator(incomingNotifications.begin()),
+                            std::make_move_iterator(incomingNotifications.end()));
+                    if (incomingPickpocket)
+                        result.pickpocketSession = incomingPickpocket;
+                }
                 bool reliableCombatChanged = false;
                 if (incomingSkills)
                 {
@@ -649,6 +685,9 @@ namespace TES3MP
                         personal->messages.clear();
                         personal->goodbye = false;
                         personal->speakerTopics.reset();
+                        personal->forceOpen = false;
+                        personal->lockMovement = false;
+                        personal->speakerDisposition.reset();
                     }
                     *found = *personal;
                 }
@@ -1239,11 +1278,20 @@ namespace TES3MP
         result.messages.reserve(receivedMessageCount);
         for (std::size_t index = 0; index < receivedMessageCount; ++index)
         {
+            const auto decodeReject = [&](unsigned kind, std::size_t payloadBytes,
+                std::source_location location = std::source_location::current()) {
+                std::fprintf(stderr, "TES3MP inbound decode rejected: kind=%u bytes=%zu runtime_line=%u\n",
+                    kind, payloadBytes, location.line());
+                return fail(ClientRuntimeResult::ProtocolRejected);
+            };
             auto decoded = decodeProtocolFrame(messages[index].bytes);
             auto* frame = std::get_if<DecodedFrame>(&decoded);
             if (!frame || !isMessageClassAllowedOnTransportChannel(frame->messageClass(), messages[index].channel))
-                return fail(ClientRuntimeResult::ProtocolRejected);
+                return decodeReject(frame ? static_cast<unsigned>(frame->messageKind()) : 0u,
+                    messages[index].bytes.size());
 
+            const auto kindVal = static_cast<unsigned>(frame->messageKind());
+            const auto payloadSize = frame->payload().size();
             switch (frame->messageKind())
             {
                 case MessageKind::ServerHello:
@@ -1252,7 +1300,7 @@ namespace TES3MP
                     if (auto* typed = std::get_if<ServerHello>(&value))
                         result.messages.emplace_back(std::move(*typed));
                     else
-                        return fail(ClientRuntimeResult::ProtocolRejected);
+                        return decodeReject(kindVal, payloadSize);
                     break;
                 }
                 case MessageKind::SessionRejected:
@@ -1261,7 +1309,7 @@ namespace TES3MP
                     if (auto* typed = std::get_if<SessionRejected>(&value))
                         result.messages.emplace_back(std::move(*typed));
                     else
-                        return fail(ClientRuntimeResult::ProtocolRejected);
+                        return decodeReject(kindVal, payloadSize);
                     break;
                 }
                 case MessageKind::AuthenticationAccepted:
@@ -1270,7 +1318,7 @@ namespace TES3MP
                     if (auto* typed = std::get_if<AuthenticationAcceptedMessage>(&value))
                         result.messages.emplace_back(std::move(*typed));
                     else
-                        return fail(ClientRuntimeResult::ProtocolRejected);
+                        return decodeReject(kindVal, payloadSize);
                     break;
                 }
                 case MessageKind::AuthenticationRejected:
@@ -1279,7 +1327,7 @@ namespace TES3MP
                     if (auto* typed = std::get_if<AuthenticationRejectedMessage>(&value))
                         result.messages.emplace_back(std::move(*typed));
                     else
-                        return fail(ClientRuntimeResult::ProtocolRejected);
+                        return decodeReject(kindVal, payloadSize);
                     break;
                 }
                 case MessageKind::LatestWinsSnapshot:
@@ -1288,7 +1336,7 @@ namespace TES3MP
                     if (auto* typed = std::get_if<LatestWinsSnapshot>(&value))
                         result.messages.emplace_back(std::move(*typed));
                     else
-                        return fail(ClientRuntimeResult::ProtocolRejected);
+                        return decodeReject(kindVal, payloadSize);
                     break;
                 }
                 case MessageKind::ReliableObservationBatch:
@@ -1297,7 +1345,7 @@ namespace TES3MP
                     if (auto* typed = std::get_if<ReliableObservationBatch>(&value))
                         result.messages.emplace_back(std::move(*typed));
                     else
-                        return fail(ClientRuntimeResult::ProtocolRejected);
+                        return decodeReject(kindVal, payloadSize);
                     break;
                 }
                 case MessageKind::ReliableInterestBaseline:
@@ -1306,7 +1354,7 @@ namespace TES3MP
                     if (auto* typed = std::get_if<ReliableInterestBaseline>(&value))
                         result.messages.emplace_back(std::move(*typed));
                     else
-                        return fail(ClientRuntimeResult::ProtocolRejected);
+                        return decodeReject(kindVal, payloadSize);
                     break;
                 }
                 case MessageKind::ReliablePlayerInventoryBaseline:
@@ -1315,7 +1363,7 @@ namespace TES3MP
                     if (auto* typed = std::get_if<ReliablePlayerInventoryBaseline>(&value))
                         result.messages.emplace_back(std::move(*typed));
                     else
-                        return fail(ClientRuntimeResult::ProtocolRejected);
+                        return decodeReject(kindVal, payloadSize);
                     break;
                 }
                 case MessageKind::ReliableContainerInventoryBaseline:
@@ -1324,7 +1372,7 @@ namespace TES3MP
                     if (auto* typed = std::get_if<ReliableContainerInventoryBaseline>(&value))
                         result.messages.emplace_back(std::move(*typed));
                     else
-                        return fail(ClientRuntimeResult::ProtocolRejected);
+                        return decodeReject(kindVal, payloadSize);
                     break;
                 }
                 case MessageKind::ReliableGroundItemBaseline:
@@ -1333,7 +1381,7 @@ namespace TES3MP
                     if (auto* typed = std::get_if<ReliableGroundItemBaseline>(&value))
                         result.messages.emplace_back(std::move(*typed));
                     else
-                        return fail(ClientRuntimeResult::ProtocolRejected);
+                        return decodeReject(kindVal, payloadSize);
                     break;
                 }
                 case MessageKind::ReliableDoorStateUpdate:
@@ -1342,7 +1390,7 @@ namespace TES3MP
                     if (value)
                         result.messages.emplace_back(std::move(*value));
                     else
-                        return fail(ClientRuntimeResult::ProtocolRejected);
+                        return decodeReject(kindVal, payloadSize);
                     break;
                 }
                 case MessageKind::ReliableEquipmentUpdate:
@@ -1351,7 +1399,7 @@ namespace TES3MP
                     if (value)
                         result.messages.emplace_back(std::move(*value));
                     else
-                        return fail(ClientRuntimeResult::ProtocolRejected);
+                        return decodeReject(kindVal, payloadSize);
                     break;
                 }
                 case MessageKind::ReliableGroundCellPatch:
@@ -1360,7 +1408,7 @@ namespace TES3MP
                     if (value)
                         result.messages.emplace_back(std::move(*value));
                     else
-                        return fail(ClientRuntimeResult::ProtocolRejected);
+                        return decodeReject(kindVal, payloadSize);
                     break;
                 }
                 case MessageKind::CompactWorldSnapshotChunk:
@@ -1369,7 +1417,7 @@ namespace TES3MP
                     if (value)
                         result.messages.emplace_back(std::move(*value));
                     else
-                        return fail(ClientRuntimeResult::ProtocolRejected);
+                        return decodeReject(kindVal, payloadSize);
                     break;
                 }
                 case MessageKind::LatestWinsEquipmentSnapshot:
@@ -1378,7 +1426,7 @@ namespace TES3MP
                     if (auto* typed = std::get_if<LatestWinsEquipmentSnapshot>(&value))
                         result.messages.emplace_back(std::move(*typed));
                     else
-                        return fail(ClientRuntimeResult::ProtocolRejected);
+                        return decodeReject(kindVal, payloadSize);
                     break;
                 }
                 case MessageKind::LatestWinsCombatSnapshot:
@@ -1387,24 +1435,22 @@ namespace TES3MP
                     if (auto* typed = std::get_if<LatestWinsCombatSnapshot>(&value))
                         result.messages.emplace_back(std::move(*typed));
                     else
-                        return fail(ClientRuntimeResult::ProtocolRejected);
+                        return decodeReject(kindVal, payloadSize);
                     break;
                 }
                 case MessageKind::ReliablePersonalDialogue:
                 {
                     auto value = decodeReliablePersonalDialogue(frame->payload());
                     if (!value)
-                    {
-                        result.result = ClientRuntimeResult::ProtocolRejected;
-                        return result;
-                    }
+                        return decodeReject(kindVal, payloadSize);
                     result.messages.emplace_back(std::move(*value));
                     break;
                 }
                 case MessageKind::ReliableAmbientBatch:
                 {
                     auto value = decodeReliableAmbientBatch(frame->payload());
-                    if (!value) return fail(ClientRuntimeResult::ProtocolRejected);
+                    if (!value)
+                        return decodeReject(kindVal, payloadSize);
                     result.messages.emplace_back(std::move(*value));
                     break;
                 }
@@ -1414,7 +1460,7 @@ namespace TES3MP
                     if (auto* typed = std::get_if<ReliableCombatEventBatch>(&value))
                         result.messages.emplace_back(std::move(*typed));
                     else
-                        return fail(ClientRuntimeResult::ProtocolRejected);
+                        return decodeReject(kindVal, payloadSize);
                     break;
                 }
                 case MessageKind::ReliableCharacterProfile:
@@ -1423,7 +1469,7 @@ namespace TES3MP
                     if (auto* typed = std::get_if<ReliableCharacterProfile>(&value))
                         result.messages.emplace_back(std::move(*typed));
                     else
-                        return fail(ClientRuntimeResult::ProtocolRejected);
+                        return decodeReject(kindVal, payloadSize);
                     break;
                 }
                 case MessageKind::ReliableWeatherState:
@@ -1432,7 +1478,7 @@ namespace TES3MP
                     if (auto* typed = std::get_if<ReliableWeatherState>(&value))
                         result.messages.emplace_back(std::move(*typed));
                     else
-                        return fail(ClientRuntimeResult::ProtocolRejected);
+                        return decodeReject(kindVal, payloadSize);
                     break;
                 }
                 case MessageKind::ReliableWorldTimeState:
@@ -1441,7 +1487,7 @@ namespace TES3MP
                     if (auto* typed = std::get_if<ReliableWorldTimeState>(&value))
                         result.messages.emplace_back(std::move(*typed));
                     else
-                        return fail(ClientRuntimeResult::ProtocolRejected);
+                        return decodeReject(kindVal, payloadSize);
                     break;
                 }
                 case MessageKind::ServerVrPoseSnapshot:
@@ -1450,11 +1496,11 @@ namespace TES3MP
                     if (auto* typed = std::get_if<ServerVrPoseSnapshot>(&value))
                         result.messages.emplace_back(std::move(*typed));
                     else
-                        return fail(ClientRuntimeResult::ProtocolRejected);
+                        return decodeReject(kindVal, payloadSize);
                     break;
                 }
                 default:
-                    return fail(ClientRuntimeResult::ProtocolRejected);
+                    return decodeReject(kindVal, payloadSize);
             }
         }
         return result;

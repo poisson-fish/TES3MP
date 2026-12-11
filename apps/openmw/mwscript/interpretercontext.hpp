@@ -100,6 +100,8 @@ namespace MWScript
         // change detached NPC state. Stock callers retain the ordinary NPC writer.
         void modDisposition(const MWWorld::Ptr& actor, int value) const;
         void modDisposition(std::string_view name, int value) const;
+        void setDisposition(const MWWorld::Ptr& actor, int value) const;
+        void setDisposition(std::string_view name, int value) const;
         void enable(const MWWorld::Ptr& reference) const;
         void disable(const MWWorld::Ptr& reference) const;
         bool onDeath(const MWWorld::Ptr& reference) const;
@@ -130,6 +132,20 @@ namespace MWScript
         void startCombat(const MWWorld::Ptr& actor, const ESM::RefId& target) const;
         void stopCombat(const MWWorld::Ptr& actor) const;
         void setAiSetting(const MWWorld::Ptr& actor, int index, int value) const;
+        void modAiSetting(const MWWorld::Ptr& actor, int index, int delta) const;
+        int getAiSetting(const MWWorld::Ptr& actor, int index) const;
+        void aiActivate(const MWWorld::Ptr& actor, const ESM::RefId& objectId, bool repeat) const;
+        void face(const MWWorld::Ptr& actor, float x, float y) const;
+        bool getDetected(const MWWorld::Ptr& observer, const ESM::RefId& target) const;
+        bool getLineOfSight(const MWWorld::Ptr& source, const ESM::RefId& target) const;
+        bool getTarget(const MWWorld::Ptr& actor, const ESM::RefId& target) const;
+        bool getAttacked(const MWWorld::Ptr& actor) const;
+        int getPcCrimeLevel() const;
+        void setPcCrimeLevel(int bounty) const;
+        void modPcCrimeLevel(int delta) const;
+        void payFine(bool confiscateStolen) const;
+        void goToJail() const;
+        bool getPcInJail() const;
         void cast(const MWWorld::Ptr& caster, const ESM::RefId& spell, const ESM::RefId& target) const;
         void setForceSneak(const MWWorld::Ptr& actor, bool sneak) const;
         bool forceSneak(const MWWorld::Ptr& actor) const;

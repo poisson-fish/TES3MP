@@ -3,6 +3,26 @@
   "baseline_commit": "f4bec41444214a7903bebd178389ca22ca13f646",
   "patches": [
     {
+      "id": "M7-001",
+      "slice": "generalized networked AI, guard arrest, jail screen, persuasion and pickpocket",
+      "owner": "OpenMW shared crime/pickpocket policies and multiplayer client jail/dialogue/pickpocket UI",
+      "purpose": "Share World-independent pickpocket detection, persuasion evaluation, crime tariffs, guard thresholds, and jail skill progression via crimeresult.hpp (delegating Pickpocket to the shared helper while keeping stock singleplayer unchanged), and expose a server-authoritative JailScreen entry point on WindowManager/JailScreen that drives the stock fade/progress animation and displays server skill-change notifications without mutating local world time, rest, or teleport.",
+      "paths": [
+        "apps/openmw/mwbase/windowmanager.hpp",
+        "apps/openmw/mwgui/jailscreen.cpp",
+        "apps/openmw/mwgui/jailscreen.hpp",
+        "apps/openmw/mwgui/windowmanagerimp.hpp",
+        "apps/openmw/mwmechanics/pickpocket.cpp"
+      ],
+      "tests": [
+        "tes3mp_native_unit_tests --filter native.unit.ai_magic.",
+        "tes3mp_native_integration_tests --filter native.integration.exploration.guard_arrest_jail_ai",
+        "openmw_tes3mp_adapter_tests"
+      ],
+      "disposition": "Shared stock crime/pickpocket policy and minimal server-authoritative JailScreen presentation hook.",
+      "removal_condition": "OpenMW supplies equivalent headless crime/pickpocket policy helpers and presentation-only jail UI hooks"
+    },
+    {
       "id": "M6-001",
       "slice": "open-world deterministic interior cell-space addressing",
       "owner": "shared OpenMW world addressing and TES3MP native runtime",

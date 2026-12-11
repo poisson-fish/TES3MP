@@ -1,5 +1,6 @@
 #ifndef TES3MP_NATIVE_ACTOR_CAMPAIGN_HPP
 #define TES3MP_NATIVE_ACTOR_CAMPAIGN_HPP
+#include "actor_ai.hpp"
 #include "actor_spawns.hpp"
 #include "magic_runtime.hpp"
 #include "melee_animation.hpp"
@@ -139,6 +140,12 @@ namespace TES3MP::Native
             ESM::RefId selectedSpell;
             uint64_t selectedEnchantedItem = 0;
             std::optional<Transform> mark;
+            int32_t currentCrimeId = 0;
+            int32_t paidCrimeId = -1;
+            std::vector<StolenItemEntry> stolenItems;
+            std::optional<ActiveArrestSession> activeArrest;
+            uint64_t pickpocketTarget = 0;
+            uint64_t pickpocketTargetLife = 0;
             bool operator==(const PlayerAi&) const = default;
         };
         std::vector<PlayerAi> players;
@@ -208,6 +215,7 @@ namespace TES3MP::Native
             bool operator==(const DeathBody&) const = default;
         };
         std::vector<DeathBody> deathBodies;
+        std::vector<ActorAiState> actorAi; // Parallel to npcPlacements: uniform per-actor AI/crime/package state.
         size_t playerCount() const noexcept { return playerLives.size(); }
         bool operator==(const ActorCampaignCombat&) const = default;
     };

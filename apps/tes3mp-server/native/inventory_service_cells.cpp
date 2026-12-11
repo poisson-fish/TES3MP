@@ -576,8 +576,31 @@ namespace TES3MP::Native
                 }
             }
 
+            std::vector<ActorAiState> newActorAi;
+            newActorAi.reserve(totalNewLivingActors);
+            for (size_t k = 0; k < totalNewLivingActors; ++k)
+            {
+                const size_t neighborIdxInScene = insertNeighborAt + k;
+                if (const auto restoredIt = restoredNpcStates.find(newPlacementsOnly[k]);
+                    restoredIt != restoredNpcStates.end() && restoredIt->second.ai.settingsInitialized)
+                {
+                    newActorAi.push_back(restoredIt->second.ai);
+                }
+                else
+                {
+                    ActorAiState aiState;
+                    seedActorAiFromRecord(aiState, newPlacementsOnly[k], mRuntime.mStore,
+                        newLivingBases[k].second,
+                        sceneUpdate.scene->neighborAuthoredPackages(neighborIdxInScene));
+                    newActorAi.push_back(std::move(aiState));
+                }
+            }
             mCombat->npcPlacements.insert(mCombat->npcPlacements.begin() + 1 + insertNeighborAt,
                 newPlacementsOnly.begin(), newPlacementsOnly.end());
+            if (mCombat->actorAi.size() < mCombat->npcPlacements.size() - newPlacementsOnly.size())
+                mCombat->actorAi.resize(mCombat->npcPlacements.size() - newPlacementsOnly.size());
+            mCombat->actorAi.insert(mCombat->actorAi.begin() + 1 + insertNeighborAt,
+                std::make_move_iterator(newActorAi.begin()), std::make_move_iterator(newActorAi.end()));
             mCombat->actors.insert(mCombat->actors.begin() + insertCombatAt, newStats.begin(), newStats.end());
             mCombat->knockedDown.insert(mCombat->knockedDown.begin() + insertCombatAt, newKnocked.begin(), newKnocked.end());
             mCombat->knockoutFrame.insert(mCombat->knockoutFrame.begin() + insertCombatAt, newKnockoutFrame.begin(), newKnockoutFrame.end());
@@ -1148,10 +1171,20 @@ namespace TES3MP::Native
 
             {
                 std::vector<uint64_t> newPlacements;
+                std::vector<ActorAiState> newActorAi;
                 newPlacements.reserve(oldNpcCount - evictedLivingActors.size());
+                newActorAi.reserve(oldNpcCount - evictedLivingActors.size());
                 for (size_t k = 0; k < oldNpcCount; ++k)
-                    if (!evictNpcMask[k]) newPlacements.push_back(mCombat->npcPlacements[k]);
+                    if (!evictNpcMask[k])
+                    {
+                        newPlacements.push_back(mCombat->npcPlacements[k]);
+                        if (k < mCombat->actorAi.size())
+                            newActorAi.push_back(std::move(mCombat->actorAi[k]));
+                        else
+                            newActorAi.emplace_back();
+                    }
                 mCombat->npcPlacements.swap(newPlacements);
+                mCombat->actorAi.swap(newActorAi);
             }
             compactByCombat(mCombat->actors);
             compactByCombat(mCombat->knockedDown);
@@ -1340,6 +1373,8 @@ namespace TES3MP::Native
                     if (pa.actor == combatIdx) { auto copy = pa; copy.actor = 0; n.passiveApplications.push_back(copy); }
                 for (const auto& cd : combat.conditions)
                     if (cd.actor == combatIdx) { auto copy = cd; copy.actor = 0; n.conditions.push_back(copy); }
+                if (npcIdx < combat.actorAi.size())
+                    n.ai = combat.actorAi[npcIdx];
                 saved.npcs.push_back(std::move(n));
             }
             else
@@ -1488,6 +1523,8 @@ namespace TES3MP::Native
             if (npcIdx - 1 < combat.neighborAttacks.size()) ds.attack = combat.neighborAttacks[npcIdx - 1];
             for (const auto& ef : timedEffects)
                 if (ef.actor == combatIdx) { auto copy = ef; copy.actor = 0; ds.timedEffects.push_back(std::move(copy)); }
+            if (npcIdx < combat.actorAi.size())
+                ds.ai = combat.actorAi[npcIdx];
             g.dynamicActorStates.push_back(std::move(ds));
         }
 
@@ -1852,6 +1889,8 @@ namespace TES3MP::Native
                     : sessionValues.mContainers[contIdx];
                 if (k == 0) { restoredPrimaryLife = n.life; restoredPrimaryRespawnInv = respawnInv; }
                 else { restoredNeighborLives[k - 1] = n.life; restoredNeighborRespawnInvs[k - 1] = respawnInv; }
+                if (k < combat.actorAi.size() && n.ai.settingsInitialized)
+                    combat.actorAi[k] = n.ai;
             }
             else if (const auto dit = savedDyn.find(pid); dit != savedDyn.end())
             {
@@ -1868,6 +1907,8 @@ namespace TES3MP::Native
                 if (!d.actorSceneImage.empty()) perActorSceneImages.emplace(pid, d.actorSceneImage);
                 for (auto ef : d.timedEffects) { ef.actor = combatIdx; restoredEffects.push_back(std::move(ef)); }
                 if (k > 0) { restoredNeighborLives[k - 1] = d.life; restoredNeighborRespawnInvs[k - 1] = sessionValues.mContainers[contIdx]; }
+                if (k < combat.actorAi.size() && d.ai.settingsInitialized)
+                    combat.actorAi[k] = d.ai;
             }
             else
             {

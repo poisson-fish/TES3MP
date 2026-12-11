@@ -55,6 +55,8 @@ namespace TES3MP::Native
         uint32_t mStuckFrames = 0;
         bool mSlope = false, mWalkingOnWater = false;
         float mFatigueCost = 0; // Candidate-only consequence, owned by the gameplay transaction.
+        uint8_t mIdleAnim = 0; // Stock wander idle2..idle9 (0 when none).
+        uint64_t mBlockingDoor = 0; // Closed ordinary door ahead on a non-wander path.
     };
     struct ActorMovement
     {
@@ -79,6 +81,9 @@ namespace TES3MP::Native
         float xyScale = 1;
         std::optional<std::array<float, 2>> evasion; // Stock ObstacleCheck, candidate-only local axes.
         std::optional<float> faceYaw; // Target facing angle (OpenMW Z radians); pauses route and turns in place.
+        float gameHour = 12.f; // Current world hour (0..24) for stock AI_Wander mTimeOfDay gating.
+        bool breatheUp = true; // Stock AiBreathe: actively swim up when breath drops below half.
+        std::optional<std::array<float, 2>> crowdAvoidance; // Soft 2D lateral separation vector in local space.
     };
     struct DynamicActorBody
     {
@@ -304,6 +309,8 @@ namespace TES3MP::Native
         void enableNavigation(const std::string& settingsFile);
         void enableMovementEffects();
         void enableAuthoredAi();
+        std::span<const ESM::AIPackage> authoredPackages() const noexcept;
+        std::span<const ESM::AIPackage> neighborAuthoredPackages(size_t index) const;
         std::vector<std::array<float, 3>> pathTo(const std::array<float, 3>& destination) const;
         // Stock AiCombat candidates: connected pathgrid points other than the
         // closest point. An empty result selects the one-second blind run.

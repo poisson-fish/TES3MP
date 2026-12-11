@@ -172,6 +172,14 @@ namespace TES3MP::Native
                 combatBases.push_back(adjacent->mBase);
             }
             mCombat = initialCombat(combatBases, playerCount(), content, mBinding.mLootSeed, true, placements);
+            if (mBinding.mNavigatingActor && !mCombat->actorAi.empty())
+            {
+                seedActorAiFromRecord(mCombat->actorAi[0], placements[0], content, combatBases[playerCount()],
+                    mBinding.mNavigatingActor->authoredPackages());
+                for (size_t i = 1; i < mCombat->actorAi.size(); ++i)
+                    seedActorAiFromRecord(mCombat->actorAi[i], placements[i], content, combatBases[playerCount() + i],
+                        mBinding.mNavigatingActor->neighborAuthoredPackages(i - 1));
+            }
             for (size_t i = 0; i < playerCount(); ++i)
                 if (mBinding.mCharacters[i])
                 {
@@ -317,9 +325,11 @@ namespace TES3MP::Native
     bool InventoryService::allowsPlayerMovement(PlayerId player) const
     {
         if (!mBinding.mNavigatingActor) return true;
-        return mBinding.mCharacters[actor(player)].has_value()
-            && mCombat && mCombat->actors[actor(player)][8][2] > 0
-            && !hasParalysis(mTimedEffects, actor(player));
+        const size_t idx = actor(player);
+        return mBinding.mCharacters[idx].has_value()
+            && mCombat && mCombat->actors[idx][8][2] > 0
+            && !hasParalysis(mTimedEffects, idx)
+            && !(idx < mCombat->players.size() && mCombat->players[idx].activeArrest.has_value());
     }
 
     std::optional<CellId> InventoryService::movementCell(CellId current, Position3 position) const
@@ -673,13 +683,22 @@ namespace TES3MP::Native
         if (areaContainerLock(sharedIndex).level)
             throw std::invalid_argument("Locked native container rejects inventory transfer");
         const bool deadActor = combatCorpse(shared.mId.value(), mCombat ? &*mCombat : nullptr);
-        if (actorInventory(sharedOwner) && !initialCorpse(sharedOwner) && !deadActor)
+        const bool activePickpocket = !deadActor && actorInventory(sharedOwner) && !initialCorpse(sharedOwner)
+            && command.kind == InventoryTransactionKind::TakeFromContainer
+            && mCombat && mCombat->players[actor(bound.player())].pickpocketTarget == shared.mId.value();
+        if (actorInventory(sharedOwner) && !initialCorpse(sharedOwner) && !deadActor && !activePickpocket)
             throw std::invalid_argument("Living actor inventory access requires theft/companion services");
+        if (activePickpocket)
+        {
+            const auto& npcVals = mRuntime.installedValues(sharedIndex + playerCount());
+            if (std::ranges::find(npcVals.mSlots, item.getCellRef().getRefNum()) != npcVals.mSlots.end())
+                throw std::invalid_argument("Equipped items cannot be pickpocketed");
+        }
         const auto& player = *players.findPlayer(bound.player());
         const auto revision = mWorld.getPtrRegistryRevision();
         CellId sharedCell = shared.mCell;
         Position3 sharedPosition = shared.mPosition;
-        if (deadActor)
+        if (deadActor || activePickpocket)
         {
             const auto state = mBinding.mNavigatingActor->forActor(shared.mId.value()).snapshot();
             sharedCell = actorCell(state);
@@ -734,7 +753,10 @@ namespace TES3MP::Native
         auto command = mRuntime.containerCommand(index, input.kind == InventoryTransactionKind::PutIntoContainer,
             nativeId(*input.stackId), int32_t(input.count), sharedIndex);
         command.mTakeAll = input.kind == InventoryTransactionKind::TakeAllFromContainer;
-        const auto openedCorpse = combatCorpse(mBinding.mContainers[sharedIndex].mId.value(), mCombat ? &*mCombat : nullptr)
+        const bool openedLivingPickpocket = mCombat
+            && mCombat->players[index].pickpocketTarget == mBinding.mContainers[sharedIndex].mId.value();
+        const auto openedCorpse = (combatCorpse(mBinding.mContainers[sharedIndex].mId.value(), mCombat ? &*mCombat : nullptr)
+                || openedLivingPickpocket)
             ? std::optional(sharedIndex + playerCount()) : std::nullopt;
         return PreparedCommand(bound, mRuntime.prepare({ command.mInitiator }, command, openedCorpse));
     }
@@ -922,16 +944,27 @@ namespace TES3MP::Native
                     };
                 }
                 auto item = nativeId(*input.stackId);
+                std::optional<StagedCrimeTrigger> worldCrime;
                 if (input.kind == InventoryTransactionKind::PickupItem)
                     for (const auto& object : world.mObjects)
                         if (worldId(object.mRef.mRefNum, domain) == input.stackId)
+                        {
                             item = EquipmentRuntime::ownedId(object.mRef.mRefNum);
+                            if (!object.mRef.mOwner.empty() || !object.mRef.mFaction.empty())
+                            {
+                                const int unitVal = MWWorld::visitInventoryRecord(mRuntime.mStore, object.mRef.mRefID,
+                                    [](const auto& rec) { return int(rec.mData.mValue); });
+                                worldCrime = StagedCrimeTrigger{ binding->player(), MWMechanics::CrimeOffense::Theft,
+                                    object.mRef.mOwner, object.mRef.mFaction, object.mRef.mFactionRank,
+                                    object.mRef.mRefID, std::max(0, unitVal), input.count, 0, false, false };
+                            }
+                        }
                 auto prepared = mRuntime.prepareWorldTransfer(actor(binding->player()), item,
                     int(input.count), input.kind == InventoryTransactionKind::PickupItem, position,
                     input.expectedInventoryRevision.value(), placement, worldIndex(cell));
                 if (prepared.image().size() > MaximumNativeInventoryImageBytes)
                     throw std::invalid_argument("Native world image exceeds canonical budget");
-                return std::make_unique<WorldTransaction>(*this, players, *binding, std::move(prepared));
+                return std::make_unique<WorldTransaction>(*this, players, *binding, std::move(prepared), std::move(worldCrime));
             }
             if (input.kind == InventoryTransactionKind::EquipItem || input.kind == InventoryTransactionKind::UnequipItem)
             {
@@ -947,7 +980,42 @@ namespace TES3MP::Native
                     throw std::invalid_argument("Native equipment image exceeds canonical record budget");
                 return std::make_unique<EquipmentTransaction>(*this, players, *binding, std::move(prepared));
             }
-            return std::make_unique<Transaction>(*this, players, prepare(players, *binding));
+            std::optional<StagedCrimeTrigger> containerCrime;
+            if ((input.kind == InventoryTransactionKind::TakeFromContainer
+                    || input.kind == InventoryTransactionKind::TakeAllFromContainer)
+                && input.containerId && input.stackId)
+            {
+                const size_t sharedIndex = container(input.containerId);
+                const auto& shared = mBinding.mContainers[sharedIndex];
+                const size_t pIdx = actor(binding->player());
+                const auto itemPtr = mWorld.getPtr({ uint32_t(input.stackId->value()),
+                    std::bit_cast<int32_t>(uint32_t(input.stackId->value() >> 32)) });
+                const ESM::RefId itemId = itemPtr.isEmpty() ? ESM::RefId{} : itemPtr.getCellRef().getRefId();
+                const int unitVal = itemId.empty() ? 0 : MWWorld::visitInventoryRecord(mRuntime.mStore, itemId,
+                    [](const auto& rec) { return int(rec.mData.mValue); });
+                const uint32_t takenCount = input.kind == InventoryTransactionKind::TakeAllFromContainer
+                    ? uint32_t(std::max(1, itemPtr.isEmpty() ? 1 : itemPtr.getCellRef().getCount()))
+                    : input.count;
+                const bool isPickpocket = mCombat && mCombat->players[pIdx].pickpocketTarget == shared.mId.value();
+                const bool isEvidence = Misc::StringUtils::ciEqual(shared.mBase.getRefIdString(), "stolen_goods");
+                if (isPickpocket)
+                {
+                    const auto* npcRec = mRuntime.mStore.get<ESM::NPC>().search(shared.mBase);
+                    containerCrime = StagedCrimeTrigger{ binding->player(), MWMechanics::CrimeOffense::Pickpocket,
+                        shared.mBase, npcRec ? npcRec->mFaction : ESM::RefId{}, 0,
+                        itemId, std::max(0, unitVal), takenCount, shared.mId.value(), true, false };
+                }
+                else if (isEvidence || (shared.mPlacement
+                    && (!shared.mPlacement->mOwner.empty() || !shared.mPlacement->mFaction.empty())))
+                {
+                    containerCrime = StagedCrimeTrigger{ binding->player(), MWMechanics::CrimeOffense::Theft,
+                        shared.mPlacement ? shared.mPlacement->mOwner : ESM::RefId{},
+                        shared.mPlacement ? shared.mPlacement->mFaction : ESM::RefId{},
+                        shared.mPlacement ? shared.mPlacement->mFactionRank : 0,
+                        itemId, std::max(0, unitVal), takenCount, 0, false, isEvidence };
+                }
+            }
+            return std::make_unique<Transaction>(*this, players, prepare(players, *binding), std::move(containerCrime));
         }
         catch (const std::invalid_argument& error)
         {
@@ -1042,7 +1110,6 @@ namespace TES3MP::Native
         const bool validDoor = use.targetKind == MagicUseTargetKind::Door && player
             && doorTarget != mBinding.mDoors.end()
             && sharesGameplayArea(player->transform().cell(), doorTarget->mCell)
-            && doorTarget->mRef.mOwner.empty() && doorTarget->mRef.mFaction.empty()
             && mActiveAreas.size() > worldIndex(doorTarget->mCell)
             && mActiveAreas[worldIndex(doorTarget->mCell)]
             && use.expectedTargetRevision.value()
@@ -1065,7 +1132,6 @@ namespace TES3MP::Native
         const bool validContainer = use.targetKind == MagicUseTargetKind::Container && player
             && containerTarget != mBinding.mContainers.end()
             && sharesGameplayArea(player->transform().cell(), containerTarget->mCell)
-            && containerTarget->mPlacement->mOwner.empty() && containerTarget->mPlacement->mFaction.empty()
             && mActiveAreas.size() > worldIndex(containerTarget->mCell)
             && mActiveAreas[worldIndex(containerTarget->mCell)]
             && use.expectedTargetRevision.value()
@@ -1512,11 +1578,12 @@ namespace TES3MP::Native
     bool InventoryService::sharesGameplayArea(CellId first, CellId second) const noexcept
     { return true ? sharesCellNeighborhood(first, second) : first == second; }
 
-    CellId InventoryService::actorCell(const ActorSceneSnapshot& state) const
+    CellId InventoryService::actorCell(const ActorSceneSnapshot& state, const InventoryServiceBinding* binding) const
     {
-        const auto owner = std::ranges::find_if(mBinding.mContainers,
+        const auto& containers = binding ? binding->mContainers : mBinding.mContainers;
+        const auto owner = std::ranges::find_if(containers,
             [&](const auto& value) { return value.mId.value() == state.mActor; });
-        if (owner == mBinding.mContainers.end()) throw std::invalid_argument("Actor has no canonical cell owner");
+        if (owner == containers.end()) throw std::invalid_argument("Actor has no canonical cell owner");
         if (const auto* exterior = owner->mCell.asExterior(); exterior)
         {
             const auto x = std::floor(double(state.mPosition[0]) / 8192);
@@ -1739,8 +1806,9 @@ namespace TES3MP::Native
         if (!mBinding.mNavigatingActor) return command ? std::move(command) : prepareDoorStep(players, tick, seconds);
         if (!std::isfinite(seconds) || std::abs(seconds - 1.f/30.f) > 1e-6f || tick.value() <= mActorTick)
             throw std::invalid_argument("Native actor requires increasing 30 Hz durable ticks");
+        std::unique_ptr<PreparedNativeInventory> respawnCommand;
         const auto respawnRequest = command ? command->requestedPlayerRespawn() : std::nullopt;
-        if (respawnRequest) command.reset();
+        if (respawnRequest) respawnCommand = std::move(command);
         // All tick consumers query detached collision; publication follows durability.
         struct RestoreScene
         {
@@ -1813,10 +1881,10 @@ namespace TES3MP::Native
             for (auto* attack = playerAttacks.get(); attack; attack = attack->concurrent.get())
                 if (attack->life != mCombat->playerLives[actor(attack->attacker)].generation
                     || mCombat->actors[actor(attack->attacker)][8][2] <= 0) return {};
-        const auto occupiedNpc = [&](const ActorSceneSnapshot& frame) {
+        const auto occupiedNpc = [&](const ActorSceneSnapshot& frame, const InventoryServiceBinding* binding = nullptr) {
             return std::ranges::any_of(players.activeSessions(), [&](const auto& session) {
                 const auto* player = sharedPlayer(session.playerId());
-                return player && sharesCellNeighborhood(player->transform().cell(), actorCell(frame));
+                return player && sharesCellNeighborhood(player->transform().cell(), actorCell(frame, binding));
             });
         };
         const bool dueRespawn = mLife && mLife->respawnTick && tick.value() >= mLife->respawnTick && !command
@@ -1873,6 +1941,85 @@ namespace TES3MP::Native
             std::erase_if(combat->powers, [&](const auto& use) { return use.expiresMs <= gameNowMs; });
         }
         auto timedEffects = mTimedEffects;
+        std::vector<std::pair<CellId, ActorVoiceCue>> tickVoiceCues;
+        std::map<PlayerId, JailServedCue> tickJailServed;
+        std::map<PlayerId, std::vector<std::string>> tickNotifications;
+        std::map<PlayerId, PickpocketSessionCue> tickPickpocketSessions;
+        std::map<PlayerId, uint8_t> tickForcedDrawStates;
+        std::map<PlayerId, std::array<AllSkillSnapshot, ReplicatedAllSkillCount>> tickSkillSnapshots;
+        std::vector<ReliablePersonalDialogue> tickForcedDialogues;
+        std::optional<double> soloJailAdvanceHours;
+        const float currentGameHour = world
+            ? float(double(world->time().millisecondsSinceMidnight) / 3600000.0)
+            : 12.f;
+        const bool isNightTime = currentGameHour < 6.f || currentGameHour >= 20.f;
+        if (combat)
+        {
+            if (combat->actorAi.size() < combat->npcPlacements.size())
+            {
+                const size_t prevSize = combat->actorAi.size();
+                combat->actorAi.resize(combat->npcPlacements.size());
+                for (size_t k = prevSize; k < combat->actorAi.size(); ++k)
+                {
+                    const auto base = mRuntime.ownerPtr(combatOwner(playersCount + k)).getCellRef().getRefId();
+                    seedActorAiFromRecord(combat->actorAi[k], combat->npcPlacements[k], mRuntime.mStore, base,
+                        mBinding.mNavigatingActor
+                            ? (k == 0 ? mBinding.mNavigatingActor->authoredPackages()
+                                      : mBinding.mNavigatingActor->neighborAuthoredPackages(k - 1))
+                            : std::span<const ESM::AIPackage>{});
+                }
+            }
+            else if (combat->actorAi.size() > combat->npcPlacements.size())
+                combat->actorAi.resize(combat->npcPlacements.size());
+        }
+        const auto emitVoiceCue = [&](size_t npcCombatIdx, const ActorSceneSnapshot& snap,
+                                      std::string_view topic, int disposition, uint64_t cooldownTicks = 90) {
+            if (!combat || mBinding.mVoiceDialogues.empty() || tickVoiceCues.size() >= 16)
+                return;
+            if (npcCombatIdx < playersCount || npcCombatIdx - playersCount >= combat->actorAi.size())
+                return;
+            auto& ai = combat->actorAi[npcCombatIdx - playersCount];
+            if (tick.value() < ai.lastVoiceTick + cooldownTicks)
+                return;
+            const auto ptr = mRuntime.ownerPtr(combatOwner(npcCombatIdx));
+            const auto* npc = ptr.getType() == ESM::NPC::sRecordId ? ptr.get<ESM::NPC>()->mBase : nullptr;
+            if (!npc)
+                return;
+            if (const auto line = selectActorVoiceLine(npc, mBinding.mVoiceDialogues, topic, disposition, combat->rng))
+            {
+                ai.lastVoiceTick = tick.value();
+                const uint8_t topicKind = Misc::StringUtils::ciEqual(topic, "Hello") ? 0
+                    : Misc::StringUtils::ciEqual(topic, "Idle") ? 1
+                    : Misc::StringUtils::ciEqual(topic, "Attack") ? 2
+                    : Misc::StringUtils::ciEqual(topic, "Hit") ? 3
+                    : Misc::StringUtils::ciEqual(topic, "Flee") ? 4
+                    : Misc::StringUtils::ciEqual(topic, "Thief") ? 5 : 6;
+                const uint64_t voiceLife = (npcCombatIdx == playersCount)
+                    ? (mLife ? mLife->generation : 1)
+                    : (npcCombatIdx - (playersCount + 1) < mNeighborLives.size()
+                        ? mNeighborLives[npcCombatIdx - (playersCount + 1)].generation : 1);
+                tickVoiceCues.push_back({ actorCell(snap),
+                    ActorVoiceCue{ snap.mActor, voiceLife, topicKind, line->soundPath, line->subtitle } });
+            }
+        };
+        struct PendingAssault
+        {
+            size_t offender = 0;
+            size_t victimNpcIdx = 0;
+            bool killed = false;
+        };
+        std::vector<PendingAssault> pendingAssaults;
+        std::vector<std::pair<size_t, size_t>> pendingMurders;
+        std::vector<std::pair<size_t, std::vector<StolenItemEntry>>> pendingConfiscations;
+        struct PendingForcedGreeting
+        {
+            size_t playerIdx = 0;
+            size_t npcIdx = 0;
+            bool lockMovement = false;
+        };
+        std::vector<PendingForcedGreeting> pendingForcedGreetings;
+        std::optional<PersonalScripts::State> forcedDialogueState;
+        std::vector<bool> playerCombatInterrupted(playersCount, false);
         auto activeDialogues = dialogue ? dialogue->activeDialogues : mActiveDialogues;
         if (!activeDialogues.empty())
         {
@@ -2098,12 +2245,17 @@ namespace TES3MP::Native
             return follow;
         };
         ActorMovement movement;
+        movement.gameHour = currentGameHour;
+        movement.breatheUp = true;
         auto navigationDestination = mBinding.mTravelDestination;
         std::optional<std::array<float, 3>> blindFleeEnemy;
         bool selectedFollowing = false;
         bool selectedPursuing = false;
+        bool selectedWantsRun = false;
+        std::optional<float> selectedGreetingYaw;
         if (active && combat)
         {
+            auto& selAi = combat->actorAi[0];
             if (const auto follow = commandedDestination(playersCount, before,
                     mLife && !mLife->respawnTick ? mLife->generation : 0))
             {
@@ -2126,6 +2278,7 @@ namespace TES3MP::Native
                     }
                     else if (mBinding.mNavigatingActor->contains(combat->fleeDestination))
                         navigationDestination = combat->fleeDestination;
+                    selectedWantsRun = true;
                 }
             }
             else if (mBinding.mAuthoredAi && combat->actors[playersCount][8][2] > 0
@@ -2133,7 +2286,7 @@ namespace TES3MP::Native
                 && !hasParalysis(timedEffects, playersCount))
             {
                 const auto disp = committedDisposition(mRuntime.mStore,
-                    mRuntime.ownerPtr(mCombatNpcOwner).getCellRef().getRefId(), timedEffects, playersCount);
+                    mRuntime.ownerPtr(mCombatNpcOwner).getCellRef().getRefId(), timedEffects, playersCount, &selAi);
                 if (!disp.calm)
                 {
                     float bestDistSq = 2048.f * 2048.f;
@@ -2145,10 +2298,13 @@ namespace TES3MP::Native
                             || std::ranges::find(mBinding.mPlayers, player->playerId()) == mBinding.mPlayers.end()) continue;
                         const size_t pIdx = actor(player->playerId());
                         if (combat->actors[pIdx][8][2] <= 0) continue;
+                        const auto* pp = selAi.findPlayer(player->playerId().value());
+                        const bool pursuingPlayer = pp && pp->pursuing;
                         const bool engaged = mMeleeTarget == player->playerId().value()
+                            || (pp && (pp->attackedBy || effectiveFight(selAi, player->playerId().value()) >= 100))
                             || std::ranges::any_of(combat->players[pIdx].engagements,
                                 [&](const auto& e) { return e.witness == before.mActor && e.fight >= 100; });
-                        if (!engaged) continue;
+                        if (!engaged && !pursuingPlayer) continue;
                         const auto p = player->transform().position();
                         const std::array<float, 3> pt{float(double(p.x()) / 1024),
                             float(double(p.y()) / 1024), float(double(p.z()) / 1024)};
@@ -2162,8 +2318,89 @@ namespace TES3MP::Native
                     }
                     if (chaseTarget)
                     {
+                        if (!selAi.returnPost) selAi.returnPost = before.mPosition;
                         navigationDestination = *chaseTarget;
                         selectedPursuing = true;
+                        selectedWantsRun = true;
+                    }
+                    else if (!selAi.packages.empty())
+                    {
+                        auto& top = selAi.packages.back();
+                        if (top.kind == AiPackageKind::Face)
+                        {
+                            selectedGreetingYaw = top.faceYaw;
+                            selAi.packages.pop_back();
+                        }
+                        else if (top.kind == AiPackageKind::Follow || top.kind == AiPackageKind::Escort)
+                        {
+                            std::optional<std::array<float, 3>> targetPos;
+                            if (top.targetKind == 1 && top.targetId)
+                            {
+                                if (const auto pid = PlayerId::fromValue(top.targetId))
+                                    if (const auto* pl = sharedPlayer(*pid))
+                                        if (sharesGameplayArea(pl->transform().cell(), actorCell(before)))
+                                        {
+                                            const auto p = pl->transform().position();
+                                            targetPos = {float(double(p.x()) / 1024), float(double(p.y()) / 1024), float(double(p.z()) / 1024)};
+                                        }
+                            }
+                            else if (!top.targetRecord.empty() && top.targetRecord == "player")
+                            {
+                                for (const auto& s : players.activeSessions())
+                                    if (const auto* pl = sharedPlayer(s.playerId()); pl && sharesGameplayArea(pl->transform().cell(), actorCell(before)))
+                                    {
+                                        const auto p = pl->transform().position();
+                                        targetPos = {float(double(p.x()) / 1024), float(double(p.y()) / 1024), float(double(p.z()) / 1024)};
+                                        break;
+                                    }
+                            }
+                            if (top.kind == AiPackageKind::Follow && targetPos && mBinding.mNavigatingActor->contains(*targetPos))
+                            {
+                                const float dx = (*targetPos)[0] - before.mPosition[0];
+                                const float dy = (*targetPos)[1] - before.mPosition[1];
+                                const float d2 = dx * dx + dy * dy;
+                                if (d2 > 140.f * 140.f)
+                                {
+                                    navigationDestination = *targetPos;
+                                    selectedFollowing = true;
+                                    selectedWantsRun = d2 > 320.f * 320.f;
+                                }
+                            }
+                            else if (top.kind == AiPackageKind::Escort && mBinding.mNavigatingActor->contains(top.destination))
+                            {
+                                const float destDx = top.destination[0] - before.mPosition[0];
+                                const float destDy = top.destination[1] - before.mPosition[1];
+                                if (destDx * destDx + destDy * destDy <= 128.f * 128.f)
+                                    selAi.packages.pop_back();
+                                else
+                                {
+                                    bool targetNear = !targetPos.has_value();
+                                    if (targetPos)
+                                    {
+                                        const float tdx = (*targetPos)[0] - before.mPosition[0];
+                                        const float tdy = (*targetPos)[1] - before.mPosition[1];
+                                        targetNear = (tdx * tdx + tdy * tdy) <= 1500.f * 1500.f;
+                                    }
+                                    if (targetNear)
+                                    {
+                                        navigationDestination = top.destination;
+                                        selectedFollowing = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    else if (selAi.returnPost && mBinding.mNavigatingActor->contains(*selAi.returnPost))
+                    {
+                        const float dx = (*selAi.returnPost)[0] - before.mPosition[0];
+                        const float dy = (*selAi.returnPost)[1] - before.mPosition[1];
+                        if (dx * dx + dy * dy <= 64.f * 64.f)
+                            selAi.returnPost.reset();
+                        else
+                        {
+                            navigationDestination = *selAi.returnPost;
+                            selectedFollowing = true;
+                        }
                     }
                 }
             }
@@ -2190,8 +2427,11 @@ namespace TES3MP::Native
                 - magnitude(ESM::MagicEffect::Feather) + magnitude(ESM::MagicEffect::Burden));
             const float encumbrance = MWClass::normalizedEncumbrance(weight,
                 strength * setting("fEncumbranceStrMult"));
-            const float walk = MWClass::npcWalkSpeed(speed, encumbrance,
-                setting("fMinWalkSpeed"), setting("fMaxWalkSpeed"), setting("fEncumberedMoveEffect"));
+            const auto selPtr = mRuntime.ownerPtr(mCombatNpcOwner);
+            const float walk = selPtr.getClass().isNpc()
+                ? MWClass::npcWalkSpeed(speed, encumbrance,
+                    setting("fMinWalkSpeed"), setting("fMaxWalkSpeed"), setting("fEncumberedMoveEffect"))
+                : MWClass::creatureWalkSpeed(speed, setting("fMinWalkSpeedCreature"), setting("fMaxWalkSpeedCreature"));
             const bool inert = encumbrance > 1.f || magnitude(ESM::MagicEffect::Paralyze) > 0.f
                 || combat->knockedDown[playersCount] || combat->actors[playersCount][8][2] <= 0;
             movement.enabled = true;
@@ -2199,9 +2439,13 @@ namespace TES3MP::Native
                 && (combat->fleeDestination != std::array<float, 3>{}
                     || combat->fleeUntil > tick.value())
                 && (blindFleeEnemy || navigationDestination == combat->fleeDestination);
-            movement.walkSpeed = inert ? 0.f : fleeing
-                ? MWClass::npcRunSpeed(walk, athletics, setting("fAthleticsRunBonus"),
-                    setting("fBaseRunMultiplier")) : walk;
+            const bool shouldRun = fleeing || selectedWantsRun;
+            const float runSpeed = selPtr.getClass().isNpc()
+                ? MWClass::npcRunSpeed(walk, athletics, setting("fAthleticsRunBonus"), setting("fBaseRunMultiplier"))
+                : walk * setting("fBaseRunMultiplier");
+            movement.walkSpeed = inert ? 0.f : (shouldRun ? runSpeed : walk);
+            if (!combat->actorAi.empty())
+                combat->actorAi[0].locomotion = (!inert && shouldRun) ? LocomotionMode::Run : LocomotionMode::Walk;
             movement.swimSpeed = inert ? 0.f : MWClass::npcSwimSpeed(walk,
                 magnitude(ESM::MagicEffect::SwiftSwim), athletics,
                 setting("fSwimRunBase"), setting("fSwimRunAthleticsMult"));
@@ -2238,6 +2482,11 @@ namespace TES3MP::Native
                 movement.faceYaw = *yaw;
                 if (!mBinding.mAuthoredAi && navigationDestination == mBinding.mTravelDestination)
                     navigationDestination.reset();
+            }
+            else if (selectedGreetingYaw)
+            {
+                movement.authoredAi = false;
+                movement.faceYaw = *selectedGreetingYaw;
             }
         }
         auto step = active ? (true
@@ -2749,6 +2998,7 @@ namespace TES3MP::Native
                         {
                             combat->players[index].bounty = 0;
                             combat->players[index].crimeDisposition = 0;
+                            combat->players[index].paidCrimeId = combat->players[index].currentCrimeId;
                         }
                     }
                 }
@@ -2775,6 +3025,20 @@ namespace TES3MP::Native
                 if (!retainMovement) { step.reset(); after = before; }
                 report.status = Diagnostics::Status::Idle;
                 casting.reset();
+            }
+            if (killer.kind == 1 && combat)
+            {
+                if (const auto killerPid = PlayerId::fromValue(killer.id))
+                {
+                    const auto kIt = std::ranges::find(mBinding.mPlayers, *killerPid);
+                    if (kIt != mBinding.mPlayers.end())
+                    {
+                        const size_t killerIdx = size_t(kIt - mBinding.mPlayers.begin());
+                        const auto ptr = mRuntime.ownerPtr(combatOwner(index));
+                        if (ptr.getType() == ESM::NPC::sRecordId)
+                            pendingMurders.emplace_back(killerIdx, index);
+                    }
+                }
             }
         };
         const auto passiveResistance = [&](size_t index, ESM::RefId id, bool noMagnitude, Misc::Rng::Generator& rng) {
@@ -2918,7 +3182,7 @@ namespace TES3MP::Native
                 saveCombatStats(combat->actors[index], stats, timedEffects, index);
             }
         const auto awarenessPlayer = [&](size_t index, const MWMechanics::NpcStats& observer,
-            const std::array<float, 3>& observerPosition, float yaw) {
+            const std::array<float, 3>& observerPosition, float yaw, ActorAiState* observerAi = nullptr) {
             const auto* player = sharedPlayer(mBinding.mPlayers[index]);
             if (!player || observer.isDead()) return false;
             auto victim = loadCombatStats(mRuntime.mStore, combat->actors[index], timedEffects, index, combatPlayers);
@@ -2943,16 +3207,24 @@ namespace TES3MP::Native
                     context.bootWeight = MWWorld::visitInventoryRecord(mRuntime.mStore, item->mRef.mRefID,
                         [](const auto& record) { return record.mData.mWeight; });
             }
+            const float targetScore = MWMechanics::awarenessTarget(mRuntime.mStore, victim, observer, context);
+            const int detectChance = std::clamp(100 - static_cast<int>(targetScore), 0, 100);
+            if (observerAi)
+            {
+                auto& pp = observerAi->ensurePlayer(mBinding.mPlayers[index].value());
+                return checkCachedAwareness(pp, detectChance, tick.value(), combat->rng);
+            }
             Misc::Rng::Generator rng{combat->rng};
-            const bool detected = Misc::Rng::roll0to99(rng) >= MWMechanics::awarenessTarget(
-                mRuntime.mStore, victim, observer, context);
+            const bool detected = Misc::Rng::roll0to99(rng) >= targetScore;
             combat->rng = uint32_t(std::stoul(Misc::Rng::serialize(rng)));
             return detected;
         };
         const auto npcDetects = [&](size_t index, size_t observerIndex, const ActorSceneSnapshot& source) {
             auto observer = loadCombatStats(mRuntime.mStore, combat->actors[observerIndex], timedEffects, observerIndex, combatPlayers);
             addTimedResistance(observer, timedEffects, observerIndex);
-            return awarenessPlayer(index, observer, source.mPosition, source.mYaw);
+            ActorAiState* ai = (observerIndex >= playersCount && observerIndex - playersCount < combat->actorAi.size())
+                ? &combat->actorAi[observerIndex - playersCount] : nullptr;
+            return awarenessPlayer(index, observer, source.mPosition, source.mYaw, ai);
         };
         const auto crimeWitnesses = [&](size_t index, bool includeSelectedOutsideRadius,
             const auto& observe) {
@@ -3010,6 +3282,287 @@ namespace TES3MP::Native
                 if (!aware) continue;
                 observe(witness, *npc, selected, std::sqrt(distance2));
             }
+        };
+        const auto isOwnedByOther = [&](size_t offenderIdx, const ESM::RefId& ownerId,
+            const ESM::RefId& ownerFaction, int ownerFactionRank) -> bool {
+            if (ownerId.empty() && ownerFaction.empty())
+                return false;
+            if (!ownerFaction.empty())
+            {
+                const auto fIt = std::ranges::find(combat->players[offenderIdx].factions,
+                    ownerFaction, &ActorCampaignCombat::PlayerAi::Faction::id);
+                if (fIt != combat->players[offenderIdx].factions.end()
+                    && !fIt->expelled && fIt->rank >= ownerFactionRank)
+                    return false;
+                return true;
+            }
+            return ownerId != "player";
+        };
+        const auto addStolenItem = [&](size_t offenderIdx, const ESM::RefId& itemId,
+            const ESM::RefId& ownerId, uint32_t count) {
+            if (!combat || itemId.empty() || count == 0 || offenderIdx >= combat->players.size()) return;
+            auto& stolen = combat->players[offenderIdx].stolenItems;
+            for (auto& e : stolen)
+            {
+                if (e.itemId == itemId && e.ownerId == ownerId)
+                {
+                    e.count = uint32_t(std::min<uint64_t>(uint64_t(e.count) + count, 10'000'000u));
+                    return;
+                }
+            }
+            if (stolen.size() < MaximumStolenItemEntries)
+                stolen.push_back({ itemId, ownerId, count });
+        };
+        const auto buildAllSkillsSnapshot = [&](size_t pIdx) -> std::array<AllSkillSnapshot, ReplicatedAllSkillCount> {
+            std::array<AllSkillSnapshot, ReplicatedAllSkillCount> out{};
+            const auto stats = loadCombatStats(mRuntime.mStore, combat->actors[pIdx], timedEffects, pIdx, combatPlayers);
+            for (int si = 0; si < ESM::Skill::Length && si < int(ReplicatedAllSkillCount); ++si)
+            {
+                const auto& sk = stats.getSkill(ESM::Skill::indexToRefId(si));
+                out[si] = AllSkillSnapshot{ sk.getBase(), sk.getProgress() };
+            }
+            return out;
+        };
+        const auto calmWitnessesForPaidCrime = [&](size_t pIdx) {
+            if (!combat || pIdx >= combat->players.size()) return;
+            auto& pai = combat->players[pIdx];
+            const uint64_t pidVal = mBinding.mPlayers[pIdx].value();
+            pai.bounty = 0;
+            pai.crimeDisposition = 0;
+            pai.paidCrimeId = pai.currentCrimeId;
+            pai.activeArrest.reset();
+            std::erase_if(pai.engagements, [&](const auto& e) {
+                const auto pit = std::ranges::find(combat->npcPlacements, e.witness);
+                if (pit == combat->npcPlacements.end()) return true;
+                const size_t k = size_t(pit - combat->npcPlacements.begin());
+                if (k >= combat->actorAi.size()) return true;
+                const auto base = mRuntime.ownerPtr(combatOwner(playersCount + k)).getCellRef().getRefId();
+                if (isGuardRef(mRuntime.mStore, base)) return true;
+                const auto* pp = combat->actorAi[k].findPlayer(pidVal);
+                return !pp || (pp->crimeId >= 0 && pp->crimeId <= pai.paidCrimeId);
+            });
+            for (size_t k = 0; k < combat->actorAi.size(); ++k)
+            {
+                auto& ai = combat->actorAi[k];
+                const auto base = mRuntime.ownerPtr(combatOwner(playersCount + k)).getCellRef().getRefId();
+                const bool guard = isGuardRef(mRuntime.mStore, base);
+                if (auto* pp = ai.findPlayer(pidVal))
+                {
+                    if (guard || (pp->crimeId >= 0 && pp->crimeId <= pai.paidCrimeId))
+                    {
+                        pp->pursuing = false;
+                        pp->alarmed = false;
+                        pp->attackedBy = false;
+                        pp->fightBoost = 0;
+                        pp->friendlyHits = 0;
+                        ai.clearPackagesOfKind(AiPackageKind::Pursue);
+                        if (ai.combatTargetKind == 1 && ai.combatTarget == pidVal)
+                        {
+                            ai.combatTarget = 0;
+                            ai.combatTargetKind = 0;
+                            ai.combatTargetLife = 0;
+                        }
+                    }
+                }
+            }
+        };
+        const auto escalateGuardsForResistArrest = [&](size_t pIdx, uint64_t guardPlacement) {
+            if (!combat || pIdx >= combat->players.size()) return;
+            auto& pai = combat->players[pIdx];
+            const uint64_t pidVal = mBinding.mPlayers[pIdx].value();
+            pai.activeArrest.reset();
+            activeDialogues.erase(pidVal);
+            const auto engageGuard = [&](size_t k) {
+                if (k >= combat->npcPlacements.size() || k >= combat->actorAi.size()) return;
+                const uint64_t placementId = combat->npcPlacements[k];
+                auto& ai = combat->actorAi[k];
+                auto& pp = ai.ensurePlayer(pidVal);
+                pp.pursuing = false;
+                pp.attackedBy = true;
+                pp.fightBoost = std::max(pp.fightBoost, 100 - ai.fight);
+                ai.clearPackagesOfKind(AiPackageKind::Pursue);
+                if (std::ranges::none_of(pai.engagements, [&](const auto& e) { return e.witness == placementId; })
+                    && pai.engagements.size() < 128)
+                    pai.engagements.insert(std::lower_bound(pai.engagements.begin(), pai.engagements.end(),
+                        placementId, [](const auto& e, uint64_t id) { return e.witness < id; }),
+                        { placementId, tick.value(), 100 });
+            };
+            for (size_t k = 0; k < combat->actorAi.size(); ++k)
+            {
+                const uint64_t pl = combat->npcPlacements[k];
+                const auto base = mRuntime.ownerPtr(combatOwner(playersCount + k)).getCellRef().getRefId();
+                if (!isGuardRef(mRuntime.mStore, base)) continue;
+                const auto* pp = combat->actorAi[k].findPlayer(pidVal);
+                if (pl == guardPlacement || (pp && pp->pursuing))
+                    engageGuard(k);
+            }
+        };
+        const auto reportCrime = [&](size_t offenderIdx, MWMechanics::CrimeOffense offense,
+            uint64_t victimPlacement, int valueArg, const ESM::RefId& ownerId,
+            const ESM::RefId& ownerFaction, int ownerFactionRank, bool victimAlwaysAware = false) -> bool {
+            if (!combat || offenderIdx >= combat->players.size()) return false;
+            const auto* player = sharedPlayer(mBinding.mPlayers[offenderIdx]);
+            if (!player) return false;
+            const auto& settings = mRuntime.mStore.get<ESM::GameSetting>();
+            const auto tariff = MWMechanics::crimeTariff(settings, offense, valueArg);
+            const uint64_t pidVal = mBinding.mPlayers[offenderIdx].value();
+            auto& pai = combat->players[offenderIdx];
+            const int32_t candidateCrimeId = pai.currentCrimeId + 1;
+            bool reported = false;
+            std::vector<uint64_t> processedWitnesses;
+            const auto voiceTopic = (offense == MWMechanics::CrimeOffense::Theft
+                || offense == MWMechanics::CrimeOffense::Pickpocket) ? std::string_view("Thief")
+                : (offense == MWMechanics::CrimeOffense::Trespassing
+                    || offense == MWMechanics::CrimeOffense::SleepingInOwnedBed) ? std::string_view("Intruder")
+                : std::string_view("Attack");
+            const auto handleWitness = [&](uint64_t witnessPlacement, const ESM::NPC& npc,
+                bool isVictim, float distance) {
+                if (std::ranges::find(processedWitnesses, witnessPlacement) != processedWitnesses.end())
+                    return;
+                processedWitnesses.push_back(witnessPlacement);
+                ActorAiState* wAi = nullptr;
+                size_t wNpcIdx = SIZE_MAX;
+                const auto pit = std::ranges::find(combat->npcPlacements, witnessPlacement);
+                if (pit != combat->npcPlacements.end())
+                {
+                    const size_t k = size_t(pit - combat->npcPlacements.begin());
+                    wNpcIdx = playersCount + k;
+                    if (k < combat->actorAi.size()) wAi = &combat->actorAi[k];
+                }
+                const int alarm = wAi ? effectiveAlarm(*wAi) : std::clamp(int(npc.mAiData.mAlarm), 0, 100);
+                const int baseFight = wAi ? effectiveFight(*wAi, pidVal) : std::clamp(int(npc.mAiData.mFight), 0, 100);
+                const bool isGuard = isGuardRecord(&npc);
+                if (alarm >= 100 || (isGuard && alarm > 0))
+                    reported = true;
+                const float disp = float(npc.mNpdt.mDisposition)
+                    + MWMechanics::crimeDisposition(pai.crimeDisposition, pai.bounty,
+                        settings.find("fDispCrimeMod")->mValue.getFloat());
+                const float distBias = MWMechanics::fightDistanceBias(distance,
+                    settings.find("iFightDistanceBase")->mValue.getInteger(),
+                    settings.find("fFightDistanceMultiplier")->mValue.getFloat());
+                const float dispBias = MWMechanics::fightDispositionBias(disp,
+                    settings.find("fFightDispMult")->mValue.getFloat());
+                const int provocation = isVictim ? tariff.victimFight : tariff.bystanderFight;
+                const int boost = MWMechanics::witnessFightBoost(baseFight, alarm, provocation, distBias, dispBias);
+                if (wAi)
+                {
+                    auto& pp = wAi->ensurePlayer(pidVal);
+                    pp.alarmed = true;
+                    pp.crimeId = candidateCrimeId;
+                    if (tariff.appliesDisp)
+                    {
+                        const int dispDelta = isVictim ? tariff.victimDisp : tariff.bystanderDisp;
+                        pp.dispositionDelta = std::clamp(pp.dispositionDelta + dispDelta, -100, 100);
+                    }
+                    if (isVictim && (offense == MWMechanics::CrimeOffense::Assault
+                        || offense == MWMechanics::CrimeOffense::Pickpocket))
+                    {
+                        wAi->attacked = true;
+                        pp.attackedBy = true;
+                        pp.fightBoost = std::max(pp.fightBoost, std::max(0, 100 - wAi->fight));
+                    }
+                    else
+                    {
+                        pp.fightBoost = std::min(100, pp.fightBoost + boost);
+                    }
+                    const int finalFight = effectiveFight(*wAi, pidVal);
+                    if (finalFight >= 100 && !isGuard)
+                    {
+                        if (std::ranges::none_of(pai.engagements,
+                                [&](const auto& e) { return e.witness == witnessPlacement; })
+                            && pai.engagements.size() < 128)
+                            pai.engagements.insert(std::lower_bound(pai.engagements.begin(), pai.engagements.end(),
+                                witnessPlacement, [](const auto& e, uint64_t id) { return e.witness < id; }),
+                                { witnessPlacement, tick.value(), finalFight });
+                    }
+                    else if (isGuard && (isVictim || offense == MWMechanics::CrimeOffense::Murder))
+                    {
+                        // Guard victim of assault or witnessing murder immediately responds.
+                        if (isVictim && offense == MWMechanics::CrimeOffense::Assault)
+                        {
+                            if (std::ranges::none_of(pai.engagements,
+                                    [&](const auto& e) { return e.witness == witnessPlacement; })
+                                && pai.engagements.size() < 128)
+                                pai.engagements.insert(std::lower_bound(pai.engagements.begin(), pai.engagements.end(),
+                                    witnessPlacement, [](const auto& e, uint64_t id) { return e.witness < id; }),
+                                    { witnessPlacement, tick.value(), 100 });
+                        }
+                    }
+                    if (wNpcIdx != SIZE_MAX)
+                    {
+                        const auto snap = wNpcIdx == playersCount ? before
+                            : mBinding.mNavigatingActor->neighborSnapshots().at(wNpcIdx - (playersCount + 1));
+                        emitVoiceCue(wNpcIdx, snap, voiceTopic, int(disp), 90);
+                    }
+                }
+                else if (baseFight + boost >= 100 && !isGuard)
+                {
+                    if (std::ranges::none_of(pai.engagements,
+                            [&](const auto& e) { return e.witness == witnessPlacement; })
+                        && pai.engagements.size() < 128)
+                        pai.engagements.insert(std::lower_bound(pai.engagements.begin(), pai.engagements.end(),
+                            witnessPlacement, [](const auto& e, uint64_t id) { return e.witness < id; }),
+                            { witnessPlacement, tick.value(), baseFight + boost });
+                }
+            };
+            crimeWitnesses(offenderIdx, victimPlacement == before.mActor, [&](const auto& witness,
+                const ESM::NPC& npc, bool, float distance) {
+                const bool isVictim = victimPlacement != 0 && witness.placement == victimPlacement;
+                handleWitness(witness.placement, npc, isVictim, distance);
+            });
+            // Victim of assault/pickpocket is aware even outside fAlarmRadius (stock OpenMW).
+            if (victimAlwaysAware && victimPlacement != 0
+                && std::ranges::find(processedWitnesses, victimPlacement) == processedWitnesses.end())
+            {
+                const auto pit = std::ranges::find(combat->npcPlacements, victimPlacement);
+                if (pit != combat->npcPlacements.end())
+                {
+                    const size_t k = size_t(pit - combat->npcPlacements.begin());
+                    const size_t vIdx = playersCount + k;
+                    const bool alive = combat->actors[vIdx][8][2] > 0.f && !combat->knockedDown[vIdx]
+                        && (k == 0 ? (!life || !life->respawnTick) : !neighborLives[k - 1].respawnTick);
+                    if (alive)
+                    {
+                        const auto ptr = mRuntime.ownerPtr(combatOwner(vIdx));
+                        if (ptr.getType() == ESM::NPC::sRecordId)
+                            handleWitness(victimPlacement, *ptr.get<ESM::NPC>()->mBase, true, 0.f);
+                    }
+                }
+            }
+            if (!reported)
+                return false;
+            pai.currentCrimeId = candidateCrimeId;
+            const int addedBounty = std::max(0, tariff.bounty);
+            if (addedBounty > 10'000'000 - pai.bounty)
+                pai.bounty = 10'000'000;
+            else
+                pai.bounty += addedBounty;
+            // Faction expulsion when assaulting/murdering/stealing from a member or faction property.
+            const auto expelIfFaction = [&](const ESM::RefId& fac) {
+                if (fac.empty()) return;
+                const auto fIt = std::ranges::find(pai.factions, fac, &ActorCampaignCombat::PlayerAi::Faction::id);
+                if (fIt != pai.factions.end()) fIt->expelled = true;
+            };
+            expelIfFaction(ownerFaction);
+            if (victimPlacement != 0)
+            {
+                if (const auto pit = std::ranges::find(combat->npcPlacements, victimPlacement);
+                    pit != combat->npcPlacements.end())
+                {
+                    const auto ptr = mRuntime.ownerPtr(combatOwner(playersCount + size_t(pit - combat->npcPlacements.begin())));
+                    if (ptr.getType() == ESM::NPC::sRecordId)
+                        expelIfFaction(ptr.get<ESM::NPC>()->mBase->mFaction);
+                }
+            }
+            if (!ownerId.empty())
+                if (const auto* ownerNpc = mRuntime.mStore.get<ESM::NPC>().search(ownerId))
+                    expelIfFaction(ownerNpc->mFaction);
+            const auto* msgGmst = settings.search("sCrimeMessage");
+            const std::string crimeMsg = msgGmst ? msgGmst->mValue.getString() : std::string("Your crime has been reported.");
+            auto& notes = tickNotifications[mBinding.mPlayers[offenderIdx]];
+            if (notes.size() < 4 && std::ranges::find(notes, crimeMsg) == notes.end())
+                notes.push_back(crimeMsg);
+            return true;
         };
         if (combat)
             for (size_t index = 0; index < transformedNow.size(); ++index)
@@ -3284,6 +3837,7 @@ namespace TES3MP::Native
             }
         }
         if (waitRest)
+        {
             for (auto& effect : timedEffects)
             {
                 const bool awake = effect.actor >= playersCount ? npcAreaActive(size_t(effect.actor)) : std::ranges::any_of(players.activeSessions(),
@@ -3292,6 +3846,11 @@ namespace TES3MP::Native
                 const auto remaining = effect.expiresTick > tick.value() ? effect.expiresTick - tick.value() : 0;
                 effect.expiresTick = remaining <= skippedTicks ? tick.value() : effect.expiresTick - skippedTicks;
             }
+            if (combat)
+                for (size_t k = 0; k < combat->actorAi.size(); ++k)
+                    if (npcAreaActive(playersCount + k))
+                        fastForwardActorAi(combat->actorAi[k], float(waitRest->hours()));
+        }
         const bool hadTimedEffects = !timedEffects.empty();
         std::vector<ActorCampaignTimedEffect> beforeExpiry;
         std::vector<uint8_t> expiredActors;
@@ -4604,7 +5163,6 @@ namespace TES3MP::Native
                     else if (arrow.steps == 3600) arrow.terminal = 2;
                 }
             }
-        std::vector<bool> reportedAssaultContact(playersCount);
         const auto recoverProjectile = [&](const BowProjectile& flight, size_t defender, size_t owner,
             bool appliedEnchantment, Misc::Rng::Generator& rng) {
             if (defender < playersCount) return; // Existing projectile loot writer owns native actor inventories.
@@ -4857,33 +5415,55 @@ namespace TES3MP::Native
                     target = 0; contact = false;
                 }
             }
-            // The selected NPC is aware of an assault on itself. Stock crime
-            // reporting requires an Alarm 100 witness; the victim qualifies
-            // even outside the alarm radius. Resolve this only after a valid
-            // authoritative contact and stage it with the hit and inventory.
-            if (defender == playersCount && request.contact && (!request.projectile || success)
-                && mCombat && life && !mMeleeTarget
-                && !mCombat->fleeTarget && !mCombat->knockedDown[playersCount] && !life->respawnTick)
+            // Generalized assault contact across ALL NPCs (primary and neighbors) with
+            // stock friendly-fire tolerance (iFightFriendlyHit = 4) for allies/followers.
+            if (defender >= playersCount && request.contact && (!request.projectile || success)
+                && combat && !combat->knockedDown[defender])
             {
-                const auto npcPtr = mRuntime.ownerPtr(mCombatNpcOwner);
+                const auto npcPtr = mRuntime.ownerPtr(combatOwner(defender));
                 const auto* npc = npcPtr.getType() == ESM::NPC::sRecordId
                     ? npcPtr.get<ESM::NPC>() : nullptr;
-                if (npc && (true || npc->mBase->mAiData.mAlarm >= 100)
-                    && !victim.isWerewolf()
+                const size_t k = defender - playersCount;
+                const bool livingBefore = k == 0 ? (life && !life->respawnTick)
+                    : (k - 1 < neighborLives.size() && !neighborLives[k - 1].respawnTick);
+                if (npc && livingBefore && !victim.isWerewolf()
                     && victim.getMagicEffects().getOrDefault(ESM::MagicEffect::Vampirism).getMagnitude() <= 0)
                 {
-                    reportedAssaultContact[owner] = true;
+                    bool forgiveFriendlyHit = false;
+                    if (k < combat->actorAi.size())
+                    {
+                        auto& ai = combat->actorAi[k];
+                        auto& pp = ai.ensurePlayer(playerAttacker.value());
+                        const bool isAlly = (!ai.packages.empty()
+                            && (ai.packages.back().kind == AiPackageKind::Follow
+                                || ai.packages.back().kind == AiPackageKind::Escort))
+                            || (!pp.attackedBy && effectiveFight(ai, playerAttacker.value()) < 80
+                                && npc->mBase->mNpdt.mDisposition + pp.dispositionDelta >= 70);
+                        if (isAlly && victim.getHealth().getCurrent() > 0)
+                        {
+                            ++pp.friendlyHits;
+                            if (pp.friendlyHits < FriendlyHitHostileThreshold)
+                            {
+                                forgiveFriendlyHit = true;
+                                emitVoiceCue(defender, targetScene, "Hit", 50, 60);
+                            }
+                        }
+                    }
+                    if (!forgiveFriendlyHit)
+                        pendingAssaults.push_back({ owner, defender, victim.getHealth().getCurrent() <= 0 });
+                }
+                else if (!npc && victim.getHealth().getCurrent() > 0 && !DynamicActorOwnership::dynamic(targetScene.mActor))
+                {
+                    // Creatures still engage the attacking player directly.
+                    auto& engagements = combat->players[owner].engagements;
+                    if (std::ranges::none_of(engagements, [&](const auto& e) { return e.witness == targetScene.mActor; })
+                        && engagements.size() < 128)
+                        engagements.insert(std::lower_bound(engagements.begin(), engagements.end(), targetScene.mActor,
+                            [](const auto& e, uint64_t id) { return e.witness < id; }), {targetScene.mActor, tick.value(), 100});
                 }
             }
-            if (defender > playersCount && request.contact && (!request.projectile || success)
-                && victim.getHealth().getCurrent() > 0 && !DynamicActorOwnership::dynamic(targetScene.mActor))
-            {
-                auto& engagements = combat->players[owner].engagements;
-                if (std::ranges::none_of(engagements, [&](const auto& e) { return e.witness == targetScene.mActor; })
-                    && engagements.size() < 128)
-                    engagements.insert(std::lower_bound(engagements.begin(), engagements.end(), targetScene.mActor,
-                        [](const auto& e, uint64_t id) { return e.witness < id; }), {targetScene.mActor, tick.value(), 100});
-            }
+            if (defender < playersCount)
+                playerCombatInterrupted[defender] = true;
             if (defender < playersCount)
                 playerVsPlayerHits.push_back(PlayerMeleeCombatEvent{playerAttacker,
                     mBinding.mPlayers[defender],
@@ -5336,7 +5916,8 @@ namespace TES3MP::Native
         const AiActorContext selectedContext{playersCount, before, life ? life->generation : 0};
         const auto npcDisposition = combat
             ? committedDisposition(mRuntime.mStore, mRuntime.ownerPtr(mCombatNpcOwner).getCellRef().getRefId(),
-                timedEffects, playersCount) : ActorDisposition{};
+                timedEffects, playersCount, !combat->actorAi.empty() ? &combat->actorAi[0] : nullptr)
+            : ActorDisposition{};
         if (active && life)
             selectedFollowing = commandedDestination(playersCount, before,
                 life->respawnTick ? 0 : life->generation).has_value();
@@ -5363,6 +5944,12 @@ namespace TES3MP::Native
                 ? actorPtr.get<ESM::NPC>() : nullptr;
             float disposition = 50.f;
             const auto& social = combat->players[actor(player.playerId())];
+            const ActorAiState* sourceAi = (source.index >= playersCount
+                && source.index - playersCount < combat->actorAi.size())
+                ? &combat->actorAi[source.index - playersCount] : nullptr;
+            const PerPlayerAiState* sourcePp = sourceAi ? sourceAi->findPlayer(player.playerId().value()) : nullptr;
+            if (sourcePp && sourcePp->attackedBy)
+                return true;
             if (true
                 && std::ranges::any_of(social.engagements, [&](const auto& entry) {
                     return entry.witness == source.placement.mActor;
@@ -5371,7 +5958,9 @@ namespace TES3MP::Native
             {
                 const auto stats = loadCombatStats(mRuntime.mStore,
                     combat->actors[actor(player.playerId())], timedEffects, actor(player.playerId()), combatPlayers);
-                disposition = float(npc->mBase->mNpdt.mDisposition) + sourceDisposition.charm;
+                disposition = float(npc->mBase->mNpdt.mDisposition
+                    + (sourcePp ? (sourcePp->dispositionDelta + sourcePp->tempDisposition) : 0))
+                    + sourceDisposition.charm;
                 const auto playerPtr = mRuntime.ownerPtr(actor(player.playerId()));
                 const auto* playerNpc = playerPtr.getType() == ESM::NPC::sRecordId
                     ? playerPtr.get<ESM::NPC>() : nullptr;
@@ -5436,67 +6025,428 @@ namespace TES3MP::Native
                 settings.find("fFightDistanceMultiplier")->mValue.getFloat());
             const float dispositionBias = MWMechanics::fightDispositionBias(disposition,
                 settings.find("fFightDispMult")->mValue.getFloat());
-            const int fight = sourceDisposition.fight + (npc
-                && (social.werewolf || social.knownWerewolf)
-                ? MWMechanics::werewolfFight(social.werewolf, social.knownWerewolf,
-                    settings.find("iWerewolfFightMod")->mValue.getInteger()) : 0);
+            const int fight = sourceDisposition.fight
+                + (sourcePp ? sourcePp->fightBoost : 0)
+                + (npc && (social.werewolf || social.knownWerewolf)
+                    ? MWMechanics::werewolfFight(social.werewolf, social.knownWerewolf,
+                        settings.find("iWerewolfFightMod")->mValue.getInteger()) : 0);
             return MWMechanics::aggressiveAtDistance(fight, distanceBias, dispositionBias);
         };
         if (combat)
-            for (size_t owner = 0; owner < reportedAssaultContact.size(); ++owner)
-            {
-                if (!reportedAssaultContact[owner]) continue;
-                const auto* player = sharedPlayer(mBinding.mPlayers[owner]);
-                if (!player || aggressiveAgainst(selectedContext, npcDisposition, *player, target)) continue;
-                bool reported = !true;
+        {
+            // 1. Consume staged world/container theft and pickpocket item-take crime triggers.
+            const auto consumeCrimeTrigger = [&](const std::optional<StagedCrimeTrigger>& trigger) {
+                if (!trigger) return;
+                const auto pIdxOpt = findPlayerIndex(trigger->offender);
+                if (!pIdxOpt) return;
+                const size_t pIdx = *pIdxOpt;
+                const ESM::RefId effectiveOwner = !trigger->ownerId.empty() ? trigger->ownerId : trigger->ownerFaction;
+                if (trigger->isPickpocket)
                 {
-                    const auto& settings = mRuntime.mStore.get<ESM::GameSetting>();
-                    auto& engagements = combat->players[owner].engagements;
-                    crimeWitnesses(owner, true, [&](const auto& witness, const ESM::NPC& npc,
-                            bool victim, float distance) {
-                        if (std::ranges::any_of(engagements, [&](const auto& entry) {
-                            return entry.witness == witness.placement;
-                        })) return;
-                        const int alarm = std::clamp(int(npc.mAiData.mAlarm), 0, 100);
-                        const int baseFight = std::clamp(int(npc.mAiData.mFight), 0, 100);
-                        reported |= alarm >= 100;
-                        const float disposition = float(npc.mNpdt.mDisposition)
-                            + MWMechanics::crimeDisposition(combat->players[owner].crimeDisposition,
-                                combat->players[owner].bounty,
-                                settings.find("fDispCrimeMod")->mValue.getFloat());
-                        const float distanceBias = MWMechanics::fightDistanceBias(distance,
-                            settings.find("iFightDistanceBase")->mValue.getInteger(),
-                            settings.find("fFightDistanceMultiplier")->mValue.getFloat());
-                        const float dispositionBias = MWMechanics::fightDispositionBias(disposition,
-                            settings.find("fFightDispMult")->mValue.getFloat());
-                        const int provocation = settings.find(victim ? "iFightAttack" : "iFightAttacking")
-                            ->mValue.getInteger();
-                        const float rawTerm = (float(provocation) + distanceBias + dispositionBias)
-                            * .01f * float(alarm);
-                        if (!std::isfinite(rawTerm))
-                            throw std::invalid_argument("Native crime engagement term invalid");
-                        const float term = std::clamp(rawTerm, 0.f, float(100 - baseFight));
-                        const int fight = baseFight + int(term);
-                        if (fight < 100) return;
-                        if (engagements.size() >= 128)
-                            throw std::invalid_argument("Native crime engagement capacity exceeded");
-                        engagements.insert(std::lower_bound(engagements.begin(), engagements.end(),
-                            witness.placement, [](const auto& entry, uint64_t id) {
-                                return entry.witness < id;
-                            }), {witness.placement, tick.value(), fight});
-                    });
+                    addStolenItem(pIdx, trigger->itemId, effectiveOwner, trigger->itemCount);
+                    const auto pit = std::ranges::find(combat->npcPlacements, trigger->victimPlacement);
+                    if (pit != combat->npcPlacements.end())
+                    {
+                        const size_t k = size_t(pit - combat->npcPlacements.begin());
+                        const size_t npcIdx = playersCount + k;
+                        auto thiefStats = loadCombatStats(mRuntime.mStore, combat->actors[pIdx], timedEffects, pIdx, combatPlayers);
+                        auto victimStats = loadCombatStats(mRuntime.mStore, combat->actors[npcIdx], timedEffects, npcIdx);
+                        const auto& settings = mRuntime.mStore.get<ESM::GameSetting>();
+                        const int minChance = settings.search("iPickMinChance") ? settings.find("iPickMinChance")->mValue.getInteger() : 5;
+                        const int maxChance = settings.search("iPickMaxChance") ? settings.find("iPickMaxChance")->mValue.getInteger() : 75;
+                        const float valueTerm = float(std::min<uint64_t>(uint64_t(trigger->itemValue) * trigger->itemCount, 100000u));
+                        Misc::Rng::Generator rng{ combat->rng };
+                        const bool detected = MWMechanics::pickpocketDetected(
+                            thiefStats, thiefStats.getFatigueTerm(mRuntime.mStore),
+                            victimStats, victimStats.getFatigueTerm(mRuntime.mStore),
+                            valueTerm, minChance, maxChance, rng);
+                        combat->rng = uint32_t(std::stoul(Misc::Rng::serialize(rng)));
+                        if (detected)
+                        {
+                            (void)reportCrime(pIdx, MWMechanics::CrimeOffense::Pickpocket, trigger->victimPlacement,
+                                int(std::min<uint64_t>(uint64_t(trigger->itemValue) * trigger->itemCount, 1000000u)),
+                                trigger->ownerId, trigger->ownerFaction, trigger->ownerFactionRank, true);
+                            const uint64_t tLife = combat->players[pIdx].pickpocketTargetLife;
+                            combat->players[pIdx].pickpocketTarget = 0;
+                            combat->players[pIdx].pickpocketTargetLife = 0;
+                            tickPickpocketSessions[trigger->offender] = PickpocketSessionCue{ trigger->victimPlacement, tLife, false };
+                        }
+                        else
+                        {
+                            awardSkillUse(pIdx, ESM::Skill::Sneak, 1.f);
+                            tickSkillSnapshots[trigger->offender] = buildAllSkillsSnapshot(pIdx);
+                        }
+                    }
                 }
-                if (!reported) continue;
-                const int bounty = MWMechanics::reportedAssaultBounty(
-                    mRuntime.mStore.get<ESM::GameSetting>());
-                if (bounty < 0 || bounty > 10'000'000 - combat->players[owner].bounty)
-                    throw std::invalid_argument("Native reported assault bounty out of bounds");
-                combat->players[owner].bounty += bounty;
-                const auto npc = mRuntime.ownerPtr(mCombatNpcOwner).get<ESM::NPC>();
-                const auto faction = std::ranges::find(combat->players[owner].factions,
-                    npc->mBase->mFaction, &ActorCampaignCombat::PlayerAi::Faction::id);
-                if (faction != combat->players[owner].factions.end()) faction->expelled = true;
+                else if (trigger->isEvidenceChest || isOwnedByOther(pIdx, trigger->ownerId, trigger->ownerFaction, trigger->ownerFactionRank))
+                {
+                    if (!trigger->isEvidenceChest)
+                        addStolenItem(pIdx, trigger->itemId, effectiveOwner, trigger->itemCount);
+                    const int totalVal = int(std::min<uint64_t>(uint64_t(trigger->itemValue) * trigger->itemCount, 1000000u));
+                    (void)reportCrime(pIdx, MWMechanics::CrimeOffense::Theft, 0, totalVal,
+                        trigger->ownerId, trigger->ownerFaction, trigger->ownerFactionRank);
+                }
+            };
+            if (const auto* wTx = dynamic_cast<const WorldTransaction*>(areaDoorCommand(command.get())))
+                consumeCrimeTrigger(wTx->crimeTrigger);
+            else if (const auto* cTx = dynamic_cast<const Transaction*>(areaDoorCommand(command.get())))
+                consumeCrimeTrigger(cTx->crimeTrigger);
+
+            // 2. Consume DialogueTransaction world AI mutations, persuasion effects, and pickpocket sessions.
+            if (dialogue)
+            {
+                for (const auto& [pid, cue] : dialogue->pickpocketSessions)
+                    tickPickpocketSessions[pid] = cue;
+                for (const auto& [pid, notes] : dialogue->notifications)
+                    for (const auto& msg : notes)
+                        if (tickNotifications[pid].size() < 4)
+                            tickNotifications[pid].push_back(msg);
+                for (const auto& vc : dialogue->voiceCues)
+                    if (tickVoiceCues.size() < 16)
+                        tickVoiceCues.push_back(vc);
+                for (const auto& ev : dialogue->pickpocketEvents)
+                {
+                    const auto pIdxOpt = findPlayerIndex(ev.player);
+                    if (!pIdxOpt) continue;
+                    const size_t pIdx = *pIdxOpt;
+                    if (ev.opening)
+                    {
+                        if (ev.detected)
+                        {
+                            combat->players[pIdx].pickpocketTarget = 0;
+                            combat->players[pIdx].pickpocketTargetLife = 0;
+                            ESM::RefId targetRec, targetFac;
+                            if (const auto cIt = std::ranges::find(mBinding.mContainers, ev.targetPlacement,
+                                    [](const auto& c) { return c.mId.value(); });
+                                cIt != mBinding.mContainers.end())
+                            {
+                                targetRec = cIt->mBase;
+                                if (const auto* npcRec = mRuntime.mStore.get<ESM::NPC>().search(cIt->mBase))
+                                    targetFac = npcRec->mFaction;
+                            }
+                            (void)reportCrime(pIdx, MWMechanics::CrimeOffense::Pickpocket, ev.targetPlacement,
+                                0, targetRec, targetFac, 0, true);
+                        }
+                        else
+                        {
+                            combat->players[pIdx].pickpocketTarget = ev.targetPlacement;
+                            combat->players[pIdx].pickpocketTargetLife = ev.targetLife;
+                        }
+                    }
+                    else
+                    {
+                        combat->players[pIdx].pickpocketTarget = 0;
+                        combat->players[pIdx].pickpocketTargetLife = 0;
+                    }
+                }
+                for (const auto& pe : dialogue->persuasionEffects)
+                {
+                    const auto pIdxOpt = findPlayerIndex(pe.player);
+                    if (!pIdxOpt) continue;
+                    const size_t pIdx = *pIdxOpt;
+                    const auto pit = std::ranges::find(combat->npcPlacements, pe.speakerPlacement);
+                    if (pit == combat->npcPlacements.end()) continue;
+                    const size_t k = size_t(pit - combat->npcPlacements.begin());
+                    if (k >= combat->actorAi.size()) continue;
+                    auto& ai = combat->actorAi[k];
+                    auto& pp = ai.ensurePlayer(pe.player.value());
+                    pp.dispositionDelta = std::clamp(pp.dispositionDelta + pe.permDispDelta, -100, 100);
+                    pp.tempDisposition = std::clamp(pp.tempDisposition + pe.tempDispDelta, -100, 100);
+                    if (pe.fightDelta != 0)
+                        pp.fightBoost = std::clamp(pp.fightBoost + pe.fightDelta, -100, 100);
+                    if (pe.fleeDelta != 0)
+                        ai.flee = std::clamp(ai.flee + pe.fleeDelta, 0, 100);
+                    if (effectiveFight(ai, pe.player.value()) >= 100)
+                    {
+                        pp.attackedBy = true;
+                        auto& engagements = combat->players[pIdx].engagements;
+                        if (std::ranges::none_of(engagements, [&](const auto& e) { return e.witness == pe.speakerPlacement; })
+                            && engagements.size() < 128)
+                            engagements.insert(std::lower_bound(engagements.begin(), engagements.end(),
+                                pe.speakerPlacement, [](const auto& e, uint64_t id) { return e.witness < id; }),
+                                { pe.speakerPlacement, tick.value(), 100 });
+                        const auto snap = k == 0 ? before : mBinding.mNavigatingActor->neighborSnapshots().at(k - 1);
+                        emitVoiceCue(playersCount + k, snap, "Attack", 0, 90);
+                    }
+                    if (pe.speechcraftSuccess)
+                    {
+                        awardSkillUse(pIdx, pe.isBribe ? ESM::Skill::Mercantile : ESM::Skill::Speechcraft, 1.f);
+                        tickSkillSnapshots[pe.player] = buildAllSkillsSnapshot(pIdx);
+                    }
+                }
+                for (const auto& m : dialogue->worldAiMutations)
+                {
+                    const auto pid = PlayerId::fromValue(m.character);
+                    const auto pIdxOpt = pid ? findPlayerIndex(*pid) : std::nullopt;
+                    const auto pit = m.actorPlacement
+                        ? std::ranges::find(combat->npcPlacements, m.actorPlacement)
+                        : combat->npcPlacements.end();
+                    const size_t k = pit != combat->npcPlacements.end()
+                        ? size_t(pit - combat->npcPlacements.begin()) : SIZE_MAX;
+                    using Kind = PersonalScripts::WorldAiMutation::Kind;
+                    switch (m.kind)
+                    {
+                        case Kind::StartCombat:
+                        {
+                            if (pIdxOpt && (m.targetRecord.empty() || m.targetRecord == "player"))
+                            {
+                                const size_t pIdx = *pIdxOpt;
+                                const bool wasArrestGuard = combat->players[pIdx].activeArrest
+                                    && combat->players[pIdx].activeArrest->guardPlacement == m.actorPlacement;
+                                const bool speakerIsGuard = k != SIZE_MAX
+                                    && isGuardRef(mRuntime.mStore, mRuntime.ownerPtr(combatOwner(playersCount + k)).getCellRef().getRefId());
+                                if (wasArrestGuard || speakerIsGuard)
+                                    escalateGuardsForResistArrest(pIdx, m.actorPlacement);
+                                else if (k != SIZE_MAX && k < combat->actorAi.size())
+                                {
+                                    auto& ai = combat->actorAi[k];
+                                    auto& pp = ai.ensurePlayer(m.character);
+                                    pp.attackedBy = true;
+                                    pp.fightBoost = std::max(pp.fightBoost, std::max(0, 100 - ai.fight));
+                                    auto& eng = combat->players[pIdx].engagements;
+                                    if (std::ranges::none_of(eng, [&](const auto& e) { return e.witness == m.actorPlacement; })
+                                        && eng.size() < 128)
+                                        eng.insert(std::lower_bound(eng.begin(), eng.end(), m.actorPlacement,
+                                            [](const auto& e, uint64_t id) { return e.witness < id; }),
+                                            { m.actorPlacement, tick.value(), 100 });
+                                }
+                            }
+                            else if (k != SIZE_MAX && k < combat->actorAi.size() && !m.targetRecord.empty())
+                            {
+                                for (size_t tk = 0; tk < combat->npcPlacements.size(); ++tk)
+                                    if (tk != k && mRuntime.ownerPtr(combatOwner(playersCount + tk)).getCellRef().getRefId() == m.targetRecord)
+                                    {
+                                        combat->actorAi[k].addHostileActor(combat->npcPlacements[tk]);
+                                        break;
+                                    }
+                            }
+                            break;
+                        }
+                        case Kind::StopCombat:
+                        {
+                            if (k != SIZE_MAX && k < combat->actorAi.size())
+                            {
+                                auto& ai = combat->actorAi[k];
+                                ai.combatTarget = 0; ai.combatTargetKind = 0; ai.combatTargetLife = 0;
+                                ai.hostileActors.clear();
+                                if (pIdxOpt)
+                                {
+                                    if (auto* pp = ai.findPlayer(m.character))
+                                    {
+                                        pp->attackedBy = false;
+                                        pp->pursuing = false;
+                                        pp->fightBoost = 0;
+                                    }
+                                    std::erase_if(combat->players[*pIdxOpt].engagements,
+                                        [&](const auto& e) { return e.witness == m.actorPlacement; });
+                                }
+                            }
+                            break;
+                        }
+                        case Kind::SetAiSetting:
+                        case Kind::ModAiSetting:
+                        {
+                            if (k != SIZE_MAX && k < combat->actorAi.size())
+                            {
+                                auto& ai = combat->actorAi[k];
+                                auto& field = m.setting == 0 ? ai.hello : m.setting == 1 ? ai.fight
+                                    : m.setting == 2 ? ai.flee : ai.alarm;
+                                field = std::clamp(m.kind == Kind::SetAiSetting ? m.value : (field + m.value), 0, 100);
+                            }
+                            break;
+                        }
+                        case Kind::ForceGreeting:
+                        {
+                            if (pIdxOpt && k != SIZE_MAX)
+                                pendingForcedGreetings.push_back({ *pIdxOpt, playersCount + k, false });
+                            break;
+                        }
+                        case Kind::AiActivate:
+                        {
+                            if (k != SIZE_MAX && k < combat->actorAi.size() && !m.targetRecord.empty())
+                            {
+                                AiPackageEntry pkg{};
+                                pkg.kind = AiPackageKind::Activate;
+                                pkg.targetRecord = m.targetRecord;
+                                pkg.fromScript = true;
+                                combat->actorAi[k].pushPackage(std::move(pkg));
+                            }
+                            break;
+                        }
+                        case Kind::Face:
+                        {
+                            if (k != SIZE_MAX && k < combat->actorAi.size())
+                            {
+                                const auto snap = k == 0 ? before : mBinding.mNavigatingActor->neighborSnapshots().at(k - 1);
+                                AiPackageEntry pkg{};
+                                pkg.kind = AiPackageKind::Face;
+                                pkg.faceYaw = std::atan2(m.x - snap.mPosition[0], m.y - snap.mPosition[1]);
+                                pkg.fromScript = true;
+                                combat->actorAi[k].pushPackage(std::move(pkg));
+                            }
+                            break;
+                        }
+                        case Kind::SetPcCrimeLevel:
+                        case Kind::ModPcCrimeLevel:
+                        {
+                            if (pIdxOpt)
+                            {
+                                auto& pai = combat->players[*pIdxOpt];
+                                pai.bounty = std::clamp(m.kind == Kind::SetPcCrimeLevel ? m.value : (pai.bounty + m.value), 0, 10'000'000);
+                            }
+                            break;
+                        }
+                        case Kind::PayFine:
+                        case Kind::PayFineThief:
+                        {
+                            if (pIdxOpt)
+                            {
+                                const size_t pIdx = *pIdxOpt;
+                                const bool confiscate = (m.kind == Kind::PayFine);
+                                if (confiscate && !combat->players[pIdx].stolenItems.empty())
+                                {
+                                    pendingConfiscations.emplace_back(pIdx, std::move(combat->players[pIdx].stolenItems));
+                                    combat->players[pIdx].stolenItems.clear();
+                                }
+                                calmWitnessesForPaidCrime(pIdx);
+                                if (confiscate)
+                                {
+                                    combat->players[pIdx].drawState = uint64_t(MWMechanics::DrawState::Nothing);
+                                    tickForcedDrawStates[*pid] = uint8_t(MWMechanics::DrawState::Nothing);
+                                    auto& notes = tickNotifications[*pid];
+                                    if (notes.size() < 4)
+                                        notes.emplace_back("Your fine has been paid and stolen goods confiscated.");
+                                }
+                                else
+                                {
+                                    auto& notes = tickNotifications[*pid];
+                                    if (notes.size() < 4)
+                                        notes.emplace_back("Your bounty has been cleared.");
+                                }
+                            }
+                            break;
+                        }
+                        case Kind::GoToJail:
+                        {
+                            if (pIdxOpt)
+                            {
+                                const size_t pIdx = *pIdxOpt;
+                                auto& pai = combat->players[pIdx];
+                                const int bountyBefore = std::max(pai.bounty,
+                                    pai.activeArrest ? pai.activeArrest->bountyAtStart : 0);
+                                const auto thresholds = MWMechanics::crimeGuardThresholds(mRuntime.mStore.get<ESM::GameSetting>());
+                                const int days = MWMechanics::jailDaysForBounty(bountyBefore, thresholds.daysInPrisonMod);
+                                if (!pai.stolenItems.empty())
+                                {
+                                    pendingConfiscations.emplace_back(pIdx, std::move(pai.stolenItems));
+                                    pai.stolenItems.clear();
+                                }
+                                calmWitnessesForPaidCrime(pIdx);
+                                pai.drawState = uint64_t(MWMechanics::DrawState::Nothing);
+                                tickForcedDrawStates[*pid] = uint8_t(MWMechanics::DrawState::Nothing);
+                                // Roll stock 27-skill jail progression + full personal rest (skip corprus worsening per A1).
+                                auto stats = loadCombatStats(mRuntime.mStore, combat->actors[pIdx], timedEffects, pIdx, combatPlayers);
+                                std::array<float, ESM::Skill::Length> baseSkills{};
+                                for (int si = 0; si < ESM::Skill::Length; ++si)
+                                    baseSkills[si] = stats.getSkill(ESM::Skill::indexToRefId(si)).getBase();
+                                Misc::Rng::Generator rng{ combat->rng };
+                                const auto skillChanges = MWMechanics::rollJailSkillChanges(days, baseSkills, rng);
+                                combat->rng = uint32_t(std::stoul(Misc::Rng::serialize(rng)));
+                                for (int si = 0; si < ESM::Skill::Length; ++si)
+                                {
+                                    const auto skId = ESM::Skill::indexToRefId(si);
+                                    auto sk = stats.getSkill(skId);
+                                    sk.setBase(baseSkills[si]);
+                                    stats.setSkill(skId, sk);
+                                }
+                                for (int dyn = 0; dyn < 3; ++dyn)
+                                {
+                                    auto v = stats.getDynamic(dyn);
+                                    v.setCurrent(v.getModified());
+                                    stats.setDynamic(dyn, v);
+                                }
+                                saveCombatStats(combat->actors[pIdx], stats, timedEffects, pIdx);
+                                tickSkillSnapshots[*pid] = buildAllSkillsSnapshot(pIdx);
+                                JailServedCue cue;
+                                cue.days = uint32_t(days);
+                                for (const auto& sc : skillChanges)
+                                {
+                                    if (cue.messages.size() >= MaximumReplicatedJailMessages) break;
+                                    const auto skId = ESM::Skill::indexToRefId(sc.skillIndex);
+                                    const auto* skRec = mRuntime.mStore.get<ESM::Skill>().search(skId);
+                                    const std::string skName = skRec && !skRec->mName.empty()
+                                        ? skRec->mName : std::string(skId.getRefIdString());
+                                    cue.messages.push_back("Your " + skName + " skill "
+                                        + (sc.delta > 0 ? "increased" : "decreased")
+                                        + " to " + std::to_string(sc.newBase) + ".");
+                                }
+                                tickJailServed[*pid] = std::move(cue);
+                                if (const auto* pl = sharedPlayer(*pid); pl && mBinding.mPrisonMarker)
+                                    if (const auto dest = mBinding.mPrisonMarker(pl->transform()))
+                                        relocations.emplace_back(*pid, dest->marker);
+                                // Decision A1: advance shared world clock only when solo; co-op stays personal.
+                                if (players.activeSessions().size() == 1)
+                                {
+                                    soloJailAdvanceHours = double(days) * 24.0;
+                                    for (auto& actorAi : combat->actorAi)
+                                        fastForwardActorAi(actorAi, float(days) * 24.f);
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
             }
+
+            // 3. Generalized Assault and Murder reporting across ALL living NPCs (primary + neighbors).
+            for (const auto& assault : pendingAssaults)
+            {
+                if (assault.offender >= playersCount || assault.victimNpcIdx < playersCount
+                    || assault.victimNpcIdx >= combat->actors.size())
+                    continue;
+                const auto* player = sharedPlayer(mBinding.mPlayers[assault.offender]);
+                if (!player) continue;
+                const size_t k = assault.victimNpcIdx - playersCount;
+                const uint64_t victimPlacement = combat->npcPlacements.at(k);
+                const auto victimFrame = k == 0 ? before : mBinding.mNavigatingActor->neighborSnapshots().at(k - 1);
+                const uint64_t vLife = k == 0 ? (life ? life->generation : 1) : neighborLives.at(k - 1).generation;
+                const auto victimRefId = mRuntime.ownerPtr(combatOwner(assault.victimNpcIdx)).getCellRef().getRefId();
+                const auto vDisp = committedDisposition(mRuntime.mStore, victimRefId, timedEffects, assault.victimNpcIdx,
+                    k < combat->actorAi.size() ? &combat->actorAi[k] : nullptr);
+                const uint64_t retained = (k == 0) ? target
+                    : (k - 1 < combat->neighborAttacks.size() && combat->neighborAttacks[k - 1].targetKind == 1
+                        ? combat->neighborAttacks[k - 1].target : 0);
+                // Self-defense against an already-aggressive actor is not a crime.
+                if (aggressiveAgainst({ assault.victimNpcIdx, victimFrame, vLife }, vDisp, *player, retained))
+                    continue;
+                const auto ptr = mRuntime.ownerPtr(combatOwner(assault.victimNpcIdx));
+                const ESM::RefId fac = ptr.getType() == ESM::NPC::sRecordId ? ptr.get<ESM::NPC>()->mBase->mFaction : ESM::RefId{};
+                (void)reportCrime(assault.offender, MWMechanics::CrimeOffense::Assault, victimPlacement,
+                    0, victimRefId, fac, 0, true);
+            }
+            for (const auto& [killerIdx, victimNpcIdx] : pendingMurders)
+            {
+                if (killerIdx >= playersCount || victimNpcIdx < playersCount
+                    || victimNpcIdx >= combat->actors.size())
+                    continue;
+                const auto* player = sharedPlayer(mBinding.mPlayers[killerIdx]);
+                if (!player) continue;
+                const size_t k = victimNpcIdx - playersCount;
+                const uint64_t victimPlacement = combat->npcPlacements.at(k);
+                const auto ptr = mRuntime.ownerPtr(combatOwner(victimNpcIdx));
+                if (ptr.getType() != ESM::NPC::sRecordId) continue;
+                const auto* npcRec = ptr.get<ESM::NPC>()->mBase;
+                const bool wasHostile = (k < combat->actorAi.size()
+                    && (effectiveFight(combat->actorAi[k], mBinding.mPlayers[killerIdx].value()) >= 100
+                        || (combat->actorAi[k].findPlayer(mBinding.mPlayers[killerIdx].value())
+                            && combat->actorAi[k].findPlayer(mBinding.mPlayers[killerIdx].value())->attackedBy)))
+                    || std::ranges::any_of(combat->players[killerIdx].engagements,
+                        [&](const auto& e) { return e.witness == victimPlacement; });
+                if (wasHostile) continue;
+                (void)reportCrime(killerIdx, MWMechanics::CrimeOffense::Murder, victimPlacement,
+                    0, npcRec->mId, npcRec->mFaction, 0, false);
+            }
+        }
         if (mBinding.mWeaponMelee && target && !npcMayAttack)
         { melee = mIdleMelee; target = 0; contact = false; }
         if (anyNpcAreaActive && combat)
@@ -6178,8 +7128,16 @@ namespace TES3MP::Native
                 }
             }
             const bool died = victim.getHealth().getCurrent() <= 0;
+            if (index < playersCount)
+            {
+                const bool harmfulToPlayer = std::ranges::any_of(effects.effects, [&](const auto& e) {
+                    const auto* mgef = mRuntime.mStore.get<ESM::MagicEffect>().search(e.mEffectID);
+                    return mgef && (mgef->mData.mFlags & ESM::MagicEffect::Harmful);
+                });
+                if (harmfulToPlayer) playerCombatInterrupted[index] = true;
+            }
             if (died) recordActorDeath(index, identity);
-            else if (index > playersCount && identity.kind == 1 && !DynamicActorOwnership::dynamic(combat->npcPlacements.at(index - playersCount)))
+            else if (index >= playersCount && identity.kind == 1)
             {
                 const bool harmful = std::ranges::any_of(effects.effects, [&](const auto& e) {
                     const auto* mgef = mRuntime.mStore.get<ESM::MagicEffect>().search(e.mEffectID);
@@ -6189,12 +7147,21 @@ namespace TES3MP::Native
                     if (const auto casterPlayer = PlayerId::fromValue(identity.id))
                         if (const auto casterIdx = findPlayerIndex(*casterPlayer))
                         {
-                            const uint64_t witnessId = combat->npcPlacements.at(index - playersCount);
-                            auto& engagements = combat->players[*casterIdx].engagements;
-                            if (std::ranges::none_of(engagements, [&](const auto& e) { return e.witness == witnessId; })
-                                && engagements.size() < 128)
-                                engagements.insert(std::lower_bound(engagements.begin(), engagements.end(), witnessId,
-                                    [](const auto& e, uint64_t id) { return e.witness < id; }), {witnessId, tick.value(), 100});
+                            const auto victimPtr = mRuntime.ownerPtr(combatOwner(index));
+                            if (victimPtr.getType() == ESM::NPC::sRecordId && !victim.isWerewolf()
+                                && victim.getMagicEffects().getOrDefault(ESM::MagicEffect::Vampirism).getMagnitude() <= 0)
+                            {
+                                pendingAssaults.push_back({ *casterIdx, index, false });
+                            }
+                            else if (!DynamicActorOwnership::dynamic(combat->npcPlacements.at(index - playersCount)))
+                            {
+                                const uint64_t witnessId = combat->npcPlacements.at(index - playersCount);
+                                auto& engagements = combat->players[*casterIdx].engagements;
+                                if (std::ranges::none_of(engagements, [&](const auto& e) { return e.witness == witnessId; })
+                                    && engagements.size() < 128)
+                                    engagements.insert(std::lower_bound(engagements.begin(), engagements.end(), witnessId,
+                                        [](const auto& e, uint64_t id) { return e.witness < id; }), {witnessId, tick.value(), 100});
+                            }
                         }
             }
             spellCasts.push_back(MagicUseCombatEvent{wireCaster({identity.id, identity.kind, identity.life}),
@@ -6253,6 +7220,48 @@ namespace TES3MP::Native
                         if (!(targetKind == 3 ? stageDoorSpell(command, id, effect.mEffectID, magnitude, &sound)
                                               : stageContainerSpell(command, id, effect.mEffectID, magnitude, &sound)))
                             throw std::invalid_argument("Object effect could not join actor transaction");
+                        // Casting Open on an owned locked door/container triggers Trespassing when witnessed.
+                        if (effect.mEffectID == ESM::MagicEffect::Open && caster.kind == 1 && combat)
+                        {
+                            if (const auto casterPid = PlayerId::fromValue(caster.id))
+                                if (const auto cIdx = findPlayerIndex(*casterPid))
+                                {
+                                    ESM::RefId ownerId, ownerFac;
+                                    int ownerRank = 0;
+                                    bool wasLocked = false;
+                                    if (targetKind == 3)
+                                    {
+                                        const auto dIt = std::ranges::find(mBinding.mDoors, id,
+                                            &InventoryServiceBinding::OrdinaryDoorPlacement::mId);
+                                        if (dIt != mBinding.mDoors.end())
+                                        {
+                                            ownerId = dIt->mRef.mOwner;
+                                            ownerFac = dIt->mRef.mFaction;
+                                            ownerRank = dIt->mRef.mFactionRank;
+                                            wasLocked = mAreaDoors[size_t(dIt - mBinding.mDoors.begin())].state->mRef.mLockLevel > 0;
+                                        }
+                                    }
+                                    else
+                                    {
+                                        const auto cIt = std::ranges::find_if(mBinding.mContainers,
+                                            [&](const auto& c) { return c.mId.value() == id; });
+                                        if (cIt != mBinding.mContainers.end())
+                                        {
+                                            if (cIt->mPlacement)
+                                            {
+                                                ownerId = cIt->mPlacement->mOwner;
+                                                ownerFac = cIt->mPlacement->mFaction;
+                                                ownerRank = cIt->mPlacement->mFactionRank;
+                                            }
+                                            wasLocked = areaContainerLock(size_t(cIt - mBinding.mContainers.begin())).level > 0;
+                                            if (Misc::StringUtils::ciEqual(cIt->mBase.getRefIdString(), "stolen_goods"))
+                                                ownerId = ESM::RefId::stringRefId("stolen_goods");
+                                        }
+                                    }
+                                    if (wasLocked && isOwnedByOther(*cIdx, ownerId, ownerFac, ownerRank))
+                                        (void)reportCrime(*cIdx, MWMechanics::CrimeOffense::Trespassing, 0, 0, ownerId, ownerFac, ownerRank);
+                                }
+                        }
                     }
                     if (magicImpactCues.size() >= MaximumReplicatedMagicImpactCues) return;
                     MagicImpactCue cue{uint8_t(caster.kind), uint8_t(sourceKind), caster.id, caster.life,
@@ -6782,8 +7791,21 @@ namespace TES3MP::Native
                 if (!ammo || !held || !destination || combat->actors[index][8][2] <= 0)
                     throw std::invalid_argument("NPC projectile source or target changed before release");
                 const osg::Vec3f origin(frame.mPosition[0], frame.mPosition[1], frame.mPosition[2] + 110.f);
-                osg::Vec3f direction((*destination)[0] - origin.x(),
-                    (*destination)[1] - origin.y(), (*destination)[2] - origin.z());
+                const float speed = MWMechanics::projectileLaunchSpeed(mRuntime.mStore,
+                    weapon->mData.mType == ESM::Weapon::MarksmanThrown, strength);
+                if (!std::isfinite(speed) || speed <= 0 || speed > 50000)
+                    throw std::invalid_argument("NPC projectile launch speed invalid");
+                std::array<float, 3> targetVel{};
+                if (victimIndex < playersCount)
+                    if (const auto* targetPlayer = sharedPlayer(mBinding.mPlayers[victimIndex]))
+                    {
+                        const auto v = targetPlayer->linearVelocity();
+                        targetVel = { float(double(v.x()) / 1024), float(double(v.y()) / 1024), float(double(v.z()) / 1024) };
+                    }
+                const auto led = MWMechanics::aimDirToMovingTarget(
+                    { (*destination)[0] - origin.x(), (*destination)[1] - origin.y(), (*destination)[2] - origin.z() },
+                    targetVel, speed);
+                osg::Vec3f direction(led[0], led[1], led[2]);
                 if (direction.normalize() == 0) throw std::invalid_argument("NPC projectile direction invalid");
                 auto& arrow = combat->arrows.emplace_back();
                 arrow.cell = combatCell(index);
@@ -6798,10 +7820,6 @@ namespace TES3MP::Native
                 arrow.ammoRecord = std::string(ammo->mRef.mRefID.getRefIdString());
                 arrow.position = {origin.x(), origin.y(), origin.z()};
                 arrow.direction = {direction.x(), direction.y(), direction.z()};
-                const float speed = MWMechanics::projectileLaunchSpeed(mRuntime.mStore,
-                    weapon->mData.mType == ESM::Weapon::MarksmanThrown, arrow.strength);
-                if (!std::isfinite(speed) || speed <= 0 || speed > 50000)
-                    throw std::invalid_argument("NPC projectile launch speed invalid");
                 for (size_t axis = 0; axis < 3; ++axis) arrow.velocity[axis] = arrow.direction[axis] * speed;
                 arrow.condition = (MWMechanics::getWeaponType(weapon->mData.mType)->mFlags & ESM::WeaponType::HasHealth)
                     && weapon->mData.mHealth ? std::clamp(float(held->mCondition) / weapon->mData.mHealth, 0.f, 1.f) : 1.f;
@@ -7202,6 +8220,14 @@ namespace TES3MP::Native
             std::vector<std::optional<std::array<float, 3>>> destinations(neighbors.size());
             std::vector<std::optional<std::array<float, 3>>> fleeEnemies(neighbors.size());
             bool movingNeighbor = false;
+            std::vector<std::tuple<uint64_t, std::array<float, 3>, float>> crowdPeers;
+            crowdPeers.reserve(neighbors.size() + 1);
+            if (active && combat->actors[playersCount][8][2] > 0 && (!life || !life->respawnTick))
+                crowdPeers.emplace_back(before.mActor, before.mPosition, 24.f);
+            for (size_t k = 0; k < neighbors.size(); ++k)
+                if (npcAreaActive(k + playersCount + 1) && combat->actors[k + playersCount + 1][8][2] > 0
+                    && !neighborLives[k].respawnTick)
+                    crowdPeers.emplace_back(neighbors[k].mActor, neighbors[k].mPosition, 24.f);
             for (size_t i = 0; i < neighbors.size(); ++i)
             {
                 const auto& neighbor = neighbors[i];
@@ -7209,12 +8235,15 @@ namespace TES3MP::Native
                 neighborActive[i] = npcAreaActive(index);
                 if (!neighborActive[i]) continue;
                 movingNeighbor = movingNeighbor || true;
+                auto& ai = combat->actorAi[i + 1];
+                ai.idleAnim = 0;
                 const AiActorContext source{index, neighbor,
                     true ? neighborLives[i].generation : 1};
-                const auto disposition = true
-                    ? committedDisposition(mRuntime.mStore,
-                        mRuntime.ownerPtr(combatOwner(index)).getCellRef().getRefId(),
-                        timedEffects, index) : ActorDisposition{};
+                const auto actorRefId = mRuntime.ownerPtr(combatOwner(index)).getCellRef().getRefId();
+                const auto disposition = committedDisposition(mRuntime.mStore, actorRefId, timedEffects, index, &ai);
+                bool wantsRun = false;
+                bool pursuingCriminal = false;
+                std::optional<float> ambientFaceYaw;
                 if (disposition.commanded)
                 {
                     if (const auto follow = commandedDestination(index, neighbor,
@@ -7355,45 +8384,104 @@ namespace TES3MP::Native
                     const auto& position = pursued->transform().position();
                     const std::array<float, 3> enemy{float(double(position.x()) / 1024),
                         float(double(position.y()) / 1024), float(double(position.z()) / 1024)};
-                    if (!true)
-                    { destinations[i] = enemy; neighborTargets[i] = pursued->playerId().value(); }
-                    else
+                    const auto stats = loadCombatStats(mRuntime.mStore, combat->actors[index], timedEffects, index, combatPlayers);
+                    const size_t enemyIdx = actor(pursued->playerId());
+                    const auto victim = loadCombatStats(mRuntime.mStore,
+                        combat->actors[enemyIdx], timedEffects, enemyIdx, combatPlayers);
+                    const auto& settings = mRuntime.mStore.get<ESM::GameSetting>();
+                    const float rating = MWMechanics::fleeRating(disposition.flee,
+                        stats.getHealth().getRatio(false),
+                        settings.find("fAIFleeHealthMult")->mValue.getFloat(),
+                        settings.find("fAIFleeFleeMult")->mValue.getFloat(),
+                        MWMechanics::fightDistanceBias(std::sqrt(nearest),
+                            settings.find("iFightDistanceBase")->mValue.getInteger(),
+                            settings.find("fFightDistanceMultiplier")->mValue.getFloat()));
+                    float attackRating = 0.f;
+                    const ESM::Weapon* equippedWeap = nullptr;
+                    const auto ownerValues = candidateEquipmentValues(combatOwner(index));
+                    if (const auto held = weaponCondition(combatOwner(index)))
                     {
-                        const auto stats = loadCombatStats(mRuntime.mStore, combat->actors[index], timedEffects, index, combatPlayers);
-                        const auto victim = loadCombatStats(mRuntime.mStore,
-                            combat->actors[actor(pursued->playerId())], timedEffects, actor(pursued->playerId()), combatPlayers);
-                        const auto& settings = mRuntime.mStore.get<ESM::GameSetting>();
-                        const float rating = MWMechanics::fleeRating(disposition.flee,
-                            stats.getHealth().getRatio(false),
-                            settings.find("fAIFleeHealthMult")->mValue.getFloat(),
-                            settings.find("fAIFleeFleeMult")->mValue.getFloat(),
-                            MWMechanics::fightDistanceBias(std::sqrt(nearest),
-                                settings.find("iFightDistanceBase")->mValue.getInteger(),
-                                settings.find("fFightDistanceMultiplier")->mValue.getFloat()));
-                        float attackRating = 0.f;
-                        if (const auto held = weaponCondition(combatOwner(index)))
+                        const auto item = std::ranges::find(ownerValues.mObjects, held->mItem,
+                            [](const auto& value) { return value.mRef.mRefNum; });
+                        if (item == ownerValues.mObjects.end())
+                            throw std::invalid_argument("Native neighbor flee weapon source missing");
+                        if (const auto* weapon = mRuntime.mStore.get<ESM::Weapon>().search(item->mRef.mRefID))
                         {
-                            const auto values = candidateEquipmentValues(combatOwner(index));
-                            const auto item = std::ranges::find(values.mObjects, held->mItem,
-                                [](const auto& value) { return value.mRef.mRefNum; });
-                            if (item == values.mObjects.end())
-                                throw std::invalid_argument("Native neighbor flee weapon source missing");
-                            if (const auto* weapon = mRuntime.mStore.get<ESM::Weapon>().search(item->mRef.mRefID))
+                            equippedWeap = weapon;
+                            AiMagicContext context{stats, &victim};
+                            context.summonEffects = true;
+                            context.enemyWerewolf = combat->players[enemyIdx].werewolf;
+                            const auto scored = rateAiWeapon(context, *weapon, held->mCondition,
+                                item->mRef.mEnchantmentCharge,
+                                mBinding.mEnchantedWeaponsAreMagical, mRuntime.mStore);
+                            if (scored) attackRating = *scored;
+                        }
+                    }
+                    // Include best known spell rating in neighbor flee comparison (matching primary NPC parity).
+                    const auto actorPtr = mRuntime.ownerPtr(combatOwner(index));
+                    {
+                        std::vector<AiMagicSpell> spellSources;
+                        const auto known = actorSpells(actorPtr, &mRuntime.mStore);
+                        for (const auto& sid : known.mList)
+                            if (const auto* sp = mRuntime.mStore.get<ESM::Spell>().search(sid))
+                                spellSources.push_back({sp, false, false, false});
+                        if (!spellSources.empty())
+                        {
+                            AiMagicContext magicCtx{stats, &victim};
+                            magicCtx.weaponRating = attackRating;
+                            magicCtx.enemyWerewolf = combat->players[enemyIdx].werewolf;
+                            if (const auto bestSpell = prepareAiMagicCast(magicCtx, spellSources, {}, mRuntime.mStore))
+                                attackRating = std::max(attackRating, bestSpell->rating);
+                        }
+                        // Stock combat potion drinking for low-health / afflicted NPCs.
+                        if (tick.value() >= ai.potionCooldownTick
+                            && (stats.getHealth().getRatio(false) < 0.5f || stats.getMagicka().getRatio(false) < 0.3f))
+                        {
+                            std::vector<AiMagicPotion> potions;
+                            for (const auto& obj : ownerValues.mObjects)
+                                if (obj.mRef.mCount > 0)
+                                    if (const auto* pot = mRuntime.mStore.get<ESM::Potion>().search(obj.mRef.mRefID))
+                                        potions.push_back({obj.mRef.mRefNum, pot});
+                            if (!potions.empty())
                             {
-                                AiMagicContext context{stats, &victim};
-                                context.summonEffects = true;
-                                const auto scored = rateAiWeapon(context, *weapon, held->mCondition,
-                                    item->mRef.mEnchantmentCharge,
-                                    mBinding.mEnchantedWeaponsAreMagical, mRuntime.mStore);
-                                if (scored) attackRating = *scored;
+                                AiMagicContext potCtx{stats, &victim};
+                                if (const auto chosen = prepareAiPotionUse(potCtx, potions, spellSources, mRuntime.mStore))
+                                {
+                                    ai.potionCooldownTick = tick.value() + 120;
+                                    auto healed = stats;
+                                    Misc::Rng::Generator potRng{combat->rng};
+                                    (void)resolveEffects(chosen->effects, ESM::RT_Self, index, healed, tick.value(),
+                                        {neighbor.mActor, 2, neighborLives[i].generation},
+                                        spellRecordId(chosen->recordId), uint64_t(MagicUseSourceKind::EnchantedItem),
+                                        potRng, mRuntime.mStore, timedEffects, true, mBinding.mUncappedDamageFatigue);
+                                    combat->rng = uint32_t(std::stoul(Misc::Rng::serialize(potRng)));
+                                    saveCombatStats(combat->actors[index], healed, timedEffects, index);
+                                }
                             }
                         }
-                        neighborFleeing[i] = MWMechanics::fleeOverAttack(rating, attackRating);
-                        if (neighborFleeing[i])
+                    }
+                    // Stock werewolf fear: low-level NPCs flee visible werewolves.
+                    const int actorLevel = actorPtr.getType() == ESM::NPC::sRecordId
+                        ? int(actorPtr.get<ESM::NPC>()->mBase->mNpdt.mLevel)
+                        : int(actorPtr.get<ESM::Creature>()->mBase->mData.mLevel);
+                    const bool fearWerewolf = MWMechanics::werewolfFearFlee(actorLevel,
+                        combat->players[enemyIdx].werewolf,
+                        settings.find("iWereWolfLevelToAttack")->mValue.getInteger());
+                    const bool retainedFlee = ai.fleeTarget == pursued->playerId().value()
+                        && ai.fleeTargetKind == 1 && ai.fleeUntil > tick.value();
+                    neighborFleeing[i] = fearWerewolf || retainedFlee || MWMechanics::fleeOverAttack(rating, attackRating);
+                    if (neighborFleeing[i])
+                    {
+                        fleeEnemies[i] = enemy;
+                        wantsRun = true;
+                        if (ai.fleeTarget != pursued->playerId().value() || ai.fleeUntil <= tick.value()
+                            || ai.fleeDestination == std::array<float, 3>{})
                         {
-                            fleeEnemies[i] = enemy;
-                            const auto neighborPtr = mRuntime.ownerPtr(combatOwner(index));
-                            const auto points = neighborPtr.getClass().isPureWaterCreature(neighborPtr)
+                            ai.fleeTarget = pursued->playerId().value();
+                            ai.fleeTargetKind = 1;
+                            ai.fleeUntil = tick.value() + 30;
+                            ai.fleeDestination = {};
+                            const auto points = actorPtr.getClass().isPureWaterCreature(actorPtr)
                                 ? std::vector<std::array<float, 3>>{}
                                 : mBinding.mNavigatingActor->neighborFleePathgridDestinations(i);
                             float nearestEscape = std::numeric_limits<float>::infinity();
@@ -7409,46 +8497,358 @@ namespace TES3MP::Native
                                 const float z = point[2] - neighbor.mPosition[2];
                                 const float distance = x*x + y*y + z*z;
                                 if (distance < nearestEscape)
-                                { destinations[i] = point; nearestEscape = distance; }
+                                { ai.fleeDestination = point; nearestEscape = distance; }
                             }
+                            emitVoiceCue(index, neighbor, "Flee", 50, 120);
                         }
-                        else { destinations[i] = enemy; neighborTargets[i] = pursued->playerId().value(); }
+                        if (ai.fleeDestination != std::array<float, 3>{})
+                            destinations[i] = ai.fleeDestination;
+                    }
+                    else
+                    {
+                        ai.fleeTarget = 0; ai.fleeTargetKind = 0; ai.fleeUntil = 0; ai.fleeDestination = {};
+                        if (!summon && !ai.returnPost) ai.returnPost = neighbor.mPosition;
+                        const bool hasRanged = equippedWeap && rangedWeapon(equippedWeap, true);
+                        if (tick.value() >= ai.combatMoveUntil)
+                        {
+                            ai.combatMoveUntil = tick.value() + 45;
+                            if (hasRanged && nearest < 250.f * 250.f)
+                                ai.combatMoveMode = 3;
+                            else if (!hasRanged && combat->neighborAttacks[i].target && combat->neighborAttacks[i].state.mHit)
+                                ai.combatMoveMode = uint8_t(1 + (tick.value() & 1u));
+                            else
+                                ai.combatMoveMode = 0;
+                        }
+                        std::array<float, 3> moveDest = enemy;
+                        if (const auto tactical = computeCombatTacticalDestination(neighbor.mPosition, enemy,
+                                hasRanged, ai.combatMoveMode, hasRanged ? 260.f : 120.f);
+                            tactical && sceneForIndex(index).contains(*tactical))
+                            moveDest = *tactical;
+                        destinations[i] = moveDest;
+                        neighborTargets[i] = pursued->playerId().value();
+                        ai.combatTarget = pursued->playerId().value();
+                        ai.combatTargetKind = 1;
+                        ai.combatTargetLife = combat->playerLives[enemyIdx].generation;
+                        wantsRun = true;
+                        emitVoiceCue(index, neighbor, "Attack", 50, 150);
                     }
                     movingNeighbor = true;
                 }
                 else if (!summon && !disposition.calm && !neighborFollowing[i] && !neighborLives[i].respawnTick
                     && combat->actors[index][8][2] > 0)
                 {
-                    float nearestSummon = 2048.f * 2048.f;
-                    for (const auto& body : dynamicActors.bodies)
+                    ai.fleeTarget = 0; ai.fleeTargetKind = 0; ai.fleeUntil = 0; ai.fleeDestination = {};
+                    // 1. Check guard arrest pursuit (AiPursue) before ambient/peer targeting.
+                    const bool isGuard = isGuardRef(mRuntime.mStore, actorRefId);
+                    if (isGuard)
                     {
-                        if (body.enemy.kind != 2 || body.enemy.id != neighbor.mActor
-                            || body.enemy.life != neighborLives[i].generation) continue;
-                        const size_t summonIdx = targetIndex(body.collision.actor);
-                        if (summonIdx == SIZE_MAX || combat->actors[summonIdx][8][2] <= 0) continue;
-                        const auto summonFrame = actorFrame(summonIdx);
-                        if (!sharesGameplayArea(actorCell(summonFrame), actorCell(neighbor))) continue;
-                        const float dx = summonFrame.mPosition[0] - neighbor.mPosition[0];
-                        const float dy = summonFrame.mPosition[1] - neighbor.mPosition[1];
-                        const float dz = summonFrame.mPosition[2] - neighbor.mPosition[2];
-                        const float dist = dx * dx + dy * dy + dz * dz;
-                        if (dist >= nearestSummon || !sceneForIndex(index).lineOfSight(
-                            {neighbor.mPosition[0], neighbor.mPosition[1], neighbor.mPosition[2] + 110.f},
-                            {summonFrame.mPosition[0], summonFrame.mPosition[1], summonFrame.mPosition[2] + 55.f})) continue;
-                        nearestSummon = dist;
-                        destinations[i] = summonFrame.mPosition;
-                        neighborTargets[i] = body.collision.actor;
-                        neighborTargetKinds[i] = 2;
-                        neighborTargetLives[i] = targetLife(summonIdx);
-                        movingNeighbor = true;
+                        float bestPursueDist = 2048.f * 2048.f;
+                        for (const auto& pp : ai.players)
+                        {
+                            if (!pp.pursuing) continue;
+                            const auto pid = PlayerId::fromValue(pp.player);
+                            const auto* pl = pid ? sharedPlayer(*pid) : nullptr;
+                            if (!pl || !sharesGameplayArea(pl->transform().cell(), actorCell(neighbor))) continue;
+                            const size_t pIdx = actor(*pid);
+                            if (combat->actors[pIdx][8][2] <= 0 || combat->players[pIdx].bounty <= 0) continue;
+                            const auto& p = pl->transform().position();
+                            const std::array<float, 3> pt{float(double(p.x()) / 1024), float(double(p.y()) / 1024), float(double(p.z()) / 1024)};
+                            const float d2 = distanceSquared(neighbor.mPosition, pt);
+                            if (d2 < bestPursueDist && sceneForIndex(index).contains(pt))
+                            {
+                                bestPursueDist = d2;
+                                destinations[i] = pt;
+                                pursuingCriminal = true;
+                                wantsRun = true;
+                                if (!ai.returnPost) ai.returnPost = neighbor.mPosition;
+                                movingNeighbor = true;
+                            }
+                        }
+                    }
+                    // 2. Check hostile non-player actors: summons attacking us, guards vs creatures/werewolves in combat,
+                    //    NPC-vs-NPC / creature-vs-creature aggression, ally siding, and scripted StartCombat targets.
+                    float nearestPeer = 2048.f * 2048.f;
+                    const float alarmRadius = mRuntime.mStore.get<ESM::GameSetting>().find("fAlarmRadius")->mValue.getFloat();
+                    const float alarmRadiusSq = alarmRadius * alarmRadius;
+                    const auto selfPtr = mRuntime.ownerPtr(combatOwner(index));
+                    const bool selfIsNpc = selfPtr.getClass().isNpc();
+                    const ESM::RefId selfFaction = selfIsNpc ? selfPtr.get<ESM::NPC>()->mBase->mFaction : ESM::RefId{};
+                    if (!pursuingCriminal)
+                    {
+                        for (const auto& body : dynamicActors.bodies)
+                        {
+                            if (body.enemy.kind != 2 || body.enemy.id != neighbor.mActor
+                                || body.enemy.life != neighborLives[i].generation) continue;
+                            const size_t summonIdx = targetIndex(body.collision.actor);
+                            if (summonIdx == SIZE_MAX || combat->actors[summonIdx][8][2] <= 0) continue;
+                            const auto summonFrame = actorFrame(summonIdx);
+                            if (!sharesGameplayArea(actorCell(summonFrame), actorCell(neighbor))) continue;
+                            const float dist = distanceSquared(neighbor.mPosition, summonFrame.mPosition);
+                            if (dist >= nearestPeer || !sceneForIndex(index).lineOfSight(
+                                {neighbor.mPosition[0], neighbor.mPosition[1], neighbor.mPosition[2] + 110.f},
+                                {summonFrame.mPosition[0], summonFrame.mPosition[1], summonFrame.mPosition[2] + 55.f})) continue;
+                            nearestPeer = dist;
+                            destinations[i] = summonFrame.mPosition;
+                            neighborTargets[i] = body.collision.actor;
+                            neighborTargetKinds[i] = 2;
+                            neighborTargetLives[i] = targetLife(summonIdx);
+                            wantsRun = true;
+                            movingNeighbor = true;
+                        }
+                        // Scan living peer actors (primary + other neighbors) for guard-vs-creature, StartCombat, and ally siding.
+                        for (size_t peerSlot = 0; peerSlot < combat->npcPlacements.size(); ++peerSlot)
+                        {
+                            const size_t peerCombatIdx = playersCount + peerSlot;
+                            if (peerCombatIdx == index || combat->actors[peerCombatIdx][8][2] <= 0) continue;
+                            if (peerSlot == 0 ? (life && life->respawnTick) : neighborLives[peerSlot - 1].respawnTick) continue;
+                            const uint64_t peerPlacement = combat->npcPlacements[peerSlot];
+                            const auto peerFrame = actorFrame(peerCombatIdx);
+                            if (!sharesGameplayArea(actorCell(peerFrame), actorCell(neighbor))) continue;
+                            const float dist = distanceSquared(neighbor.mPosition, peerFrame.mPosition);
+                            if (dist >= nearestPeer) continue;
+                            const auto peerPtr = mRuntime.ownerPtr(combatOwner(peerCombatIdx));
+                            const bool peerIsCreature = !peerPtr.getClass().isNpc();
+                            const auto& peerAi = combat->actorAi[peerSlot];
+                            bool hostilePeer = ai.isHostileToActor(peerPlacement);
+                            // Guard vs creature in combat within fAlarmRadius (stock Actors::engageCombat!).
+                            if (!hostilePeer && isGuard && peerIsCreature && dist <= alarmRadiusSq)
+                            {
+                                const bool peerInCombat = (peerSlot == 0 ? (target != 0) : (neighborTargets[peerSlot - 1] != 0))
+                                    || peerAi.combatTarget != 0;
+                                const bool peerIsFollower = std::ranges::any_of(peerAi.packages, [](const AiPackageEntry& p) {
+                                    return p.kind == AiPackageKind::Follow || p.kind == AiPackageKind::Escort;
+                                });
+                                if (peerInCombat && !peerIsFollower)
+                                    hostilePeer = true;
+                            }
+                            // Ally siding: defend a same-faction or guard ally currently being attacked by peer!
+                            if (!hostilePeer && selfIsNpc && !selfFaction.empty() && dist <= alarmRadiusSq
+                                && peerAi.combatTargetKind == 2 && peerAi.combatTarget != 0)
+                            {
+                                const auto victimIt = std::ranges::find(combat->npcPlacements, peerAi.combatTarget);
+                                if (victimIt != combat->npcPlacements.end())
+                                {
+                                    const size_t vIdx = playersCount + size_t(victimIt - combat->npcPlacements.begin());
+                                    const auto vPtr = mRuntime.ownerPtr(combatOwner(vIdx));
+                                    if (vPtr.getClass().isNpc() && vPtr.get<ESM::NPC>()->mBase->mFaction == selfFaction)
+                                        hostilePeer = true;
+                                }
+                            }
+                            // Retaliate if peer is actively fighting us!
+                            if (!hostilePeer && peerAi.combatTargetKind == 2 && peerAi.combatTarget == neighbor.mActor)
+                                hostilePeer = true;
+                            if (!hostilePeer) continue;
+                            if (!sceneForIndex(index).lineOfSight(
+                                {neighbor.mPosition[0], neighbor.mPosition[1], neighbor.mPosition[2] + 110.f},
+                                {peerFrame.mPosition[0], peerFrame.mPosition[1], peerFrame.mPosition[2] + 55.f})) continue;
+                            nearestPeer = dist;
+                            destinations[i] = peerFrame.mPosition;
+                            neighborTargets[i] = peerPlacement;
+                            neighborTargetKinds[i] = 2;
+                            neighborTargetLives[i] = targetLife(peerCombatIdx);
+                            ai.combatTarget = peerPlacement;
+                            ai.combatTargetKind = 2;
+                            ai.combatTargetLife = neighborTargetLives[i];
+                            if (!ai.returnPost) ai.returnPost = neighbor.mPosition;
+                            wantsRun = true;
+                            movingNeighbor = true;
+                        }
+                    }
+                    // 3. Authored / scripted AI packages (Follow, Escort, Activate, Face) & InternalTravel return-to-post.
+                    if (!pursuingCriminal && !neighborTargets[i] && !destinations[i])
+                    {
+                        ai.combatTarget = 0; ai.combatTargetKind = 0; ai.combatTargetLife = 0;
+                        if (!ai.packages.empty())
+                        {
+                            auto& top = ai.packages.back();
+                            if (top.kind == AiPackageKind::Face)
+                            {
+                                ambientFaceYaw = top.faceYaw;
+                                ai.packages.pop_back();
+                            }
+                            else if (top.kind == AiPackageKind::Follow || top.kind == AiPackageKind::Escort)
+                            {
+                                std::optional<std::array<float, 3>> tPos;
+                                if (top.targetKind == 1 && top.targetId)
+                                {
+                                    if (const auto pid = PlayerId::fromValue(top.targetId))
+                                        if (const auto* pl = sharedPlayer(*pid); pl && sharesGameplayArea(pl->transform().cell(), actorCell(neighbor)))
+                                        {
+                                            const auto p = pl->transform().position();
+                                            tPos = {float(double(p.x()) / 1024), float(double(p.y()) / 1024), float(double(p.z()) / 1024)};
+                                        }
+                                }
+                                else if (!top.targetRecord.empty())
+                                {
+                                    if (top.targetRecord == "player")
+                                    {
+                                        for (const auto& s : players.activeSessions())
+                                            if (const auto* pl = sharedPlayer(s.playerId()); pl && sharesGameplayArea(pl->transform().cell(), actorCell(neighbor)))
+                                            {
+                                                const auto p = pl->transform().position();
+                                                tPos = {float(double(p.x()) / 1024), float(double(p.y()) / 1024), float(double(p.z()) / 1024)};
+                                                break;
+                                            }
+                                    }
+                                    else
+                                    {
+                                        for (size_t k = 0; k < combat->npcPlacements.size(); ++k)
+                                            if (mRuntime.ownerPtr(combatOwner(playersCount + k)).getCellRef().getRefId() == top.targetRecord)
+                                            {
+                                                const auto pf = actorFrame(playersCount + k);
+                                                if (sharesGameplayArea(actorCell(pf), actorCell(neighbor)))
+                                                    tPos = pf.mPosition;
+                                                break;
+                                            }
+                                    }
+                                }
+                                if (top.kind == AiPackageKind::Follow && tPos && sceneForIndex(index).contains(*tPos))
+                                {
+                                    const float d2 = distanceSquared(neighbor.mPosition, *tPos);
+                                    neighborFollowing[i] = true;
+                                    if (d2 > 140.f * 140.f)
+                                    {
+                                        destinations[i] = *tPos;
+                                        wantsRun = d2 > 320.f * 320.f;
+                                        movingNeighbor = true;
+                                    }
+                                }
+                                else if (top.kind == AiPackageKind::Escort && sceneForIndex(index).contains(top.destination))
+                                {
+                                    if (distanceSquared(neighbor.mPosition, top.destination) <= 128.f * 128.f)
+                                        ai.packages.pop_back();
+                                    else
+                                    {
+                                        const bool nearTarget = !tPos || distanceSquared(neighbor.mPosition, *tPos) <= 1500.f * 1500.f;
+                                        neighborFollowing[i] = true;
+                                        if (nearTarget)
+                                        {
+                                            destinations[i] = top.destination;
+                                            movingNeighbor = true;
+                                        }
+                                    }
+                                }
+                            }
+                            else if (top.kind == AiPackageKind::Activate)
+                            {
+                                // Walk toward matching door/container placement and activate upon arrival.
+                                for (size_t dIdx = 0; dIdx < mBinding.mDoors.size(); ++dIdx)
+                                {
+                                    const auto& door = mBinding.mDoors[dIdx];
+                                    if (door.mRef.mRefID == top.targetRecord && door.mCell == actorCell(neighbor))
+                                    {
+                                        const std::array<float, 3> dp{ door.mRef.mPos.pos[0],
+                                            door.mRef.mPos.pos[1], door.mRef.mPos.pos[2] };
+                                        if (distanceSquared(neighbor.mPosition, dp) <= 140.f * 140.f)
+                                            ai.packages.pop_back();
+                                        else if (sceneForIndex(index).contains(dp))
+                                        {
+                                            destinations[i] = dp;
+                                            movingNeighbor = true;
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        else if (ai.returnPost && sceneForIndex(index).contains(*ai.returnPost))
+                        {
+                            if (distanceSquared(neighbor.mPosition, *ai.returnPost) <= 64.f * 64.f)
+                                ai.returnPost.reset();
+                            else
+                            {
+                                destinations[i] = *ai.returnPost;
+                                movingNeighbor = true;
+                            }
+                        }
                     }
                 }
                 auto& adjacentMovement = movements[i];
+                adjacentMovement.gameHour = currentGameHour;
+                adjacentMovement.breatheUp = true;
                 std::optional<float> dialogueYaw;
                 if (!neighborFollowing[i] && !neighborTargets[i] && !destinations[i] && !fleeEnemies[i]
                     && !neighborLives[i].respawnTick && combat->actors[index][8][2] > 0
                     && !combat->knockedDown[index] && !hasParalysis(timedEffects, index))
+                {
                     dialogueYaw = dialogueFaceYawFor(neighbor.mActor, neighborLives[i].generation, neighbor);
+                    if (!dialogueYaw && ambientFaceYaw)
+                        dialogueYaw = ambientFaceYaw;
+                    // Stock ambient mHello proximity greeting, idle voice cues, and head tracking.
+                    const auto actorPtr = mRuntime.ownerPtr(combatOwner(index));
+                    if (actorPtr.getClass().isNpc())
+                    {
+                        const auto& gmst = mRuntime.mStore.get<ESM::GameSetting>();
+                        const int greetMult = gmst.find("iGreetDistanceMultiplier")->mValue.getInteger();
+                        const float greetReset = gmst.find("fGreetDistanceReset")->mValue.getFloat();
+                        const float helloDist = float(effectiveHello(ai) * greetMult);
+                        const CanonicalPlayerEntityState* nearestPlr = nullptr;
+                        float nearestPlrDistSq = 600.f * 600.f;
+                        for (const auto& s : players.activeSessions())
+                        {
+                            const auto* pl = sharedPlayer(s.playerId());
+                            if (!pl || !sharesGameplayArea(pl->transform().cell(), actorCell(neighbor))) continue;
+                            const size_t pIdx = actor(pl->playerId());
+                            if (combat->actors[pIdx][8][2] <= 0) continue;
+                            const auto p = pl->transform().position();
+                            const std::array<float, 3> pt{float(double(p.x()) / 1024), float(double(p.y()) / 1024), float(double(p.z()) / 1024)};
+                            const float d2 = distanceSquared(neighbor.mPosition, pt);
+                            if (d2 < nearestPlrDistSq) { nearestPlrDistSq = d2; nearestPlr = pl; }
+                            if (auto* pp = ai.findPlayer(pl->playerId().value()); pp && pp->greeted && d2 >= greetReset * greetReset)
+                                pp->greeted = false;
+                            if (!dialogueYaw && helloDist > 0.f && d2 <= helloDist * helloDist
+                                && (ai.greetingState == 0 || tick.value() >= ai.greetingUntilTick))
+                            {
+                                auto& pp = ai.ensurePlayer(pl->playerId().value());
+                                if (!pp.greeted && tick.value() >= pp.lastHelloTick + 300)
+                                {
+                                    pp.greeted = true;
+                                    pp.lastHelloTick = tick.value();
+                                    ai.greetingState = 1;
+                                    ai.greetingPlayer = pl->playerId().value();
+                                    ai.greetingUntilTick = tick.value() + 90;
+                                    emitVoiceCue(index, neighbor, "Hello", 50, 90);
+                                }
+                            }
+                        }
+                        if (ai.greetingState == 1)
+                        {
+                            if (tick.value() < ai.greetingUntilTick && !dialogueYaw)
+                            {
+                                ai.idleAnim = 2; // Stock idle2 greeting animation.
+                                if (const auto gpid = PlayerId::fromValue(ai.greetingPlayer))
+                                    if (const auto* gpl = sharedPlayer(*gpid))
+                                    {
+                                        const auto p = gpl->transform().position();
+                                        dialogueYaw = std::atan2(float(double(p.x()) / 1024) - neighbor.mPosition[0],
+                                            float(double(p.y()) / 1024) - neighbor.mPosition[1]);
+                                    }
+                            }
+                            else
+                            {
+                                ai.greetingState = 0;
+                                ai.greetingPlayer = 0;
+                            }
+                        }
+                        // Periodic ambient "Idle" voice cue for nearby living NPCs.
+                        if (nearestPlr && !dialogueYaw && tick.value() >= ai.nextIdleVoiceTick)
+                        {
+                            ai.nextIdleVoiceTick = tick.value() + 450 + (combat->rng % 450);
+                            emitVoiceCue(index, neighbor, "Idle", 50, 300);
+                        }
+                        // Compute head tracking toward nearest player within 600 units.
+                        if (nearestPlr)
+                        {
+                            const auto p = nearestPlr->transform().position();
+                            computeHeadTracking(neighbor.mPosition, neighbor.mYaw,
+                                {float(double(p.x()) / 1024), float(double(p.y()) / 1024), float(double(p.z()) / 1024)},
+                                ai.headTracking, ai.headYaw, ai.headPitch);
+                        }
+                        else { ai.headTracking = false; ai.headYaw = 0.f; ai.headPitch = 0.f; }
+                    }
+                    else { ai.headTracking = false; ai.headYaw = 0.f; ai.headPitch = 0.f; }
+                }
+                else { ai.headTracking = false; ai.headYaw = 0.f; ai.headPitch = 0.f; }
                 const bool routine = mBinding.mAuthoredAi && !neighborFollowing[i]
                     && !neighborTargets[i] && !destinations[i] && !fleeEnemies[i] && !dialogueYaw;
                 const bool traveling = (destinations[i] || fleeEnemies[i] || routine)
@@ -7481,11 +8881,19 @@ namespace TES3MP::Native
                     const float walk = actorPtr.getClass().isNpc() ? MWClass::npcWalkSpeed(speed, encumbrance,
                         setting("fMinWalkSpeed"), setting("fMaxWalkSpeed"), setting("fEncumberedMoveEffect"))
                         : MWClass::creatureWalkSpeed(speed, setting("fMinWalkSpeedCreature"), setting("fMaxWalkSpeedCreature"));
+                    const float runSpeed = actorPtr.getClass().isNpc()
+                        ? MWClass::npcRunSpeed(walk, athletics, setting("fAthleticsRunBonus"), setting("fBaseRunMultiplier"))
+                        : walk * setting("fBaseRunMultiplier");
                     const bool inert = encumbrance > 1.f || magnitude(ESM::MagicEffect::Paralyze) > 0.f
                         || combat->knockedDown[index] || combat->actors[index][8][2] <= 0
                         || (neighborLives[i].respawnTick);
                     adjacentMovement.enabled = true;
-                    adjacentMovement.walkSpeed = (traveling || dialogueYaw) && !inert ? walk : 0.f;
+                    const bool shouldRun = wantsRun && traveling && !inert;
+                    adjacentMovement.walkSpeed = (traveling || dialogueYaw) && !inert ? (shouldRun ? runSpeed : walk) : 0.f;
+                    ai.locomotion = shouldRun ? LocomotionMode::Run : LocomotionMode::Walk;
+                    if (traveling && !inert && !dialogueYaw)
+                        adjacentMovement.crowdAvoidance = computeCrowdAvoidance(
+                            neighbor.mActor, neighbor.mPosition, neighbor.mYaw, crowdPeers);
                     adjacentMovement.swimSpeed = traveling && !inert ? MWClass::npcSwimSpeed(walk,
                         magnitude(ESM::MagicEffect::SwiftSwim), athletics,
                         setting("fSwimRunBase"), setting("fSwimRunAthleticsMult")) : 0.f;
@@ -7513,6 +8921,106 @@ namespace TES3MP::Native
                 if (!step) step = mBinding.mNavigatingActor->prepareRetained(doors);
                 mBinding.mNavigatingActor->prepareNeighborNavigation(*step, movements, doors, destinations, fleeEnemies, neighborActive);
                 pendingNeighbors = step->neighborSnapshots();
+            }
+            // Stock NPC door opening: when a non-wander actor approaches a closed ordinary door,
+            // open it authoritatively if unlocked or if the actor holds its key.
+            if (!command && step && !mAreaDoors.empty())
+            {
+                const auto tryNpcOpenDoor = [&](size_t npcCombatIdx, uint64_t doorId) -> bool {
+                    if (!doorId) return false;
+                    const auto doorIt = std::ranges::find_if(mBinding.mDoors, [&](const auto& d) {
+                        return d.mId == doorId;
+                    });
+                    if (doorIt == mBinding.mDoors.end()) return false;
+                    const size_t doorIdx = size_t(doorIt - mBinding.mDoors.begin());
+                    if (doorIdx >= mAreaDoors.size()) return false;
+                    const auto& st = *mAreaDoors[doorIdx].state;
+                    if (st.mDoorState == int(MWWorld::DoorState::Opening)) return false;
+                    if (st.mRef.mLockLevel > 0)
+                    {
+                        const ESM::RefId key = doorIt->mRef.mKey;
+                        if (key.empty()) return false;
+                        const auto inv = candidateEquipmentValues(combatOwner(npcCombatIdx));
+                        if (std::ranges::none_of(inv.mObjects, [&](const auto& obj) {
+                                return obj.mRef.mCount > 0 && obj.mRef.mRefID == key;
+                            }))
+                            return false;
+                    }
+                    if (auto opened = prepareAreaDoor(doorIdx, true, players, tick, seconds))
+                    {
+                        command = std::move(opened);
+                        return true;
+                    }
+                    return false;
+                };
+                bool openedDoor = tryNpcOpenDoor(playersCount, step->snapshot().mBlockingDoor);
+                for (size_t i = 0; !openedDoor && i < pendingNeighbors.size(); ++i)
+                    openedDoor = tryNpcOpenDoor(playersCount + 1 + i, pendingNeighbors[i].mBlockingDoor);
+            }
+            // Stock updateEquippedLight: equip carried torches at night and shields at day (1 Hz, 1 NPC/tick cap).
+            if (!command && !equipmentValues && mBinding.mAuthoredAi && (tick.value() % 30 == 0))
+            {
+                for (size_t k = 0; k < combat->actorAi.size(); ++k)
+                {
+                    const size_t idx = playersCount + k;
+                    if (!npcAreaActive(idx) || combat->actors[idx][8][2] <= 0) continue;
+                    if (k == 0 ? (life && life->respawnTick) : neighborLives[k - 1].respawnTick) continue;
+                    if (DynamicActorOwnership::dynamic(combat->npcPlacements[k])) continue;
+                    auto& ai = combat->actorAi[k];
+                    if (ai.torchEquipped == isNightTime) continue;
+                    const size_t owner = combatOwner(idx);
+                    const auto ptr = mRuntime.ownerPtr(owner);
+                    if (!ptr.getClass().isNpc()) { ai.torchEquipped = isNightTime; continue; }
+                    const auto vals = candidateEquipmentValues(owner);
+                    const auto heldLeft = vals.mSlots[MWWorld::InventoryStore::Slot_CarriedLeft];
+                    const auto heldLeftObj = std::ranges::find_if(vals.mObjects, [&](const auto& o) {
+                        return o.mRef.mRefNum == heldLeft;
+                    });
+                    const bool holdingLight = heldLeftObj != vals.mObjects.end()
+                        && mRuntime.mStore.get<ESM::Light>().search(heldLeftObj->mRef.mRefID) != nullptr;
+                    if (isNightTime)
+                    {
+                        ai.torchEquipped = true;
+                        if (holdingLight || ai.combatTarget != 0) continue;
+                        const auto torch = std::ranges::find_if(vals.mObjects, [&](const auto& o) {
+                            if (o.mRef.mCount <= 0) return false;
+                            const auto* l = mRuntime.mStore.get<ESM::Light>().search(o.mRef.mRefID);
+                            return l && (l->mData.mFlags & ESM::Light::Carry);
+                        });
+                        if (torch != vals.mObjects.end())
+                        {
+                            try
+                            {
+                                auto eq = mRuntime.prepareNpcEquipment(owner, torch->mRef.mRefNum,
+                                    MWWorld::InventoryStore::Slot_CarriedLeft);
+                                command = std::make_unique<EquipmentTransaction>(*this, players, std::nullopt, std::move(eq));
+                                break;
+                            }
+                            catch (...) {}
+                        }
+                    }
+                    else
+                    {
+                        ai.torchEquipped = false;
+                        if (!holdingLight) continue;
+                        const auto shield = std::ranges::find_if(vals.mObjects, [&](const auto& o) {
+                            if (o.mRef.mCount <= 0) return false;
+                            const auto* a = mRuntime.mStore.get<ESM::Armor>().search(o.mRef.mRefID);
+                            return a && a->mData.mType == ESM::Armor::Shield;
+                        });
+                        if (shield != vals.mObjects.end())
+                        {
+                            try
+                            {
+                                auto eq = mRuntime.prepareNpcEquipment(owner, shield->mRef.mRefNum,
+                                    MWWorld::InventoryStore::Slot_CarriedLeft);
+                                command = std::make_unique<EquipmentTransaction>(*this, players, std::nullopt, std::move(eq));
+                                break;
+                            }
+                            catch (...) {}
+                        }
+                    }
+                }
             }
         }
         if (combat && step)
@@ -7877,6 +9385,25 @@ namespace TES3MP::Native
                 if (!value.respawnTick) continue;
                 const auto player = mBinding.mPlayers[index].value();
                 combat->players[index].engagements.clear();
+                combat->players[index].activeArrest.reset();
+                combat->players[index].pickpocketTarget = 0;
+                combat->players[index].pickpocketTargetLife = 0;
+                for (auto& actorAi : combat->actorAi)
+                {
+                    if (actorAi.fleeTargetKind == 1 && actorAi.fleeTarget == player)
+                    { actorAi.fleeTarget = 0; actorAi.fleeTargetKind = 0; actorAi.fleeUntil = 0; actorAi.fleeDestination = {}; }
+                    if (actorAi.combatTargetKind == 1 && actorAi.combatTarget == player)
+                    { actorAi.combatTarget = 0; actorAi.combatTargetKind = 0; actorAi.combatTargetLife = 0; }
+                    if (auto* pp = actorAi.findPlayer(player))
+                    {
+                        pp->pursuing = false;
+                        if (combat->players[index].bounty <= 0)
+                            pp->alarmed = false;
+                        pp->attackedBy = false;
+                        pp->fightBoost = 0;
+                        pp->friendlyHits = 0;
+                    }
+                }
                 combat->swings[index].reset();
                 combat->playerCasts[index].reset();
                 for (auto& cast : combat->playerCasts)
@@ -7976,6 +9503,365 @@ namespace TES3MP::Native
                 combat->rng = uint32_t(std::stoul(Misc::Rng::serialize(rng)));
                 initializeConditions(index);
             }
+        // Generalized Guard Pursuit, Mandatory Arrest Dialogue, and Resist-Arrest Escalation.
+        if (combat)
+        {
+            for (const auto& ah : actorHits)
+                if (ah.hit)
+                    if (const auto pIdxOpt = findPlayerIndex(ah.targetPlayerId))
+                        playerCombatInterrupted[*pIdxOpt] = true;
+
+            // 1. Calm witnesses whose witnessed crimeId has been paid.
+            for (size_t pIdx = 0; pIdx < playersCount && pIdx < combat->players.size(); ++pIdx)
+            {
+                const auto& pai = combat->players[pIdx];
+                if (pai.paidCrimeId < 0) continue;
+                const uint64_t pidVal = mBinding.mPlayers[pIdx].value();
+                for (auto& ai : combat->actorAi)
+                    if (auto* pp = ai.findPlayer(pidVal); pp && pp->crimeId >= 0 && pp->crimeId <= pai.paidCrimeId)
+                    {
+                        pp->pursuing = false;
+                        pp->alarmed = false;
+                        pp->attackedBy = false;
+                        pp->fightBoost = 0;
+                    }
+            }
+
+            // 2. Check active arrest interrupts (Decision A3: combat, disconnect, or guard death -> Resist Arrest).
+            const auto currentNeighbors = step ? step->neighborSnapshots()
+                : mBinding.mNavigatingActor->neighborSnapshots();
+            for (size_t pIdx = 0; pIdx < playersCount && pIdx < combat->players.size(); ++pIdx)
+            {
+                auto& pai = combat->players[pIdx];
+                if (!pai.activeArrest) continue;
+                const PlayerId pid = mBinding.mPlayers[pIdx];
+                const uint64_t guardPlacement = pai.activeArrest->guardPlacement;
+                const bool online = std::ranges::any_of(players.activeSessions(),
+                    [&](const auto& s) { return s.playerId() == pid; });
+                const auto* pl = online ? sharedPlayer(pid) : nullptr;
+                const auto gIt = std::ranges::find(combat->npcPlacements, guardPlacement);
+                bool guardValid = false;
+                if (gIt != combat->npcPlacements.end())
+                {
+                    const size_t gk = size_t(gIt - combat->npcPlacements.begin());
+                    const size_t gIdx = playersCount + gk;
+                    const bool gAlive = combat->actors[gIdx][8][2] > 0.f
+                        && (gk == 0 ? (!life || !life->respawnTick)
+                                    : (gk - 1 < neighborLives.size() && !neighborLives[gk - 1].respawnTick));
+                    const auto gSnap = gk == 0 ? after
+                        : (gk - 1 < currentNeighbors.size() ? currentNeighbors[gk - 1] : before);
+                    guardValid = gAlive && pl && sharesGameplayArea(pl->transform().cell(), actorCell(gSnap));
+                }
+                if (!online || !pl || combat->actors[pIdx][8][2] <= 0.f || playerCombatInterrupted[pIdx] || !guardValid)
+                    escalateGuardsForResistArrest(pIdx, guardPlacement);
+            }
+
+            // 3. Scan ALL active living guards (generalized across all ESMs via class == "guard").
+            const auto guardThresholds = MWMechanics::crimeGuardThresholds(mRuntime.mStore.get<ESM::GameSetting>());
+            for (size_t k = 0; k < combat->npcPlacements.size() && k < combat->actorAi.size(); ++k)
+            {
+                const size_t gIdx = playersCount + k;
+                if (!npcAreaActive(gIdx) || combat->actors[gIdx][8][2] <= 0.f
+                    || combat->knockedDown[gIdx] || hasParalysis(timedEffects, gIdx))
+                    continue;
+                if (k == 0 ? (life && life->respawnTick)
+                           : (k - 1 >= neighborLives.size() || neighborLives[k - 1].respawnTick))
+                    continue;
+                const auto baseRef = mRuntime.ownerPtr(combatOwner(gIdx)).getCellRef().getRefId();
+                if (!isGuardRef(mRuntime.mStore, baseRef)) continue;
+                const uint64_t guardPlacement = combat->npcPlacements[k];
+                const uint64_t guardLife = k == 0 ? (life ? life->generation : 1) : neighborLives[k - 1].generation;
+                const auto gSnap = k == 0 ? after
+                    : (k - 1 < currentNeighbors.size() ? currentNeighbors[k - 1] : before);
+                auto& gAi = combat->actorAi[k];
+
+                for (const auto& session : players.activeSessions())
+                {
+                    const auto pIdxOpt = findPlayerIndex(session.playerId());
+                    if (!pIdxOpt) continue;
+                    const size_t pIdx = *pIdxOpt;
+                    const auto* pl = sharedPlayer(session.playerId());
+                    if (!pl || combat->actors[pIdx][8][2] <= 0.f
+                        || !sharesGameplayArea(pl->transform().cell(), actorCell(gSnap)))
+                        continue;
+                    auto& pai = combat->players[pIdx];
+                    const uint64_t pidVal = session.playerId().value();
+                    if (pai.bounty <= 0)
+                    {
+                        if (auto* pp = gAi.findPlayer(pidVal))
+                        {
+                            pp->pursuing = false;
+                            pp->alarmed = false;
+                        }
+                        continue;
+                    }
+                    const auto pPos = pl->transform().position();
+                    const std::array<float, 3> pWorld{ float(double(pPos.x()) / 1024),
+                        float(double(pPos.y()) / 1024), float(double(pPos.z()) / 1024) };
+                    const float dx = pWorld[0] - gSnap.mPosition[0];
+                    const float dy = pWorld[1] - gSnap.mPosition[1];
+                    const float dz = pWorld[2] - gSnap.mPosition[2];
+                    const float horizSq = dx * dx + dy * dy;
+                    if (horizSq > 2048.f * 2048.f) continue;
+                    if (!sceneForIndex(gIdx).lineOfSight(
+                            { gSnap.mPosition[0], gSnap.mPosition[1], gSnap.mPosition[2] + 110.f },
+                            { pWorld[0], pWorld[1], pWorld[2] + 110.f }))
+                        continue;
+                    if (!npcDetects(pIdx, gIdx, gSnap)) continue;
+
+                    auto& pp = gAi.ensurePlayer(pidVal);
+                    const bool alreadyHostile = pp.attackedBy
+                        || std::ranges::any_of(pai.engagements, [&](const auto& e) { return e.witness == guardPlacement; });
+                    if (pai.bounty >= guardThresholds.killThreshold)
+                    {
+                        // Death warrant (bounty >= 5000): kill on sight!
+                        pp.pursuing = false;
+                        pp.attackedBy = true;
+                        pp.fightBoost = std::max(pp.fightBoost, std::max(0, 100 - gAi.fight));
+                        if (!alreadyHostile && pai.engagements.size() < 128)
+                            pai.engagements.insert(std::lower_bound(pai.engagements.begin(), pai.engagements.end(),
+                                guardPlacement, [](const auto& e, uint64_t id) { return e.witness < id; }),
+                                { guardPlacement, tick.value(), 100 });
+                        emitVoiceCue(gIdx, gSnap, "Attack", 0, 120);
+                    }
+                    else if (!alreadyHostile && !pai.activeArrest.has_value()
+                        && (pai.bounty >= guardThresholds.arrestThreshold || pp.alarmed))
+                    {
+                        if (horizSq <= 100.f * 100.f && std::abs(dz) <= 100.f)
+                        {
+                            // Arrived within arrest reach: lock offender movement and force stock arrest greeting!
+                            pp.pursuing = false;
+                            pp.alarmed = true;
+                            pai.activeArrest = ActiveArrestSession{ guardPlacement, guardLife, tick.value(), pai.bounty, true };
+                            activeDialogues[pidVal] = ActiveDialogue{ guardPlacement, guardLife, tick.value() };
+                            pendingForcedGreetings.push_back({ pIdx, gIdx, true });
+                            emitVoiceCue(gIdx, gSnap, "Hello", 30, 90);
+                        }
+                        else
+                        {
+                            pp.pursuing = true;
+                        }
+                    }
+                }
+            }
+
+            // 4. Evaluate forced greetings (Guard Arrest + scripted ForceGreeting) via PersonalScripts.
+            if (!pendingForcedGreetings.empty() && hasPersonalDialogue()
+                && mBinding.mPersonalScripts->stockDialogue() && world && world->time().daysPassed
+                && *world->time().daysPassed <= INT32_MAX)
+            {
+                const MWScript::DialogueState::Stamp journalStamp{
+                    int(*world->time().daysPassed), int(world->time().month), int(world->time().day) };
+                const std::vector<ESM::Global> calGlobals = canonicalCalendarGlobals(world);
+                const auto dCounts = currentDeathCounts(&*combat, life ? &*life : nullptr, neighborLives);
+                PersonalScripts::State workingState = dialogue ? dialogue->state : *mPersonalScriptState;
+                bool anyForcedCommitted = false;
+
+                for (const auto& fg : pendingForcedGreetings)
+                {
+                    if (fg.playerIdx >= playersCount || fg.npcIdx < playersCount || fg.npcIdx >= combat->actors.size())
+                        continue;
+                    const PlayerId pid = mBinding.mPlayers[fg.playerIdx];
+                    const auto sessionIt = std::ranges::find_if(players.activeSessions(),
+                        [&](const auto& s) { return s.playerId() == pid; });
+                    const auto* pl = sharedPlayer(pid);
+                    if (sessionIt == players.activeSessions().end() || !pl || !mBinding.mCharacters[fg.playerIdx])
+                        continue;
+                    const size_t gk = fg.npcIdx - playersCount;
+                    const uint64_t speakerPlacement = combat->npcPlacements.at(gk);
+                    const uint64_t speakerLife = gk == 0 ? (life ? life->generation : 1) : neighborLives.at(gk - 1).generation;
+                    const auto gSnap = gk == 0 ? after
+                        : (gk - 1 < currentNeighbors.size() ? currentNeighbors[gk - 1] : before);
+                    const auto ownerIt = std::ranges::find(mBinding.mContainers, speakerPlacement,
+                        [](const auto& c) { return c.mId.value(); });
+                    if (ownerIt == mBinding.mContainers.end()) continue;
+                    const auto ptr = mRuntime.mContainers.at(size_t(ownerIt - mBinding.mContainers.begin()))->mReference->getPtr();
+                    if (!ptr.hasLiveReference() || ptr.getType() != ESM::NPC::sRecordId) continue;
+
+                    const auto stockInst = std::ranges::find_if(workingState, [&](const auto& st) {
+                        return st.last.character == pid.value() && st.last.story == StockDialogueStory;
+                    });
+                    if (stockInst == workingState.end()) continue;
+                    const auto engineCell = mBinding.mEngineCells.find(pl->transform().cell());
+                    if (engineCell == mBinding.mEngineCells.end()) continue;
+                    ESM::Cell fallbackCell; fallbackCell.blank();
+                    if (const auto* ext = engineCell->second.getIf<ESM::ESM3ExteriorCellRefId>())
+                    { fallbackCell.mData.mX = ext->getX(); fallbackCell.mData.mY = ext->getY(); fallbackCell.mId = engineCell->second; }
+                    const auto* cellRec = mRuntime.mStore.get<ESM::Cell>().search(engineCell->second);
+                    const MWWorld::Cell mwCell(cellRec ? *cellRec : fallbackCell);
+
+                    MWWorld::ManualRef source(mRuntime.mStore, ptr.getCellRef().getRefId());
+                    source.getPtr().getCellRef() = ptr.getCellRef();
+                    auto srcPose = ptr.getRefData().getPosition();
+                    std::copy(gSnap.mPosition.begin(), gSnap.mPosition.end(), srcPose.pos);
+                    srcPose.rot[2] = gSnap.mYaw;
+                    source.getPtr().getRefData().setPosition(srcPose);
+                    auto pPose = mRuntime.mActors[fg.playerIdx]->getPtr().getRefData().getPosition();
+                    const auto plPos = pl->transform().position();
+                    pPose.pos[0] = float(double(plPos.x()) / 1024);
+                    pPose.pos[1] = float(double(plPos.y()) / 1024);
+                    pPose.pos[2] = float(double(plPos.z()) / 1024);
+                    mRuntime.mActors[fg.playerIdx]->getPtr().getRefData().setPosition(pPose);
+
+                    struct ForcedResolver final : MWScript::ReferenceResolver
+                    {
+                        MWScript::ExecutionContext expected;
+                        MWWorld::Ptr ptr, player;
+                        MWWorld::Ptr resolve(const MWScript::ExecutionContext& exec, const ESM::RefId& id, bool) const override
+                        {
+                            if (exec != expected || (!id.empty() && id != ptr.getCellRef().getRefId() && id != ESM::RefId::stringRefId("player")))
+                                throw std::invalid_argument("Unadmitted forced dialogue reference");
+                            return id == ESM::RefId::stringRefId("player") ? player : ptr;
+                        }
+                    } forcedResolver;
+                    forcedResolver.ptr = source.getPtr();
+                    forcedResolver.player = mRuntime.mActors[fg.playerIdx]->getPtr();
+                    forcedResolver.expected = stockInst->last;
+                    ++forcedResolver.expected.invocation;
+                    forcedResolver.expected.causalEvent = stockInst->eventCursor + 1;
+                    forcedResolver.expected.sourceReference = speakerPlacement;
+                    forcedResolver.expected.sourceLife = speakerLife;
+
+                    auto pStats = loadCombatStats(mRuntime.mStore, combat->actors[fg.playerIdx], timedEffects, fg.playerIdx, combatPlayers);
+                    const auto& pBody = *forcedResolver.player.get<ESM::NPC>()->mBase;
+                    pStats.setLevel(pBody.mNpdt.mLevel);
+                    pStats.setReputation(pBody.mNpdt.mReputation);
+                    pStats.setBounty(combat->players[fg.playerIdx].bounty);
+                    pStats.setDrawState(static_cast<MWMechanics::DrawState>(combat->players[fg.playerIdx].drawState));
+                    for (const auto& fac : combat->players[fg.playerIdx].factions)
+                    {
+                        pStats.joinFaction(fac.id);
+                        pStats.setFactionRank(fac.id, fac.rank, mRuntime.mStore);
+                        if (fac.expelled) pStats.expell(fac.id, false);
+                    }
+                    auto gStats = loadCombatStats(mRuntime.mStore, combat->actors[fg.npcIdx], timedEffects, fg.npcIdx);
+                    const auto& gBase = *ptr.get<ESM::NPC>()->mBase;
+                    gStats.setLevel(gBase.mNpdt.mLevel);
+                    gStats.setReputation(gBase.mNpdt.mReputation);
+                    PersonalScripts::SpeakerAiContext gAiCtx;
+                    const auto& gAi = combat->actorAi[gk];
+                    gAiCtx.hello = effectiveHello(gAi);
+                    gAiCtx.fight = effectiveFight(gAi, pid.value());
+                    gAiCtx.flee = effectiveFlee(gAi);
+                    gAiCtx.alarm = effectiveAlarm(gAi);
+                    gAiCtx.attacked = gAi.attacked;
+                    gAiCtx.shouldAttack = gAiCtx.fight >= 100;
+                    int gBaseDisp = gBase.mNpdt.mDisposition;
+                    const auto* gpp = gAi.findPlayer(pid.value());
+                    if (gpp)
+                        gBaseDisp = std::clamp(gBaseDisp + gpp->dispositionDelta + gpp->tempDisposition, 0, 100);
+                    gStats.setAiSetting(MWMechanics::AiSetting::Hello, gAiCtx.hello);
+                    gStats.setAiSetting(MWMechanics::AiSetting::Fight, gAiCtx.fight);
+                    gStats.setAiSetting(MWMechanics::AiSetting::Flee, gAiCtx.flee);
+                    gStats.setAiSetting(MWMechanics::AiSetting::Alarm, gAiCtx.alarm);
+                    gStats.setAlarmed(combat->players[fg.playerIdx].bounty > 0
+                        && (fg.lockMovement || (gpp && (gpp->alarmed || gpp->pursuing))));
+                    gStats.setAttacked(gAi.attacked);
+                    gStats.setBaseDisposition(gBaseDisp);
+
+                    const auto pInv = extractPersonalPlayerItems(mRuntime.installedValues(fg.playerIdx), mRuntime.mStore, {}, pid.value());
+                    int playerGold = 0;
+                    for (const auto& bal : pInv)
+                        if (bal.item == MWWorld::ContainerStore::sGoldId) playerGold += bal.count;
+                    std::optional<int> clothMod;
+                    if (const auto* invStore = mRuntime.inventoryStorage(fg.playerIdx))
+                        clothMod = MWDialogue::Filter::clothingModifier(*invStore);
+                    std::optional<std::string_view> customClass;
+                    if (const auto* cc = std::get_if<CustomClassDefinition>(&*mBinding.mCharacters[fg.playerIdx]->characterClass()))
+                        customClass = cc->name;
+
+                    // Synthesize the 5 crime globals + greeting globals for stock guard evaluation.
+                    std::vector<ESM::Global> roGlobals = calGlobals;
+                    const int bountyVal = combat->players[fg.playerIdx].bounty;
+                    const auto* dGmst = mRuntime.mStore.get<ESM::GameSetting>().search("fCrimeGoldDiscountMult");
+                    const auto* tGmst = mRuntime.mStore.get<ESM::GameSetting>().search("fCrimeGoldTurnInMult");
+                    int cDisc = int(bountyVal * (dGmst ? dGmst->mValue.getFloat() : 0.5f));
+                    int cTurn = int(bountyVal * (tGmst ? tGmst->mValue.getFloat() : 0.5f));
+                    if (bountyVal > 0) { cDisc = std::max(1, cDisc); cTurn = std::max(1, cTurn); }
+                    const auto addG = [&](const char* name, ESM::VarType vt, int val) {
+                        const auto gid = ESM::RefId::stringRefId(name);
+                        if (std::ranges::find(roGlobals, gid, &ESM::Global::mId) != roGlobals.end()) return;
+                        ESM::Global g;
+                        if (const auto* ex = mRuntime.mStore.get<ESM::Global>().search(gid)) g = *ex;
+                        else { g.blank(); g.mId = gid; g.mValue.setType(vt); }
+                        g.mValue.setInteger(val);
+                        roGlobals.push_back(std::move(g));
+                    };
+                    addG("PCHasCrimeGold", ESM::VT_Short, (bountyVal <= playerGold) ? 1 : 0);
+                    addG("CrimeGoldDiscount", ESM::VT_Long, cDisc);
+                    addG("PCHasGoldDiscount", ESM::VT_Short, (cDisc <= playerGold) ? 1 : 0);
+                    addG("CrimeGoldTurnIn", ESM::VT_Long, cTurn);
+                    addG("PCHasTurnIn", ESM::VT_Short, (cTurn <= playerGold) ? 1 : 0);
+                    addG("CharGenState", ESM::VT_Short, -1);
+                    const auto defIt = std::ranges::find_if(mBinding.mPersonalScripts->definitions(), [&](const auto& d) {
+                        return d.character == pid.value() && d.story == StockDialogueStory;
+                    });
+                    if (defIt != mBinding.mPersonalScripts->definitions().end())
+                        for (const auto& rec : defIt->dialogues)
+                            if (rec.mType == ESM::Dialogue::Greeting)
+                                for (const auto& info : rec.mInfo)
+                                    if (MWDialogue::Filter::matchesActor(forcedResolver.ptr, info))
+                                        for (const auto& sel : info.mSelects)
+                                            if (sel.mFunction == ESM::DialogueCondition::Function_Global)
+                                            {
+                                                const auto gid = ESM::RefId::stringRefId(sel.mVariable);
+                                                if (std::ranges::find(roGlobals, gid, &ESM::Global::mId) != roGlobals.end()) continue;
+                                                if (const auto* g = mRuntime.mStore.get<ESM::Global>().search(gid); g && roGlobals.size() < 1024)
+                                                    roGlobals.push_back(*g);
+                                            }
+                    try
+                    {
+                        const DialogueIntent forcedReq{ StockDialogueStory, speakerPlacement, speakerLife,
+                            stockInst->dialogueRevision, std::string(StockDialogueGreeting), -1 };
+                        auto prep = mBinding.mPersonalScripts->prepareIntent(workingState, pid.value(),
+                            tick.value(), forcedReq, mwCell.getCellName(mRuntime.mStore), mRuntime.mStore,
+                            forcedResolver, 4, &pStats, customClass, &gStats, journalStamp,
+                            std::span<const PersonalScripts::ItemBalance>(pInv), {}, clothMod, roGlobals,
+                            {}, dCounts, std::nullopt, true, gAiCtx);
+                        if (prep.result.outcome == SharedWorldScript::Outcome::Committed && prep.result.executed)
+                        {
+                            workingState = std::move(prep.state);
+                            anyForcedCommitted = true;
+                            const auto newInst = std::ranges::find_if(workingState, [&](const auto& st) {
+                                return st.last.character == pid.value() && st.last.story == StockDialogueStory;
+                            });
+                            bool startedCombat = false;
+                            for (const auto& m : prep.worldAiMutations)
+                                if (m.kind == PersonalScripts::WorldAiMutation::Kind::StartCombat)
+                                {
+                                    startedCombat = true;
+                                    escalateGuardsForResistArrest(fg.playerIdx, speakerPlacement);
+                                }
+                            if (startedCombat || prep.goodbye)
+                                combat->players[fg.playerIdx].activeArrest.reset();
+                            ReliablePersonalDialogue out{ sessionIt->sessionId(), sessionIt->sessionGeneration(),
+                                ServerTick::initial(), CanonicalRevision::initial() };
+                            out.story = StockDialogueStory;
+                            out.revision = newInst != workingState.end() ? newInst->dialogueRevision : (forcedReq.revision + 1);
+                            out.speaker = speakerPlacement;
+                            out.life = speakerLife;
+                            out.response = std::move(prep.response);
+                            out.messages = std::move(prep.result.presentation);
+                            out.goodbye = prep.goodbye;
+                            out.forceOpen = true;
+                            out.lockMovement = fg.lockMovement && !prep.goodbye && !startedCombat;
+                            out.speakerDisposition = MWMechanics::derivedDisposition(
+                                gBase, gStats, pBody, pStats, mRuntime.mStore.get<ESM::GameSetting>(),
+                                [&](const ESM::RefId& from, const ESM::RefId& to) {
+                                    const auto* f = mRuntime.mStore.get<ESM::Faction>().search(from);
+                                    if (!f) return 0;
+                                    const auto it = f->mReactions.find(to);
+                                    return it == f->mReactions.end() ? 0 : it->second;
+                                });
+                            tickForcedDialogues.push_back(std::move(out));
+                        }
+                    }
+                    catch (const std::exception&) {}
+                }
+                if (anyForcedCommitted)
+                    forcedDialogueState = std::move(workingState);
+            }
+        }
         flushEquipmentWear();
         syncEquipmentMagic();
         if (equipmentValues && combat)
@@ -8361,6 +10247,8 @@ namespace TES3MP::Native
                         std::erase_if(combat->powers, [index](const auto& power) { return power.actor == index; });
                         for (auto& power : combat->powers) if (power.actor > index) --power.actor;
                         combat->npcPlacements.erase(combat->npcPlacements.begin() + index - playersCount);
+                        if (index - playersCount < combat->actorAi.size())
+                            combat->actorAi.erase(combat->actorAi.begin() + index - playersCount);
                         combat->neighborAttacks.erase(combat->neighborAttacks.begin() + index - (playersCount + 1));
                         neighborLives.erase(neighborLives.begin() + index - (playersCount + 1));
                         memberBaselines.erase(memberBaselines.begin() + index - (playersCount + 1));
@@ -8385,6 +10273,11 @@ namespace TES3MP::Native
                         if (std::ranges::find(combat->npcPlacements, body.collision.actor) != combat->npcPlacements.end()) continue;
                         const auto baseline = initialCombat(std::array{body.collision.record}, 0, mRuntime.mStore, combat->rng, true);
                         combat->npcPlacements.push_back(body.collision.actor);
+                        {
+                            ActorAiState dynAi;
+                            seedActorAiFromRecord(dynAi, body.collision.actor, mRuntime.mStore, body.collision.record);
+                            combat->actorAi.push_back(std::move(dynAi));
+                        }
                         combat->actors.push_back(baseline.actors[0]);
                         combat->knockedDown.push_back(baseline.knockedDown[0]); combat->knockoutFrame.push_back(0);
                         combat->hitKnockdown.push_back(false); combat->hitRecoveryTicks.push_back(0);
@@ -8472,10 +10365,10 @@ namespace TES3MP::Native
                 else if (body.group && (index >= playersCount ? [&] {
                         const auto id = combat->npcPlacements.at(index - playersCount);
                         const auto& liveScene = memberScene ? *memberScene : *mBinding.mNavigatingActor;
-                        if (index == playersCount) return occupiedNpc(liveScene.snapshot());
+                        if (index == playersCount) return occupiedNpc(liveScene.snapshot(), &bound);
                         const auto frames = liveScene.neighborSnapshots();
                         const auto it = std::ranges::find(frames, id, &ActorSceneSnapshot::mActor);
-                        return it != frames.end() && occupiedNpc(*it);
+                        return it != frames.end() && occupiedNpc(*it, &bound);
                     }() : std::ranges::any_of(players.activeSessions(),
                         [&](const auto& session) { return session.playerId() == mBinding.mPlayers[index]; })))
                     body.frame = std::min(body.frame + 1, (*bound.mBoundHits)[index].deaths[body.group - 1]);
@@ -8499,6 +10392,15 @@ namespace TES3MP::Native
         transaction->constantReconciled = std::move(nextConstantReconciled);
         transaction->passiveReconciled = std::move(nextPassiveReconciled);
         transaction->activeDialogues = std::move(activeDialogues);
+        transaction->voiceCues = std::move(tickVoiceCues);
+        transaction->jailServed = std::move(tickJailServed);
+        transaction->notifications = std::move(tickNotifications);
+        transaction->pickpocketSessions = std::move(tickPickpocketSessions);
+        transaction->forcedDrawStates = std::move(tickForcedDrawStates);
+        transaction->skillSnapshots = std::move(tickSkillSnapshots);
+        transaction->soloJailAdvanceHoursValue = soloJailAdvanceHours;
+        for (auto& fd : tickForcedDialogues)
+            transaction->dialogueOutputs.push_back(std::move(fd));
         if (mBinding.mSharedScript)
         {
             transaction->sharedScript = mBinding.mSharedScript->prepare(*mSharedScriptState, mSharedScriptState->tick + 1);
@@ -8666,7 +10568,8 @@ namespace TES3MP::Native
                 }
             }
             auto scripts
-                = mBinding.mPersonalScripts->prepareScheduled(dialogue ? dialogue->state : *mPersonalScriptState,
+                = mBinding.mPersonalScripts->prepareScheduled(
+                    forcedDialogueState ? *forcedDialogueState : (dialogue ? dialogue->state : *mPersonalScriptState),
                     tick.value(), std::span<const uint64_t>(active), mRuntime.mStore, resolver,
                     sources.empty() ? nullptr : &sources.front(), sources);
             if (scripts.result.outcome != SharedWorldScript::Outcome::Committed)
@@ -8705,48 +10608,144 @@ namespace TES3MP::Native
             if (luaPrep.executed)
                 transaction->luaRuntime = std::move(luaPrep);
         }
+        if (!pendingConfiscations.empty() || (dialogue && !dialogue->itemTransfers.empty()))
+        {
+            EquipmentSessionValues values;
+            std::ignore = stagedWeaponCore(
+                transaction->wear, transaction->command.get(), transaction->charges, transaction->respawn.get(), {}, &values, nullptr, false);
+            const auto& activeBound = transaction->membership ? *transaction->membership : mBinding;
+            if (transaction->membership)
+                values.mContainers.resize(activeBound.mContainers.size());
+            if (transaction->loot)
+                for (size_t i = 0; i < values.mContainers.size() + playersCount; ++i)
+                    if (transaction->loot->replaces(i))
+                        (i < playersCount ? values.mActors[i] : values.mContainers[i - playersCount]) = transaction->loot->values(i);
+            std::vector<size_t> modified;
+            if (dialogue && !dialogue->itemTransfers.empty())
+                modified = stagePersonalItemTransfers(
+                    values, mRuntime.mStore, mBinding.mPlayers, dialogue->itemTransfers, mRuntime.mScriptLocals);
+            // Stolen-item confiscation into the shared world "stolen_goods" evidence chest (locked at 50 per A2).
+            if (!pendingConfiscations.empty())
+            {
+                auto counter = sessionLastGenerated(values, mWorld.getLastGeneratedRefNum());
+                for (const auto& [pIdx, stolenList] : pendingConfiscations)
+                {
+                    if (pIdx >= values.mActors.size() || stolenList.empty()) continue;
+                    // Locate closest "stolen_goods" container (preferring mPrisonMarker's cell).
+                    std::optional<size_t> chestIdx;
+                    std::optional<CellId> prisonCell;
+                    if (const auto* pl = sharedPlayer(mBinding.mPlayers[pIdx]); pl && mBinding.mPrisonMarker)
+                        if (const auto dest = mBinding.mPrisonMarker(pl->transform()))
+                            prisonCell = dest->marker.cell();
+                    for (size_t ci = 0; ci < mBinding.mContainers.size(); ++ci)
+                    {
+                        if (!Misc::StringUtils::ciEqual(mBinding.mContainers[ci].mBase.getRefIdString(), "stolen_goods"))
+                            continue;
+                        if (prisonCell && mBinding.mContainers[ci].mCell == *prisonCell)
+                        {
+                            chestIdx = ci;
+                            break;
+                        }
+                        if (!chestIdx) chestIdx = ci;
+                    }
+                    auto& actorInv = values.mActors[pIdx];
+                    bool actorChanged = false;
+                    bool chestChanged = false;
+                    for (const auto& entry : stolenList)
+                    {
+                        uint32_t remaining = entry.count;
+                        for (auto it = actorInv.mObjects.begin(); it != actorInv.mObjects.end() && remaining > 0;)
+                        {
+                            if (it->mRef.mRefID != entry.itemId || it->mRef.mCount <= 0)
+                            {
+                                ++it;
+                                continue;
+                            }
+                            const uint32_t take = std::min<uint32_t>(remaining, uint32_t(it->mRef.mCount));
+                            remaining -= take;
+                            actorChanged = true;
+                            if (chestIdx && *chestIdx < values.mContainers.size())
+                            {
+                                auto moved = *it;
+                                moved.mRef.mCount = int(take);
+                                ++counter.mIndex;
+                                moved.mRef.mRefNum = counter;
+                                values.mContainers[*chestIdx].mObjects.push_back(std::move(moved));
+                                chestChanged = true;
+                            }
+                            if (take >= uint32_t(it->mRef.mCount))
+                            {
+                                for (auto& slot : actorInv.mSlots)
+                                    if (slot == it->mRef.mRefNum) slot = ESM::RefNum{};
+                                it = actorInv.mObjects.erase(it);
+                            }
+                            else
+                            {
+                                it->mRef.mCount -= int(take);
+                                ++it;
+                            }
+                        }
+                    }
+                    if (actorChanged && std::ranges::find(modified, pIdx) == modified.end())
+                        modified.push_back(pIdx);
+                    if (chestChanged && chestIdx)
+                    {
+                        const size_t chestOwnerIdx = playersCount + *chestIdx;
+                        if (std::ranges::find(modified, chestOwnerIdx) == modified.end())
+                            modified.push_back(chestOwnerIdx);
+                        // Lock the evidence chest at 50 (stock Morrowind "stolen_goods" chest).
+                        (void)stageContainerSpell(transaction->command, mBinding.mContainers[*chestIdx].mId.value(),
+                            ESM::MagicEffect::Lock, 50);
+                    }
+                }
+                for (auto& v : values.mActors) v.mLastGenerated = counter;
+                for (auto& v : values.mContainers) v.mLastGenerated = counter;
+                if (values.mWorldItems) values.mWorldItems->mLastGenerated = counter;
+            }
+            if (!modified.empty())
+            {
+                const auto syncedCounter = sessionLastGenerated(values, mWorld.getLastGeneratedRefNum());
+                for (auto& v : values.mActors) v.mLastGenerated = syncedCounter;
+                for (auto& v : values.mContainers) v.mLastGenerated = syncedCounter;
+                if (values.mWorldItems) values.mWorldItems->mLastGenerated = syncedCounter;
+                if (values.mRevision <= mWorld.getPtrRegistryRevision())
+                    values.mRevision = mWorld.getPtrRegistryRevision() + 1;
+                const auto& bound = transaction->membership ? *transaction->membership : mBinding;
+                std::vector<EquipmentContainerBinding> all, dynamic;
+                for (size_t i = 0; i < bound.mContainers.size(); ++i)
+                {
+                    const auto& c = bound.mContainers[i];
+                    all.push_back({c.mBase, c.mPlacement});
+                    if (i >= mBinding.mStaticContainers) dynamic.push_back(all.back());
+                }
+                mRuntime.encodeSession(values, transaction->wornCore, all);
+                std::vector<size_t> owners;
+                for (size_t i = 0; i < values.mContainers.size() + playersCount; ++i)
+                    if (transaction->membership || (transaction->loot && transaction->loot->replaces(i))
+                        || std::ranges::find(modified, i) != modified.end()
+                        || std::ranges::any_of(transaction->wear, [i](const auto& w) { return w.owner == i; })
+                        || std::ranges::any_of(transaction->charges, [i](const auto& c) { return c.owner == i; }))
+                        owners.push_back(i);
+                transaction->loot = transaction->membership
+                    ? mRuntime.prepareProjectileLoot(values, owners, mBinding.mStaticContainers, dynamic)
+                    : mRuntime.prepareProjectileLoot(values, owners);
+            }
+        }
+        if (forcedDialogueState && !transaction->personalScripts)
+        {
+            PersonalScripts::Prepared state;
+            state.state = std::move(*forcedDialogueState);
+            state.image = mBinding.mPersonalScripts->encode(state.state);
+            transaction->personalScripts = std::move(state);
+        }
         if (dialogue)
         {
+            if (!transaction->relocations.empty())
+                transaction->retryCommand = std::make_unique<DialogueTransaction>(*dialogue);
             if (transaction->personalInvocations + dialogue->invocations
                 > PersonalScripts::MaximumInvocationsPerTransaction)
                 throw std::invalid_argument("Dialogue and scheduled invocation budget exceeded");
             transaction->personalInvocations += dialogue->invocations;
-            if (!dialogue->itemTransfers.empty())
-            {
-                EquipmentSessionValues values;
-                std::ignore = stagedWeaponCore(
-                    transaction->wear, transaction->command.get(), transaction->charges, transaction->respawn.get(), {}, &values, nullptr, false);
-                if (transaction->loot)
-                    for (size_t i = 0; i < values.mContainers.size() + playersCount; ++i)
-                        if (transaction->loot->replaces(i))
-                            (i < playersCount ? values.mActors[i] : values.mContainers[i - playersCount]) = transaction->loot->values(i);
-                const auto modified = stagePersonalItemTransfers(
-                    values, mRuntime.mStore, mBinding.mPlayers, dialogue->itemTransfers, mRuntime.mScriptLocals);
-                if (!modified.empty())
-                {
-                    if (values.mRevision <= mWorld.getPtrRegistryRevision())
-                        values.mRevision = mWorld.getPtrRegistryRevision() + 1;
-                    const auto& bound = transaction->membership ? *transaction->membership : mBinding;
-                    std::vector<EquipmentContainerBinding> all, dynamic;
-                    for (size_t i = 0; i < bound.mContainers.size(); ++i)
-                    {
-                        const auto& c = bound.mContainers[i];
-                        all.push_back({c.mBase, c.mPlacement});
-                        if (i >= mBinding.mStaticContainers) dynamic.push_back(all.back());
-                    }
-                    mRuntime.encodeSession(values, transaction->wornCore, all);
-                    std::vector<size_t> owners;
-                    for (size_t i = 0; i < values.mContainers.size() + playersCount; ++i)
-                        if (transaction->membership || (transaction->loot && transaction->loot->replaces(i))
-                            || std::ranges::find(modified, i) != modified.end()
-                            || std::ranges::any_of(transaction->wear, [i](const auto& w) { return w.owner == i; })
-                            || std::ranges::any_of(transaction->charges, [i](const auto& c) { return c.owner == i; }))
-                            owners.push_back(i);
-                    transaction->loot = transaction->membership
-                        ? mRuntime.prepareProjectileLoot(values, owners, mBinding.mStaticContainers, dynamic)
-                        : mRuntime.prepareProjectileLoot(values, owners);
-                }
-            }
             const bool hasPersonalChange = dialogue->stateModified || !dialogue->itemTransfers.empty()
                 || !dialogue->outputs.empty() || dialogue->invocations > 0 || dialogue->partyCommands > 0;
             if (!transaction->personalScripts && hasPersonalChange)
@@ -8762,7 +10761,8 @@ namespace TES3MP::Native
                 transaction->personalScripts->itemTransfers.insert(transaction->personalScripts->itemTransfers.begin(),
                     dialogue->itemTransfers.begin(), dialogue->itemTransfers.end());
             }
-            transaction->dialogueOutputs = std::move(dialogue->outputs);
+            for (auto& out : dialogue->outputs)
+                transaction->dialogueOutputs.push_back(std::move(out));
             for (const auto& output : transaction->dialogueOutputs)
             {
                 const auto* session = inputPlayers.findActiveSession(output.targetSessionId);
@@ -8773,15 +10773,28 @@ namespace TES3MP::Native
                 });
                 if (found == transaction->personalScripts->state.end())
                     throw std::invalid_argument("Dialogue target story disappeared");
-                const auto& request = found->dialogueRequest;
-                const auto placement = std::ranges::find(transaction->combat->npcPlacements, request.speaker);
+                const uint64_t speakerRef = output.speaker ? output.speaker : found->dialogueRequest.speaker;
+                const uint64_t speakerLife = output.life ? output.life : found->dialogueRequest.life;
+                const auto placement = std::ranges::find(transaction->combat->npcPlacements, speakerRef);
                 if (placement == transaction->combat->npcPlacements.end())
                     throw std::invalid_argument("Dialogue speaker disappeared");
                 const size_t npc = playersCount + size_t(placement - transaction->combat->npcPlacements.begin());
                 const auto& life = npc == playersCount ? *transaction->life : transaction->neighborLives.at(npc - (playersCount + 1));
-                if (life.generation != request.life || life.respawnTick || transaction->combat->actors[npc][8][2] <= 0)
+                if (life.generation != speakerLife || life.respawnTick || transaction->combat->actors[npc][8][2] <= 0)
                     throw std::invalid_argument("Dialogue speaker life changed during tick");
             }
+        }
+        if (!transaction->relocations.empty() && !transaction->retryCommand)
+        {
+            if (respawnCommand)
+                transaction->retryCommand = std::move(respawnCommand);
+            else if (playerCasts)
+            {
+                playerCasts->concurrentAttacks = std::move(playerAttacks);
+                transaction->retryCommand = std::move(playerCasts);
+            }
+            else if (playerAttacks)
+                transaction->retryCommand = std::move(playerAttacks);
         }
         return transaction;
     }

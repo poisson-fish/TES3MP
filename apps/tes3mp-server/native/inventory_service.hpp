@@ -182,6 +182,15 @@ namespace TES3MP::Native
             std::span<const std::span<const char>>, std::span<const uint64_t>)> mPrepareStagedPlayers;
         std::vector<CellId> mCollisionCells;
         std::function<std::optional<Transform>(const Transform&, ESM::RefId)> mIntervention;
+        struct PrisonDestination
+        {
+            Transform marker;
+            std::optional<ContainerId> evidenceChest;
+            CellId evidenceCell = CellId::exterior(CellSpaceId::fromValue(1).value(), 0, 0);
+        };
+        std::function<std::optional<PrisonDestination>(const Transform&)> mPrisonMarker;
+        std::vector<ESM::Dialogue> mVoiceDialogues;
+        std::vector<ESM::Dialogue> mPersuasionDialogues;
         size_t mNeighborLimit = MaximumCampaignActors;
         std::vector<CrimeWitness> mCrimeWitnesses;
         std::vector<BoundCastAnimations> mPlayerCasts;
@@ -372,7 +381,7 @@ namespace TES3MP::Native
             std::span<const char> luaRuntime = {},
             const PersonalScripts::State* stagedPersonalState = nullptr) const;
         void installActorPosition() noexcept;
-        CellId actorCell(const ActorSceneSnapshot& state) const;
+        CellId actorCell(const ActorSceneSnapshot& state, const InventoryServiceBinding* binding = nullptr) const;
         bool sharesGameplayArea(CellId first, CellId second) const noexcept;
         const InteriorActorScene& collisionScene(CellId cell) const;
         float meleeReach() const;

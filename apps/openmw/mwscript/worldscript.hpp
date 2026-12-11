@@ -57,7 +57,8 @@ namespace MWScript
         const ESM::RefId& sourceRecord() const { return mSource; }
         const std::vector<ESM::RefId>& foreignTargets() const { return mForeignTargets; }
         Interpreter::Program compileResult(std::string_view source, bool physical = false,
-            const ESM::RefId& reference = {}, bool restoration = false, bool relocation = false, bool activity = false) const;
+            const ESM::RefId& reference = {}, bool restoration = false, bool relocation = false, bool activity = false,
+            bool crime = false) const;
         State initial() const;
         void validate(const State& state) const;
         Invocation execute(const State& before, Interpreter::ExecutionTrace* trace = nullptr) const;

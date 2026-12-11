@@ -1429,13 +1429,13 @@ void remoteLocomotionCoordinates()
                 require(playerMotion.observe(player, now));
                 NativeActorMotion native;
                 native.placement = 9; native.tick = 100; native.yaw = float(yaw);
+                native.locomotion = mode;
                 native.position = {100,200,300};
                 native.velocity = {float(double(velocity.x()) * 30 / 1024), float(double(velocity.y()) * 30 / 1024),0};
                 require(nativeMotion.observe(native, cell, now));
                 const auto playerPose = *playerMotion.advance(now);
-                auto nativePose = *nativeMotion.advance(now);
-                // Native motion carries no gait; direction is shared for every gait.
-                nativePose.locomotionMode = mode;
+                const auto nativePose = *nativeMotion.advance(now);
+                require(nativePose.locomotionMode == mode);
                 const auto& expected = mode == LocomotionMode::Run ? run : mode == LocomotionMode::Sneak ? sneak : walk;
                 const auto matches = [&](RemoteLocomotionAnimation animation) {
                     if (direction < 4) return animation == expected[direction];
@@ -1651,6 +1651,15 @@ TES3MP_TEST_CASE("adapter.personal_dialogue")
             ClientPartyCommand cmd{ value<SessionId>(1), SessionGeneration::initial(), value<CommandSequence>(2),
                 value<CommandId>(3), value<CanonicalRevision>(4), bad };
             require(encodeClientPartyCommand(cmd).empty());
+        }
+        {
+            auto forcedArrest = view;
+            forcedArrest.story = StockDialogueStory;
+            forcedArrest.forceOpen = true;
+            forcedArrest.lockMovement = true;
+            forcedArrest.speakerDisposition = 42;
+            const auto arrestBytes = encodeReliablePersonalDialogue(forcedArrest);
+            require(!arrestBytes.empty() && decodeReliablePersonalDialogue(arrestBytes) == forcedArrest);
         }
         for (int scenario : { 1, 2, 3, 5 })
             teleportPresentation(false, false, false, false, false, false, 0, scenario);

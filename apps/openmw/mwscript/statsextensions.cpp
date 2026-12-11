@@ -480,6 +480,12 @@ namespace MWScript
         public:
             void execute(Interpreter::Runtime& runtime) override
             {
+                auto& context = static_cast<InterpreterContext&>(runtime.getContext());
+                if (context.getExecutionContext())
+                {
+                    runtime.push(static_cast<Interpreter::Type_Float>(context.getPcCrimeLevel()));
+                    return;
+                }
                 MWBase::World* world = MWBase::Environment::get().getWorld();
                 MWWorld::Ptr player = world->getPlayerPtr();
                 runtime.push(static_cast<Interpreter::Type_Float>(player.getClass().getNpcStats(player).getBounty()));
@@ -491,11 +497,17 @@ namespace MWScript
         public:
             void execute(Interpreter::Runtime& runtime) override
             {
+                int bounty = static_cast<int>(runtime[0].mFloat);
+                runtime.pop();
+                auto& context = static_cast<InterpreterContext&>(runtime.getContext());
+                if (context.getExecutionContext())
+                {
+                    context.setPcCrimeLevel(bounty);
+                    return;
+                }
                 MWBase::World* world = MWBase::Environment::get().getWorld();
                 MWWorld::Ptr player = world->getPlayerPtr();
 
-                int bounty = static_cast<int>(runtime[0].mFloat);
-                runtime.pop();
                 player.getClass().getNpcStats(player).setBounty(bounty);
 
                 if (bounty == 0)
@@ -508,12 +520,18 @@ namespace MWScript
         public:
             void execute(Interpreter::Runtime& runtime) override
             {
+                int delta = static_cast<int>(runtime[0].mFloat);
+                runtime.pop();
+                auto& context = static_cast<InterpreterContext&>(runtime.getContext());
+                if (context.getExecutionContext())
+                {
+                    context.modPcCrimeLevel(delta);
+                    return;
+                }
                 MWBase::World* world = MWBase::Environment::get().getWorld();
                 MWWorld::Ptr player = world->getPlayerPtr();
-                int bounty = std::max(
-                    0, static_cast<int>(runtime[0].mFloat) + player.getClass().getNpcStats(player).getBounty());
+                int bounty = std::max(0, delta + player.getClass().getNpcStats(player).getBounty());
                 player.getClass().getNpcStats(player).setBounty(bounty);
-                runtime.pop();
                 if (bounty == 0)
                     MWBase::Environment::get().getWorld()->getPlayer().recordCrimeId();
             }
@@ -813,13 +831,22 @@ namespace MWScript
         public:
             void execute(Interpreter::Runtime& runtime) override
             {
+                auto& context = static_cast<InterpreterContext&>(runtime.getContext());
+                if (context.getExecutionContext() && !R::implicit)
+                {
+                    const auto name = runtime.getStringLiteral(runtime[0].mInteger);
+                    runtime.pop();
+                    const Interpreter::Type_Integer value = runtime[0].mInteger;
+                    runtime.pop();
+                    context.setDisposition(name, value);
+                    return;
+                }
                 MWWorld::Ptr ptr = R()(runtime);
 
                 Interpreter::Type_Integer value = runtime[0].mInteger;
                 runtime.pop();
 
-                if (ptr.getClass().isNpc())
-                    ptr.getClass().getNpcStats(ptr).setBaseDisposition(value);
+                context.setDisposition(ptr, value);
             }
         };
 
@@ -1460,12 +1487,16 @@ namespace MWScript
         {
             extensions.registerInstruction("moddisposition", "l", Compiler::Stats::opcodeModDisposition,
                 Compiler::Stats::opcodeModDispositionExplicit);
+            extensions.registerInstruction("setdisposition", "l", Compiler::Stats::opcodeSetDisposition,
+                Compiler::Stats::opcodeSetDispositionExplicit);
         }
 
         void installDispositionResultOpcode(Interpreter::Interpreter& interpreter)
         {
             interpreter.installSegment5<OpModDisposition<ImplicitRef>>(Compiler::Stats::opcodeModDisposition);
             interpreter.installSegment5<OpModDisposition<ExplicitRef>>(Compiler::Stats::opcodeModDispositionExplicit);
+            interpreter.installSegment5<OpSetDisposition<ImplicitRef>>(Compiler::Stats::opcodeSetDisposition);
+            interpreter.installSegment5<OpSetDisposition<ExplicitRef>>(Compiler::Stats::opcodeSetDispositionExplicit);
         }
 
         void registerHealthOpcodes(Compiler::Extensions& extensions)
@@ -1514,6 +1545,20 @@ namespace MWScript
             interpreter.installSegment5<OpRemoveSpell<ExplicitRef>>(Compiler::Stats::opcodeRemoveSpellExplicit);
             interpreter.installSegment5<OpGetSpell<ImplicitRef>>(Compiler::Stats::opcodeGetSpell);
             interpreter.installSegment5<OpGetSpell<ExplicitRef>>(Compiler::Stats::opcodeGetSpellExplicit);
+        }
+
+        void registerCrimeLevelOpcodes(Compiler::Extensions& extensions)
+        {
+            extensions.registerFunction("getpccrimelevel", 'f', "", Compiler::Stats::opcodeGetPCCrimeLevel);
+            extensions.registerInstruction("setpccrimelevel", "f", Compiler::Stats::opcodeSetPCCrimeLevel);
+            extensions.registerInstruction("modpccrimelevel", "f", Compiler::Stats::opcodeModPCCrimeLevel);
+        }
+
+        void installCrimeLevelOpcodes(Interpreter::Interpreter& interpreter)
+        {
+            interpreter.installSegment5<OpGetPCCrimeLevel>(Compiler::Stats::opcodeGetPCCrimeLevel);
+            interpreter.installSegment5<OpSetPCCrimeLevel>(Compiler::Stats::opcodeSetPCCrimeLevel);
+            interpreter.installSegment5<OpModPCCrimeLevel>(Compiler::Stats::opcodeModPCCrimeLevel);
         }
 
         void installOpcodes(Interpreter::Interpreter& interpreter)
@@ -1601,8 +1646,6 @@ namespace MWScript
             interpreter.installSegment3<OpGetPCRank<ExplicitRef>>(Compiler::Stats::opcodeGetPCRankExplicit);
 
             installDispositionResultOpcode(interpreter);
-            interpreter.installSegment5<OpSetDisposition<ImplicitRef>>(Compiler::Stats::opcodeSetDisposition);
-            interpreter.installSegment5<OpSetDisposition<ExplicitRef>>(Compiler::Stats::opcodeSetDispositionExplicit);
             interpreter.installSegment5<OpGetDisposition<ImplicitRef>>(Compiler::Stats::opcodeGetDisposition);
             interpreter.installSegment5<OpGetDisposition<ExplicitRef>>(Compiler::Stats::opcodeGetDispositionExplicit);
 

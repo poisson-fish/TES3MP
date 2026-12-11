@@ -2,6 +2,7 @@
 #define OPENMW_TES3MP_PROVIDERS_HPP
 
 #include <tes3mp/ambient_replication.hpp>
+#include <tes3mp/compact_wire.hpp>
 #include <tes3mp/personal_dialogue.hpp>
 
 namespace MWWorld
@@ -18,8 +19,10 @@ namespace MWWorld
 #include <tes3mp/protocol_pose.hpp>
 #include <tes3mp/world_state.hpp>
 
+#include <array>
 #include <optional>
 #include <span>
+#include <string>
 
 namespace TES3MP::OpenMWAdapter
 {
@@ -163,6 +166,14 @@ namespace TES3MP::OpenMWAdapter
         }
         virtual ProviderResult applyAmbient(const ReliableAmbientBatch&, MonotonicInstant) noexcept
         { return ProviderResult::Accepted; }
+        virtual ProviderResult applyAiCrimeCue(
+            const std::optional<std::array<AllSkillSnapshot, ReplicatedAllSkillCount>>&,
+            const std::optional<PlayerCrimeState>&, const std::optional<JailServedCue>&,
+            std::span<const ActorVoiceCue>, std::span<const std::string>,
+            const std::optional<PickpocketSessionCue>&, MonotonicInstant) noexcept
+        {
+            return ProviderResult::Accepted;
+        }
         virtual ProviderResult setPlayerAppearances(bool, std::span<const PublicPlayerAppearance>) noexcept
         {
             return ProviderResult::Accepted;

@@ -775,8 +775,10 @@ namespace TES3MP::OpenMWAdapter
             const auto drawState = player.getClass().getCreatureStats(player).getDrawState();
             controls.drawState = drawState == MWMechanics::DrawState::Weapon ? 1
                 : drawState == MWMechanics::DrawState::Spell ? 2 : 0;
-            controls.attackIntent = world->getPlayer().localAttackIntent();
-            if (!input->controlsDisabled() && input->getControlSwitch("playercontrols"))
+            const auto* coordinator = MWBase::Environment::get().getMultiplayerCoordinator();
+            const bool movementLocked = coordinator && coordinator->isMovementLocked();
+            controls.attackIntent = !movementLocked && world->getPlayer().localAttackIntent();
+            if (!movementLocked && !input->controlsDisabled() && input->getControlSwitch("playercontrols"))
             {
                 const auto axis = [](float value) {
                     return int16_t(std::isfinite(value) ? std::lround(std::clamp(value, -1.f, 1.f) * 1024) : 0);
@@ -1683,7 +1685,16 @@ namespace TES3MP::OpenMWAdapter
                 return true;
             }
             if (target.getType() != ESM::NPC::sRecordId) return true;
-            const auto* coordinator = MWBase::Environment::get().getMultiplayerCoordinator();
+            auto* coordinator = MWBase::Environment::get().getMultiplayerCoordinator();
+            if (coordinator && coordinator->ownsPersonalDialogue()
+                && MWBase::Environment::get().getMechanicsManager()->isSneaking(player))
+            {
+                if (const auto speaker = coordinator->dialogueSpeaker(target))
+                {
+                    coordinator->openPickpocket(*speaker);
+                    return true;
+                }
+            }
             const MWWorld::Ptr speaker
                 = (!coordinator || !coordinator->ownsPersonalDialogue()) && !remote->second.source.isEmpty()
                 ? remote->second.source
@@ -2859,6 +2870,10 @@ namespace TES3MP::OpenMWAdapter
                 remote.lastAdvance=now;
                 const auto openmwPos = toOpenMW(*pose);
                 (void)remote.actor->setSwimming(replicaSwimming(remote.actor->ptr(), openmwPos));
+                if (remote.physicalMotion)
+                    (void)remote.actor->setAmbientAi(remote.physicalMotion->idleAnim,
+                        remote.physicalMotion->headTracking, remote.physicalMotion->headYaw,
+                        remote.physicalMotion->headPitch);
                 const auto result=remote.actor->update(openmwPos,toOpenMW(remoteLocomotionAnimation(*pose)),seconds);
                 if (!MWRender::replicatedActorResultAccepted(result)) return mapReplicatedActorResult(result);
             }
@@ -3241,7 +3256,13 @@ namespace TES3MP::OpenMWAdapter
                     && priorContact->second == baseline.contactRevision)
                     continue;
                 MWWorld::Ptr ptr;
-                if (baseline.container.value() & MWWorld::PlacedRefTag)
+                if ((baseline.container.value() >> 62) == 3)
+                {
+                    const auto remote = nativeRemotes.find(baseline.container.value());
+                    if (remote != nativeRemotes.end() && remote->second.actor)
+                        ptr = remote->second.actor->ptr();
+                }
+                else if (baseline.container.value() & MWWorld::PlacedRefTag)
                 {
                     const auto ref = MWWorld::localPlacedRef(baseline.container.value(), world->getContentFiles());
                     if (!ref) return ProviderResult::ContentMappingFailed;
@@ -3334,6 +3355,16 @@ namespace TES3MP::OpenMWAdapter
                 if (desiredContainers.contains(id)) continue;
                 const auto remote = nativeRemotes.find(id.value());
                 if (remote == nativeRemotes.end()) continue;
+                if (std::ranges::any_of(equipment.motions,
+                        [&](const auto& motion) { return motion.placement == id.value(); }))
+                {
+                    if (remote->second.actor)
+                    {
+                        auto replicaPtr = remote->second.actor->ptr();
+                        replicaPtr.getClass().getContainerStore(replicaPtr).clearAuthoritative(world->getLocalScripts());
+                    }
+                    continue;
+                }
                 if (!remote->second.source.isEmpty()) world->enable(remote->second.source);
                 nativeRemotes.erase(remote);
             }
@@ -3936,6 +3967,13 @@ namespace TES3MP::OpenMWAdapter
     try
     {
         MWBase::Environment::get().getJournal()->installPersonalJournal(view, *MWBase::Environment::get().getESMStore());
+        if (view.forceOpen && view.speaker && mImpl)
+        {
+            if (const auto remote = mImpl->nativeRemotes.find(view.speaker);
+                remote != mImpl->nativeRemotes.end() && remote->second.actor)
+                MWBase::Environment::get().getWindowManager()->pushGuiMode(
+                    MWGui::GM_Dialogue, remote->second.actor->ptr());
+        }
         MWBase::Environment::get().getDialogueManager()->presentPersonalDialogue(view);
         for (const auto& message : view.messages)
             MWBase::Environment::get().getWindowManager()->messageBox(message);
@@ -3956,6 +3994,90 @@ namespace TES3MP::OpenMWAdapter
             return ProviderResult::Accepted;
         }
         catch (...) { return ProviderResult::PresentationFailed; }
+    }
+
+    ProviderResult DesktopPresentation::applyAiCrimeCue(
+        const std::optional<std::array<AllSkillSnapshot, ReplicatedAllSkillCount>>& selfAllSkills,
+        const std::optional<PlayerCrimeState>& selfCrimeState,
+        const std::optional<JailServedCue>& jailServed,
+        std::span<const ActorVoiceCue> voiceCues,
+        std::span<const std::string> notifications,
+        const std::optional<PickpocketSessionCue>& pickpocketSession,
+        MonotonicInstant) noexcept
+    try
+    {
+        if (!mImpl)
+            return ProviderResult::PresentationFailed;
+        auto world = MWBase::Environment::get().getWorld();
+        auto windowManager = MWBase::Environment::get().getWindowManager();
+        if (selfAllSkills)
+        {
+            const auto player = world->getPlayerPtr();
+            auto& stats = player.getClass().getNpcStats(player);
+            const std::size_t count = std::min<std::size_t>(selfAllSkills->size(), ESM::Skill::Length);
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                const auto skillId = ESM::Skill::indexToRefId(static_cast<int>(i));
+                auto skill = stats.getSkill(skillId);
+                skill.setBase((*selfAllSkills)[i].value);
+                skill.setProgress((*selfAllSkills)[i].progress);
+                stats.setSkill(skillId, skill);
+            }
+            windowManager->updatePlayer();
+        }
+        if (selfCrimeState)
+        {
+            const auto player = world->getPlayerPtr();
+            player.getClass().getNpcStats(player).setBounty(selfCrimeState->bounty);
+            if (selfCrimeState->forcedDrawState)
+            {
+                const auto drawState = *selfCrimeState->forcedDrawState == 1 ? MWMechanics::DrawState::Weapon
+                    : *selfCrimeState->forcedDrawState == 2 ? MWMechanics::DrawState::Spell
+                                                            : MWMechanics::DrawState::Nothing;
+                world->getPlayer().setDrawState(drawState);
+            }
+        }
+        if (jailServed)
+        {
+            if (windowManager->containsMode(MWGui::GM_Dialogue))
+                windowManager->removeGuiMode(MWGui::GM_Dialogue);
+            windowManager->goToJailServerAuthoritative(static_cast<int>(jailServed->days), jailServed->messages);
+        }
+        auto soundManager = MWBase::Environment::get().getSoundManager();
+        for (const auto& cue : voiceCues)
+        {
+            if (!cue.soundFile.empty())
+            {
+                if (const auto remote = mImpl->nativeRemotes.find(cue.actorId);
+                    remote != mImpl->nativeRemotes.end() && remote->second.actor)
+                    soundManager->say(remote->second.actor->ptr(), VFS::Path::Normalized(cue.soundFile));
+            }
+            if (Settings::gui().mSubtitles && !cue.subtitle.empty())
+                windowManager->messageBox(cue.subtitle);
+        }
+        for (const auto& msg : notifications)
+        {
+            if (!msg.empty())
+                windowManager->messageBox(msg);
+        }
+        if (pickpocketSession)
+        {
+            if (pickpocketSession->open)
+            {
+                if (const auto remote = mImpl->nativeRemotes.find(pickpocketSession->actorId);
+                    remote != mImpl->nativeRemotes.end() && remote->second.actor)
+                    windowManager->pushGuiMode(MWGui::GM_Container, remote->second.actor->ptr());
+            }
+            else if (windowManager->containsMode(MWGui::GM_Container))
+            {
+                windowManager->removeGuiMode(MWGui::GM_Container);
+            }
+        }
+        return ProviderResult::Accepted;
+    }
+    catch (...)
+    {
+        return ProviderResult::PresentationFailed;
     }
 
     void DesktopPresentation::appendMeleeTargets(std::vector<MWWorld::Ptr>& targets) const

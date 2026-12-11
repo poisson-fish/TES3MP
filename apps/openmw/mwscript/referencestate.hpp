@@ -79,6 +79,34 @@ namespace MWScript
         { throw std::invalid_argument("StopCombat lacks staged combat admission"); }
         virtual void setAiSetting(const ExecutionContext&, const MWWorld::Ptr&, int, int)
         { throw std::invalid_argument("AI setting write lacks staged combat admission"); }
+        virtual void modAiSetting(const ExecutionContext&, const MWWorld::Ptr&, int, int)
+        { throw std::invalid_argument("AI setting mod lacks staged combat admission"); }
+        virtual int getAiSetting(const ExecutionContext&, const MWWorld::Ptr&, int) const
+        { throw std::invalid_argument("AI setting read lacks staged combat admission"); }
+        virtual void aiActivate(const ExecutionContext&, const MWWorld::Ptr&, const ESM::RefId&, bool)
+        { throw std::invalid_argument("AiActivate lacks staged activity admission"); }
+        virtual void face(const ExecutionContext&, const MWWorld::Ptr&, float, float)
+        { throw std::invalid_argument("Face lacks staged activity admission"); }
+        virtual bool getDetected(const ExecutionContext&, const MWWorld::Ptr&, const ESM::RefId&) const
+        { throw std::invalid_argument("GetDetected lacks staged perception admission"); }
+        virtual bool getLineOfSight(const ExecutionContext&, const MWWorld::Ptr&, const ESM::RefId&) const
+        { throw std::invalid_argument("GetLineOfSight lacks staged perception admission"); }
+        virtual bool getTarget(const ExecutionContext&, const MWWorld::Ptr&, const ESM::RefId&) const
+        { throw std::invalid_argument("GetTarget lacks staged combat admission"); }
+        virtual bool getAttacked(const ExecutionContext&, const MWWorld::Ptr&) const
+        { throw std::invalid_argument("GetAttacked lacks staged combat admission"); }
+        virtual int getPcCrimeLevel(const ExecutionContext&) const
+        { throw std::invalid_argument("GetPCCrimeLevel lacks staged crime admission"); }
+        virtual void setPcCrimeLevel(const ExecutionContext&, int)
+        { throw std::invalid_argument("SetPCCrimeLevel lacks staged crime admission"); }
+        virtual void modPcCrimeLevel(const ExecutionContext&, int)
+        { throw std::invalid_argument("ModPCCrimeLevel lacks staged crime admission"); }
+        virtual void payFine(const ExecutionContext&, bool /*confiscateStolen*/)
+        { throw std::invalid_argument("PayFine lacks staged crime admission"); }
+        virtual void goToJail(const ExecutionContext&)
+        { throw std::invalid_argument("GoToJail lacks staged crime admission"); }
+        virtual bool getPcInJail(const ExecutionContext&) const
+        { throw std::invalid_argument("GetPCInJail lacks staged crime admission"); }
         virtual void cast(const ExecutionContext&, const MWWorld::Ptr&, const ESM::RefId&, const ESM::RefId&)
         { throw std::invalid_argument("Cast lacks staged spellcast admission"); }
         virtual void setForceSneak(const ExecutionContext&, const MWWorld::Ptr&, bool)

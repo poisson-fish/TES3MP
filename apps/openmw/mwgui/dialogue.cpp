@@ -419,6 +419,14 @@ namespace MWGui
         const auto* multiplayer = MWBase::Environment::get().getMultiplayerCoordinator();
         if (multiplayer && multiplayer->ownsPersonalDialogue())
         {
+            const MWWorld::Store<ESM::GameSetting>& gmst
+                = MWBase::Environment::get().getESMStore()->get<ESM::GameSetting>();
+            if (!multiplayer->isMovementLocked() && mPtr.getType() == ESM::NPC::sRecordId
+                && topic == gmst.find("sPersuasion")->mValue.getString())
+            {
+                mPersuasionDialog.setVisible(true);
+                return;
+            }
             onTopicActivated(topic);
             if (mGoodbyeButton->getEnabled())
                 MWBase::Environment::get().getWindowManager()->setKeyFocusWidget(mGoodbyeButton);
@@ -618,7 +626,7 @@ namespace MWGui
         const MWWorld::Store<ESM::GameSetting>& gmst
             = MWBase::Environment::get().getESMStore()->get<ESM::GameSetting>();
 
-        if (!personal && mPtr.getType() == ESM::NPC::sRecordId)
+        if (mPtr.getType() == ESM::NPC::sRecordId && (!personal || !multiplayer->isMovementLocked()))
             mTopicsList->addItem(gmst.find("sPersuasion")->mValue.getString());
 
         if (services & ESM::NPC::AllItems)
@@ -816,7 +824,19 @@ namespace MWGui
     {
         bool dispositionVisible = false;
         const auto* multiplayer = MWBase::Environment::get().getMultiplayerCoordinator();
-        if (!(multiplayer && multiplayer->ownsPersonalDialogue()) && !mPtr.isEmpty() && mPtr.getClass().isNpc())
+        if (multiplayer && multiplayer->ownsPersonalDialogue())
+        {
+            if (const auto disp = multiplayer->personalSpeakerDisposition();
+                disp && !mPtr.isEmpty() && mPtr.getClass().isNpc())
+            {
+                const int clamped = std::clamp(static_cast<int>(*disp), 0, 100);
+                dispositionVisible = true;
+                mDispositionBar->setProgressRange(100);
+                mDispositionBar->setProgressPosition(clamped);
+                mDispositionText->setCaption(MyGUI::utility::toString(clamped) + std::string("/100"));
+            }
+        }
+        else if (!mPtr.isEmpty() && mPtr.getClass().isNpc())
         {
             // If actor was a witness to a crime which was payed off,
             // restore original disposition immediately.

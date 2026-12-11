@@ -5,6 +5,7 @@
 
 #include "character_profile.hpp"
 #include "command_primitives.hpp"
+#include "movement_policy.hpp"
 #include "session_types.hpp"
 #include "spatial_types.hpp"
 #include "value_types.hpp"
@@ -273,6 +274,12 @@ namespace TES3MP
         uint64_t placement = 0, tick = 0;
         std::array<float, 3> position{}, velocity{};
         float yaw = 0;
+        LocomotionMode locomotion = LocomotionMode::Walk;
+        // 0: none, 2..9: idle2..idle9 authored/ambient idle animation clip.
+        std::uint8_t idleAnim = 0;
+        bool headTracking = false;
+        float headYaw = 0.f;
+        float headPitch = 0.f;
         friend bool operator==(const NativeActorMotion&, const NativeActorMotion&) = default;
     };
 

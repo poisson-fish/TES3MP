@@ -240,6 +240,47 @@ namespace TES3MP::Native
             std::span<const DeathCount> deathCounts = {};
         };
         using State = std::vector<Instance>;
+        struct WorldAiMutation
+        {
+            enum class Kind : uint8_t
+            {
+                StartCombat = 0,
+                StopCombat = 1,
+                SetAiSetting = 2,
+                ModAiSetting = 3,
+                ForceGreeting = 4,
+                AiActivate = 5,
+                Face = 6,
+                Cast = 7,
+                PayFine = 8,
+                PayFineThief = 9,
+                GoToJail = 10,
+                SetPcCrimeLevel = 11,
+                ModPcCrimeLevel = 12,
+            };
+            Kind kind = Kind::StartCombat;
+            uint64_t character = 0;
+            uint64_t actorPlacement = 0;
+            ESM::RefId actorRecord;
+            ESM::RefId targetRecord;
+            int32_t setting = 0;
+            int32_t value = 0;
+            float x = 0.f, y = 0.f;
+            bool operator==(const WorldAiMutation&) const = default;
+        };
+        struct SpeakerAiContext
+        {
+            int32_t hello = 30;
+            int32_t fight = 30;
+            int32_t flee = 30;
+            int32_t alarm = 0;
+            bool attacked = false;
+            bool shouldAttack = false;
+            bool lineOfSight = true;
+            bool inJail = false;
+            ESM::RefId combatTargetRecord;
+            bool combatTargetIsPlayer = false;
+        };
         struct Prepared
         {
             struct StagedItemTransfer
@@ -263,6 +304,7 @@ namespace TES3MP::Native
             bool goodbye = false;
             std::vector<StagedItemTransfer> itemTransfers;
             std::vector<PeerOutput> peerOutputs;
+            std::vector<WorldAiMutation> worldAiMutations;
         };
         struct DialogueCall
         {
@@ -323,7 +365,8 @@ namespace TES3MP::Native
             std::span<const ForeignTarget> foreignTargets = {},
             std::span<const DeathCount> deathCounts = {},
             std::optional<int> weatherScriptId = std::nullopt,
-            bool playerDetected = true) const;
+            bool playerDetected = true,
+            const SpeakerAiContext& speakerAi = {}) const;
         Prepared prepareIntent(const State&, uint64_t character, uint64_t command, const DialogueIntent&,
             std::string_view cellName, const MWWorld::ESMStore&, const MWScript::ReferenceResolver&,
             size_t budget = MaximumInvocationsPerTransaction, const MWMechanics::NpcStats* playerStats = nullptr,
@@ -336,7 +379,8 @@ namespace TES3MP::Native
             std::span<const ForeignTarget> foreignTargets = {},
             std::span<const DeathCount> deathCounts = {},
             std::optional<int> weatherScriptId = std::nullopt,
-            bool playerDetected = true) const;
+            bool playerDetected = true,
+            const SpeakerAiContext& speakerAi = {}) const;
         std::vector<DialogueAvailableTopic> computeSpeakerTopics(const State&, uint64_t character,
             uint64_t speakerReference, uint64_t speakerLife, MWWorld::Ptr speakerPtr, MWWorld::Ptr playerPtr,
             std::string_view cellName, const MWWorld::ESMStore&,
@@ -349,7 +393,8 @@ namespace TES3MP::Native
             std::span<const ESM::Global> stockReadOnlyGlobals = {},
             std::span<const DeathCount> deathCounts = {},
             std::optional<int> weatherScriptId = std::nullopt,
-            bool playerDetected = true) const;
+            bool playerDetected = true,
+            const SpeakerAiContext& speakerAi = {}) const;
 
     private:
         uint64_t mCampaign;
@@ -372,7 +417,8 @@ namespace TES3MP::Native
             std::span<const ForeignTarget> foreignTargets = {},
             std::span<const DeathCount> deathCounts = {},
             std::optional<int> weatherScriptId = std::nullopt,
-            bool playerDetected = true) const;
+            bool playerDetected = true,
+            const SpeakerAiContext& speakerAi = {}) const;
         Prepared prepareBank(const State&, size_t, const MWScript::ExecutionContext&, const MWWorld::ESMStore&,
             const MWScript::ReferenceResolver&, size_t budget, MWScript::ReferenceState*,
             MWScript::DialogueState::Stamp = {0, 7, 16},

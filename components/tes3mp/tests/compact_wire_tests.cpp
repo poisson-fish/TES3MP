@@ -1,4 +1,5 @@
 #include <tes3mp/compact_wire.hpp>
+#include <tes3mp/personal_dialogue.hpp>
 #include <tes3mp/protocol_frame.hpp>
 #include <tes3mp/test_support/test_runner.hpp>
 
@@ -276,6 +277,104 @@ namespace
                 && totalFramedBytes <= 2048,
             "64p hub tick decode counts or bandwidth budget failed");
     }
+
+    bool aiCrimeJailAndVoiceWireRoundTrip()
+    {
+        const auto tick = id<TES3MP::ServerTick>(99);
+        const auto rev = id<TES3MP::CanonicalRevision>(123);
+
+        TES3MP::ReliableEquipmentUpdate eq;
+        eq.serverTick = tick;
+        eq.canonicalRevision = rev;
+        std::array<TES3MP::AllSkillSnapshot, TES3MP::ReplicatedAllSkillCount> skills{};
+        for (std::size_t i = 0; i < skills.size(); ++i)
+            skills[i] = { static_cast<float>(20 + i), 0.25f };
+        eq.selfAllSkills = skills;
+        eq.selfCrimeState = TES3MP::PlayerCrimeState{ 1400, true, std::uint8_t{ 0 } };
+        eq.jailServed = TES3MP::JailServedCue{ 14, { "You served 14 days in prison.", "Your Sneak skill increased to 36." } };
+        eq.voiceCues.push_back(TES3MP::ActorVoiceCue{ (std::uint64_t{ 1 } << 63u) | 42u, 2, 5, "vo/i/m/thf_im001.mp3", "Stop, thief!" });
+        eq.notifications.push_back("Your crime has been reported.");
+        eq.pickpocketSession = TES3MP::PickpocketSessionCue{ (std::uint64_t{ 1 } << 63u) | 77u, 1, true };
+
+        const auto eqBytes = TES3MP::encodeReliableEquipmentUpdate(eq);
+        const auto eqDecoded = TES3MP::decodeReliableEquipmentUpdate(eqBytes);
+        if (!check(eqDecoded.has_value() && *eqDecoded == eq, "AI/crime/jail/voice equipment update round-trip failed"))
+            return false;
+
+        auto badEq = eq;
+        badEq.selfCrimeState->bounty = -1;
+        if (!check(TES3MP::encodeReliableEquipmentUpdate(badEq).empty(), "negative bounty should fail encode"))
+            return false;
+
+        TES3MP::CompactNpcMotionDelta m;
+        m.placement = (std::uint64_t{ 1 } << 63u) | 555u;
+        m.tick = tick.value();
+        m.position = { 10.f, 20.f, 30.f };
+        m.velocity = { 180.f, 0.f, 0.f };
+        m.yaw = 1.25f;
+        m.locomotion = TES3MP::LocomotionMode::Run;
+        m.idleAnim = 3;
+        m.headTracking = true;
+        m.headYaw = 0.5f;
+        m.headPitch = 0.1f;
+        const auto slice = TES3MP::encodeCompactNpcMotionSlice(m, tick);
+        std::array<std::span<const std::byte>, 1> npcSpans{ slice };
+        const auto chunks = TES3MP::packCompactWorldSnapshotChunks(tick, rev, std::nullopt, {}, npcSpans, {}, {});
+        if (!check(chunks.size() == 1, "npc motion chunk pack failed"))
+            return false;
+        const auto decodedChunk = TES3MP::decodeCompactWorldSnapshotChunk(chunks[0]);
+        if (!check(decodedChunk.has_value() && decodedChunk->npcMotions.size() == 1
+                && decodedChunk->npcMotions[0].locomotion == TES3MP::LocomotionMode::Run
+                && decodedChunk->npcMotions[0].idleAnim == 3
+                && decodedChunk->npcMotions[0].headTracking,
+                "npc motion locomotion/idle/headTrack round-trip failed"))
+            return false;
+
+        // Wide NPC velocity (> 4096 u/s, e.g., high-speed knockback/fall) must round-trip losslessly,
+        // while velocities exceeding the 50,000 u/s ceiling must still be rejected fail-closed.
+        auto wideMotion = m;
+        wideMotion.velocity = { 12000.f, -5500.f, 0.f };
+        const auto wideSlice = TES3MP::encodeCompactNpcMotionSlice(wideMotion, tick);
+        std::array<std::span<const std::byte>, 1> wideSpans{ wideSlice };
+        const auto wideChunks = TES3MP::packCompactWorldSnapshotChunks(tick, rev, std::nullopt, {}, wideSpans, {}, {});
+        const auto decodedWide = wideChunks.size() == 1
+            ? TES3MP::decodeCompactWorldSnapshotChunk(wideChunks[0])
+            : std::nullopt;
+        if (!check(decodedWide.has_value() && decodedWide->npcMotions.size() == 1
+                && decodedWide->npcMotions[0].velocity[0] == 12000.f
+                && decodedWide->npcMotions[0].velocity[1] == -5500.f,
+                "wide NPC velocity compact wire round-trip failed"))
+            return false;
+
+        auto absurdMotion = m;
+        absurdMotion.velocity = { 60000.f, 0.f, 0.f };
+        const auto absurdSlice = TES3MP::encodeCompactNpcMotionSlice(absurdMotion, tick);
+        std::array<std::span<const std::byte>, 1> absurdSpans{ absurdSlice };
+        const auto absurdChunks = TES3MP::packCompactWorldSnapshotChunks(tick, rev, std::nullopt, {}, absurdSpans, {}, {});
+        if (!check(absurdChunks.size() == 1 && !TES3MP::decodeCompactWorldSnapshotChunk(absurdChunks[0]).has_value(),
+                "out-of-bounds wide NPC velocity must reject"))
+            return false;
+
+        TES3MP::ReliablePersonalDialogue pd{
+            id<TES3MP::SessionId>(1), id<TES3MP::SessionGeneration>(1), tick, rev,
+            TES3MP::StockDialogueStory, 3, (std::uint64_t{ 1 } << 63u) | 88u, 1, 7,
+            "@greeting", "Halt! Pay your fine or serve your sentence.",
+            { { "Pay fine", 0 }, { "Go to jail", 1 }, { "Resist arrest", 2 } },
+            {}, {}, {}, {}, std::nullopt, false, std::nullopt,
+            true, true, 45
+        };
+        const auto pdBytes = TES3MP::encodeReliablePersonalDialogue(pd);
+        const auto pdDecoded = TES3MP::decodeReliablePersonalDialogue(pdBytes);
+        if (!check(pdDecoded.has_value() && *pdDecoded == pd, "forced arrest personal dialogue round-trip failed"))
+            return false;
+
+        auto badPd = pd;
+        badPd.choices.clear();
+        if (!check(!TES3MP::validPersonalDialogue(badPd), "lockMovement without pending choices must reject"))
+            return false;
+
+        return true;
+    }
 }
 
 TES3MP_TEST_CASE("protocol.compact_wire")
@@ -284,4 +383,5 @@ TES3MP_TEST_CASE("protocol.compact_wire")
     TES3MP_REQUIRE(doorUpdateAndGroundPatchRoundTrip());
     TES3MP_REQUIRE(equipmentUpdateSparseRoundTrip());
     TES3MP_REQUIRE(crowded64PlayerMtuPackingAndBudget());
+    TES3MP_REQUIRE(aiCrimeJailAndVoiceWireRoundTrip());
 }

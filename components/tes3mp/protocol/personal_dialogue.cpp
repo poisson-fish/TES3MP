@@ -157,7 +157,12 @@ namespace TES3MP
             return false;
         if (!v.revision
             && (v.speaker || !v.topic.empty() || !v.choices.empty() || !v.response.empty() || !v.messages.empty()
-                || v.goodbye || v.speakerTopics.has_value()))
+                || v.goodbye || v.speakerTopics.has_value() || v.forceOpen || v.lockMovement
+                || v.speakerDisposition.has_value()))
+            return false;
+        if (v.lockMovement && v.choices.empty())
+            return false;
+        if (v.speakerDisposition && (*v.speakerDisposition < 0 || *v.speakerDisposition > 100))
             return false;
         if (v.speakerTopics)
         {
@@ -335,6 +340,11 @@ namespace TES3MP
                 w.word(entry.flags);
             }
         }
+        w.word(v.forceOpen);
+        w.word(v.lockMovement);
+        w.word(v.speakerDisposition.has_value());
+        if (v.speakerDisposition)
+            w.word(std::bit_cast<uint32_t>(*v.speakerDisposition));
         if (w.bytes.size() > MaximumPersonalDialogueBytes)
             return {};
         return std::move(w.bytes);
@@ -400,6 +410,10 @@ namespace TES3MP
             }
             v.speakerTopics = std::move(topics);
         }
+        v.forceOpen = bool(r.count(1));
+        v.lockMovement = bool(r.count(1));
+        if (r.count(1))
+            v.speakerDisposition = r.integer();
         if (!r.bytes.empty() || !validPersonalDialogue(v))
             return {};
         return v;

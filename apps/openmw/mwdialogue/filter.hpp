@@ -38,6 +38,7 @@ namespace MWDialogue
             std::optional<int> weatherScriptId;
             bool playerDetected = true;
             bool fullPlayerContext = false;
+            bool shouldAttack = false;
         };
     private:
         MWWorld::Ptr mActor;

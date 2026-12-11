@@ -255,6 +255,44 @@ namespace MWScript
         stats->setBaseDisposition(int(disposition));
     }
 
+    void InterpreterContext::setDisposition(const MWWorld::Ptr& actor, int value) const
+    {
+        MWMechanics::NpcStats* stats = nullptr;
+        if (mExecution)
+        {
+            if (!mSourceNpcStats || !actor.hasLiveReference() || actor.getType() != ESM::NPC::sRecordId
+                || actor != resolveReference({}))
+                throw std::invalid_argument("NPC result lacks staged source ownership");
+            stats = mSourceNpcStats;
+        }
+        else if (actor.getClass().isNpc())
+            stats = &actor.getClass().getNpcStats(actor);
+        if (!stats) return;
+        stats->setBaseDisposition(value);
+    }
+
+    void InterpreterContext::setDisposition(std::string_view name, int value) const
+    {
+        if (!mExecution)
+        {
+            setDisposition(resolveReferenceName(name), value);
+            return;
+        }
+        scriptStateName(name);
+        const ESM::RefId id = ESM::RefId::stringRefId(name);
+        if (!mSourceNpcStats || !mDialogueState || id == "player")
+            throw std::invalid_argument("NPC result lacks staged source ownership");
+        const auto source = resolveReference({});
+        if (!source.hasLiveReference() || source.getType() != ESM::NPC::sRecordId)
+            throw std::invalid_argument("NPC result lacks staged source ownership");
+        if (id == source.getCellRef().getRefId())
+        {
+            setDisposition(source, value);
+            return;
+        }
+        throw std::invalid_argument("Foreign NPC SetDisposition lacks staged ownership");
+    }
+
     void InterpreterContext::modDisposition(std::string_view name, int value) const
     {
         if (!mExecution)
@@ -432,8 +470,10 @@ namespace MWScript
         if (!mExecution || !mReferenceState || reference.isEmpty() || !reference.hasLiveReference()
             || !item.is<ESM::StringRefId>() || item.empty()
             || item.getRefIdString().size() > ExecutionContext::MaximumReferenceNameBytes
-            || item.getRefIdString().find('\0') != std::string_view::npos || count <= 0)
+            || item.getRefIdString().find('\0') != std::string_view::npos || count < 0)
             throw std::invalid_argument("RemoveItem lacks scoped inventory transaction");
+        if (count == 0)
+            return;
         mReferenceState->removeItem(*mExecution, reference, item, count);
     }
 
@@ -489,6 +529,116 @@ namespace MWScript
         if (!mExecution || !mReferenceState || actor.isEmpty() || !actor.hasLiveReference())
             throw std::invalid_argument("AI setting write lacks staged combat admission");
         mReferenceState->setAiSetting(*mExecution, actor, index, value);
+    }
+
+    void InterpreterContext::modAiSetting(const MWWorld::Ptr& actor, int index, int delta) const
+    {
+        if (!mExecution || !mReferenceState || actor.isEmpty() || !actor.hasLiveReference())
+            throw std::invalid_argument("AI setting mod lacks staged combat admission");
+        mReferenceState->modAiSetting(*mExecution, actor, index, delta);
+    }
+
+    int InterpreterContext::getAiSetting(const MWWorld::Ptr& actor, int index) const
+    {
+        if (!mExecution || !mReferenceState || actor.isEmpty() || !actor.hasLiveReference())
+            throw std::invalid_argument("AI setting read lacks staged combat admission");
+        return mReferenceState->getAiSetting(*mExecution, actor, index);
+    }
+
+    void InterpreterContext::aiActivate(const MWWorld::Ptr& actor, const ESM::RefId& objectId, bool repeat) const
+    {
+        if (!mExecution || !mReferenceState || actor.isEmpty() || !actor.hasLiveReference()
+            || !objectId.is<ESM::StringRefId>() || objectId.empty()
+            || objectId.getRefIdString().size() > ExecutionContext::MaximumReferenceNameBytes
+            || objectId.getRefIdString().find('\0') != std::string_view::npos)
+            throw std::invalid_argument("AiActivate lacks staged activity admission");
+        mReferenceState->aiActivate(*mExecution, actor, objectId, repeat);
+    }
+
+    void InterpreterContext::face(const MWWorld::Ptr& actor, float x, float y) const
+    {
+        if (!mExecution || !mReferenceState || actor.isEmpty() || !actor.hasLiveReference()
+            || !std::isfinite(x) || !std::isfinite(y))
+            throw std::invalid_argument("Face lacks staged activity admission");
+        mReferenceState->face(*mExecution, actor, x, y);
+    }
+
+    bool InterpreterContext::getDetected(const MWWorld::Ptr& observer, const ESM::RefId& target) const
+    {
+        if (!mExecution || !mReferenceState || !target.is<ESM::StringRefId>() || target.empty()
+            || target.getRefIdString().size() > ExecutionContext::MaximumReferenceNameBytes
+            || target.getRefIdString().find('\0') != std::string_view::npos)
+            throw std::invalid_argument("GetDetected lacks staged perception admission");
+        return mReferenceState->getDetected(*mExecution, observer, target);
+    }
+
+    bool InterpreterContext::getLineOfSight(const MWWorld::Ptr& source, const ESM::RefId& target) const
+    {
+        if (!mExecution || !mReferenceState || source.isEmpty() || !source.hasLiveReference()
+            || !target.is<ESM::StringRefId>() || target.empty()
+            || target.getRefIdString().size() > ExecutionContext::MaximumReferenceNameBytes
+            || target.getRefIdString().find('\0') != std::string_view::npos)
+            throw std::invalid_argument("GetLineOfSight lacks staged perception admission");
+        return mReferenceState->getLineOfSight(*mExecution, source, target);
+    }
+
+    bool InterpreterContext::getTarget(const MWWorld::Ptr& actor, const ESM::RefId& target) const
+    {
+        if (!mExecution || !mReferenceState || actor.isEmpty() || !actor.hasLiveReference()
+            || !target.is<ESM::StringRefId>() || target.empty()
+            || target.getRefIdString().size() > ExecutionContext::MaximumReferenceNameBytes
+            || target.getRefIdString().find('\0') != std::string_view::npos)
+            throw std::invalid_argument("GetTarget lacks staged combat admission");
+        return mReferenceState->getTarget(*mExecution, actor, target);
+    }
+
+    bool InterpreterContext::getAttacked(const MWWorld::Ptr& actor) const
+    {
+        if (!mExecution || !mReferenceState || actor.isEmpty() || !actor.hasLiveReference())
+            throw std::invalid_argument("GetAttacked lacks staged combat admission");
+        return mReferenceState->getAttacked(*mExecution, actor);
+    }
+
+    int InterpreterContext::getPcCrimeLevel() const
+    {
+        if (!mExecution || !mReferenceState)
+            throw std::invalid_argument("GetPCCrimeLevel lacks staged crime admission");
+        return mReferenceState->getPcCrimeLevel(*mExecution);
+    }
+
+    void InterpreterContext::setPcCrimeLevel(int bounty) const
+    {
+        if (!mExecution || !mReferenceState)
+            throw std::invalid_argument("SetPCCrimeLevel lacks staged crime admission");
+        mReferenceState->setPcCrimeLevel(*mExecution, bounty);
+    }
+
+    void InterpreterContext::modPcCrimeLevel(int delta) const
+    {
+        if (!mExecution || !mReferenceState)
+            throw std::invalid_argument("ModPCCrimeLevel lacks staged crime admission");
+        mReferenceState->modPcCrimeLevel(*mExecution, delta);
+    }
+
+    void InterpreterContext::payFine(bool confiscateStolen) const
+    {
+        if (!mExecution || !mReferenceState)
+            throw std::invalid_argument("PayFine lacks staged crime admission");
+        mReferenceState->payFine(*mExecution, confiscateStolen);
+    }
+
+    void InterpreterContext::goToJail() const
+    {
+        if (!mExecution || !mReferenceState)
+            throw std::invalid_argument("GoToJail lacks staged crime admission");
+        mReferenceState->goToJail(*mExecution);
+    }
+
+    bool InterpreterContext::getPcInJail() const
+    {
+        if (!mExecution || !mReferenceState)
+            throw std::invalid_argument("GetPCInJail lacks staged crime admission");
+        return mReferenceState->getPcInJail(*mExecution);
     }
 
     void InterpreterContext::cast(const MWWorld::Ptr& caster, const ESM::RefId& spell, const ESM::RefId& target) const

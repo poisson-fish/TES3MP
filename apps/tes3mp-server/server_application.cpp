@@ -1361,6 +1361,14 @@ namespace TES3MP::ServerApp
                     waitRestConsentsCandidate.clear();
                 }
             }
+            const std::optional<double> soloJailHours = prepared.candidateNativeInventory()
+                ? prepared.candidateNativeInventory()->soloJailAdvanceHours()
+                : std::nullopt;
+            const std::uint32_t soloJailWholeHours = (soloJailHours && *soloJailHours > 0.0)
+                ? static_cast<std::uint32_t>(std::clamp(*soloJailHours, 1.0, 24000.0))
+                : 0u;
+            const std::uint32_t totalAdvanceHours
+                = (waitRestApplied ? waitRestCommit->hours() : 0u) + soloJailWholeHours;
             std::optional<CanonicalWorldState> worldCandidate;
             if (mWiring->world)
             {
@@ -1370,7 +1378,7 @@ namespace TES3MP::ServerApp
                     try
                     {
                         worldCandidate = mWiring->nativeEnvironment->advance(baseWorld,
-                            batch.scheduledTick().value(), waitRestApplied ? waitRestCommit->hours() : 0);
+                            batch.scheduledTick().value(), totalAdvanceHours);
                     }
                     catch (const std::exception& error)
                     {
@@ -1396,17 +1404,25 @@ namespace TES3MP::ServerApp
                         mFailure = "weather simulation failed";
                         return false;
                     }
-                    if (waitRestApplied)
+                    if (totalAdvanceHours > 0)
                     {
-                        auto advancedWaitRest = advanceCanonicalWorldTimeByHours(
-                            *weatherValue, batch.scheduledTick().value(), waitRestCommit->hours());
-                        auto* waitedWorld = std::get_if<CanonicalWorldState>(&advancedWaitRest);
-                        if (!waitedWorld)
+                        CanonicalWorldState stepped = *weatherValue;
+                        std::uint32_t remaining = totalAdvanceHours;
+                        while (remaining > 0)
                         {
-                            mFailure = "wait/rest world time advance failed";
-                            return false;
+                            const std::uint8_t chunk = static_cast<std::uint8_t>(std::min<std::uint32_t>(remaining, 24u));
+                            auto advancedWaitRest = advanceCanonicalWorldTimeByHours(
+                                stepped, batch.scheduledTick().value(), chunk);
+                            auto* waitedWorld = std::get_if<CanonicalWorldState>(&advancedWaitRest);
+                            if (!waitedWorld)
+                            {
+                                mFailure = "wait/rest world time advance failed";
+                                return false;
+                            }
+                            stepped = std::move(*waitedWorld);
+                            remaining -= chunk;
                         }
-                        worldCandidate.emplace(std::move(*waitedWorld));
+                        worldCandidate.emplace(std::move(stepped));
                     }
                     else
                         worldCandidate.emplace(std::move(*weatherValue));
@@ -1475,7 +1491,7 @@ namespace TES3MP::ServerApp
                 }
                 const auto ticksPerSecond = std::max<std::uint64_t>(
                     1, (1000 + mConfig.tickIntervalMilliseconds - 1) / mConfig.tickIntervalMilliseconds);
-                if (waitRestApplied || batch.scheduledTick().value().value() % ticksPerSecond == 0)
+                if (totalAdvanceHours > 0 || batch.scheduledTick().value().value() % ticksPerSecond == 0)
                 {
                     for (const auto& target : prepared.candidateState().activeSessions())
                     {
@@ -1542,6 +1558,8 @@ namespace TES3MP::ServerApp
                         stable.messages.clear();
                         stable.goodbye = false;
                         stable.speakerTopics.reset();
+                        stable.forceOpen = false;
+                        stable.speakerDisposition.reset();
                         auto comparison = stable;
                         if (found != personalViewsCandidate.end())
                         {
@@ -1552,7 +1570,7 @@ namespace TES3MP::ServerApp
                             = std::ranges::find(dialogueFeedback, target.sessionId()) != dialogueFeedback.end();
                         if (found == personalViewsCandidate.end() || comparison != found->second
                             || !view.response.empty() || !view.messages.empty() || view.goodbye
-                            || view.speakerTopics.has_value() || feedback)
+                            || view.speakerTopics.has_value() || view.forceOpen || feedback)
                         {
                             personalViewsCandidate.insert_or_assign(key, std::move(stable));
                             personal.emplace_back(*connection, std::move(view));
@@ -1644,7 +1662,8 @@ namespace TES3MP::ServerApp
                     auto it = sharedNpcMotion.find(m.placement);
                     if (it == sharedNpcMotion.end())
                     {
-                        CompactNpcMotionDelta d{ m.placement, m.tick, m.position, m.velocity, m.yaw };
+                        CompactNpcMotionDelta d{ m.placement, m.tick, m.position, m.velocity, m.yaw,
+                            m.locomotion, m.idleAnim, m.headTracking, m.headYaw, m.headPitch };
                         it = sharedNpcMotion.emplace(m.placement, encodeCompactNpcMotionSlice(d, tickNow)).first;
                     }
                     return it->second;
@@ -2122,6 +2141,51 @@ namespace TES3MP::ServerApp
                             }
                         }
 
+                        if (inv)
+                        {
+                            if (inv->selfAllSkills
+                                && (sendComplete || !obs.lastSelfAllSkills
+                                    || *obs.lastSelfAllSkills != *inv->selfAllSkills))
+                            {
+                                eqDelta.selfAllSkills = inv->selfAllSkills;
+                                obs.lastSelfAllSkills = inv->selfAllSkills;
+                                anyEqChange = true;
+                            }
+                            if (inv->selfCrimeState)
+                            {
+                                auto stableCrime = *inv->selfCrimeState;
+                                stableCrime.forcedDrawState.reset();
+                                if (sendComplete || !obs.lastSelfCrimeState
+                                    || *obs.lastSelfCrimeState != stableCrime
+                                    || inv->selfCrimeState->forcedDrawState.has_value())
+                                {
+                                    eqDelta.selfCrimeState = inv->selfCrimeState;
+                                    obs.lastSelfCrimeState = stableCrime;
+                                    anyEqChange = true;
+                                }
+                            }
+                            if (inv->jailServed)
+                            {
+                                eqDelta.jailServed = inv->jailServed;
+                                anyEqChange = true;
+                            }
+                            if (!inv->voiceCues.empty())
+                            {
+                                eqDelta.voiceCues = inv->voiceCues;
+                                anyEqChange = true;
+                            }
+                            if (!inv->notifications.empty())
+                            {
+                                eqDelta.notifications = inv->notifications;
+                                anyEqChange = true;
+                            }
+                            if (inv->pickpocketSession)
+                            {
+                                eqDelta.pickpocketSession = inv->pickpocketSession;
+                                anyEqChange = true;
+                            }
+                        }
+
                         if (anyEqChange && mWiring->nativeInventory)
                         {
                             auto encoded = encodeReliableEquipmentUpdate(eqDelta);
@@ -2186,10 +2250,12 @@ namespace TES3MP::ServerApp
                                     CompactPlayerSpatialDelta selfDelta;
                                     selfDelta.playerId = entry.playerId();
                                     auto& sent = obs.sentPlayers[entry.playerId()];
-                                    const bool needMeta = !obs.spatialSeeded || !sent.metadataSent
+                                    const bool metaChanged = !obs.spatialSeeded || !sent.metadataSent
                                         || sent.cell != entry.transform().cell()
                                         || sent.entityRevision != entry.entityRevision()
                                         || sent.authorityEpoch != entry.authorityEpoch();
+                                    const bool metaPeriodic = tickNow.value() >= obs.lastSelfSpatialMetaTick + 15u;
+                                    const bool needMeta = metaChanged || obs.selfSpatialMetaRepeat > 0 || metaPeriodic;
                                     if (needMeta)
                                     {
                                         selfDelta.entityId = entry.entityId();
@@ -2197,6 +2263,10 @@ namespace TES3MP::ServerApp
                                         selfDelta.entityRevision = entry.entityRevision();
                                         selfDelta.authorityEpoch = entry.authorityEpoch();
                                         selfDelta.cell = entry.transform().cell();
+                                        obs.lastSelfSpatialMetaTick = tickNow.value();
+                                        obs.selfSpatialMetaRepeat = metaChanged ? 4u
+                                            : static_cast<std::uint8_t>(
+                                                  obs.selfSpatialMetaRepeat > 0 ? obs.selfSpatialMetaRepeat - 1u : 0u);
                                     }
                                     selfDelta.position = entry.transform().position();
                                     selfDelta.orientation = entry.transform().orientation();
@@ -2307,7 +2377,12 @@ namespace TES3MP::ServerApp
                                 const auto prevIt = obs.sentNpcMotions.find(m.placement);
                                 const bool isNew = (prevIt == obs.sentNpcMotions.end());
                                 const bool moved = isNew || prevIt->second.position != m.position
-                                    || prevIt->second.velocity != m.velocity || prevIt->second.yaw != m.yaw;
+                                    || prevIt->second.velocity != m.velocity || prevIt->second.yaw != m.yaw
+                                    || prevIt->second.locomotion != m.locomotion
+                                    || prevIt->second.idleAnim != m.idleAnim
+                                    || prevIt->second.headTracking != m.headTracking
+                                    || std::abs(prevIt->second.headYaw - m.headYaw) > 0.03f
+                                    || std::abs(prevIt->second.headPitch - m.headPitch) > 0.03f;
                                 const double distSq = distanceGameUnitsSq(observerPos, m.position);
                                 const bool highPrio = highPriorityEntities.contains({ 2, m.placement });
 
@@ -2331,7 +2406,8 @@ namespace TES3MP::ServerApp
                                         : (moved ? (stopped ? 2u : 0u)
                                                  : static_cast<std::uint8_t>(
                                                        sent.repeatRemaining > 0 ? sent.repeatRemaining - 1u : 0u));
-                                    sent = { m.position, m.velocity, m.yaw, nextRepeat };
+                                    sent = { m.position, m.velocity, m.yaw, m.locomotion, m.idleAnim,
+                                        m.headTracking, m.headYaw, m.headPitch, nextRepeat };
                                 }
                             }
                             if (!stationaryNpcs.empty())

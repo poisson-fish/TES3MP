@@ -42,6 +42,23 @@ ordinary inventory/social/Mark state and reject stale-life requests.
 paralysis and levitation rules. Intervention, Mark/Recall, Lock/Open and soul capture
 share durability. Authored AI routines use shared stock wander/travel/pathfinding with
 durable origins/queues/clocks/RNG; combat and Command interrupt without resetting routines.
+Unified per-actor `ActorAiState` generalizes singleplayer OpenMW AI across all ESM content
+(dynamic `hello`/`fight`/`flee`/`alarm`, per-player hostility/alarm/pursuit/disposition,
+tactical combat movement, potion use, werewolf fear, crowd avoidance, ambient idles/head
+tracking/voice cues, guard-vs-creature and ally siding, and scoped MWScript AI/crime opcodes)
+persisted in `TS3WLD01` v2. Multiplayer crime/guard/social boundaries:
+- **Jail clock (A1):** Personal sentence (`JailScreen`, closest `prisonmarker`, stolen-item
+  confiscation, personal rest + corprus worsening skip, stock 27-skill progression); shared
+  world clock advances only when jailed solo.
+- **Crime & evidence chests (A2):** Per-player bounty/aggro/pursuit on shared NPCs; stolen
+  goods confiscate into the shared `"stolen_goods"` evidence chest (locked 50).
+- **Unpaused forced arrest (A3):** Offender movement locks while mandatory guard arrest choices
+  are open; closing dialogue, combat interruption, guard death, or disconnect resolves as
+  Resist Arrest (bounty preserved).
+- **Shared AI & social scope (A4/A5):** Authored ESM AI, combat, guards, crime, pickpocketing
+  (`@pickpocket_open`/`@pickpocket_close`), and persuasion (`@persuade`) execute authoritatively
+  on shared world NPCs; M5 private encounter scopes remain reserved for destructive/conflicting
+  quest mutations.
 
 **Player physics.** Protocol v2.0 admits independently sequenced latest-wins
 controls/acknowledgements while inventory/combat remain reliable. Two stock 60 Hz steps

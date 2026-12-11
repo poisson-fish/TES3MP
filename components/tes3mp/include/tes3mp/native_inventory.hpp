@@ -46,6 +46,7 @@ namespace TES3MP
         virtual std::span<const DirtyDoorChange> changedDoors() const noexcept { return {}; }
         virtual bool hasAmbientInventoryMutation() const noexcept { return false; }
         virtual bool waitRestApplied() const noexcept { return false; }
+        virtual std::optional<double> soloJailAdvanceHours() const noexcept { return std::nullopt; }
         virtual std::optional<std::pair<PlayerId, std::uint64_t>> requestedPlayerRespawn() const { return {}; }
         virtual CanonicalDurabilityResult commit(const NativeInventoryCommit& durability) noexcept = 0;
     };

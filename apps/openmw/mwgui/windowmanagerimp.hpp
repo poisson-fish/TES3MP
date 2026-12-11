@@ -156,6 +156,7 @@ namespace MWGui
         void removeGuiMode(GuiMode mode) override; ///< can be anywhere in the stack
 
         void goToJail(int days) override;
+        void goToJailServerAuthoritative(int days, std::span<const std::string> messages) override;
 
         GuiMode getMode() const override;
         bool containsMode(GuiMode mode) const override;

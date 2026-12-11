@@ -182,6 +182,69 @@ namespace TES3MP::Native
                 putU64(out, c.nextWorseningMs); putU64(out, c.lastObservedMs); putU64(out, c.worsenings);
             }
         }
+        void putActorAi(std::vector<char>& out, const ActorAiState& ai)
+        {
+            putU64(out, ai.placement);
+            putI64(out, ai.hello); putI64(out, ai.fight);
+            putI64(out, ai.flee); putI64(out, ai.alarm);
+            putU64(out, ai.settingsInitialized ? 1 : 0);
+            if (ai.packages.size() > MaximumActorAiPackages)
+                throw std::invalid_argument("Sparse save AI package count exceeds bound");
+            putU64(out, ai.packages.size());
+            for (const auto& pkg : ai.packages)
+            {
+                putU64(out, uint64_t(pkg.kind));
+                putU64(out, pkg.targetId);
+                putU64(out, pkg.targetKind);
+                putU64(out, pkg.targetLife);
+                for (float v : pkg.destination) putF32(out, v);
+                putRefId(out, pkg.destCell);
+                putRefId(out, pkg.targetRecord);
+                putRefId(out, pkg.spellId);
+                putF32(out, pkg.durationHours);
+                putF32(out, pkg.elapsedHours);
+                putF32(out, pkg.faceYaw);
+                putU64(out, pkg.repeat ? 1 : 0);
+                putU64(out, pkg.fromScript ? 1 : 0);
+                putU64(out, pkg.completed ? 1 : 0);
+            }
+            putU64(out, ai.fleeTarget);
+            putU64(out, ai.fleeTargetKind);
+            putU64(out, ai.fleeUntil);
+            for (float v : ai.fleeDestination) putF32(out, v);
+            putU64(out, ai.combatTarget);
+            putU64(out, ai.combatTargetKind);
+            putU64(out, ai.combatTargetLife);
+            putU64(out, ai.attacked ? 1 : 0);
+            putU64(out, ai.returnPost.has_value() ? 1 : 0);
+            if (ai.returnPost)
+                for (float v : *ai.returnPost) putF32(out, v);
+            if (ai.hostileActors.size() > MaximumActorHostilePeers)
+                throw std::invalid_argument("Sparse save hostile actors exceed bound");
+            putU64(out, ai.hostileActors.size());
+            for (uint64_t h : ai.hostileActors) putU64(out, h);
+            if (ai.players.size() > MaximumActorAiPerPlayer)
+                throw std::invalid_argument("Sparse save per-player AI state exceeds bound");
+            putU64(out, ai.players.size());
+            for (const auto& pp : ai.players)
+            {
+                putU64(out, pp.player);
+                putI64(out, pp.crimeId);
+                putI64(out, pp.dispositionDelta);
+                putI64(out, pp.tempDisposition);
+                putI64(out, pp.fightBoost);
+                putU64(out, pp.friendlyHits);
+                putU64(out, pp.alarmed ? 1 : 0);
+                putU64(out, pp.attackedBy ? 1 : 0);
+                putU64(out, pp.pursuing ? 1 : 0);
+                putU64(out, pp.greeted ? 1 : 0);
+                putI64(out, pp.awarenessRoll);
+                putU64(out, pp.awarenessUntilTick);
+                putU64(out, pp.lastHelloTick);
+            }
+            putU64(out, ai.torchEquipped ? 1 : 0);
+            putU64(out, ai.authoredSeeded ? 1 : 0);
+        }
 
         struct Reader
         {
@@ -415,6 +478,99 @@ namespace TES3MP::Native
                     out.push_back({ u64(), u64(), u64(), u64(), u64() });
                 return out;
             }
+            ActorAiState actorAi()
+            {
+                ActorAiState ai;
+                ai.placement = u64();
+                const int64_t h = i64(), fi = i64(), fl = i64(), al = i64();
+                if (h < -1000 || h > 1000 || fi < -1000 || fi > 1000 || fl < -1000 || fl > 1000 || al < -1000 || al > 1000)
+                    throw std::invalid_argument("Sparse save AI settings out of range");
+                ai.hello = int32_t(h); ai.fight = int32_t(fi); ai.flee = int32_t(fl); ai.alarm = int32_t(al);
+                ai.settingsInitialized = flag();
+                const uint64_t pkgCount = u64();
+                if (pkgCount > MaximumActorAiPackages)
+                    throw std::invalid_argument("Sparse save AI package count exceeds bound");
+                ai.packages.reserve(size_t(pkgCount));
+                for (uint64_t i = 0; i < pkgCount; ++i)
+                {
+                    AiPackageEntry pkg;
+                    const uint64_t kind = u64();
+                    if (kind > uint64_t(AiPackageKind::AvoidDoor))
+                        throw std::invalid_argument("Sparse save AI package kind out of range");
+                    pkg.kind = static_cast<AiPackageKind>(kind);
+                    pkg.targetId = u64();
+                    const uint64_t tk = u64();
+                    if (tk > 2) throw std::invalid_argument("Sparse save AI package targetKind out of range");
+                    pkg.targetKind = uint8_t(tk);
+                    pkg.targetLife = u64();
+                    for (float& v : pkg.destination) v = f32();
+                    pkg.destCell = refId();
+                    pkg.targetRecord = refId();
+                    pkg.spellId = refId();
+                    pkg.durationHours = f32();
+                    pkg.elapsedHours = f32();
+                    pkg.faceYaw = f32();
+                    pkg.repeat = flag();
+                    pkg.fromScript = flag();
+                    pkg.completed = flag();
+                    ai.packages.push_back(std::move(pkg));
+                }
+                ai.fleeTarget = u64();
+                const uint64_t ftk = u64();
+                if (ftk > 2) throw std::invalid_argument("Sparse save fleeTargetKind out of range");
+                ai.fleeTargetKind = uint8_t(ftk);
+                ai.fleeUntil = u64();
+                for (float& v : ai.fleeDestination) v = f32();
+                ai.combatTarget = u64();
+                const uint64_t ctk = u64();
+                if (ctk > 2) throw std::invalid_argument("Sparse save combatTargetKind out of range");
+                ai.combatTargetKind = uint8_t(ctk);
+                ai.combatTargetLife = u64();
+                ai.attacked = flag();
+                if (flag())
+                {
+                    std::array<float, 3> post{};
+                    for (float& v : post) v = f32();
+                    ai.returnPost = post;
+                }
+                const uint64_t hostileCount = u64();
+                if (hostileCount > MaximumActorHostilePeers || hostileCount > remaining() / 8)
+                    throw std::invalid_argument("Sparse save hostile actors count invalid");
+                ai.hostileActors.reserve(size_t(hostileCount));
+                for (uint64_t i = 0; i < hostileCount; ++i)
+                    ai.hostileActors.push_back(u64());
+                const uint64_t ppCount = u64();
+                if (ppCount > MaximumActorAiPerPlayer)
+                    throw std::invalid_argument("Sparse save per-player AI count exceeds bound");
+                ai.players.reserve(size_t(ppCount));
+                for (uint64_t i = 0; i < ppCount; ++i)
+                {
+                    PerPlayerAiState pp;
+                    pp.player = u64();
+                    const int64_t cid = i64(), dd = i64(), td = i64(), fb = i64();
+                    if (cid < INT32_MIN || cid > INT32_MAX || dd < -1000 || dd > 1000
+                        || td < -1000 || td > 1000 || fb < -1000 || fb > 1000)
+                        throw std::invalid_argument("Sparse save per-player AI values out of range");
+                    pp.crimeId = int32_t(cid);
+                    pp.dispositionDelta = int32_t(dd);
+                    pp.tempDisposition = int32_t(td);
+                    pp.fightBoost = int32_t(fb);
+                    pp.friendlyHits = uint8_t(u32(255));
+                    pp.alarmed = flag();
+                    pp.attackedBy = flag();
+                    pp.pursuing = flag();
+                    pp.greeted = flag();
+                    const int64_t aw = i64();
+                    if (aw < -1 || aw > 100) throw std::invalid_argument("Sparse save awarenessRoll out of range");
+                    pp.awarenessRoll = int32_t(aw);
+                    pp.awarenessUntilTick = u64();
+                    pp.lastHelloTick = u64();
+                    ai.players.push_back(pp);
+                }
+                ai.torchEquipped = flag();
+                ai.authoredSeeded = flag();
+                return ai;
+            }
         };
 
         std::vector<char> encodePlayersSection(std::span<const SavedPlayerState> players)
@@ -466,6 +622,26 @@ namespace TES3MP::Native
                 putU64(out, p.ai.selectedEnchantedItem);
                 putU64(out, p.ai.mark.has_value() ? 1 : 0);
                 if (p.ai.mark) putTransform(out, *p.ai.mark);
+                putI64(out, p.ai.currentCrimeId);
+                putI64(out, p.ai.paidCrimeId);
+                if (p.ai.stolenItems.size() > MaximumStolenItemEntries)
+                    throw std::invalid_argument("Sparse save stolen items exceed bound");
+                putU64(out, p.ai.stolenItems.size());
+                for (const auto& si : p.ai.stolenItems)
+                {
+                    putRefId(out, si.itemId);
+                    putRefId(out, si.ownerId);
+                    putU64(out, si.count);
+                }
+                putU64(out, p.ai.activeArrest.has_value() ? 1 : 0);
+                if (p.ai.activeArrest)
+                {
+                    putU64(out, p.ai.activeArrest->guardPlacement);
+                    putU64(out, p.ai.activeArrest->guardLife);
+                    putU64(out, p.ai.activeArrest->startedTick);
+                    putI64(out, p.ai.activeArrest->bountyAtStart);
+                    putU64(out, p.ai.activeArrest->dialoguePushed ? 1 : 0);
+                }
 
                 putStats(out, p.stats);
                 putU64(out, p.knockedDown ? 1 : 0);
@@ -570,6 +746,37 @@ namespace TES3MP::Native
                 p.ai.selectedSpell = r.refId();
                 p.ai.selectedEnchantedItem = r.u64();
                 if (r.flag()) p.ai.mark = r.transform();
+                {
+                    const int64_t curCrime = r.i64(), paidCrime = r.i64();
+                    if (curCrime < INT32_MIN || curCrime > INT32_MAX || paidCrime < INT32_MIN || paidCrime > INT32_MAX)
+                        throw std::invalid_argument("Sparse save crime ids out of range");
+                    p.ai.currentCrimeId = int32_t(curCrime);
+                    p.ai.paidCrimeId = int32_t(paidCrime);
+                    const uint64_t stolenCount = r.u64();
+                    if (stolenCount > MaximumStolenItemEntries)
+                        throw std::invalid_argument("Sparse save stolen items exceed bound");
+                    p.ai.stolenItems.reserve(size_t(stolenCount));
+                    for (uint64_t s = 0; s < stolenCount; ++s)
+                    {
+                        StolenItemEntry entry;
+                        entry.itemId = r.refId();
+                        entry.ownerId = r.refId();
+                        entry.count = r.u32();
+                        p.ai.stolenItems.push_back(std::move(entry));
+                    }
+                    if (r.flag())
+                    {
+                        ActiveArrestSession ar;
+                        ar.guardPlacement = r.u64();
+                        ar.guardLife = r.u64();
+                        ar.startedTick = r.u64();
+                        const int64_t b = r.i64();
+                        if (b < 0 || b > 10'000'000) throw std::invalid_argument("Sparse save arrest bounty out of range");
+                        ar.bountyAtStart = int32_t(b);
+                        ar.dialoguePushed = r.flag();
+                        p.ai.activeArrest = ar;
+                    }
+                }
 
                 p.stats = r.stats();
                 p.knockedDown = r.flag();
@@ -706,6 +913,7 @@ namespace TES3MP::Native
                 putU64(out, d.attack.has_value() ? 1 : 0);
                 if (d.attack) putNeighborAttack(out, *d.attack);
                 putTimedEffects(out, d.timedEffects);
+                putActorAi(out, d.ai);
             }
             return out;
         }
@@ -808,6 +1016,7 @@ namespace TES3MP::Native
                 d.deathBody.frame = r.u32(1800);
                 if (r.flag()) d.attack = r.neighborAttack();
                 d.timedEffects = r.timedEffects();
+                d.ai = r.actorAi();
                 g.dynamicActorStates.push_back(std::move(d));
             }
             if (r.remaining() != 0) throw std::invalid_argument("Trailing bytes in sparse save global section");
@@ -893,6 +1102,7 @@ namespace TES3MP::Native
             putCorprus(out, n.passiveCorprus);
             putPassiveApps(out, n.passiveApplications);
             putConditions(out, n.conditions);
+            putActorAi(out, n.ai);
         }
         if (out.size() > MaximumSparseCellBytes)
             throw std::invalid_argument("Saved cell blob exceeds budget");
@@ -984,6 +1194,7 @@ namespace TES3MP::Native
             n.passiveCorprus = r.corprus();
             n.passiveApplications = r.passiveApps();
             n.conditions = r.conditions();
+            n.ai = r.actorAi();
             cell.npcs.push_back(std::move(n));
         }
 

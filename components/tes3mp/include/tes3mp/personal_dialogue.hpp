@@ -16,6 +16,18 @@ namespace TES3MP
     inline constexpr std::string_view StockDialogueGreeting = "@greeting";
     inline constexpr std::string_view StockDialogueOpen = "@open";
     inline constexpr std::string_view StockDialogueClose = "@close";
+    inline constexpr std::string_view StockDialoguePersuade = "@persuade";
+    inline constexpr std::string_view StockDialoguePickpocketOpen = "@pickpocket_open";
+    inline constexpr std::string_view StockDialoguePickpocketClose = "@pickpocket_close";
+    enum class PersuasionAction : std::int32_t
+    {
+        Admire = 0,
+        Intimidate = 1,
+        Taunt = 2,
+        Bribe10 = 3,
+        Bribe100 = 4,
+        Bribe1000 = 5,
+    };
     struct DialogueIntent
     {
         uint64_t story = 0, speaker = 0, life = 0, revision = 0;
@@ -85,6 +97,9 @@ namespace TES3MP
         std::optional<DialogueEncounterStatus> encounter;
         bool goodbye = false;
         std::optional<std::vector<DialogueAvailableTopic>> speakerTopics;
+        bool forceOpen = false;
+        bool lockMovement = false;
+        std::optional<std::int32_t> speakerDisposition;
         bool operator==(const ReliablePersonalDialogue&) const = default;
     };
     inline constexpr size_t MaximumPersonalDialogueBytes = 32768;

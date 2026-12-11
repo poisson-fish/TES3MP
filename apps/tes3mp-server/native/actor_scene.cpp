@@ -597,6 +597,7 @@ namespace TES3MP::Native
             bool initialized = false, moving = false;
             osg::Vec3f origin{}, destination{};
             float remaining = 0, reaction = 0, idle = 0, stuck = 0;
+            uint8_t activeIdle = 0; // Transient idle2..idle9 animation currently playing.
         };
         struct Travel
         {
@@ -611,6 +612,7 @@ namespace TES3MP::Native
             bool drowning = false;
             uint8_t jumpFlags = 0;
             float fallHeight = 0, landingFall = 0;
+            uint64_t blockingDoor = 0; // Transient closed ordinary door detected ahead during pathing.
         } mTravel;
         // Derived cache only. A rejected candidate may warm it; every query
         // synchronizes it to its own complete angle image before using it.
@@ -1341,6 +1343,12 @@ namespace TES3MP::Native
                 direction = {(*movement.evasion)[0], (*movement.evasion)[1], 0};
                 if (direction.length2() > 1) direction.normalize();
             }
+            else if (movement.crowdAvoidance && path.isPathConstructed())
+            {
+                direction.x() += (*movement.crowdAvoidance)[0];
+                direction.y() += (*movement.crowdAvoidance)[1];
+                if (direction.length2() > 1) direction.normalize();
+            }
             move(frame, contacts, direction * speed, movement, travel);
         }
         btTransform actorTransform(const MWPhysics::ActorFrameData& frame) const noexcept
@@ -1373,6 +1381,19 @@ namespace TES3MP::Native
                 return;
             }
             const float speed = movement.enabled ? movementSpeed(frame, movement) : movement.walkSpeed;
+            if (movement.enabled && movement.breatheUp && !movement.unconscious && !movement.waterBreathing
+                && movement.swimSpeed > 0.f && frame.mPosition.z() < frame.mSwimLevel)
+            {
+                const float hold = mStore.get<ESM::GameSetting>().find("fHoldBreathTime")->mValue.getFloat();
+                if (hold > 0.f && travel.breath >= 0.f && travel.breath < hold * 0.5f)
+                {
+                    // Stock AiBreathe: actively swim toward the surface before suffocation.
+                    frame.mRotation.x() = -osg::PI_2f * 0.8f;
+                    move(frame, contacts, {0, movement.swimSpeed * 0.5f, movement.swimSpeed}, movement, travel);
+                    updateBreath(frame, travel, movement);
+                    return;
+                }
+            }
             if (frame.mFlying && travel.hasDestination)
             {
                 // Reuse the stock route around floor-level obstructions when
@@ -1431,6 +1452,11 @@ namespace TES3MP::Native
             if (package.mType != ESM::AI_Wander && package.mType != ESM::AI_Travel)
                 return {};
             const bool wander = package.mType == ESM::AI_Wander;
+            if (wander && package.mWander.mTimeOfDay > 0 && controls.gameHour < float(package.mWander.mTimeOfDay))
+            {
+                r.activeIdle = 0;
+                return {};
+            }
             if (!r.initialized)
             {
                 r.initialized = true;
@@ -1489,19 +1515,20 @@ namespace TES3MP::Native
                 if ((ownPath && path.checkPathCompleted())
                     || (frame.mPosition - target).length2() <= tolerance * tolerance)
                 {
-                    r.moving = false; r.stuck = 0; r.obstacle.clear(); r.evasionFrames = 0;
+                    r.moving = false; r.stuck = 0; r.obstacle.clear(); r.evasionFrames = 0; r.activeIdle = 0;
                 }
                 else
                 {
                     r.stuck = (frame.mStuckFrames || (ownPath && !path.isPathConstructed()))
                         ? std::min(10.f, r.stuck + dt) : 0.f;
                     evade();
-                    if (r.stuck < 10.f && r.evasionFrames < 10) return point(r.destination);
-                    r.moving = false; r.stuck = 0; r.obstacle.clear(); r.evasionFrames = 0;
+                    if (r.stuck < 10.f && r.evasionFrames < 10) { r.activeIdle = 0; return point(r.destination); }
+                    r.moving = false; r.stuck = 0; r.obstacle.clear(); r.evasionFrames = 0; r.activeIdle = 0;
                     controls.evasion.reset();
                 }
             }
             r.idle = std::max(0.f, r.idle - dt);
+            if (r.idle <= 0.f) r.activeIdle = 0;
             r.reaction = std::max(0.f, r.reaction - dt);
             if (r.idle > 0 || r.reaction > 0) return {};
             r.reaction = .25f;
@@ -1511,7 +1538,12 @@ namespace TES3MP::Native
             if (idle)
             {
                 const auto duration = mIdleDurations.find(idle);
-                if (duration != mIdleDurations.end()) { r.idle = duration->second; return {}; }
+                if (duration != mIdleDurations.end())
+                {
+                    r.idle = duration->second;
+                    r.activeIdle = (idle >= 2 && idle <= 9) ? static_cast<uint8_t>(idle) : 0;
+                    return {};
+                }
             }
             if (!data.mDistance) return {};
             std::vector<osg::Vec3f> points;
@@ -1565,7 +1597,8 @@ namespace TES3MP::Native
                 mActor->mIsOnGround, mContacts, mActor->mRotation.y(), mTravel.drowning, mTravel.jumpFlags, 0,
                 {mActor->mInertia.x(), mActor->mInertia.y(), mActor->mInertia.z()},
                 {mActor->mLastStuckPosition.x(), mActor->mLastStuckPosition.y(), mActor->mLastStuckPosition.z()},
-                mTravel.fallHeight, mTravel.breath, mActor->mStuckFrames, mActor->mIsOnSlope, mActor->mWalkingOnWater};
+                mTravel.fallHeight, mTravel.breath, mActor->mStuckFrames, mActor->mIsOnSlope, mActor->mWalkingOnWater,
+                0.f, mTravel.routine.activeIdle, mTravel.blockingDoor};
         }
     };
 
@@ -3238,6 +3271,18 @@ namespace TES3MP::Native
         if (mNeighbor) mNeighbor->enableAuthoredAi();
     }
 
+    std::span<const ESM::AIPackage> InteriorActorScene::authoredPackages() const noexcept
+    {
+        return mImpl ? mImpl->mPackages : std::span<const ESM::AIPackage>{};
+    }
+
+    std::span<const ESM::AIPackage> InteriorActorScene::neighborAuthoredPackages(size_t index) const
+    {
+        const auto* neighbor = mNeighbor.get();
+        while (neighbor && index--) neighbor = neighbor->mNeighbor.get();
+        return neighbor ? neighbor->authoredPackages() : std::span<const ESM::AIPackage>{};
+    }
+
     bool InteriorActorScene::isSwimming(uint64_t actor) const
     {
         for (auto* scene = this; scene; scene = scene->mNeighbor.get())
@@ -3799,7 +3844,8 @@ namespace TES3MP::Native
             mState->travel.jumpFlags, mState->travel.landingFall,
             {frame.mInertia.x(), frame.mInertia.y(), frame.mInertia.z()},
             {frame.mLastStuckPosition.x(), frame.mLastStuckPosition.y(), frame.mLastStuckPosition.z()},
-            mState->travel.fallHeight, mState->travel.breath, frame.mStuckFrames, frame.mIsOnSlope, frame.mWalkingOnWater};
+            mState->travel.fallHeight, mState->travel.breath, frame.mStuckFrames, frame.mIsOnSlope,
+            frame.mWalkingOnWater, 0.f, mState->travel.routine.activeIdle, mState->travel.blockingDoor};
     }
     std::optional<ActorSceneSnapshot> InteriorActorScene::Prepared::neighborSnapshot() const
     { return mNeighbor ? std::optional(mNeighbor->snapshot()) : std::nullopt; }
@@ -4202,6 +4248,7 @@ namespace TES3MP::Native
         auto path = before ? before->mState->path : mImpl->mPath;
         auto travel = before ? before->mState->travel : mImpl->mTravel;
         travel.landingFall = 0.f;
+        travel.blockingDoor = 0;
         if (movement.jumpFlags)
         {
             if (!mImpl->mWaterNavigation || *movement.jumpFlags > 3)
@@ -4268,9 +4315,60 @@ namespace TES3MP::Native
         {
             if (mImpl->mAvoidanceEnabled)
             {
+                const auto& owner = mImpl->geometryOwner();
                 if (!travel.door)
                     for (const auto& door : doors)
-                        if (door.mAvoid) { travel.door = door.mId; travel.avoidance = {}; break; }
+                    {
+                        if (door.mAvoid)
+                        {
+                            travel.door = door.mId;
+                            travel.avoidance = {};
+                            break;
+                        }
+                        if (door.mMoving)
+                        {
+                            const auto it = owner.mOrdinaryDoors.find(door.mId);
+                            if (it != owner.mOrdinaryDoors.end())
+                            {
+                                const osg::Vec3f doorPos = owner.mTransforms[it->second].mPosition.asVec3();
+                                if ((doorPos - frame->mPosition).length2() <= 96.f * 96.f)
+                                {
+                                    travel.door = door.mId;
+                                    travel.avoidance = {};
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                // Detect a closed ordinary door blocking a non-wander route so InventoryService can open it.
+                if (!controls.authoredAi && travel.hasDestination && !doors.empty())
+                {
+                    const osg::Vec3f toTarget = (path.isPathConstructed() ? path.getPath().front() : travel.destination)
+                        - frame->mPosition;
+                    const float targetLen = std::hypot(toTarget.x(), toTarget.y());
+                    if (targetLen > 1e-3f)
+                    {
+                        const float dirX = toTarget.x() / targetLen;
+                        const float dirY = toTarget.y() / targetLen;
+                        for (const auto& door : doors)
+                        {
+                            if (door.mMoving) continue;
+                            const auto it = owner.mOrdinaryDoors.find(door.mId);
+                            if (it == owner.mOrdinaryDoors.end()) continue;
+                            const auto& restPos = owner.mTransforms[it->second].mPosition;
+                            if (std::abs(door.mAngle - restPos.rot[2]) > 0.1f) continue;
+                            const osg::Vec3f delta = restPos.asVec3() - frame->mPosition;
+                            const float distSq = delta.x() * delta.x() + delta.y() * delta.y();
+                            if (distSq > 128.f * 128.f || std::abs(delta.z()) > 160.f) continue;
+                            const float dot = delta.x() * dirX + delta.y() * dirY;
+                            if (dot > 0.f)
+                            {
+                                travel.blockingDoor = door.mId;
+                                break;
+                            }
+                        }
+                    }
+                }
                 bool changed = false;
                 for (size_t i = 0; i < doors.size(); ++i)
                     changed |= doors[i].mAngle != mImpl->mDoors[i].mAngle;
