@@ -281,6 +281,7 @@ namespace TES3MP::Native
             ESM::RefId combatTargetRecord;
             bool combatTargetIsPlayer = false;
         };
+        static SpeakerAiContext defaultSpeakerAi() { return {}; }
         struct Prepared
         {
             struct StagedItemTransfer
@@ -366,7 +367,7 @@ namespace TES3MP::Native
             std::span<const DeathCount> deathCounts = {},
             std::optional<int> weatherScriptId = std::nullopt,
             bool playerDetected = true,
-            const SpeakerAiContext& speakerAi = {}) const;
+            const SpeakerAiContext& speakerAi = defaultSpeakerAi()) const;
         Prepared prepareIntent(const State&, uint64_t character, uint64_t command, const DialogueIntent&,
             std::string_view cellName, const MWWorld::ESMStore&, const MWScript::ReferenceResolver&,
             size_t budget = MaximumInvocationsPerTransaction, const MWMechanics::NpcStats* playerStats = nullptr,
@@ -380,7 +381,7 @@ namespace TES3MP::Native
             std::span<const DeathCount> deathCounts = {},
             std::optional<int> weatherScriptId = std::nullopt,
             bool playerDetected = true,
-            const SpeakerAiContext& speakerAi = {}) const;
+            const SpeakerAiContext& speakerAi = defaultSpeakerAi()) const;
         std::vector<DialogueAvailableTopic> computeSpeakerTopics(const State&, uint64_t character,
             uint64_t speakerReference, uint64_t speakerLife, MWWorld::Ptr speakerPtr, MWWorld::Ptr playerPtr,
             std::string_view cellName, const MWWorld::ESMStore&,
@@ -394,7 +395,7 @@ namespace TES3MP::Native
             std::span<const DeathCount> deathCounts = {},
             std::optional<int> weatherScriptId = std::nullopt,
             bool playerDetected = true,
-            const SpeakerAiContext& speakerAi = {}) const;
+            const SpeakerAiContext& speakerAi = defaultSpeakerAi()) const;
 
     private:
         uint64_t mCampaign;
@@ -418,7 +419,7 @@ namespace TES3MP::Native
             std::span<const DeathCount> deathCounts = {},
             std::optional<int> weatherScriptId = std::nullopt,
             bool playerDetected = true,
-            const SpeakerAiContext& speakerAi = {}) const;
+            const SpeakerAiContext& speakerAi = defaultSpeakerAi()) const;
         Prepared prepareBank(const State&, size_t, const MWScript::ExecutionContext&, const MWWorld::ESMStore&,
             const MWScript::ReferenceResolver&, size_t budget, MWScript::ReferenceState*,
             MWScript::DialogueState::Stamp = {0, 7, 16},
