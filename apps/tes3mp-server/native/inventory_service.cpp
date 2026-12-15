@@ -1918,12 +1918,20 @@ namespace TES3MP::Native
             return player && worldDomain(player->transform().cell());
         });
         const CombatPlayerCount combatPlayers{playersCount};
+        // The enrolled roster survives disconnect and restart. Only established
+        // sessions in the shared simulation can supply a player combat target.
+        std::vector<const CanonicalPlayerEntityState*> activeCombatPlayers(playersCount);
+        for (const auto& session : players.activeSessions())
+            activeCombatPlayers[actor(session.playerId())] = players.findPlayer(session.playerId());
         const auto combatCell = [&](size_t index) {
-            return index < playersCount ? inputPlayers.findPlayer(mBinding.mPlayers[index])->transform().cell()
-                : actorCell(index == playersCount ? before : beforeNeighbors.at(index - (playersCount + 1)));
+            if (index >= playersCount)
+                return actorCell(index == playersCount ? before : beforeNeighbors.at(index - (playersCount + 1)));
+            const auto* player = inputPlayers.findPlayer(mBinding.mPlayers[index]);
+            if (!player) throw std::invalid_argument("Combat participant has no canonical player");
+            return player->transform().cell();
         };
         const auto sceneForIndex = [&](size_t index) -> const InteriorActorScene& {
-            if (index < playersCount) return collisionScene(inputPlayers.findPlayer(mBinding.mPlayers[index])->transform().cell());
+            if (index < playersCount) return collisionScene(combatCell(index));
             return mBinding.mNavigatingActor->forActor(index == playersCount ? before.mActor
                 : beforeNeighbors.at(index - (playersCount + 1)).mActor);
         };
@@ -2501,7 +2509,7 @@ namespace TES3MP::Native
             if (!world)
                 throw std::invalid_argument("Native SunDamage requires a world snapshot");
             const auto cell = index >= playersCount ? actorCell(index == playersCount ? after : mBinding.mNavigatingActor->neighborSnapshots().at(index - (playersCount + 1)))
-                : inputPlayers.findPlayer(mBinding.mPlayers[index])->transform().cell();
+                : combatCell(index);
             const auto* domain = worldDomain(cell);
             if (!domain) throw std::invalid_argument("Native SunDamage cell is not bound");
             if (!domain->mSunExposed) return 0.f;
@@ -3080,13 +3088,13 @@ namespace TES3MP::Native
                 *combat, effects, identities, content, rng, uncapped, mBinding.mClassicReflectedAbsorb,
                 actorKinds, ordinals, casterStats, false, sunExposure, stageDisintegrate,
                 [&](size_t recipient, ESM::RefId effect) {
+                    if (recipient < playersCount && !activeCombatPlayers[recipient]) return false;
                     if (effect == ESM::MagicEffect::Levitate) return levitationEnabled;
                     if (effect == ESM::MagicEffect::WaterWalking)
                     {
                         if (recipient >= playersCount)
                             return sceneForIndex(recipient).waterWalkingCastable(identities[recipient].id);
-                        const auto* player = inputPlayers.findPlayer(mBinding.mPlayers[recipient]);
-                        if (!player) throw std::invalid_argument("WaterWalking player context missing");
+                        const auto* player = activeCombatPlayers[recipient];
                         const auto& position = player->transform().position();
                         const auto ptr = mRuntime.ownerPtr(recipient);
                         const auto* npc = ptr.get<ESM::NPC>();
@@ -4248,6 +4256,7 @@ namespace TES3MP::Native
             if (index < playersCount)
             {
                 const auto* player = sharedPlayer(mBinding.mPlayers[index]);
+                if (!player) throw std::invalid_argument("Combat victim has no shared player entity");
                 const auto& position = player->transform().position();
                 return {player->playerId().value(), {float(double(position.x()) / 1024),
                     float(double(position.y()) / 1024), float(double(position.z()) / 1024)}};
@@ -4296,11 +4305,8 @@ namespace TES3MP::Native
                     {
                         if (index < playersCount)
                         {
-                            const auto* player = sharedPlayer(mBinding.mPlayers[index]);
-                            if (!player || !sharesGameplayArea(player->transform().cell(), combatCell(victimIndex))
-                                || std::ranges::none_of(players.activeSessions(), [&](const auto& session) {
-                                    return session.playerId() == player->playerId();
-                                })) continue;
+                            const auto* player = activeCombatPlayers[index];
+                            if (!player || !sharesGameplayArea(player->transform().cell(), combatCell(victimIndex))) continue;
                             const auto place = player->transform().position();
                             pos = {float(double(place.x()) / 1024), float(double(place.y()) / 1024),
                                 float(double(place.z()) / 1024) + 64.f};
@@ -4384,11 +4390,8 @@ namespace TES3MP::Native
                     {
                         if (index < playersCount)
                         {
-                            const auto* player = sharedPlayer(mBinding.mPlayers[index]);
-                            if (!player || !sharesGameplayArea(player->transform().cell(), combatCell(victimIndex))
-                                || std::ranges::none_of(players.activeSessions(), [&](const auto& session) {
-                                    return session.playerId() == player->playerId();
-                                })) continue;
+                            const auto* player = activeCombatPlayers[index];
+                            if (!player || !sharesGameplayArea(player->transform().cell(), combatCell(victimIndex))) continue;
                             const auto place = player->transform().position();
                             position = {float(double(place.x()) / 1024), float(double(place.y()) / 1024),
                                 float(double(place.z()) / 1024) + 64.f};
@@ -5239,7 +5242,7 @@ namespace TES3MP::Native
         {
             const size_t owner = request.owner;
             const size_t defender = request.victim;
-            if (defender < playersCount && !sharedPlayer(mBinding.mPlayers[defender])) continue;
+            if (defender < playersCount && !activeCombatPlayers[defender]) continue;
             const auto targetScene = victimScene(defender);
             const auto playerAttacker = mBinding.mPlayers[owner];
             if (!opportunityAllows(defender, {playerAttacker.value(), 1, combat->playerLives[owner].generation})) continue;
@@ -5501,6 +5504,7 @@ namespace TES3MP::Native
         }
         for (const auto& [flight, defender] : npcProjectileContacts)
         {
+            if (defender < playersCount && !activeCombatPlayers[defender]) continue;
             const size_t attackerIndex = npcVictim(flight.caster);
             if (!attackerIndex || victimLife(attackerIndex).generation != flight.casterLife
                 || victimLife(attackerIndex).respawnTick || combat->actors[attackerIndex][8][2] <= 0
@@ -5548,7 +5552,7 @@ namespace TES3MP::Native
                     if (defender >= playersCount) { const auto frame = victimScene(defender); defenderPosition = frame.mPosition; yaw = frame.mYaw; }
                     else
                     {
-                        const auto* player = sharedPlayer(mBinding.mPlayers[defender]);
+                        const auto* player = activeCombatPlayers[defender];
                         const auto position = player->transform().position();
                         defenderPosition = {float(double(position.x()) / 1024), float(double(position.y()) / 1024), float(double(position.z()) / 1024)};
                         yaw = -float(double(std::bit_cast<int32_t>(player->transform().orientation().z().value())) * (2.0 * std::numbers::pi_v<double> / 4294967296.0));
@@ -5611,18 +5615,21 @@ namespace TES3MP::Native
                 if (combat->playerCasts[owner]) throw std::invalid_argument("Player already casting");
                 breakInvisibility(owner);
                 const auto& input = use->use;
+                const bool requiresTarget = use->spell.effects.hasRange(ESM::RT_Touch);
+                const MagicUseTargetKind castTargetKind = requiresTarget ? input.targetKind : MagicUseTargetKind::Self;
+                const uint64_t castTargetId = requiresTarget ? input.targetId : 0;
                 combat->playerCasts[owner] = ActorCampaignCast{use->caster.value(), combat->playerLives[owner].generation, input.commandId.value(),
-                    uint64_t(input.sourceKind), input.sourceId, uint64_t(input.targetKind), input.targetId,
+                    uint64_t(input.sourceKind), input.sourceId, uint64_t(castTargetKind), castTargetId,
                     uint64_t(use->spell.effects.effects.front().mRange), 0, ActorCampaignCast::Selected,
-                    input.targetKind == MagicUseTargetKind::Actor
-                        ? victimLife(npcVictim(input.targetId)).generation
-                        : input.targetKind == MagicUseTargetKind::Door
-                            ? doorContactRevision(*mAreaDoors[size_t(std::ranges::find(mBinding.mDoors, input.targetId,
+                    castTargetKind == MagicUseTargetKind::Actor
+                        ? victimLife(npcVictim(castTargetId)).generation
+                        : castTargetKind == MagicUseTargetKind::Door
+                            ? doorContactRevision(*mAreaDoors[size_t(std::ranges::find(mBinding.mDoors, castTargetId,
                                 &InventoryServiceBinding::OrdinaryDoorPlacement::mId) - mBinding.mDoors.begin())].state)
-                        : input.targetKind == MagicUseTargetKind::Container
-                            ? areaContainerLock(container(ContainerId::fromValue(input.targetId))).revision
-                        : combat->playerLives[input.targetKind == MagicUseTargetKind::Self ? owner
-                            : actor(PlayerId::fromValue(input.targetId).value())].generation};
+                        : castTargetKind == MagicUseTargetKind::Container
+                            ? areaContainerLock(container(ContainerId::fromValue(castTargetId))).revision
+                        : combat->playerLives[castTargetKind == MagicUseTargetKind::Self ? owner
+                            : actor(PlayerId::fromValue(castTargetId).value())].generation};
             }
             else
             {
@@ -5632,20 +5639,19 @@ namespace TES3MP::Native
                     use->spell, use->charge, use->effectSource});
             }
         }
-        const auto playerPosition = [&](size_t index, bool travel = false) -> std::optional<std::array<float, 3>> {
-            const auto* player = sharedPlayer(mBinding.mPlayers[index]);
-            if (!player || (travel ? !worldDomain(player->transform().cell())
-                                  : (true ? !worldDomain(player->transform().cell()) : player->transform().cell() != actorCell(before)))
-                || std::ranges::none_of(players.activeSessions(), [&](const auto& session) {
-                    return session.playerId() == player->playerId(); })) return {};
+        const auto playerPosition = [&](size_t index, std::optional<CellId> area = {}) -> std::optional<std::array<float, 3>> {
+            const auto* player = activeCombatPlayers[index];
+            if (!player || !worldDomain(player->transform().cell())
+                || (area && !sharesGameplayArea(player->transform().cell(), *area))) return {};
             const auto p = player->transform().position();
             return std::array<float, 3>{float(double(p.x()) / 1024), float(double(p.y()) / 1024), float(double(p.z()) / 1024) + 64.f};
         };
         const auto playerTargetValid = [&](const ActorCampaignCast& state, const PreparedInstantEffects& effects) {
-            const auto origin = playerPosition(actor(PlayerId::fromValue(state.actor).value()),
-                playerTravelEffects(effects));
+            const size_t owner = actor(PlayerId::fromValue(state.actor).value());
+            const auto origin = playerPosition(owner);
             if (!origin) return false;
             if (!state.targetKind) return true;
+            const auto casterCell = activeCombatPlayers[owner]->transform().cell();
             std::optional<std::array<float, 3>> endpoint;
             if (state.targetKind == uint64_t(MagicUseTargetKind::Actor))
             {
@@ -5653,15 +5659,14 @@ namespace TES3MP::Native
                 if (!victim || state.targetLife != victimLife(victim).generation
                     || victimLife(victim).respawnTick || combat->actors[victim][8][2] <= 0) return false;
                 const auto scene = victim == playersCount ? before : victimScene(victim);
-                if (!sharesGameplayArea(combatCell(victim), combatCell(actor(PlayerId::fromValue(state.actor).value())))) return false;
+                if (!sharesGameplayArea(combatCell(victim), casterCell)) return false;
                 endpoint = {scene.mPosition[0], scene.mPosition[1], scene.mPosition[2] + 55.f};
             }
             else if (state.targetKind == uint64_t(MagicUseTargetKind::Door))
             {
                 const auto found = std::ranges::find(mBinding.mDoors, state.target,
                     &InventoryServiceBinding::OrdinaryDoorPlacement::mId);
-                if (found == mBinding.mDoors.end()
-                    || found->mCell != sharedPlayer(PlayerId::fromValue(state.actor).value())->transform().cell())
+                if (found == mBinding.mDoors.end() || !sharesGameplayArea(found->mCell, casterCell))
                     return false;
                 const auto& door = *mAreaDoors[size_t(found - mBinding.mDoors.begin())].state;
                 if (state.targetLife != doorContactRevision(door)) return false;
@@ -5672,7 +5677,7 @@ namespace TES3MP::Native
                 const auto index = container(ContainerId::fromValue(state.target));
                 const auto& placed = mBinding.mContainers[index];
                 if (!placed.mPlacement || state.targetLife != areaContainerLock(index).revision
-                    || placed.mCell != sharedPlayer(PlayerId::fromValue(state.actor).value())->transform().cell())
+                    || !sharesGameplayArea(placed.mCell, casterCell))
                     return false;
                 endpoint = {placed.mPlacement->mPos.pos[0], placed.mPlacement->mPos.pos[1],
                     placed.mPlacement->mPos.pos[2] + 64.f};
@@ -5681,12 +5686,11 @@ namespace TES3MP::Native
             {
                 const auto index = actor(PlayerId::fromValue(state.target).value());
                 if (combat->actors[index][8][2] <= 0 || state.targetLife != combat->playerLives[index].generation) return false;
-                if (!sharesGameplayArea(combatCell(index), combatCell(actor(PlayerId::fromValue(state.actor).value())))) return false;
-                endpoint = playerPosition(index);
+                endpoint = playerPosition(index, casterCell);
             }
             if (!endpoint || !(state.targetKind == uint64_t(MagicUseTargetKind::Door)
-                    ? sceneForIndex(actor(PlayerId::fromValue(state.actor).value())).lineOfSightToDoor(*origin, *endpoint, state.target)
-                    : sceneForIndex(actor(PlayerId::fromValue(state.actor).value())).lineOfSight(*origin, *endpoint))) return false;
+                    ? sceneForIndex(owner).lineOfSightToDoor(*origin, *endpoint, state.target)
+                    : sceneForIndex(owner).lineOfSight(*origin, *endpoint))) return false;
             float distance = 0;
             for (size_t axis = 0; axis < 3; ++axis) distance += ((*endpoint)[axis] - (*origin)[axis]) * ((*endpoint)[axis] - (*origin)[axis]);
             const float reach = effects.hasRange(ESM::RT_Target) ? 2048.f
@@ -5731,7 +5735,7 @@ namespace TES3MP::Native
                 // independently of the selected NPC's processing cell.
                 const bool travel = pending->phase >= ActorCampaignCast::Released
                     || (candidate && playerTravelEffects(candidate->spell.effects));
-                const auto position = playerPosition(owner, travel);
+                const auto position = playerPosition(owner);
                 bool anyPlayerInWorld = false;
                 if (combat->actors[playersCount][8][2] <= 0)
                     for (size_t idx = 0; idx < playersCount; ++idx)
@@ -7173,20 +7177,11 @@ namespace TES3MP::Native
                 CombatRevision::fromValue(tick.value()).value(), true,
                 0.f, 0.f, 0.f, result.health, result.fatigue, result.magicka, died, std::max(uint64_t(1), identity.life)});
         };
-        const auto combatPosition = [&](size_t index, bool travel = false) -> std::optional<std::array<float, 3>> {
-            if (index == playersCount)
-                return std::array<float, 3>{before.mPosition[0], before.mPosition[1], before.mPosition[2] + 55.f};
-            if (index > playersCount)
-            {
-                const auto scene = victimScene(index);
-                return std::array<float, 3>{scene.mPosition[0], scene.mPosition[1], scene.mPosition[2] + 55.f};
-            }
-            const auto* player = sharedPlayer(mBinding.mPlayers[index]);
-            if (!player || (travel ? !worldDomain(player->transform().cell())
-                                  : (true ? !worldDomain(player->transform().cell()) : player->transform().cell() != actorCell(before)))
-                || std::ranges::none_of(players.activeSessions(), [&](const auto& session) { return session.playerId() == player->playerId(); })) return {};
-            const auto position = player->transform().position();
-            return std::array<float, 3>{float(double(position.x()) / 1024), float(double(position.y()) / 1024), float(double(position.z()) / 1024) + 64.f};
+        const auto combatPosition = [&](size_t index, std::optional<CellId> area = {}) -> std::optional<std::array<float, 3>> {
+            if (index < playersCount) return playerPosition(index, area);
+            const auto& scene = index == playersCount ? before : beforeNeighbors.at(index - playersCount - 1);
+            if (area && !sharesGameplayArea(actorCell(scene), *area)) return {};
+            return std::array<float, 3>{scene.mPosition[0], scene.mPosition[1], scene.mPosition[2] + 55.f};
         };
         const auto applyObjectEffects = [&](const PreparedInstantEffects& plan, int range, uint64_t hit,
             const std::array<float, 3>& center, Misc::Rng::Generator& rng, ActorCasterIdentity caster,
@@ -7374,8 +7369,7 @@ namespace TES3MP::Native
                 CombatRevision::fromValue(tick.value()).value(), launch.succeeded, launch.result.health,
                 launch.result.fatigue, launch.result.magicka, 0.f, 0.f, 0.f, false, std::max(uint64_t(1), context.identity.life)});
             if (launch.succeeded)
-                if (const auto origin = combatPosition(owner, owner < playersCount
-                        && playerTravelEffects(spellRecord.effects)))
+                if (const auto origin = combatPosition(owner))
                 {
                     if (magicImpactCues.size() < MaximumReplicatedMagicImpactCues)
                         magicImpactCues.push_back({uint8_t(context.identity.kind == 2 ? 2 : 1),
@@ -7383,7 +7377,8 @@ namespace TES3MP::Native
                             std::max<uint64_t>(1, context.identity.life), std::max<uint64_t>(1, cast.commandId),
                             magicVisualRecord(uint64_t(cast.sourceKind), spellEffectSource), *origin, 3});
                 }
-            if (launch.succeeded && (cast.targetKind == MagicUseTargetKind::Door
+            if (launch.succeeded && spellRecord.effects.hasRange(ESM::RT_Touch)
+                && (cast.targetKind == MagicUseTargetKind::Door
                     || cast.targetKind == MagicUseTargetKind::Container))
             {
                 const auto origin = combatPosition(owner);
@@ -7398,7 +7393,8 @@ namespace TES3MP::Native
                         context.identity, uint64_t(cast.sourceKind), spellEffectSource, cast.commandId);
                 combat->rng = uint32_t(std::stoul(Misc::Rng::serialize(rng)));
             }
-            if (launch.succeeded && caster.getHealth().getCurrent() > 0)
+            if (launch.succeeded && caster.getHealth().getCurrent() > 0
+                && (spellRecord.effects.hasRange(ESM::RT_Self) || spellRecord.effects.hasRange(ESM::RT_Touch)))
             {
                 const auto origin = combatPosition(owner);
                 const bool objectTarget = cast.targetKind == MagicUseTargetKind::Door || cast.targetKind == MagicUseTargetKind::Container;
@@ -7424,28 +7420,22 @@ namespace TES3MP::Native
                         : sceneForIndex(owner).lineOfSight(*origin, *endpoint));
                 for (const int range : {ESM::RT_Self, ESM::RT_Touch})
                 {
-                    if (range == ESM::RT_Touch && !touching) continue;
+                    if (!spellRecord.effects.hasRange(range) || (range == ESM::RT_Touch && !touching)) continue;
                     const auto center = range == ESM::RT_Self ? origin : endpoint;
                     if (!center) continue;
-                    if (std::ranges::any_of(spellRecord.effects.effects, [&](const auto& effect) {
-                            return effect.mRange == range;
-                        }))
+                    if (magicImpactCues.size() < MaximumReplicatedMagicImpactCues)
                     {
-                        if (magicImpactCues.size() < MaximumReplicatedMagicImpactCues)
-                        {
-                            magicImpactCues.push_back({uint8_t(context.identity.kind == 2 ? 2 : 1),
-                                uint8_t(cast.sourceKind), context.identity.id,
-                                std::max<uint64_t>(1, context.identity.life), std::max<uint64_t>(1, cast.commandId),
-                                magicVisualRecord(uint64_t(cast.sourceKind), spellEffectSource),
-                                *center, uint8_t(range)});
-                            magicImpactCues.back().actorHit = range == ESM::RT_Self || !objectTarget;
-                        }
+                        magicImpactCues.push_back({uint8_t(context.identity.kind == 2 ? 2 : 1),
+                            uint8_t(cast.sourceKind), context.identity.id,
+                            std::max<uint64_t>(1, context.identity.life), std::max<uint64_t>(1, cast.commandId),
+                            magicVisualRecord(uint64_t(cast.sourceKind), spellEffectSource),
+                            *center, uint8_t(range)});
+                        magicImpactCues.back().actorHit = range == ESM::RT_Self || !objectTarget;
                     }
                     for (size_t index = 0; index < combat->actors.size(); ++index)
                     {
-                        if (index == owner || combat->actors[index][8][2] <= 0
-                            || !sharesGameplayArea(combatCell(index), combatCell(owner))) continue;
-                        const auto position = combatPosition(index);
+                        if (index == owner || combat->actors[index][8][2] <= 0) continue;
+                        const auto position = combatPosition(index, combatCell(owner));
                         if (!position) continue;
                         PreparedInstantEffects selected;
                         std::vector<uint64_t> ordinals;
@@ -7464,75 +7454,62 @@ namespace TES3MP::Native
                 combat->rng = uint32_t(std::stoul(Misc::Rng::serialize(rng)));
             }
             if (launch.succeeded && combat->actors[owner][8][2] > 0
-                && (cast.targetKind != MagicUseTargetKind::Self || true)
                 && spellRecord.effects.hasRange(ESM::RT_Target))
             {
-                const auto* player = owner < playersCount ? sharedPlayer(mBinding.mPlayers[owner]) : nullptr;
+                const auto* player = owner < playersCount ? activeCombatPlayers[owner] : nullptr;
                 if ((owner < playersCount && !player) || !life || projectiles.size() >= MaximumActorProjectiles)
                     throw std::invalid_argument("Native target spell launch became stale");
-                std::array<float, 3> origin = *combatPosition(owner);
+
+                std::array<float, 3> feet;
+                std::optional<std::array<float, 3>> origin;
                 if (player)
                 {
                     const auto position = player->transform().position();
-                    origin = {float(double(position.x()) / 1024), float(double(position.y()) / 1024),
-                        float(double(position.z()) / 1024) + 64.f};
-                }
-                std::array<float, 3> destination{before.mPosition[0], before.mPosition[1],
-                    before.mPosition[2] + 55.f};
-                if (cast.targetKind == MagicUseTargetKind::Actor)
-                {
-                    const size_t victim = npcVictim(cast.targetId);
-                    if (!victim || victimLife(victim).respawnTick)
-                        throw std::invalid_argument("Native target NPC left before launch");
-                    destination = *combatPosition(victim);
-                }
-                if (cast.targetKind == MagicUseTargetKind::Player)
-                {
-                    const auto* victim = sharedPlayer(PlayerId::fromValue(cast.targetId).value());
-                    if (!victim || !sharesGameplayArea(victim->transform().cell(), combatCell(owner))
-                        || combat->actors[actor(victim->playerId())][8][2] <= 0
-                        || std::ranges::none_of(players.activeSessions(), [&](const auto& session) {
-                            return session.playerId() == victim->playerId();
-                        })) throw std::invalid_argument("Native target player left before launch");
-                    const auto place = victim->transform().position();
-                    destination = {float(double(place.x()) / 1024), float(double(place.y()) / 1024),
-                        float(double(place.z()) / 1024) + 64.f};
-                }
-                if (cast.targetKind == MagicUseTargetKind::Door || cast.targetKind == MagicUseTargetKind::Container)
-                {
-                    const auto center = sceneForIndex(owner).objectCenter(cast.targetId);
-                    if (!center) throw std::invalid_argument("Target object collision geometry missing");
-                    destination = *center;
-                }
-                if (cast.targetKind == MagicUseTargetKind::Self)
-                {
-                    const auto orientation = player->transform().orientation();
-                    const double turn = 2 * std::numbers::pi / 4294967296.0;
-                    const double yaw = orientation.z().value() * turn, pitch = orientation.x().value() * turn;
-                    destination = {origin[0] - float(std::sin(yaw) * std::cos(pitch)) * 1024.f,
-                        origin[1] + float(std::cos(yaw) * std::cos(pitch)) * 1024.f,
-                        origin[2] + float(std::sin(pitch)) * 1024.f};
-                }
-                std::array<float, 3> direction{destination[0] - origin[0],
-                    destination[1] - origin[1], destination[2] - origin[2]};
-                float distance = std::sqrt(direction[0]*direction[0]
-                    + direction[1]*direction[1] + direction[2]*direction[2]);
-                if (!std::isfinite(distance) || distance < 1e-3f)
-                {
-                    if (player)
-                    {
-                        const auto orientation = player->transform().orientation();
-                        const double turn = 2 * std::numbers::pi / 4294967296.0;
-                        const double yaw = orientation.z().value() * turn, pitch = orientation.x().value() * turn;
-                        direction = {-float(std::sin(yaw) * std::cos(pitch)),
-                            float(std::cos(yaw) * std::cos(pitch)), float(std::sin(pitch))};
-                    }
+                    feet = {float(double(position.x()) / 1024), float(double(position.y()) / 1024),
+                        float(double(position.z()) / 1024)};
+                    if (mBinding.mNavigatingActor->hasPlayer(PlayerHullBase + owner))
+                        origin = mBinding.mNavigatingActor->forPlayer(PlayerHullBase + owner).spellBoltOrigin(feet);
                     else
                     {
-                        const float yaw = victimScene(owner).mYaw;
-                        direction = {std::sin(yaw), std::cos(yaw), 0.f};
+                        const auto ptr = mRuntime.ownerPtr(owner);
+                        const auto* base = mBinding.mActors[owner].mCharacterBody
+                            ? mBinding.mActors[owner].mCharacterBody.get() : ptr.get<ESM::NPC>()->mBase;
+                        origin = collisionScene(player->transform().cell()).spellBoltOrigin(
+                            feet, base->mRace, base->isMale(), ptr.getCellRef().getScale());
                     }
-                    distance = 1.f;
+                }
+                else
+                {
+                    feet = victimScene(owner).mPosition;
+                    origin = sceneForIndex(owner).spellBoltOrigin(feet);
+                }
+                if (!origin) continue; // The cast was paid for, but a submerged release produces no bolt.
+
+                osg::Vec3f direction;
+                if (player)
+                {
+                    const auto orientation = player->transform().orientation();
+                    constexpr double turn = 2 * std::numbers::pi / 4294967296.0;
+                    const double yaw = orientation.z().value() * turn, pitch = orientation.x().value() * turn;
+                    direction.set(-std::sin(yaw) * std::cos(pitch), std::cos(yaw) * std::cos(pitch), std::sin(pitch));
+                }
+                else
+                {
+                    const bool npcTarget = cast.targetKind == MagicUseTargetKind::Actor;
+                    const size_t victim = npcTarget ? npcVictim(cast.targetId) : actor(PlayerId::fromValue(cast.targetId).value());
+                    if (npcTarget && (!victim || victimLife(victim).respawnTick))
+                        throw std::invalid_argument("Native target NPC left before launch");
+                    const auto destination = combatPosition(victim, combatCell(owner));
+                    if (!destination)
+                        throw std::invalid_argument("Native target spell recipient left before launch");
+                    direction.set((*destination)[0] - (*origin)[0], (*destination)[1] - (*origin)[1],
+                        (*destination)[2] - (*origin)[2]);
+                    const float norm = direction.normalize();
+                    if (!std::isfinite(norm) || norm < 1e-3f)
+                    {
+                        const float yaw = victimScene(owner).mYaw;
+                        direction.set(std::sin(yaw), std::cos(yaw), 0.f);
+                    }
                 }
                 float speed = 0.f;
                 size_t targetEffectCount = 0;
@@ -7549,22 +7526,24 @@ namespace TES3MP::Native
                 speed = std::clamp(speed, 1.f, 1000.f);
                 if (tick.value() > UINT64_MAX - 90)
                     throw std::invalid_argument("Native target spell deadline invalid");
-                for (float& axis : direction) axis *= speed / distance;
+                direction *= speed;
+                const MagicUseTargetKind boltTargetKind = player ? MagicUseTargetKind::Self : cast.targetKind;
+                const uint64_t boltTargetId = player ? 0 : cast.targetId;
+                const uint64_t boltTargetGeneration = boltTargetKind == MagicUseTargetKind::Self ? 0
+                    : boltTargetKind == MagicUseTargetKind::Actor
+                        ? victimLife(npcVictim(boltTargetId)).generation
+                    : boltTargetKind == MagicUseTargetKind::Door
+                        ? doorContactRevision(*mAreaDoors[size_t(std::ranges::find(mBinding.mDoors,
+                            boltTargetId, &InventoryServiceBinding::OrdinaryDoorPlacement::mId)
+                            - mBinding.mDoors.begin())].state)
+                    : boltTargetKind == MagicUseTargetKind::Container
+                        ? areaContainerLock(container(ContainerId::fromValue(boltTargetId))).revision
+                    : combat->playerLives[actor(PlayerId::fromValue(boltTargetId).value())].generation;
                 projectiles.push_back(ActorCampaignProjectile{context.identity.id, cast.sourceId,
-                    cast.targetId, cast.targetKind == MagicUseTargetKind::Self ? 0 : cast.targetKind == MagicUseTargetKind::Actor
-                        ? victimLife(npcVictim(cast.targetId)).generation
-                        : cast.targetKind == MagicUseTargetKind::Door
-                            ? doorContactRevision(*mAreaDoors[size_t(std::ranges::find(mBinding.mDoors,
-                                cast.targetId, &InventoryServiceBinding::OrdinaryDoorPlacement::mId)
-                                - mBinding.mDoors.begin())].state)
-                        : cast.targetKind == MagicUseTargetKind::Container
-                            ? areaContainerLock(container(ContainerId::fromValue(cast.targetId))).revision
-                        : combat->playerLives[actor(PlayerId::fromValue(cast.targetId).value())].generation, tick.value() + 90,
+                    boltTargetId, boltTargetGeneration, tick.value() + 90,
                     uint64_t(cast.sourceKind), spellCharge ? spellEffectSource : cast.sourceId,
-                    origin, direction, uint64_t(cast.targetKind),
-                    true ? cast.commandId : 0,
-                    context.identity.kind, context.identity.life});
-                projectiles.back().cell = combatCell(context.combatIndex);
+                    *origin, {direction.x(), direction.y(), direction.z()}, uint64_t(boltTargetKind),
+                    cast.commandId, context.identity.kind, context.identity.life, combatCell(owner)});
             }
         }
         if (flyingCount && combat)
@@ -7577,71 +7556,23 @@ namespace TES3MP::Native
                 const size_t eventCount = spellCasts.size();
                 std::array<float, 3> endpoint;
                 for (size_t i = 0; i < 3; ++i) endpoint[i] = pending.position[i] + pending.step[i];
-                auto hit = (pending.cell ? collisionScene(*pending.cell) : *mBinding.mNavigatingActor).projectileContact(pending.position, endpoint,
-                    pending.casterKind == 2 ? pending.caster : true
-                        ? PlayerHullBase + actor(PlayerId::fromValue(pending.caster).value()) : 0);
-                size_t hitIndex = hit && hit->actor ? npcVictim(hit->actor) : combat->actors.size();
-                if (hit && hit->actor && !hitIndex) hitIndex = combat->actors.size();
-                if (hit && hit->actor >= PlayerHullBase && hit->actor < PlayerHullBase + playersCount)
-                    hitIndex = size_t(hit->actor - PlayerHullBase);
-                if (!true)
+                const bool npcCaster = pending.casterKind == 2;
+                const size_t casterIndex = npcCaster ? npcVictim(pending.caster)
+                    : actor(PlayerId::fromValue(pending.caster).value());
+                const auto& room = pending.cell ? collisionScene(*pending.cell) : *mBinding.mNavigatingActor;
+                const auto hit = room.projectileContact(pending.position, endpoint,
+                    npcCaster ? pending.caster : PlayerHullBase + casterIndex);
+                size_t hitIndex = combat->actors.size();
+                if (hit && hit->actor)
                 {
-                    const float length2 = pending.step[0] * pending.step[0]
-                        + pending.step[1] * pending.step[1] + pending.step[2] * pending.step[2];
-                    float first = 1.f;
-                    if (hit)
-                    {
-                        float projection = 0.f;
-                        for (size_t axis = 0; axis < 3; ++axis)
-                            projection += (hit->position[axis] - pending.position[axis]) * pending.step[axis];
-                        first = std::clamp(projection / length2, 0.f, 1.f);
-                    }
-                    for (size_t index = 0; index < mBinding.mPlayers.size(); ++index)
-                    {
-                        const auto id = mBinding.mPlayers[index];
-                        const auto* player = sharedPlayer(id);
-                        if ((pending.casterKind != 2 && id.value() == pending.caster) || !player
-                            || !sharesGameplayArea(player->transform().cell(), pending.cell.value_or(actorCell(before)))
-                            || combat->actors[index][8][2] <= 0
-                            || std::ranges::none_of(players.activeSessions(), [&](const auto& session) {
-                                return session.playerId() == id;
-                            })) continue;
-                        const auto place = player->transform().position();
-                        const std::array<float, 3> center{float(double(place.x()) / 1024),
-                            float(double(place.y()) / 1024), float(double(place.z()) / 1024) + 64.f};
-                        float offset = 0.f, origin2 = 0.f;
-                        for (size_t axis = 0; axis < 3; ++axis)
-                        {
-                            const float delta = pending.position[axis] - center[axis];
-                            offset += delta * pending.step[axis]; origin2 += delta * delta;
-                        }
-                        constexpr float radius = 32.f;
-                        const float discriminant = offset * offset - length2 * (origin2 - radius * radius);
-                        if (discriminant < 0.f) continue;
-                        const float fraction = origin2 <= radius * radius ? 0.f
-                            : (-offset - std::sqrt(discriminant)) / length2;
-                        if (fraction < 0.f || fraction > first) continue;
-                        first = fraction;
-                        std::array<float, 3> point{};
-                        for (size_t axis = 0; axis < 3; ++axis)
-                            point[axis] = pending.position[axis] + fraction * pending.step[axis];
-                        hit = ActorProjectileContact{id.value(), point};
-                        hitIndex = index;
-                    }
+                    if (hit->actor >= PlayerHullBase && hit->actor < PlayerHullBase + playersCount)
+                        hitIndex = size_t(hit->actor - PlayerHullBase);
+                    else if (const auto npc = npcVictim(hit->actor)) hitIndex = npc;
                 }
                 const bool timedOut = tick.value() >= pending.expiresTick;
-                const auto casterIndex = pending.casterKind == 2 ? npcVictim(pending.caster) : actor(PlayerId::fromValue(pending.caster).value());
-                const size_t targetIndex = pending.targetKind == uint64_t(MagicUseTargetKind::Actor)
-                    ? npcVictim(pending.target) : 0;
-                const bool objectFlight = pending.targetKind == 3 || pending.targetKind == 4;
-                const bool validCast = life && (pending.casterKind != 2 || casterIndex) && combat->actors[casterIndex][8][2] > 0
-                    && (pending.casterKind != 1
-                        || pending.casterLife == combat->playerLives[casterIndex].generation)
-                    && (pending.casterKind != 2 || (pending.casterLife == victimLife(casterIndex).generation && !victimLife(casterIndex).respawnTick))
-                    && (true || pending.targetKind == uint64_t(MagicUseTargetKind::Player)
-                        || (objectFlight) || (targetIndex && victimLife(targetIndex).generation == pending.generation
-                            && !victimLife(targetIndex).respawnTick
-                            && combat->actors[targetIndex][8][2] > 0));
+                const bool validCast = life && (!npcCaster || casterIndex) && combat->actors[casterIndex][8][2] > 0
+                    && (npcCaster ? pending.casterLife == victimLife(casterIndex).generation && !victimLife(casterIndex).respawnTick
+                                  : pending.casterLife == combat->playerLives[casterIndex].generation);
                 if (!hit && !timedOut && validCast)
                 {
                     pending.position = endpoint;
@@ -7660,17 +7591,14 @@ namespace TES3MP::Native
                         if (index >= combat->actors.size() || combat->actors[index][8][2] <= 0) return false;
                         const auto born = index < playersCount ? combat->playerLives[index].bornTick : victimLife(index).bornTick;
                         if (born > pending.expiresTick - 90) return false;
-                        if (index < playersCount) return pending.targetKind != 1 || pending.target != mBinding.mPlayers[index].value()
-                            || pending.generation == combat->playerLives[index].generation;
+                        if (index < playersCount) return activeCombatPlayers[index]
+                            && (pending.targetKind != 1 || pending.target != mBinding.mPlayers[index].value()
+                                || pending.generation == combat->playerLives[index].generation);
                         return !victimLife(index).respawnTick && (pending.targetKind != 2
                             || pending.target != victimScene(index).mActor || pending.generation == victimLife(index).generation);
                     };
-                    const bool directHit = hit && validCast && recipientCurrent(hitIndex)
-                        && (true || (!objectFlight
-                            && (pending.targetKind == uint64_t(MagicUseTargetKind::Actor)
-                                ? hitIndex == targetIndex && hit->actor == pending.target
-                                : hitIndex < playersCount && mBinding.mPlayers[hitIndex].value() == pending.target)));
-                    if (hit && validCast && (directHit || true))
+                    const bool directHit = hit && validCast && recipientCurrent(hitIndex);
+                    if (hit && validCast)
                     {
                         const auto& known = actorSpells(mRuntime.ownerPtr(combatOwner(casterIndex)), &mRuntime.mStore).mList;
                         std::optional<PreparedInstantEffects> effects;
@@ -7720,13 +7648,10 @@ namespace TES3MP::Native
                             for (size_t index = 0; index < mBinding.mPlayers.size(); ++index)
                             {
                                 const auto playerId = mBinding.mPlayers[index];
-                                const auto* player = sharedPlayer(playerId);
+                                const auto* player = activeCombatPlayers[index];
                                 if ((pending.casterKind != 2 && playerId.value() == pending.caster) || (directHit && index == hitIndex) || !player
                                     || !sharesGameplayArea(player->transform().cell(), pending.cell.value_or(actorCell(before)))
-                                    || !recipientCurrent(index)
-                                    || std::ranges::none_of(players.activeSessions(), [&](const auto& session) {
-                                        return session.playerId() == playerId;
-                                    })) continue;
+                                    || !recipientCurrent(index)) continue;
                                 const auto position = player->transform().position();
                                 if (nearby({float(double(position.x()) / 1024),
                                         float(double(position.y()) / 1024), float(double(position.z()) / 1024) + 64.f}))

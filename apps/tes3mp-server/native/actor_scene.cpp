@@ -35,6 +35,7 @@
 #include <apps/openmw/mwworld/worldmodel.hpp>
 #include <components/bullethelpers/collisionobject.hpp>
 #include <components/files/hash.hpp>
+#include <components/misc/constants.hpp>
 #include <components/detournavigator/agentbounds.hpp>
 #include <components/detournavigator/flags.hpp>
 #include <components/detournavigator/makenavmesh.hpp>
@@ -276,6 +277,7 @@ namespace TES3MP::Native
             osg::Vec3f position;
             osg::Vec2f rotation;
             float halfExtentsZ = 0;
+            float spellBoltHeight = 0;
         };
         std::map<uint64_t, ActorMeta> mActorMeta;
         std::string mMeshFingerprint;
@@ -301,6 +303,7 @@ namespace TES3MP::Native
         std::map<uint64_t, btCollisionObject*> mActorObstacles;
         std::unique_ptr<MWPhysics::ActorFrameData> mActor;
         osg::Vec3f mActorOffset;
+        float mSpellBoltHeight = 0;
         bool mActorRotating = false;
         uint64_t mActorId;
         std::vector<uint64_t> mContacts;
@@ -967,6 +970,15 @@ namespace TES3MP::Native
                         Misc::Convert::toBullet(hullRotation));
                     body->mObject->setCollisionFlags(btCollisionObject::CF_KINEMATIC_OBJECT);
                     body->mObject->setActivationState(DISABLE_DEACTIVATION);
+                    float renderingHeight = 2.f * extents.z() * scale;
+                    if (npc)
+                    {
+                        const auto& baseNpc = *ptr.get<ESM::NPC>()->mBase;
+                        const auto& race = mStore.get<ESM::Race>().find(baseNpc.mRace)->mData;
+                        renderingHeight *= baseNpc.isMale() ? race.mMaleHeight : race.mFemaleHeight;
+                    }
+                    if (!std::isfinite(renderingHeight) || renderingHeight <= 0.f)
+                        throw std::invalid_argument("Invalid actor height for spell release");
                     const ActorMeta meta{
                         ptr.getCellRef().getRefId(),
                         npc ? std::span<const ESM::AIPackage>(ptr.get<ESM::NPC>()->mBase->mAiPackage.mList)
@@ -977,7 +989,7 @@ namespace TES3MP::Native
                         {hull.mType, extents * scale},
                         position.asVec3(),
                         {position.rot[0], position.rot[2]},
-                        extents.z() * scale};
+                        extents.z() * scale, renderingHeight * Constants::TorsoHeight};
                     if (!mSharedParent) mActorMeta.emplace(id, meta);
                     if (id == actor)
                     {
@@ -985,6 +997,7 @@ namespace TES3MP::Native
                         mPackages = meta.packages;
                         mIntrinsicFlying = meta.intrinsicFlying;
                         mActorOffset = meta.offset;
+                        mSpellBoltHeight = meta.spellBoltHeight;
                         mActorRotating = meta.rotating;
                         mAgentBounds = meta.agentBounds;
                         mActor = std::make_unique<MWPhysics::ActorFrameData>(MWPhysics::ActorFrameData{
@@ -1096,6 +1109,7 @@ namespace TES3MP::Native
                     mPackages = meta.packages;
                     mIntrinsicFlying = meta.intrinsicFlying;
                     mActorOffset = meta.offset;
+                    mSpellBoltHeight = meta.spellBoltHeight;
                     mActorRotating = meta.rotating;
                     mAgentBounds = meta.agentBounds;
                     const auto obstacle = mSharedParent->mActorObstacles.find(actor);
@@ -2879,6 +2893,42 @@ namespace TES3MP::Native
         mImpl->mWorld.rayTest(start, end, hit);
         return hit.hasHit() && hit.m_collisionObject == owner.mBodies[found->second]->mObject.get();
     }
+    std::optional<std::array<float, 3>> InteriorActorScene::spellBoltOrigin(std::array<float, 3> feet) const
+    {
+        if (!mImpl || !mImpl->mActor) throw std::invalid_argument("Spell caster has no bound actor body");
+        for (float value : feet)
+            if (!std::isfinite(value) || std::abs(value) > 1e7f)
+                throw std::invalid_argument("Spell bolt caster position invalid");
+        feet[2] += mImpl->mSpellBoltHeight;
+        if (feet[2] < mImpl->waterAt({feet[0], feet[1], feet[2]})) return std::nullopt;
+        return feet;
+    }
+    std::optional<std::array<float, 3>> InteriorActorScene::spellBoltOrigin(
+        std::array<float, 3> feet, ESM::RefId race, bool male, float scale) const
+    {
+        if (!mImpl || !std::isfinite(scale) || scale <= 0.f || scale > 100.f)
+            throw std::invalid_argument("Spell bolt caster context invalid");
+        for (float value : feet)
+            if (!std::isfinite(value) || std::abs(value) > 1e7f)
+                throw std::invalid_argument("Spell bolt caster position invalid");
+        const auto* record = mImpl->mStore.get<ESM::Race>().search(race);
+        if (!record) throw std::invalid_argument("Spell bolt caster race absent from content");
+        auto model = VFS::Path::Normalized(MWClass::npcModel(*record, mImpl->mBaseAnimation, mImpl->mBeastAnimation));
+        model = Misc::ResourceHelpers::correctActorModelPath(model, &mImpl->mVfs);
+        if (!mImpl->mVfs.exists(model))
+            throw std::invalid_argument("Spell bolt caster collision model missing");
+        const auto shape = mImpl->mShapes->getShape(model);
+        if (!shape) throw std::invalid_argument("Spell bolt caster collision hull missing");
+        const auto extents = shape->mCollisionBox.mExtents;
+        const float renderingHeight = 2.f * extents.z() * scale
+            * (male ? record->mData.mMaleHeight : record->mData.mFemaleHeight);
+        if (!std::isfinite(renderingHeight) || renderingHeight <= 0.f)
+            throw std::invalid_argument("Invalid actor height for spell release");
+        feet[2] += renderingHeight * Constants::TorsoHeight;
+        if (feet[2] < mImpl->waterAt({feet[0], feet[1], feet[2]})) return std::nullopt;
+        return feet;
+    }
+
     std::optional<ActorProjectileContact> InteriorActorScene::projectileContact(const std::array<float, 3>& from,
         const std::array<float, 3>& to, uint64_t casterActor) const
     {

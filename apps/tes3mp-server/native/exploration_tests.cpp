@@ -2426,7 +2426,8 @@ namespace
         struct Storage : PlayerIdentityPersistence
         { bool replace(std::span<const PersistedPlayerIdentity>) noexcept override { return true; } } storage;
         std::vector<PersistedPlayerIdentity> records;
-        for (uint64_t i : {1, 2})
+        // A third enrolled player has no session or entity during either self-range summon.
+        for (uint64_t i : {1, 2, 3})
         {
             CredentialDigest digest; digest.bytes.fill(std::byte(i + 90));
             records.push_back({{id<PlayerId>(i), id<EntityId>(i), id<AppearanceId>(4), manifestId}, digest,
@@ -2634,6 +2635,119 @@ namespace
                   << "), projection, AI ticking, and restart recovery verified\n";
     }
 
+    void checkEyeOfFear(InventoryHost& host, const CanonicalWorldState& world,
+        CellId cell, uint64_t& tick, std::optional<uint64_t> victim)
+    {
+        // Stand south of the NPC, or underwater off Seyda Neen for the submerged cast.
+        const uint64_t caster = victim ? 1 : 2;
+        const auto target = victim ? dynamic_cast<const InventoryService&>(host.service())
+            .actorCollisionScene().forActor(*victim).snapshot().mPosition : std::array<float, 3>{-8704, -72960, -220};
+        const auto zero = Turn32::fromValue(0);
+        std::vector<CanonicalPlayerEntityState> entities;
+        std::vector<CanonicalSessionProgress> sessions;
+        for (uint64_t player : {1, 2})
+        {
+            const Transform root(cell, Position3(std::llround((target[0] + (player - 1) * 70.f) * 1024),
+                std::llround((target[1] - 60.f) * 1024), std::llround((target[2] + 4.f) * 1024)),
+                Orientation3(zero, zero, zero));
+            entities.emplace_back(id<PlayerId>(player), id<EntityId>(player), id<AppearanceId>(4),
+                root, LinearVelocity3(0, 0, 0), EntityRevision::initial(), id<AuthorityEpoch>(caster + 1), id<ServerTick>(tick));
+            sessions.emplace_back(id<SessionId>(player), SessionGeneration::initial(),
+                id<PlayerId>(player), id<EntityId>(player), std::nullopt);
+        }
+        // Player 3 is registered but has no canonical entity in this session.
+        auto authority = std::get<CanonicalServerState>(createCanonicalServerState(entities, sessions));
+        host.service().synchronizeCells(authority);
+        const auto session = id<SessionId>(caster);
+        const auto source = characterRecordId("eye of fear").value();
+        const auto* player = authority.findPlayer(id<PlayerId>(caster));
+        const uint64_t focusedPeer = victim ? 2u : 1u;
+        const ClientMagicUseCommand use{session, SessionGeneration::initial(), id<CommandSequence>(1),
+            id<CommandId>(1), id<CanonicalRevision>(tick), MagicUseSourceKind::Spell, source,
+            MagicUseTargetKind::Player, focusedPeer,
+            id<ServerTick>(tick), id<CombatRevision>(tick), id<CombatRevision>(tick), InventoryRevision::initial()};
+        const ServerCommandProposal proposal(session, use.sessionGeneration, use.commandSequence,
+            use.commandId, use.observedCanonicalRevision,
+            EntityPrecondition(player->entityId(), player->entityRevision(), player->authorityEpoch()),
+            MagicUseCommandProposal(use));
+        auto command = host.service().prepareMagicUse(authority, proposal, id<ServerTick>(tick));
+        require(bool(command), "Eye of Fear was rejected");
+        const auto dropPeer = [&](uint64_t peerId) {
+            std::erase_if(entities, [&](const auto& e) { return e.playerId().value() == peerId; });
+            std::erase_if(sessions, [&](const auto& s) { return s.playerId().value() == peerId; });
+            authority = std::get<CanonicalServerState>(createCanonicalServerState(entities, sessions));
+            host.service().synchronizeCells(authority);
+        };
+        bool released = false;
+        bool droppedDuringWindup = false;
+        for (int frame = 0; frame < 150; ++frame)
+        {
+            const auto now = id<ServerTick>(tick++);
+            auto step = host.service().prepareNativeTick(authority, now, 1.f / 30.f, std::move(command), &world);
+            require(bool(step), "Eye of Fear tick failed to prepare");
+            const auto events = host.service().projectCombatEvents(authority, session, now, id<CanonicalRevision>(now.value()), step.get());
+            const auto motions = step->playerMotions();
+            require(step->commit([](auto) { return CanonicalDurabilityResult::Committed; })
+                == CanonicalDurabilityResult::Committed, "Eye of Fear tick failed to commit");
+            for (const auto& motion : motions)
+            {
+                auto it = std::ranges::find(entities, motion.player, &CanonicalPlayerEntityState::playerId);
+                require(it != entities.end(), "Eye of Fear motion player missing");
+                *it = std::get<CanonicalPlayerEntityState>(advanceCanonicalSpatialState(
+                    *it, now, motion.root, motion.velocity, motion.mode));
+            }
+            authority = std::get<CanonicalServerState>(createCanonicalServerState(entities, sessions));
+            const auto bytes = host.service().inventoryImage();
+            const auto save = decodeSparseWorldSave({reinterpret_cast<const char*>(bytes.data()), bytes.size()});
+            if (std::ranges::none_of(save.global.powers, [&](const auto& power) {
+                    return power.actor == caster - 1 && power.source == source;
+                }))
+            {
+                // For the submerged run, disconnect the focused peer during windup to verify
+                // directional RT_Target casts are not cancelled before release.
+                if (!victim && !droppedDuringWindup)
+                {
+                    droppedDuringWindup = true;
+                    dropPeer(focusedPeer);
+                }
+                continue;
+            }
+            const auto& flights = save.global.projectiles;
+            const auto bolt = std::ranges::find_if(flights, [&](const auto& flight) {
+                return flight.casterKind == 1 && flight.caster == caster && flight.source == source;
+            });
+            if (!victim)
+            {
+                require(droppedDuringWindup && bolt == flights.end(), "Submerged Eye of Fear released a bolt");
+                return;
+            }
+            if (!released)
+            {
+                require(bolt != flights.end() && bolt->targetKind == 0 && bolt->target == 0
+                    && bolt->step[1] > 0 && std::abs(bolt->step[0]) < 0.001f
+                    && std::abs(bolt->step[2]) < 0.001f, "Eye of Fear followed the focused peer instead of facing north");
+                released = true;
+                // The focused peer disconnects while the bolt is in flight.
+                dropPeer(focusedPeer);
+                continue;
+            }
+            if (bolt != flights.end()) continue;
+            require(events && std::ranges::any_of(events->magicImpactCues(), [&](const auto& cue) {
+                return cue.casterKind == 1 && cue.caster == caster && cue.command == use.commandId.value()
+                    && cue.range == ESM::RT_Target && cue.targetKind == 2 && cue.target == *victim && cue.outcome == 0;
+            }), "Eye of Fear did not replicate its application to the NPC");
+            const auto impacted = decodeSavedCellState(save.cellBlobs.at(cell));
+            const auto npc = std::ranges::find(impacted.npcs, *victim, &SavedNpcState::placementId);
+            require(npc != impacted.npcs.end() && std::ranges::any_of(npc->timedEffects, [&](const auto& effect) {
+                return effect.source == source && effect.caster == caster && effect.casterKind == 1
+                    && effect.effectIndex == uint64_t(ESM::MagicEffect::refIdToIndex(ESM::MagicEffect::DemoralizeHumanoid))
+                    && effect.magnitude > 0;
+            }), "Eye of Fear did not apply Demoralize Humanoid to the NPC in its path");
+            return;
+        }
+        throw std::runtime_error("Eye of Fear did not finish its cast and flight");
+    }
+
     void checkDynamicPlayerEnrollment(const std::filesystem::path& scratch,
         const std::filesystem::path& config, const std::filesystem::path& settings)
     {
@@ -2663,15 +2777,18 @@ namespace
         }
 
         std::array<float, 3> spotPos{};
-        bool foundSpot = false;
+        uint64_t fargothId = 0;
+        uint64_t dockGuardId = 0;
         for (const auto& a : content.placedActors(seydaEngine))
+        {
             if (a.mRef.mRefID == ESM::RefId::stringRefId("fargoth"))
             {
                 spotPos = {a.mRef.mPos.pos[0], a.mRef.mPos.pos[1], a.mRef.mPos.pos[2]};
-                foundSpot = true;
-                break;
+                fargothId = a.mIdentity;
             }
-        require(foundSpot, "Fargoth placement absent");
+            if (a.mRef.mRefID == ESM::RefId::stringRefId("chargen dock guard")) dockGuardId = a.mIdentity;
+        }
+        require(fargothId && dockGuardId, "Seyda Neen test NPC placement absent");
         const auto toTransform = [](CellId cell, float x, float y, float z) {
             const auto zero = Turn32::fromValue(0);
             return Transform(cell,
@@ -2739,11 +2856,7 @@ namespace
 
         const auto catalog = host->characterContent(manifestId, entities[0].transform(), entities[0].transform());
         require(bool(catalog), "Character catalog unavailable after 0-player boot");
-        const CharacterRaceDefinition* race = nullptr;
-        for (const auto& value : store.get<ESM::Race>())
-            if (auto rid = characterRecordId(value.mId.getRefIdString()))
-                if (auto found = catalog->find(id<RaceRecordId>(*rid)); found && !found->appearances.empty())
-                { race = found; break; }
+        const auto* race = catalog->find(id<RaceRecordId>(characterRecordId("khajiit").value()));
         const CharacterClassDefinition* cls = nullptr;
         for (const auto& value : store.get<ESM::Class>())
             if (auto cid = characterRecordId(value.mId.getRefIdString()))
@@ -2752,7 +2865,7 @@ namespace
         for (const auto& value : store.get<ESM::BirthSign>())
             if (auto bid = characterRecordId(value.mId.getRefIdString()))
                 if (catalog->find(id<BirthsignRecordId>(*bid))) { sign = id<BirthsignRecordId>(*bid); break; }
-        require(race && cls && sign, "Character creation catalog choices unavailable");
+        require(race && !race->appearances.empty() && cls && sign, "Character creation catalog choices unavailable");
 
         std::vector<PersistedPlayerIdentity> persistedRecords;
         const auto ringProto = ItemPrototypeId::fromValue(
@@ -2888,14 +3001,6 @@ namespace
 
         // Verify Player 1 can immediately turn in their chargen-acquired Fargoth's Ring to Fargoth!
         {
-            uint64_t fargothIdentity = 0;
-            for (const auto& a : content.placedActors(seydaEngine))
-                if (a.mRef.mRefID == ESM::RefId::stringRefId("fargoth"))
-                {
-                    fargothIdentity = a.mIdentity;
-                    break;
-                }
-            require(fargothIdentity != 0, "Fargoth RefNum unavailable");
             entities[0] = CanonicalPlayerEntityState(id<PlayerId>(1), id<EntityId>(1), id<AppearanceId>(4),
                 toTransform(seydaExt, spotPos[0] + 36.f, spotPos[1], spotPos[2] + 4.f),
                 LinearVelocity3(0, 0, 0), EntityRevision::initial(), AuthorityEpoch::initial(), id<ServerTick>(tick));
@@ -2916,7 +3021,7 @@ namespace
                 const uint64_t seq = nextCmd++;
                 ClientDialogueIntent di{id<SessionId>(1), SessionGeneration::initial(),
                     id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
-                    DialogueIntent{ringStory, fargothIdentity, 1, vIt->revision, "ring", choice}};
+                    DialogueIntent{ringStory, fargothId, 1, vIt->revision, "ring", choice}};
                 ServerCommandProposal prop(id<SessionId>(1), SessionGeneration::initial(),
                     id<CommandSequence>(seq), id<CommandId>(seq), id<CanonicalRevision>(tick),
                     EntityPrecondition(id<EntityId>(1), EntityRevision::initial(), AuthorityEpoch::initial()),
@@ -2978,6 +3083,8 @@ namespace
             else
                 require(playerHasRing(s), "Post-restart dynamically enrolled player lost Fargoth's Ring");
         }
+        checkEyeOfFear(*host, envWorld, seydaExt, tick, dockGuardId);
+        checkEyeOfFear(*host, envWorld, seydaExt, tick, std::nullopt);
         std::cout << "PASS exploration-dynamic-player-enrollment: 0-player boot, rollback, dynamic 2-player join/chargen, and sparse restart verified\n";
     }
 

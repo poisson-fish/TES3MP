@@ -70,6 +70,10 @@ OpenMW adapter, CMake, tests, scripts, and registries:
 
 ## Verified evidence
 
+- Combat skips absent player entities. Stock Eye of Fear hits the dock guard along the caster's facing
+  after the focused peer disconnects. Demoralize Humanoid persists and replicates. Submerged casts
+  retain the cooldown and suppress the bolt. Verified with dynamic enrollment and self-range summons
+  (`build/logs/eye-of-fear-impact.log`, `build/logs/eye-of-fear-summon.log`).
 - **Standalone tree (`build/tes3mp-standalone`, 12/12 CTests `EXIT=0`):**
   `protocol` (`tes3mp_protocol_tests`, 22/22 cases), `corpus` (6/6 golden fuzz corpora),
   `transport` (`tes3mp_transport_tests`), `client-session` (`tes3mp_client_session_tests`),

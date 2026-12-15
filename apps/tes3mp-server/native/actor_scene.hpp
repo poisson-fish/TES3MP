@@ -254,6 +254,9 @@ namespace TES3MP::Native
         size_t bodyCount() const;
         // Native callers can test region membership without exposing Bullet types.
         bool sharesCollisionWorld(const InteriorActorScene& other) const noexcept;
+        std::optional<std::array<float, 3>> spellBoltOrigin(std::array<float, 3> feet) const;
+        std::optional<std::array<float, 3>> spellBoltOrigin(
+            std::array<float, 3> feet, ESM::RefId race, bool male, float scale) const;
         // First server-owned collision and impact point along a spell bolt
         // segment. Actor zero means world geometry; absence means clear.
         std::optional<ActorProjectileContact> projectileContact(const std::array<float, 3>& from,
