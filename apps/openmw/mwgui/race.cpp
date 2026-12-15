@@ -33,10 +33,11 @@ namespace
 namespace MWGui
 {
 
-    RaceDialog::RaceDialog(osg::Group* parent, Resource::ResourceSystem* resourceSystem)
+    RaceDialog::RaceDialog(osg::Group* parent, Resource::ResourceSystem* resourceSystem, Mode mode)
         : WindowModal("openmw_chargen_race.layout")
         , mParent(parent)
         , mResourceSystem(resourceSystem)
+        , mMode(mode)
         , mGenderIndex(0)
         , mFaceIndex(0)
         , mHairIndex(0)
@@ -99,6 +100,8 @@ namespace MWGui
         getWidget(mSpellPowerList, "SpellPowerList");
 
         getWidget(mBackButton, "BackButton");
+        if (mMode == Mode::ProfileEditor)
+            mBackButton->setCaptionWithReplacing("#{Interface:Cancel}");
         mBackButton->eventMouseButtonClick += MyGUI::newDelegate(this, &RaceDialog::onBackClicked);
 
         getWidget(mOkButton, "OKButton");
@@ -155,16 +158,9 @@ namespace MWGui
         mInitialMale = male;
     }
 
-    void RaceDialog::setStandaloneCancel(bool enabled)
-    {
-        mStandaloneCancel = enabled;
-        if (mBackButton)
-            mBackButton->setCaptionWithReplacing(enabled ? "#{Interface:Cancel}" : "#{sBack}");
-    }
-
     bool RaceDialog::exit()
     {
-        if (!mStandaloneCancel)
+        if (mMode != Mode::ProfileEditor)
             return false;
         eventBack();
         return true;
@@ -183,7 +179,10 @@ namespace MWGui
         mPreview.reset(nullptr);
         mPreviewTexture.reset(nullptr);
 
-        mPreview = std::make_unique<MWRender::RaceSelectionPreview>(mParent, mResourceSystem);
+        // The inventory light has no fill by default, so the unlit side of a rotating portrait can go black.
+        constexpr float profileAmbientFill = 0.45f;
+        const float ambientFill = mMode == Mode::ProfileEditor ? profileAmbientFill : 0.f;
+        mPreview = std::make_unique<MWRender::RaceSelectionPreview>(mParent, mResourceSystem, ambientFill);
         mPreview->rebuild();
         mPreview->setAngle(mCurrentAngle);
 

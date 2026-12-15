@@ -30,7 +30,13 @@ namespace MWGui
     class RaceDialog : public WindowModal
     {
     public:
-        RaceDialog(osg::Group* parent, Resource::ResourceSystem* resourceSystem);
+        enum class Mode
+        {
+            CharacterCreation,
+            ProfileEditor,
+        };
+
+        RaceDialog(osg::Group* parent, Resource::ResourceSystem* resourceSystem, Mode mode = Mode::CharacterCreation);
         ~RaceDialog() override;
 
         enum Gender
@@ -47,7 +53,6 @@ namespace MWGui
         void setGender(Gender gender) { mGenderIndex = gender == GM_Male ? 0 : 1; }
         void setInitialAppearance(
             const ESM::RefId& raceId, bool male, const ESM::RefId& headId, const ESM::RefId& hairId);
-        void setStandaloneCancel(bool enabled);
 
         void setNextButtonShow(bool shown);
         void onOpen() override;
@@ -98,6 +103,7 @@ namespace MWGui
 
         osg::Group* mParent;
         Resource::ResourceSystem* mResourceSystem;
+        Mode mMode;
 
         std::vector<ESM::RefId> mAvailableHeads;
         std::vector<ESM::RefId> mAvailableHairs;
@@ -129,7 +135,6 @@ namespace MWGui
         ESM::RefId mInitialHeadId;
         ESM::RefId mInitialHairId;
         bool mInitialMale = true;
-        bool mStandaloneCancel = false;
 
         bool onControllerButtonEvent(const SDL_ControllerButtonEvent& arg) override;
         bool onControllerThumbstickEvent(const SDL_ControllerAxisEvent& arg) override;

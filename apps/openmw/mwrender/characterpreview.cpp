@@ -1,5 +1,6 @@
 #include "characterpreview.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 #include <osg/BlendFunc>
@@ -214,7 +215,8 @@ namespace MWRender
     };
 
     CharacterPreview::CharacterPreview(osg::Group* parent, Resource::ResourceSystem* resourceSystem,
-        const MWWorld::Ptr& character, int sizeX, int sizeY, const osg::Vec3f& position, const osg::Vec3f& lookAt)
+        const MWWorld::Ptr& character, int sizeX, int sizeY, const osg::Vec3f& position, const osg::Vec3f& lookAt,
+        float ambientFill)
         : mParent(parent)
         , mResourceSystem(resourceSystem)
         , mPosition(position)
@@ -293,9 +295,12 @@ namespace MWRender
         float positionY = std::sin(azimuth) * std::sin(altitude);
         float positionZ = std::cos(altitude);
         light->setPosition(osg::Vec4(positionX, positionY, positionZ, 0.0));
-        light->setDiffuse(osg::Vec4(diffuseR, diffuseG, diffuseB, 1));
-        osg::Vec4 ambientRGBA = osg::Vec4(ambientR, ambientG, ambientB, 1);
-        lightmodel->setAmbientIntensity(ambientRGBA);
+        const float fill = std::isfinite(ambientFill) ? std::clamp(ambientFill, 0.f, 1.f) : 0.f;
+        const float directionalWeight = 1.f - fill;
+        light->setDiffuse(osg::Vec4(diffuseR * directionalWeight, diffuseG * directionalWeight,
+            diffuseB * directionalWeight, 1.f));
+        lightmodel->setAmbientIntensity(osg::Vec4(ambientR * directionalWeight + fill,
+            ambientG * directionalWeight + fill, ambientB * directionalWeight + fill, 1.f));
         light->setAmbient(osg::Vec4(0, 0, 0, 1));
         light->setSpecular(osg::Vec4(0, 0, 0, 0));
         light->setLightNum(0);
@@ -516,9 +521,10 @@ namespace MWRender
 
     // --------------------------------------------------------------------------------------------------
 
-    RaceSelectionPreview::RaceSelectionPreview(osg::Group* parent, Resource::ResourceSystem* resourceSystem)
-        : CharacterPreview(
-            parent, resourceSystem, MWMechanics::getPlayer(), 512, 512, osg::Vec3f(0, 125, 8), osg::Vec3f(0, 0, 8))
+    RaceSelectionPreview::RaceSelectionPreview(
+        osg::Group* parent, Resource::ResourceSystem* resourceSystem, float ambientFill)
+        : CharacterPreview(parent, resourceSystem, MWMechanics::getPlayer(), 512, 512, osg::Vec3f(0, 125, 8),
+            osg::Vec3f(0, 0, 8), ambientFill)
         , mBase(*mCharacter.get<ESM::NPC>()->mBase)
         , mRef(ESM::makeBlankCellRef(), &mBase)
         , mPitchRadians(osg::DegreesToRadians(6.f))

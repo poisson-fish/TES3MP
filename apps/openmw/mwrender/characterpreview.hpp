@@ -32,7 +32,7 @@ namespace MWRender
     {
     public:
         CharacterPreview(osg::Group* parent, Resource::ResourceSystem* resourceSystem, const MWWorld::Ptr& character,
-            int sizeX, int sizeY, const osg::Vec3f& position, const osg::Vec3f& lookAt);
+            int sizeX, int sizeY, const osg::Vec3f& position, const osg::Vec3f& lookAt, float ambientFill = 0.f);
         virtual ~CharacterPreview();
 
         int getTextureWidth() const;
@@ -104,7 +104,7 @@ namespace MWRender
         void onSetup() override;
 
     public:
-        RaceSelectionPreview(osg::Group* parent, Resource::ResourceSystem* resourceSystem);
+        RaceSelectionPreview(osg::Group* parent, Resource::ResourceSystem* resourceSystem, float ambientFill = 0.f);
         virtual ~RaceSelectionPreview();
 
         void setAngle(float angleRadians);

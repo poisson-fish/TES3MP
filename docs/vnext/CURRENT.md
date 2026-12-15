@@ -40,7 +40,7 @@ OpenMW adapter, CMake, tests, scripts, and registries:
   `Gui::Button`), and framed panel rendering (`BlackBG` + `MW_Box_Overlay`). Added
   optional appearance persistence to `PlayerProfileManager` (`profiles.json`) and
   an `Appearance` (`RaceDialog`) editor inside main-menu `ProfileDialog` (rendered
-  via dedicated `Mask_CharacterPreview` so preview RTTs run while the world scene is
+  via dedicated `Mask_CharacterPreview` with neutral portrait fill while the world scene is
   disabled); new multiplayer characters run full ship-to-Seyda-Neen chargen with local
   chargen NPC AI/dialogue, silently submit saved profile appearance after name
   confirmation (skipping `GM_Race` on the dock or falling back on rejection), keep

@@ -169,9 +169,8 @@ namespace MWGui
 
         auto winMgr = MWBase::Environment::get().getWindowManager();
         winMgr->removeDialog(std::move(mRaceDialog));
-        mRaceDialog = std::make_unique<RaceDialog>(mParent, mResourceSystem);
+        mRaceDialog = std::make_unique<RaceDialog>(mParent, mResourceSystem, RaceDialog::Mode::ProfileEditor);
         mRaceDialog->setNextButtonShow(false);
-        mRaceDialog->setStandaloneCancel(true);
         if (active->appearance)
         {
             mRaceDialog->setInitialAppearance(ESM::RefId::stringRefId(active->appearance->race),

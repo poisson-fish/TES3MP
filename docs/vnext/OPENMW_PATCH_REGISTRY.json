@@ -968,7 +968,7 @@
       "id": "P17-001",
       "slice": "client release flow",
       "owner": "OpenMW adapter",
-      "purpose": "Expose the optional multiplayer coordinator and credential-root profile manager (including optional appearance customization via RaceDialog with an isolated Mask_CharacterPreview RTT mask that renders while the world scene is disabled on the main menu) to the stock main menu, present bounded profile and host/connect dialogs, and start stock new-game initialization only after the authoritative initial baseline is ready. Server-owned death opens a framed death menu with localized Gui::TextBox/Gui::Button labels (setCaptionWithReplacing), disables single-player new/load/save/return and dismissal while dead, and closes only after authoritative revival. The button sends a dead-life respawn request through the canonical scheduler; it never revives locally.",
+      "purpose": "Expose the optional multiplayer coordinator and credential-root profile manager (including optional appearance customization via RaceDialog with an isolated Mask_CharacterPreview RTT mask and neutral ambient fill while the world scene is disabled on the main menu) to the stock main menu, present bounded profile and host/connect dialogs, and start stock new-game initialization only after the authoritative initial baseline is ready. Server-owned death opens a framed death menu with localized Gui::TextBox/Gui::Button labels (setCaptionWithReplacing), disables single-player new/load/save/return and dismissal while dead, and closes only after authoritative revival. The button sends a dead-life respawn request through the canonical scheduler; it never revives locally.",
       "paths": [
         "apps/openmw/mwbase/environment.hpp",
         "apps/openmw/mwgui/mainmenu.cpp",
@@ -978,7 +978,8 @@
         "apps/openmw/mwgui/profiledialog.cpp",
         "apps/openmw/mwgui/profiledialog.hpp",
         "apps/openmw/mwgui/windowmanagerimp.cpp",
-        "apps/openmw/mwrender/characterpreview.cpp"
+        "apps/openmw/mwrender/characterpreview.cpp",
+        "apps/openmw/mwrender/characterpreview.hpp"
       ],
       "tests": [
         "scripts/tests/test_openmw_patch_registry.py",
